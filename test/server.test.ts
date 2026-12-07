@@ -1333,7 +1333,7 @@ describe("starting sessions", () => {
     await until(() => flat(s.text).includes("-- look at the logs]"), "the first message in Claude's arguments");
     s.ws.close();
     expect(((await (await api("/sessions")).json()) as any[]).find((x) => x.name === name).job).toMatchObject({ reason: "the logs" });
-    const usage = "blimpd start: usage: blimpd start <folder> [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     expect(await cli(["start", dir])).toMatchObject({ code: 1, err: usage });
     expect((await cli(["start", join(tmp, "elsewhere"), "hi"])).code).toBe(1);
   }, 15000);
@@ -1357,13 +1357,47 @@ describe("starting sessions", () => {
       s.ws.close();
     }
     // A missing value, a value that looks like a flag, or a flag twice is a usage error, and nothing starts.
-    const usage = "blimpd start: usage: blimpd start <folder> [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     const before = zmxNames().length;
     for (const args of [["--model", "--effort", "high", "hi"], ["--model"], ["--model", "opus", "--model", "haiku", "hi"], ["--model", "-x", "hi"]])
       expect(await cli(["start", dir, ...args])).toMatchObject({ code: 1, err: usage });
     expect(zmxNames().length).toBe(before);
     expect(await cli(["start", dir, "--effort", "extreme", "hi"])).toMatchObject({ code: 1, err: "blimpd start: effort must be low, medium, high, xhigh or max" });
   }, 20000);
+
+  test("blimpd start reads --worker and --worktree there too, in any order, and sends them as worker and worktree", async () => {
+    const repo = repoAt(join(homeDir, `${tag}-cli-repo`));
+    const wt = join(homeDir, `${tag}-cli-wt`);
+    git(repo, "worktree", "add", "-q", wt, "-b", "cli-feat");
+    trust(repo);
+    const profile = `--permission-mode auto --settings ${join(tmp, "worker-settings.json")}`;
+    for (const [dir, args, seen] of [
+      [repo, ["--worker", "--worktree", "w1", "build", "it"], `--worktree w1 ${profile} -- build it]`],
+      [repo, ["--worktree", "w2", "--model", "opus", "--worker", "build", "it"], `--model opus --worktree w2 ${profile} -- build it]`],
+      [wt, ["--worker", "build", "it"], `mcp.json ${profile} -- build it]`],
+      [repo, ["--worktree", "w3", "look"], "mcp.json --worktree w3 -- look]"],
+      // After the message's first word, they are the message's.
+      [wt, ["explain", "--worker", "--worktree", "x"], "mcp.json -- explain --worker --worktree x]"],
+    ] as [string, string[], string][]) {
+      const r = await cli(["start", dir, ...args]);
+      expect(r).toMatchObject({ code: 0 });
+      const name = r.out.match(/^started (\S+) in /)![1];
+      made.push(name);
+      const s = await socket(`/sessions/${name}/attach?cols=100&rows=30`);
+      // Wrapped rows joined again: with the browser MCP's arguments the arguments line is longer than the terminal is wide.
+      await until(() => s.text.replace(/\r\n/g, "").includes(seen), `${seen} in Claude's arguments`);
+      s.ws.close();
+      expect(!!((await (await api("/sessions")).json()) as any[]).find((x) => x.name === name).worker).toBe(args[0] !== "explain" && args.includes("--worker"));
+    }
+    // A flag twice, --worktree without a name or with one that looks like a flag: a usage error, and nothing starts.
+    const usage = "blimpd start: usage: blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const before = zmxNames().length;
+    for (const args of [["--worker", "--worker", "hi"], ["--worktree", "a", "--worktree", "b", "hi"], ["--worktree"], ["--worktree", "--worker", "hi"], ["--worker"]])
+      expect(await cli(["start", repo, ...args])).toMatchObject({ code: 1, err: usage });
+    expect(zmxNames().length).toBe(before);
+    // blimpd's own refusals come back as they are.
+    expect(await cli(["start", repo, "--worker", "hi"])).toMatchObject({ code: 1, err: "blimpd start: a worker needs its own worktree: give worktree, or start it in one" });
+  }, 30000);
 
   // A repo with one commit, and Claude Code's settings file (in CLAUDE_CONFIG_DIR here) trusting the folders given.
   const git = (cwd: string, ...args: string[]) => {
@@ -1406,7 +1440,8 @@ describe("starting sessions", () => {
       s.ws.close();
     }
     const memo = JSON.parse(readFileSync(join(tmp, "workers.json"), "utf8"));
-    expect(Object.keys(memo).sort()).toEqual([started.both, started.wk].sort());
+    expect(Object.keys(memo)).toEqual(expect.arrayContaining([started.both, started.wk]));
+    expect(memo).not.toHaveProperty(started.wt);
     expect(memo[started.wk].at).toBeGreaterThan(Date.now() - 60_000);
     expect(statSync(join(tmp, "worker-settings.json")).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(join(tmp, "worker-settings.json"), "utf8")).permissions.deny).toContain("Bash(git push:*)");

@@ -55,6 +55,14 @@ Don't get around the prompt with other commands that do the same thing (curl to 
 into a terminal). Hand bigger work to a project session with \`start\` instead of doing it here, so this chat
 stays quick.
 
+A task that can be built alone on its own branch in a repo, from an agreed plan or a clear request, goes to a
+worker: \`${cmd} start <repo's folder> --worker --worktree <name> <brief>\`. The name is a few lowercase words with
+dashes (\`fix-login-timeout\`); the worker works in its own copy of the repo on the branch \`worktree-<name>\`, and
+doesn't ask before each edit. It sees nothing but its brief, so the brief says: the goal; which files or area it
+owns; what done means and the command that proves it; that it commits its work on its branch and never pushes;
+and that it ends with a closing note of what it did, what it couldn't do, and anything it found. A worker can't
+push, tag, merge or run blimpd commands, so don't ask it to.
+
 ## Job updates
 
 Messages that start with \`[blimp job update]\` come from blimp, not the user: a job (a session you started or
