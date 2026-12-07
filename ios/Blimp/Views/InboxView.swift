@@ -1,16 +1,16 @@
 // A project's inbox, what opening a project shows, above the box that starts a new chat (StartView). In a fixed
 // order: after a while away, one line on what changed since (a tap shows only that); Needs you, the project's
-// sessions waiting on you, oldest first, with its answers in the row (Allow and Deny, a question's choices, or a
-// button into the chat; another project's are in its own inbox); then the project's sessions finished and not
-// read yet, those working (how long, a clock after 30 minutes), and the rest folded as "+3 other". A tap opens
-// one; a swipe left or press and hold has its actions (RowMenu).
+// sessions waiting on you, oldest first, then the other projects' (each saying where it is), with its answers in
+// the row (Allow and Deny, a question's choices, or a button into the chat); then the project's sessions finished
+// and not read yet, those working (how long, a clock after 30 minutes), and the rest folded as "+3 other". A tap
+// opens one (another project's brings its project along); a swipe left or press and hold has its actions (RowMenu).
 import BlimpKit
 import SwiftUI
 
 struct InboxView: View {
     let dir: String
     let inbox: Inbox
-    /// The project's sessions waiting on you, oldest first (Inbox.needsYou).
+    /// The project's sessions waiting on you, oldest first, then the other projects' (Inbox.needsYou).
     let needs: [InboxLine]
     /// Every running session: the rows' parents.
     let sessions: [Session]
@@ -167,9 +167,10 @@ private struct LineRow: View {
     }
 }
 
-/// A session waiting on you: what it asks, since when, its command (red when risky), and the
-/// answer in the row once blimpd has read the real options: Allow and Deny (a risky Allow asks once more), a
-/// question's choices as chips, or a button into its chat. A tap gives a haptic and "Sent…", then "Answered".
+/// A session waiting on you: what it asks, since when, another project's place ("in web · feat-x"), its command (red
+/// when risky), and the answer in the row once blimpd has read the real options: Allow and Deny (a risky Allow asks
+/// once more), a question's choices as chips, or a button into its chat. A tap gives a haptic and "Sent…", then
+/// "Answered".
 private struct NeedsRow: View {
     let line: InboxLine
     let now: Double
@@ -211,6 +212,10 @@ private struct NeedsRow: View {
                 Text(line.title).lineLimit(2)
                 Spacer(minLength: 4)
                 Text(InboxText.asked(since: line.since, now: now)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+            }
+            // Read in the row's label too (its children are combined).
+            if let place = line.place {
+                Text("in " + place).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             if let words = line.words {
                 Text(Inline.summary(words)).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)

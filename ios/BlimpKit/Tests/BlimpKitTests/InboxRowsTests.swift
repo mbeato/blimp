@@ -15,7 +15,7 @@ private func live(_ name: String, dir: String = "/p", state: SessionState = .don
 private let yesNo = Prompt(kind: .permission, at: 1, answerable: true, tool: "Bash", summary: "Ran `ls`", options: ["Yes", "No"], questions: nil)
 private let minute = 60_000.0
 
-@Test func needsYouIsThisProjectsWaitingSessionsOldestFirstWithItsPastQuestions() {
+@Test func needsYouIsThisProjectsWaitingSessionsOldestFirstWithItsPastQuestionsThenTheOtherProjects() {
     let sessions = [
         live("new", dir: "/p", state: .waiting, since: 9000, prompt: yesNo),
         live("far", dir: "/q", state: .waiting, since: 2000, prompt: yesNo),
@@ -26,12 +26,12 @@ private let minute = 60_000.0
     let earlier = [Conversation(sessionId: "c1", title: "OLD Q", updatedAt: 4000, unread: true, note: Note(status: .question, text: "which?", at: 1)),
                    Conversation(sessionId: "c2", title: "DONE", updatedAt: 3000, unread: true, note: Note(status: .done, text: "x", at: 1))]
     let band = Inbox.needsYou(sessions: sessions, dir: "/p", earlier: earlier)
-    #expect(band.map(\.id) == ["past-c1", "session-asks", "session-new"])
-    #expect(band.map(\.words) == ["which?", "ship it?", "Ran `ls`"])
-    // Another project's waits are in its own inbox only.
-    #expect(Inbox.needsYou(sessions: sessions, dir: "/q", earlier: []).map(\.id) == ["session-away", "session-far"])
-    // The same as the project's Waiting on you, oldest first.
-    #expect(band.map(\.id) == Inbox(dir: "/p", sessions: sessions, earlier: earlier).waiting.reversed().map(\.id))
+    #expect(band.map(\.id) == ["past-c1", "session-asks", "session-new", "session-away", "session-far"])
+    #expect(band.map(\.words) == ["which?", "ship it?", "Ran `ls`", "which one?", "Ran `ls`"])
+    // Another project's waits follow, in every project's inbox.
+    #expect(Inbox.needsYou(sessions: sessions, dir: "/q", earlier: []).map(\.id) == ["session-away", "session-far", "session-asks", "session-new"])
+    // This project's are the same as its Waiting on you, oldest first.
+    #expect(band.filter { $0.place == nil }.map(\.id) == Inbox(dir: "/p", sessions: sessions, earlier: earlier).waiting.reversed().map(\.id))
 }
 
 @Test func comingBackShowsOnlyWhatChangedSinceButEveryWait() {
@@ -48,7 +48,7 @@ private let minute = 60_000.0
 
 @Test func theSinceLineCountsWhatShowTheseShows() {
     // finished: this project's unread ones since then (not read, not another project's); asking: Needs you,
-    // this project's too
+    // another project's wait too, as Needs you lists it
     var read = live("read", since: 9000)
     read.unread = false
     var far = live("far", dir: "/q", since: 9000)
@@ -63,7 +63,8 @@ private let minute = 60_000.0
     let earlier = [Conversation(sessionId: "c1", title: "PAST", updatedAt: 8000, unread: true, note: nil)]
     let inbox = Inbox(dir: "/p", sessions: sessions, earlier: earlier)
     let needs = Inbox.needsYou(sessions: sessions, dir: "/p", earlier: earlier)
-    #expect(InboxText.since(5000, inbox: inbox, needs: needs) == "2 finished, 1 asking, 1 working")
+    #expect(InboxText.since(5000, inbox: inbox, needs: needs) == "2 finished, 2 asking, 1 working")
+    #expect(needs.count == 2)
     #expect(inbox.changed(since: 5000).done.count == 2)
     #expect(InboxText.since(5000, inbox: Inbox(dir: "/p", sessions: [old], earlier: []), needs: []) == nil)
 }
@@ -90,6 +91,9 @@ private let minute = 60_000.0
     // a past question counts wherever you are
     let past = Conversation(sessionId: "c1", title: "Q", updatedAt: 1, unread: true, note: Note(status: .question, text: "which?", at: 1))
     #expect(Drawer.badge([asks], needs: Inbox.needsYou(sessions: [], dir: "/p", earlier: [past]), onScreen: "asks") == .asking)
+    // another project's wait is in Needs you, so the badge asks for it
+    let far = live("far", dir: "/q", state: .waiting, since: 5000, prompt: yesNo)
+    #expect(Drawer.badge([far], needs: Inbox.needsYou(sessions: [far], dir: "/p", earlier: []), onScreen: nil) == .asking)
     // nothing in Needs you: the unread rule
     var done = live("done", since: 5000)
     done.unread = true
