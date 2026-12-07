@@ -77,6 +77,26 @@ test("unread past conversations no running session has open, at most 5, with the
   ].join("\n"));
 });
 
+test("a session's branch, whether it's a worktree, and its pull requests with their checks, review and conflict", () => {
+  const pr = { title: "t", url: "https://github.com/o/r/pull/1" };
+  const line = (o: Partial<Session>) => overviewText(input({ sessions: [s("blimp-1", { stateSince: T - 60_000, ...o })] })).split("\n")[1];
+  expect(line({ note: { status: "done", text: "pushed", at: T }, work: { branch: "fix-list", root: "/u/blimp", prs: [{ ...pr, number: 7, state: "OPEN", checks: "fail", review: "changes", conflict: true }] } }))
+    .toBe('  blimp-1  "blimp-1"  idle, 1m ago | note: pushed | branch: fix-list | PR #7 open, checks fail, review changes, conflict');
+  expect(line({ work: { branch: "fix-list", prs: [{ ...pr, number: 8, state: "OPEN", checks: "pending" }, { ...pr, number: 6, state: "MERGED" }] } }))
+    .toBe('  blimp-1  "blimp-1"  idle, 1m ago | branch: fix-list | PR #8 open, checks pending | PR #6 merged');
+  expect(line({ work: { branch: "one-list", root: "/u/blimp-one-list", worktree: true } }))
+    .toBe('  blimp-1  "blimp-1"  idle, 1m ago | branch: one-list (worktree)');
+  expect(line({ work: { root: "/u/blimp" } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago');
+});
+
+test("a session stopped by a usage limit says so in place of idle, with when it resumes in the server's time", () => {
+  const until = T + 2 * 3_600_000;
+  const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(until);
+  const line = (o: Partial<Session>) => overviewText(input({ sessions: [s("blimp-1", { stateSince: T - 60_000, ...o })] })).split("\n")[1];
+  expect(line({ limit: { until } })).toBe(`  blimp-1  "blimp-1"  stopped by a limit, resumes ${clock}, 1m ago`);
+  expect(line({ limit: {} })).toBe('  blimp-1  "blimp-1"  stopped by a limit, 1m ago');
+});
+
 test("nothing at all", () => {
   expect(overviewText(input())).toBe("Nothing is running, and nothing is unread.");
 });
