@@ -95,12 +95,13 @@ test("working: the longest-running first; the rest are other, the newest first",
   expect(Object.keys(r)).toEqual(["needs", "done", "working", "limited", "other"]);
 });
 
-test("where: the project and its branch; a worktree by its real project; the home folder as ~; the assistant", () => {
+test("where: the project and its branch; a worktree by its repo's main folder (an older blimpd says none: by its own); the home folder as ~; the assistant", () => {
   const r = home(
     [
       server([
         s("a", { work: { branch: "eng-4012", root: "/home/max/blimp" } }),
-        s("wt", { dir: "/home/max/blimp-one-list/app", work: { branch: "one-list", root: "/home/max/blimp-one-list", worktree: true } }),
+        s("wt", { dir: "/home/max/blimp-one-list/app", work: { branch: "one-list", root: "/home/max/blimp-one-list", worktree: true, main: "/home/max/blimp" } }),
+        s("old", { dir: "/home/max/blimp-two/app", work: { root: "/home/max/blimp-two", worktree: true } }),
         s("plain", { dir: "/home/max/notes" }),
         s("home", { dir: "/home/max" }),
         s("helper", { dir: "/home/max/.blimp/assistant", assistant: true }),
@@ -108,7 +109,7 @@ test("where: the project and its branch; a worktree by its real project; the hom
     ],
     NOW,
   );
-  expect(r.other.map((l) => `${l.name}: ${l.where}`)).toEqual(["a: blimp · eng-4012", "wt: blimp-one-list · one-list", "plain: notes", "home: ~", "helper: Assistant"]);
+  expect(r.other.map((l) => `${l.name}: ${l.where}`)).toEqual(["a: blimp · eng-4012", "wt: blimp · one-list", "old: blimp-two", "plain: notes", "home: ~", "helper: Assistant"]);
 });
 
 test("a line is the server's and the session's, so two servers' sessions never clash; two servers name theirs", () => {

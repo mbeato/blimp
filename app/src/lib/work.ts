@@ -1,9 +1,20 @@
 // Which session is on what (blimpd's work.ts): the words a row shows for its branch and its pull request.
 
 import type { Session, Work } from "./api";
+import { baseName } from "./files";
 
 // The row tooltip's line about the branch.
 export const branchLine = (s: Session) => (s.work?.branch ? `On branch ${s.work.branch}${s.work.worktree ? " (worktree)" : ""}` : undefined);
+
+// Where a session is: its project, "Assistant" for the assistant's session, then " · <branch>". The project is the
+// last part of a linked worktree's main folder (work.main), else of its checkout's top folder, else of its folder, so
+// a worktree or a subfolder is named by its repo. home: the server's home folder, shown as ~ (Home's list names it).
+// The phone's is the same (ios/BlimpKit WorkText.swift, place).
+export function place(s: Session, home?: string): string {
+  const folder = s.work?.main ?? s.work?.root ?? s.dir;
+  const project = s.assistant ? "Assistant" : home && folder === home ? "~" : baseName(folder) || folder;
+  return s.work?.branch ? `${project} · ${s.work.branch}` : project;
+}
 
 const CHECKS = { pass: "checks pass", fail: "checks fail", pending: "checks running" } as const;
 const REVIEW = { required: "review waits", approved: "approved", changes: "changes asked" } as const;

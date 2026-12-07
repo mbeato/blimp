@@ -79,6 +79,7 @@ export type Work = {
   branch?: string;
   root?: string;
   worktree?: boolean;
+  main?: string; // for a linked worktree, the repo's main folder: the project it is
   prs?: { number: number; title: string; state: string; url: string; checks?: "pass" | "fail" | "pending"; review?: "approved" | "changes" | "required"; conflict?: true }[];
 };
 

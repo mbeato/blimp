@@ -3,9 +3,9 @@
 // the inbox's rules (lib/inbox.ts), but for a turn that stopped on a usage limit: it waits for the reset, not for you.
 
 import type { Session } from "./api";
-import { baseName } from "./files";
 import { newestFirst, oldestFirst, sessionLine, unreadDone, waitingLine, type InboxLine } from "./inbox";
 import { sessionTitle } from "./sessions";
+import { place } from "./work";
 
 // A server as Home reads it (a ServerLink is one). sessions: null until its first list arrives.
 export type HomeServer = { key: string; name: string; home: string; status: string; sessions: Session[] | null };
@@ -31,13 +31,6 @@ export function limitWords({ until }: { until?: number }, now: number): string {
   return until > now ? `resumes ${clock(until, now)}` : `limit reset at ${clock(until, now)}`;
 }
 
-// The project (a worktree's by its real checkout), ~ for the server's home folder, then the branch.
-function where(s: Session, home: string): string {
-  const folder = s.work?.root ?? s.dir;
-  const project = s.assistant ? "Assistant" : home && folder === home ? "~" : baseName(folder) || folder;
-  return s.work?.branch ? `${project} · ${s.work.branch}` : project;
-}
-
 // Only connected servers count: an offline server's last list may be long out of date (as the Dock badge reasons).
 export function home(servers: HomeServer[], now: number): Home {
   const out: Home = { needs: [], done: [], working: [], limited: [], other: [] };
@@ -52,7 +45,7 @@ export function home(servers: HomeServer[], now: number): Home {
         server: srv.key,
         name: s.name,
         session: s,
-        where: where(s, srv.home) + (named ? ` · ${srv.name}` : ""),
+        where: place(s, srv.home) + (named ? ` · ${srv.name}` : ""),
       });
       const limited = s.state === "done" && s.limit;
       const w = limited ? undefined : waitingLine(s);
