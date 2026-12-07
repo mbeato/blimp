@@ -39,10 +39,11 @@ public enum WorkText {
         return until > now ? "resumes " + at : "limit reset at " + at
     }
 
-    /// Where a session is, for a line outside its project: "web · feat-x", named by its checkout's top folder
-    /// (else its folder), the branch only when it has one; "Assistant" for the assistant's own session.
+    /// Where a session is, for a line outside its project: "web · feat-x", named by its repo's main folder when
+    /// it's in a linked worktree (work.main), else its checkout's top folder, else its folder; the branch only when
+    /// it has one; "Assistant" for the assistant's own session.
     public static func place(_ s: Session) -> String {
-        let project = s.assistant == true ? "Assistant" : Drawer.name(of: s.work?.root ?? s.dir)
+        let project = s.assistant == true ? "Assistant" : Drawer.name(of: s.work?.main ?? s.work?.root ?? s.dir)
         return branch(s).map { project + " · " + $0 } ?? project
     }
 

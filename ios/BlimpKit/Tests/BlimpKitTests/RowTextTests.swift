@@ -158,6 +158,14 @@ private let at1305: Double = 1_796_645_100_000
                       state: .done, stateSince: nil, prompt: nil)
     sub.work = Work(branch: "feat-x", root: "/home/u/web")
     #expect(WorkText.place(sub) == "web · feat-x")
+    // In a linked worktree its checkout's top folder is the worktree's: named by the repo's main folder instead.
+    var worktree = Session(name: "a", created: 1, dir: "/home/u/web-eng-12", kind: "claude", label: nil, sessionId: "s", title: "A",
+                           updatedAt: nil, state: .done, stateSince: nil, prompt: nil)
+    worktree.work = Work(branch: "eng-12", root: "/home/u/web-eng-12", worktree: true, main: "/home/u/web")
+    #expect(WorkText.place(worktree) == "web · eng-12")
+    // An older blimpd sends no main: the worktree's own folder.
+    worktree.work?.main = nil
+    #expect(WorkText.place(worktree) == "web-eng-12 · eng-12")
     var assistant = row("assistant")
     assistant.assistant = true
     #expect(WorkText.place(assistant) == "Assistant")

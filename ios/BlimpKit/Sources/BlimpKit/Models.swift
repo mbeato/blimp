@@ -332,6 +332,8 @@ public struct Work: Codable, Sendable, Equatable {
     public var root: String? = nil
     /// The checkout is a linked worktree, not the repo's main folder.
     public var worktree: Bool? = nil
+    /// A linked worktree's repo's main folder (where its common .git is). nil: not a worktree, or an older blimpd.
+    public var main: String? = nil
     public var prs: [PullRequest]? = nil
 }
 

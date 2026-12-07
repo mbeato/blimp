@@ -1,8 +1,9 @@
 // A project's inbox (docs/DESIGN.md, "Inbox"): its sessions and unread past conversations sorted under Waiting
 // on you, Done (finished, not read yet) and Working, each with a few words from what it asks or Haiku's note on
-// its last turn, and the rest folded as "other". Needs you: the project's sessions waiting on you, oldest first,
-// then every other project's running sessions that wait (each with its place), which the phone shows on top with
-// its answers. The Mac builds the same (app/src/lib/inbox.ts), by the same rules.
+// its last turn, and the rest folded as "other". Needs you: this project's sessions waiting on you, oldest first,
+// then every other project's running sessions that wait, oldest first, each with its place (not a hidden
+// project's; the assistant's are in), which the phone shows on top with its answers. The Mac builds the same
+// (app/src/lib/inbox.ts), by the same rules.
 import Foundation
 
 public struct InboxLine: Equatable, Identifiable, Sendable {

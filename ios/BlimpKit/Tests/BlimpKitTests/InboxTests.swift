@@ -151,11 +151,13 @@ private func waits(_ name: String, dir: String, since: Double, state: SessionSta
     #expect(band.map(\.place) == [nil, "q"])
 }
 
-@Test func aLineFromAnotherProjectNamesItsCheckoutAndBranch() {
+@Test func aLineFromAnotherProjectNamesItsRepoAndBranch() {
     var sub = waits("sub", dir: "/home/u/web/app", since: 1000)
     sub.work = Work(branch: "feat-x", root: "/home/u/web")
+    var tree = waits("tree", dir: "/home/u/web-eng-12", since: 1500)
+    tree.work = Work(branch: "eng-12", root: "/home/u/web-eng-12", worktree: true, main: "/home/u/web")
     var here = waits("here", dir: "/p", since: 2000)
     here.work = Work(branch: "main", root: "/p")
-    let band = Inbox.needsYou(sessions: [sub, here], dir: "/p", earlier: [])
-    #expect(band.map(\.place) == [nil, "web · feat-x"])
+    let band = Inbox.needsYou(sessions: [sub, tree, here], dir: "/p", earlier: [])
+    #expect(band.map(\.place) == [nil, "web · feat-x", "web · eng-12"])
 }

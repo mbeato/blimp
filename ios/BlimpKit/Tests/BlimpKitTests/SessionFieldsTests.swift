@@ -109,6 +109,14 @@ private struct DecodeFailed: Error {}
                                         checks: "fail", review: "required", conflict: true)])
 }
 
+@Test func decodesAWorktreesMainFolderAndAnOlderBlimpdHasNone() throws {
+    let base = #""name":"x","created":1,"dir":"/home/u/web-eng-12","kind":"claude","title":"t","state":"done""#
+    let tree = try JSONDecoder().decode(Session.self, from: Data(
+        #"{\#(base),"work":{"branch":"eng-12","root":"/home/u/web-eng-12","worktree":true,"main":"/home/u/web"}}"#.utf8))
+    #expect(tree.work == Work(branch: "eng-12", root: "/home/u/web-eng-12", worktree: true, main: "/home/u/web"))
+    #expect(try list03().allSatisfy { $0.work?.main == nil })
+}
+
 @Test func anOlderBlimpdsPullRequestAndSessionHaveNoChecksAndNoLimit() throws {
     let list = try list03()
     let pr = try #require(list[0].work?.prs?.first)
