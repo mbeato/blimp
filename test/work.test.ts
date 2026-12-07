@@ -162,7 +162,7 @@ describe("a session's checkout", () => {
     git(repo, "commit", "-q", "-m", "a");
     git(repo, "worktree", "add", "-q", join(tmp, "wt"), "-b", "feat");
     expect(await readRoot(join(repo, "src"))).toEqual({ root: repo, worktree: false });
-    expect(await readRoot(join(tmp, "wt"))).toEqual({ root: join(tmp, "wt"), worktree: true });
+    expect(await readRoot(join(tmp, "wt"))).toEqual({ root: join(tmp, "wt"), worktree: true, main: repo });
     expect(await readRoot(tmp)).toBeUndefined(); // not a repo
     expect(await readRoot(join(tmp, "gone"))).toBeUndefined();
     rmSync(tmp, { recursive: true, force: true });
@@ -215,6 +215,23 @@ describe("withWork", () => {
     const out = await withWorkNow(rows, NOW);
     expect(out[0].work).toEqual({ branch: "feat", root: repo });
     expect(out[1].work).toEqual({ branch: "feat", root: repo });
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test("a session in a linked worktree also says the repo's main folder, so it can be named by its project", async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "blimp-work-")));
+    const repo = join(tmp, "web");
+    const wt = join(tmp, "web-eng-12");
+    mkdirSync(repo);
+    const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd });
+    git(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "a.txt"), "a");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "a");
+    git(repo, "worktree", "add", "-q", wt, "-b", "eng-12");
+    const out = await withWorkNow([{ name: "a", git: { cwd: wt, branch: "eng-12" } }, { name: "b", git: { cwd: repo, branch: "main" } }], NOW);
+    expect(out[0].work).toEqual({ branch: "eng-12", root: wt, worktree: true, main: repo });
+    expect(out[1].work).toEqual({ branch: "main", root: repo });
     rmSync(tmp, { recursive: true, force: true });
   });
 });

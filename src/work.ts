@@ -6,7 +6,7 @@
 // checks run) old.
 
 import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import type { Git } from "./activity";
 import { loginShell } from "./sessions";
 
@@ -21,16 +21,19 @@ export type PR = {
   review?: "approved" | "changes" | "required";
   conflict?: true;
 };
-// worktree: the checkout is a linked worktree (git worktree add), not the repo's main folder.
-export type Work = { branch?: string; root?: string; worktree?: boolean; prs?: PR[] };
+// worktree: the checkout is a linked worktree (git worktree add), not the repo's main folder. main: for
+// one, the repo's main folder, so the apps can name the session by its project and not by the worktree's folder.
+export type Work = { branch?: string; root?: string; worktree?: boolean; main?: string; prs?: PR[] };
 
 const MAIN = ["main", "master"];
 
 // The checkout a folder is in: its top folder, and whether it's a linked worktree (its git dir isn't the
-// repo's common one). Not a repo, or gone: none. core.fsmonitor=false: a repo's config can't make this
+// repo's common one). For a linked worktree also the repo's main folder: the one its common .git is in
+// (a bare repo has none). Not a repo, or gone: none. core.fsmonitor=false: a repo's config can't make this
 // run a program (files.ts does the same). No --path-format=absolute: git before 2.31 prints an option it
 // doesn't know as a line. --show-toplevel is absolute already; the git dirs may be relative to cwd.
-export async function readRoot(cwd: string, git = "git"): Promise<{ root: string; worktree: boolean } | undefined> {
+export type Root = { root: string; worktree: boolean; main?: string };
+export async function readRoot(cwd: string, git = "git"): Promise<Root | undefined> {
   try {
     const p = Bun.spawn([git, "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel", "--git-dir", "--git-common-dir"], {
       cwd,
@@ -42,14 +45,16 @@ export async function readRoot(cwd: string, git = "git"): Promise<{ root: string
     if ((await p.exited) !== 0) return;
     const [root, dir, common] = out.split("\n");
     if (!root?.startsWith("/") || !dir || !common) return;
-    return { root, worktree: realpathSync(resolve(cwd, dir)) !== realpathSync(resolve(cwd, common)) };
+    const shared = realpathSync(resolve(cwd, common));
+    const worktree = realpathSync(resolve(cwd, dir)) !== shared;
+    return { root, worktree, ...(worktree && basename(shared) === ".git" && { main: dirname(shared) }) };
   } catch {
     return; // no git, or the folder is gone
   }
 }
 
 // A folder's checkout, as last found: read again in the background at most every 60 s.
-const roots = new Map<string, { read: number; found?: { root: string; worktree: boolean } }>();
+const roots = new Map<string, { read: number; found?: Root }>();
 export function rootOf(cwd: string, now = Date.now()) {
   const r = roots.get(cwd);
   if (!r || now - r.read >= 60_000) {
@@ -157,6 +162,7 @@ export function withWork<T extends { git?: Git }>(rows: T[], now = Date.now(), p
       ...(o.branch && { branch: o.branch }),
       ...(o.root && { root: o.root }),
       ...(o.worktree && { worktree: true }),
+      ...(o.main && { main: o.main }),
       ...(found?.length && { prs: found }),
     };
     return Object.keys(work).length ? { ...s, work } : s;
