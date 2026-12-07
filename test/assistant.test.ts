@@ -67,6 +67,7 @@ describe("blimpMd", () => {
     // The file wraps its lines; the sentences are checked with the line breaks taken out.
     const flat = md.replace(/\s+/g, " ");
     expect(flat).toContain("each one shows the user a permission prompt first");
+    expect(flat).toContain("its running sessions (name, title, state, note, branch, pull requests with their checks and review, and whether a usage limit stopped it)");
     expect(flat).toContain("Before anything that buys, books, sends, posts, signs up or accepts terms, stop and ask in the chat");
     expect(md).toContain("`/opt/blimpd start <folder> <message> [--job <a few words>]`");
     expect(flat).toContain("Start research and lookups with `/opt/blimpd start <folder> --model haiku <message>`, and building from an agreed plan with `--model opus` in the same place, right after the folder.");

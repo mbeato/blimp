@@ -51,7 +51,7 @@ private struct NoSessions: Error {}
     finished.note = Note(status: .done, text: "Done.", at: 400)
     let list = [
         session("here", dir: "/a", created: 0, state: .waiting, since: 500),
-        // Another project's: its own inbox has it, not this chat's chip.
+        // Another project's: Needs you lists it, but not this chat's chip.
         session("away", dir: "/b", created: 0, state: .waiting, since: 50),
         session("old", dir: "/a", created: 0, state: .waiting, since: 100),
         session("new", dir: "/a", created: 0, state: .waiting, since: 300),

@@ -4,10 +4,12 @@ import { connectHint } from "../lib/hints";
 import { recentProjects, type Recent } from "../lib/recent";
 import { tildify } from "../lib/sessions";
 import { relTime } from "../lib/time";
+import { HomeList } from "./HomeList";
 import blimpSilver from "../assets/blimp-silver.svg";
 import blimpInk from "../assets/blimp-ink.svg";
 
-// Home's editor area while no file is open: recent projects, Open Folder, and the servers.
+// Home's editor area while no file is open: the servers, every running session (HomeList), Open Folder and recent
+// projects.
 // shown: Home is the tab in front. The list is read again each time it comes forward, since
 // the folders opened meanwhile were opened from other tabs (and windows).
 export function Welcome(props: {
@@ -22,6 +24,7 @@ export function Welcome(props: {
   onRemoveServer: (link: ServerLink) => void;
   onForget: (dir: string) => void;
   onShortcuts: () => void;
+  onPick: (link: ServerLink, name: string) => void;
 }) {
   const { link } = props;
   const hint = link.status === "offline" ? connectHint(link.error, link.server) : "";
@@ -70,6 +73,8 @@ export function Welcome(props: {
           </div>
         )}
 
+        <HomeList links={props.links} shown={props.shown} onPick={props.onPick} />
+
         <h2>Start</h2>
         <div className="welcome-actions">
           <button className="link-button" disabled={link.status !== "connected"} onClick={props.onOpenFolder}>
@@ -108,21 +113,6 @@ export function Welcome(props: {
           <p className="welcome-note">{recent ? "Folders you open show up here." : ""}</p>
         )}
 
-        <h2>Keys</h2>
-        <dl className="keys welcome-keys">
-          <dt>⌘K</dt>
-          <dd>Jump to any session</dd>
-          <dt>⌘N</dt>
-          <dd>New Claude session in this folder</dd>
-          <dt>⌘P</dt>
-          <dd>Open a file by name</dd>
-          <dt>⌘B / ⌘J / ⌘⌥B</dt>
-          <dd>Show or hide files / terminal / sessions</dd>
-          <dt>⌘-click</dt>
-          <dd>Open a path from the terminal</dd>
-          <dt>Drag a session</dt>
-          <dd>Onto the terminal, to split it</dd>
-        </dl>
         <button className="link-button welcome-all-keys" onClick={props.onShortcuts}>
           All shortcuts
         </button>

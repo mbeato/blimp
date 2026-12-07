@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,6 +6,7 @@ import {
   checkZmxDir,
   deriveState,
   formatList,
+  limitStop,
   maxNameLength,
   newSessionName,
   parseZmxList,
@@ -277,6 +278,71 @@ test("rememberKind drops ended sessions, but nothing when zmx listed none (a fai
   rememberKind("d", "claude", ["a", "c"], memo);
   expect(JSON.parse(readFileSync(memo, "utf8"))).toEqual({ d: "claude", a: "codex", c: "claude-glm" });
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe("a turn that stopped on a usage limit", () => {
+  const now = Date.UTC(2026, 11, 7, 10, 0); // 11:00 in Berlin
+  const created = now / 1000 - 3600; // the session started an hour before
+  const stop = (o: object) => ({ state: "done", at: now - 60_000, event: "StopFailure", failure: "rate_limit", ...o });
+
+  test("says when it resumes, when the message names a reset time", () => {
+    const hook = stop({ message: "You've hit your session limit · resets 2pm (Europe/Berlin)" });
+    expect(limitStop(hook, created)).toEqual({ until: Date.UTC(2026, 11, 7, 13, 0) });
+  });
+
+  test("the reset time is read at the stop's time, so it stays put once it has passed", () => {
+    // Stopped at 13:50 in Berlin. Read at 13:55 and at 15:00 (after the reset), it's still today's 2pm,
+    // not tomorrow's: the limit has reset and the session hasn't gone on.
+    const hook = stop({ at: Date.UTC(2026, 11, 7, 12, 50), message: "You've hit your session limit · resets 2pm (Europe/Berlin)" });
+    const at2pm = Date.UTC(2026, 11, 7, 13, 0);
+    try {
+      setSystemTime(new Date(Date.UTC(2026, 11, 7, 12, 55)));
+      expect(limitStop(hook, created)).toEqual({ until: at2pm });
+      setSystemTime(new Date(Date.UTC(2026, 11, 7, 14, 0)));
+      expect(limitStop(hook, created)).toEqual({ until: at2pm });
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("without a reset time it's still a limit stop, with no time", () => {
+    expect(limitStop(stop({ message: "You've hit your limit" }), created)).toEqual({});
+    expect(limitStop(stop({}), created)).toEqual({});
+    expect(limitStop(stop({ failure: "billing_error", message: 42 }), created)).toEqual({});
+  });
+
+  test("a turn that failed on another error is no limit stop", () => {
+    expect(limitStop(stop({ failure: "server_error", message: "resets 2pm (Europe/Berlin)" }), created)).toBeUndefined();
+    expect(limitStop(stop({ failure: "unknown" }), created)).toBeUndefined();
+  });
+
+  test("a stop older than the session was an earlier session's with the same name", () => {
+    expect(limitStop(stop({ at: created * 1000 - 1 }), created)).toBeUndefined();
+    expect(limitStop(stop({ at: created * 1000 }), created)).toEqual({});
+  });
+
+  test("a later hook record (the session works again) ends it", () => {
+    expect(limitStop({ state: "done", at: now, event: "Stop" }, created)).toBeUndefined();
+    expect(limitStop({ state: "working", at: now, event: "UserPromptSubmit" }, created)).toBeUndefined();
+    expect(limitStop({}, created)).toBeUndefined();
+  });
+
+  test("the session's row carries it, and its state stays as it was", async () => {
+    const home = mkdtempSync(join(tmpdir(), "blimp-"));
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    writeFileSync(join(home, "sessions", "42.json"), JSON.stringify({ sessionId: "s1", cwd: "/tmp", status: "idle", statusUpdatedAt: 1000 }));
+    const { listSessions } = await import("../src/sessions");
+    const zmxOut = "  name=web-1\tpid=42\tclients=0\tcreated=5\tcwd=/tmp\tcmd=claude";
+    const list = () => listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} }, {}, false, false)[0];
+    writeFileSync(join(home, "status", "web-1.json"), JSON.stringify({ state: "done", at: 9000, since: 9000, event: "StopFailure", failure: "rate_limit", message: "limit · resets 2pm (Europe/Berlin)" }));
+    const s = list();
+    expect(s.state).toBe("done");
+    expect(s.limit?.until).toBe(Date.UTC(1970, 0, 1, 13, 0)); // read at the stop's time (9 s into 1970), long past now: kept
+    writeFileSync(join(home, "status", "web-1.json"), JSON.stringify({ state: "done", at: 9500, since: 9500, event: "Stop" }));
+    expect(list()).not.toHaveProperty("limit");
+    rmSync(home, { recursive: true, force: true });
+  });
 });
 
 describe("deriveState", () => {

@@ -95,3 +95,69 @@ private func lines(_ l: [InboxLine]) -> [String] { l.map { "\($0.title): \($0.wo
     let odd = try JSONDecoder().decode(Note.self, from: Data(#"{"status":"later","text":"x","at":1}"#.utf8))
     #expect(odd.status == .done)
 }
+
+// Needs you across projects: the shown project's lines, then every other project's running sessions that wait.
+
+private func waits(_ name: String, dir: String, since: Double, state: SessionState = .waiting, note: Note? = nil) -> Session {
+    var x = Session(name: name, created: 1, dir: dir, kind: "claude", label: nil, sessionId: name + "-id", title: name.uppercased(),
+                    updatedAt: since, state: state, stateSince: since, prompt: state == .waiting ? permission("Ran `ls`") : nil)
+    x.note = note
+    return x
+}
+
+@Test func needsYouListsThisProjectsLinesFirstThenTheOtherProjectsOldestFirst() {
+    let sessions = [
+        waits("here-new", dir: "/p", since: 9000),
+        waits("far-new", dir: "/r", since: 7000),
+        waits("far-old", dir: "/q", since: 1000),
+        waits("here-old", dir: "/p", since: 5000),
+        waits("far-mid", dir: "/q", since: 3000),
+    ]
+    let past = c("asked", updated: 8000, unread: true, note: n(.question, "which?"))
+    let band = Inbox.needsYou(sessions: sessions, dir: "/p", earlier: [past])
+    // This project's first, even though the other projects' waits are older.
+    #expect(band.map(\.id) == ["session-here-old", "past-asked", "session-here-new", "session-far-old", "session-far-mid", "session-far-new"])
+    #expect(band.map(\.place) == [nil, nil, nil, "q", "q", "r"])
+}
+
+@Test func aHiddenProjectsWaitIsLeftOutButNeverTheShownProjects() {
+    let sessions = [waits("here", dir: "/p", since: 1000), waits("hid", dir: "/h", since: 2000), waits("far", dir: "/q", since: 3000)]
+    #expect(Inbox.needsYou(sessions: sessions, dir: "/p", earlier: [], hidden: ["/h"]).map(\.id) == ["session-here", "session-far"])
+    // The project on screen is hidden: its own lines are still there.
+    #expect(Inbox.needsYou(sessions: sessions, dir: "/p", earlier: [], hidden: ["/p", "/h"]).map(\.id) == ["session-here", "session-far"])
+}
+
+@Test func theAssistantsWaitAndAnotherProjectsQuestionNoteAreListedWithTheirPlace() {
+    var assistant = waits("assistant", dir: "/home/u/.blimp/assistant", since: 2000)
+    assistant.assistant = true
+    let asks = waits("asks", dir: "/q", since: 1000, state: .done, note: n(.question, "ship it?"))
+    // Done with a note that isn't a question, or working: not waiting on you.
+    let fine = waits("fine", dir: "/q", since: 500, state: .done, note: n(.done, "shipped"))
+    let busy = waits("busy", dir: "/q", since: 500, state: .working)
+    let band = Inbox.needsYou(sessions: [assistant, asks, fine, busy], dir: "/p", earlier: [])
+    #expect(band.map(\.id) == ["session-asks", "session-assistant"])
+    #expect(band.map(\.place) == ["q", "Assistant"])
+    #expect(band.map(\.words) == ["ship it?", "Ran `ls`"])
+}
+
+@Test func onlyTheShownProjectsPastConversationsAreListed() {
+    // The phone fetches only the shown project's past conversations: each line from them is this project's, and
+    // another project's running session that's done and read says nothing.
+    var read = waits("read", dir: "/q", since: 500, state: .done)
+    read.unread = false
+    let band = Inbox.needsYou(sessions: [read, waits("far", dir: "/q", since: 100)], dir: "/p",
+                              earlier: [c("asked", updated: 8000, unread: true, note: n(.question, "which?"))])
+    #expect(band.map(\.id) == ["past-asked", "session-far"])
+    #expect(band.map(\.place) == [nil, "q"])
+}
+
+@Test func aLineFromAnotherProjectNamesItsRepoAndBranch() {
+    var sub = waits("sub", dir: "/home/u/web/app", since: 1000)
+    sub.work = Work(branch: "feat-x", root: "/home/u/web")
+    var tree = waits("tree", dir: "/home/u/web-eng-12", since: 1500)
+    tree.work = Work(branch: "eng-12", root: "/home/u/web-eng-12", worktree: true, main: "/home/u/web")
+    var here = waits("here", dir: "/p", since: 2000)
+    here.work = Work(branch: "main", root: "/p")
+    let band = Inbox.needsYou(sessions: [sub, tree, here], dir: "/p", earlier: [])
+    #expect(band.map(\.place) == [nil, "web · feat-x", "web · eng-12"])
+}

@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
 import { ASSISTANT } from "./assistant";
 import { type Handoffs, type HandoffView, handoffLinks, readHandoffs } from "./handoff";
@@ -71,6 +72,8 @@ export type Session = ZmxSession & {
   run?: Omit<Run, "dir">;
   // Its checkout, branch and pull requests (work.ts), when known.
   work?: Work;
+  // Its last turn stopped on a usage limit (limitStop), and when the limit resets (ms) if the message said.
+  limit?: { until?: number };
 };
 
 export type State = "working" | "waiting" | "done" | "unknown";
@@ -246,6 +249,18 @@ export function deriveState(info: any, hook: any, createdSec = 0): { state: Stat
   return best ? { state: best.state, stateSince: since || undefined } : { state: "unknown" };
 }
 
+// A turn that ended on a usage limit (the hook records a StopFailure, hooks.ts) reads as done, but the
+// session didn't finish: it waits for the limit to reset. Which errors mean that, and when it resets,
+// are the account switcher's rules (accounts/rules.ts). Only the latest hook record counts, so the next
+// one (the session works again) ends it; one older than the session is an earlier session's.
+// The reset time is read at the stop's time, as the switcher does: read now, "resets 2pm" after 2pm
+// would mean tomorrow. So until can be past: the limit has reset and the session hasn't gone on.
+export function limitStop(hook: any, createdSec: number): { until?: number } | undefined {
+  if (hook.event !== "StopFailure" || typeof hook.at !== "number" || hook.at < createdSec * 1000 || !OUT_ERRORS.includes(hook.failure)) return;
+  const until = resetAt(typeof hook.message === "string" ? hook.message : undefined, hook.at);
+  return until ? { until } : {};
+}
+
 function readJson(path: string): any {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
@@ -349,6 +364,7 @@ export function listSessions(
     // A run is listed with its Claude session's folder (it may run in a worktree of it), titled by its command.
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
     const act = file && activity ? sessionActivity(file, kind, Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;
+    const limit = limitStop(hook, z.created);
     return {
       ...z,
       kind,
@@ -370,6 +386,7 @@ export function listSessions(
       ...(z.name === ASSISTANT && { assistant: true as const }),
       ...(jobs[z.name] && { job: { reason: jobs[z.name].reason, at: jobs[z.name].at } }),
       ...(run && runFields(run)),
+      ...(limit && { limit }),
     };
   });
   return work ? withWork(rows) : rows;
