@@ -1,14 +1,17 @@
 // A project's inbox (docs/DESIGN.md, "Inbox"): its sessions and unread Earlier conversations sorted under
 // Waiting on you, Done (finished, not read yet) and Working, each with a few words from what it asks or Haiku's
 // note on its last turn, and the rest as "other" (the phone folds them). Needs you: the project's waiting
-// sessions, oldest first (the phone's top band; another project's are in its own inbox). The phone builds the same (ios/BlimpKit Inbox.swift), by
-// the same rules. The Mac's summary shows Waiting on you and Done.
+// sessions, oldest first, then every other project's running sessions that wait, oldest first, each with its place
+// (not a hidden project's; the assistant's are in): the phone's top band. The phone builds the same (ios/BlimpKit
+// Inbox.swift), by the same rules. The Mac's summary shows Waiting on you and Done.
 
 import type { Conversation, Session } from "./api";
 import { lastActivity } from "./sessions";
+import { place } from "./work";
 
-// since: when it started waiting or working (its state's start), else its activity.
-export type InboxLine = { id: string; title: string; words?: string; activity: number; since: number; session?: Session; conversation?: Conversation };
+// since: when it started waiting or working (its state's start), else its activity. place: a line of another
+// project's, in Needs you: where it is ("web · eng-12", work.ts place); none for the shown project's.
+export type InboxLine = { id: string; title: string; words?: string; activity: number; since: number; place?: string; session?: Session; conversation?: Conversation };
 export type Inbox = { waiting: InboxLine[]; done: InboxLine[]; working: InboxLine[]; other: InboxLine[] };
 
 // What a waiting session asks: a permission's summary, or its first question.
@@ -50,8 +53,17 @@ export function inbox(running: Session[], past: Conversation[]): Inbox {
 }
 
 // Needs you, in dir: each of its running sessions that waits on you, and its unread past conversations with a
-// question (past: those no running session has open), the oldest wait first.
-export function needsYou(dir: string, sessions: Session[], past: Conversation[] = []): InboxLine[] {
-  const lines = sessions.filter((s) => s.dir === dir).map(waitingLine).filter((l): l is InboxLine => !!l);
-  return oldestFirst([...lines, ...unreadPast(past).filter((c) => c.note?.status === "question").map(pastLine)]);
+// question (past: dir's, those no running session has open), the oldest wait first; then each running session of
+// another folder that waits on you, the oldest wait first, with its place. Not one whose folder is hidden (dir's own
+// never is); the assistant's is listed, as its questions need you too.
+export function needsYou(dir: string, sessions: Session[], past: Conversation[] = [], hidden: Set<string> = new Set()): InboxLine[] {
+  const here: InboxLine[] = [];
+  const away: InboxLine[] = [];
+  for (const s of sessions) {
+    const l = s.dir === dir || !hidden.has(s.dir) ? waitingLine(s) : undefined;
+    if (l && s.dir === dir) here.push(l);
+    else if (l) away.push({ ...l, place: place(s) });
+  }
+  const asked = unreadPast(past).filter((c) => c.note?.status === "question").map(pastLine);
+  return [...oldestFirst([...here, ...asked]), ...oldestFirst(away)];
 }
