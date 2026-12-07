@@ -250,6 +250,8 @@ export async function askHandoff(name: string, file = handoffsFile()): Promise<H
   const s = isSafeName(name) ? await findSession(name) : undefined;
   if (!s) throw new HttpError(404, `no session named ${name}`);
   if (!CLAUDE_KINDS.includes(s.kind)) throw new HttpError(400, "Only a Claude Code session can hand off.");
+  // The new session would start in the repo's main folder (the worker's dir) without the worker profile.
+  if (s.worker) throw new HttpError(409, "A worker can't continue in a new session yet: start a new worker with what's left.");
   if (!s.transcript) throw new HttpError(409, "Claude hasn't started a conversation here yet.");
   if (asking.has(name) || readHandoffs(file)[name]?.state === "writing") throw new HttpError(409, "A handoff is already being written.");
   if (s.state === "waiting") throw new HttpError(409, new Asking().message);

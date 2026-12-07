@@ -307,6 +307,27 @@ describe("a session Claude moved into its own worktree", () => {
   });
 });
 
+test("a worker's row says so; a later session given an ended worker's name doesn't", async () => {
+  const home = mkdtempSync(join(tmpdir(), "blimp-"));
+  const { listSessions, listSessionsLite } = await import("../src/sessions");
+  const zmxOut = "  name=w-1\tpid=60\tclients=0\tcreated=100\tcwd=/tmp\tcmd=claude\n  name=w-2\tpid=61\tclients=0\tcreated=200\tcwd=/tmp\tcmd=claude";
+  const workers = { "w-1": { at: 100_200 }, "w-2": { at: 150_000 } }; // w-2's entry is an earlier w-2's
+  const rows = listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, workers);
+  expect(rows.map((r) => r.worker)).toEqual([true, undefined]);
+  expect(rows[1]).not.toHaveProperty("worker");
+  // The lite list too, from <socket dir>/workers.json.
+  const old = process.env.BLIMPD_SOCKET;
+  process.env.BLIMPD_SOCKET = join(home, "blimpd.sock");
+  try {
+    writeFileSync(join(home, "workers.json"), JSON.stringify(workers));
+    expect(listSessionsLite(home, zmxOut).map((r) => r.worker)).toEqual([true, undefined]);
+  } finally {
+    if (old === undefined) delete process.env.BLIMPD_SOCKET;
+    else process.env.BLIMPD_SOCKET = old;
+  }
+  rmSync(home, { recursive: true, force: true });
+});
+
 test("rememberKind drops ended sessions, but nothing when zmx listed none (a failed list)", () => {
   const dir = mkdtempSync(join(tmpdir(), "blimp-"));
   const memo = join(dir, "session-kinds.json");

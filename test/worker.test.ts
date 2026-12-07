@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readWorkers, rememberWorker, trusted, workerArgs, workerSettings, workerSettingsPath, writeWorkerSettings } from "../src/worker";
+import { isWorker, readWorkers, rememberWorker, trusted, workerArgs, workerSettings, workerSettingsPath, writeWorkerSettings } from "../src/worker";
 
 const fresh = () => realpathSync(mkdtempSync(join(tmpdir(), "blimp-worker-")));
 
@@ -104,6 +104,17 @@ describe("the workers memo", () => {
     writeFileSync(file, "nope");
     expect(readWorkers(file)).toEqual({});
     rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("isWorker", () => {
+  test("a session is a worker when the memo was written as it started, not when an earlier session had its name", () => {
+    const created = 1_800_000_000; // zmx's start, in seconds
+    const all = { w: { at: created * 1000 - 500 }, late: { at: created * 1000 + 800 }, old: { at: created * 1000 - 60_000 } };
+    expect(isWorker(all, "w", created)).toBe(true);
+    expect(isWorker(all, "late", created)).toBe(true);
+    expect(isWorker(all, "old", created)).toBe(false);
+    expect(isWorker(all, "none", created)).toBe(false);
   });
 });
 

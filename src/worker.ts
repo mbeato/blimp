@@ -93,21 +93,27 @@ export async function checkWorker(real: string, k: string, resume: unknown, prom
 // that started about when it was written, since zmx names are used again.
 export const workersFile = () => join(blimpDir(), "workers.json");
 
-export function readWorkers(file = workersFile()): Record<string, { at: number }> {
+export type Workers = Record<string, { at: number }>;
+
+export function readWorkers(file = workersFile()): Workers {
   let memo: any;
   try {
     memo = JSON.parse(readFileSync(file, "utf8"));
   } catch {
     return {};
   }
-  const out: Record<string, { at: number }> = {};
+  const out: Workers = {};
   for (const [n, w] of Object.entries(memo && typeof memo === "object" ? memo : {})) if (typeof (w as any)?.at === "number") out[n] = { at: (w as any).at };
   return out;
 }
 
+// Whether session `name`, started at `created` (zmx's, in seconds), is a worker: its entry was written as it
+// started (a few seconds before zmx's start at most), not for an earlier session with the same name.
+export const isWorker = (all: Workers, name: string, created: number) => !!all[name] && all[name].at >= created * 1000 - 5000;
+
 // An empty live list is more likely a zmx list that failed than no sessions at all, so then nothing is dropped.
 export function rememberWorker(name: string, live: string[], at = Date.now(), file = workersFile()) {
-  const next: Record<string, { at: number }> = { [name]: { at } };
+  const next: Workers = { [name]: { at } };
   for (const [n, w] of Object.entries(readWorkers(file))) if (!live.length || live.includes(n)) next[n] ??= w;
   writeFileSync(file + ".tmp", JSON.stringify(next), { mode: 0o600 });
   chmodSync(file + ".tmp", 0o600);

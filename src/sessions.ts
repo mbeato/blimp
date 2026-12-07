@@ -33,7 +33,7 @@ import { type Prompt, trustPrompt, withScreenOptions } from "./prompt";
 import { readRun, type Run } from "./runs";
 import { isUnread, readSeen, type Seen } from "./seen";
 import { type Work, withWork } from "./work";
-import { rememberWorker } from "./worker";
+import { isWorker, readWorkers, rememberWorker, type Workers } from "./worker";
 
 export type ZmxSession = { name: string; pid: number; clients: number; created: number; dir: string; cmd: string };
 
@@ -65,6 +65,8 @@ export type Session = ZmxSession & {
   parent?: string;
   // The assistant (assistant.ts), and on a session it started or messaged, why and when (jobs.ts).
   assistant?: true;
+  // A worker (worker.ts): started in its own worktree under the worker profile.
+  worker?: true;
   job?: { reason: string; at: number };
   // Commands in Claude's latest reply, newest first (runnable.ts): what the apps' Run button offers.
   runnable?: string[];
@@ -344,6 +346,7 @@ export function listSessions(
   work = activity, // which session is on what (work.ts): `blimpd sessions --json` adds it itself, with withWorkNow
   handoffs: Handoffs = readHandoffs(),
   jobs: Jobs = readJobs(),
+  workers: Workers = readWorkers(),
 ): Session[] {
   const memo = readJson(memoFile);
   const custom = readKindsFile().kinds; // for the labels, once per list
@@ -385,6 +388,7 @@ export function listSessions(
       ...act,
       ...handoffLinks(handoffs, z.name, z.created),
       ...(z.name === ASSISTANT && { assistant: true as const }),
+      ...(isWorker(workers, z.name, z.created) && { worker: true as const }),
       ...(jobs[z.name] && { job: { reason: jobs[z.name].reason, at: jobs[z.name].at } }),
       ...(run && runFields(run)),
       ...(limit && { limit }),

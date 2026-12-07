@@ -1581,6 +1581,15 @@ esac; done
     expect((await handoff(await shSession("ho3"))).status).toBe(400);
     expect((await handoff(`${tag}-nope`)).status).toBe(404);
   }, 15000);
+
+  test("refused for a worker: its next session would start without the profile, in the repo's main folder", async () => {
+    const { name } = await fakeClaude("ho4", "42424242-4242-4242-8242-424242424242", tmp);
+    writeFileSync(join(tmp, "workers.json"), JSON.stringify({ [name]: { at: Date.now() } }));
+    const r = await handoff(name);
+    expect([r.status, (await r.json()).error]).toEqual([409, "A worker can't continue in a new session yet: start a new worker with what's left."]);
+    expect((await listed(name)).worker).toBe(true);
+    expect((await listed(name)).handoff).toBeUndefined();
+  }, 15000);
 });
 
 describe("events", () => {
