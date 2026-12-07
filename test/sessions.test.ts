@@ -11,6 +11,7 @@ import {
   newSessionName,
   parseZmxList,
   rememberKind,
+  sessionDir,
   titleFromTranscript,
   transcriptTitle,
   transcriptTitles,
@@ -267,6 +268,43 @@ test("a session remembered as a shell that Claude now runs in is Claude Code", a
   const zmxOut = "  name=sh-1\tpid=50\tclients=0\tcreated=5\tcwd=/tmp\n  name=sh-2\tpid=51\tclients=0\tcreated=6\tcwd=/tmp\n  name=cx-3\tpid=52\tclients=0\tcreated=7\tcwd=/tmp";
   expect(listSessions(home, zmxOut, join(home, "status"), memo).map((s) => s.kind)).toEqual(["claude", "shell", "codex"]);
   rmSync(home, { recursive: true, force: true });
+});
+
+describe("a session Claude moved into its own worktree", () => {
+  test("still belongs to the folder it was started in; any other folder is its own", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "blimp-")));
+    const repo = join(tmp, "repo");
+    const wt = join(repo, ".claude", "worktrees", "t1");
+    mkdirSync(join(wt, "src"), { recursive: true });
+    mkdirSync(join(tmp, "repo2", ".claude", "worktrees", "t1"), { recursive: true });
+    mkdirSync(join(tmp, "other"));
+    symlinkSync(repo, join(tmp, "link"));
+    expect(sessionDir(wt, repo)).toBe(repo);
+    expect(sessionDir(join(wt, "src"), repo)).toBe(repo);
+    expect(sessionDir(wt, join(tmp, "link"))).toBe(repo); // compared as real folders
+    expect(sessionDir(repo, repo)).toBe(repo);
+    expect(sessionDir(join(repo, ".claude", "worktrees"), repo)).toBe(join(repo, ".claude", "worktrees")); // not inside one
+    expect(sessionDir(join(tmp, "other"), repo)).toBe(join(tmp, "other"));
+    expect(sessionDir(join(tmp, "repo2", ".claude", "worktrees", "t1"), repo)).toBe(join(tmp, "repo2", ".claude", "worktrees", "t1"));
+    expect(sessionDir(wt, "")).toBe(wt);
+    expect(sessionDir(undefined, repo)).toBe(repo);
+    expect(sessionDir(undefined, "")).toBe("/");
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test("listSessions lists it under that folder", async () => {
+    const home = mkdtempSync(join(tmpdir(), "blimp-"));
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "blimp-repo-")));
+    const wt = join(repo, ".claude", "worktrees", "t1");
+    mkdirSync(wt, { recursive: true });
+    mkdirSync(join(home, "sessions"));
+    writeFileSync(join(home, "sessions", "42.json"), JSON.stringify({ sessionId: "s1", cwd: wt, status: "busy" }));
+    const { listSessionsLite } = await import("../src/sessions");
+    const [s] = listSessionsLite(home, `  name=w-1\tpid=42\tclients=1\tcreated=5\tcwd=${repo}\tcmd=claude`);
+    expect(s.dir).toBe(repo);
+    rmSync(home, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  });
 });
 
 test("rememberKind drops ended sessions, but nothing when zmx listed none (a failed list)", () => {

@@ -370,7 +370,7 @@ export function listSessions(
       kind,
       // Claude Code's row shows its model once it has replied; other kinds keep their kind's label.
       label: kind === "claude" && act?.model ? modelLabel(act.model) : kindLabel(kind, custom),
-      dir: realDir(info.cwd || z.dir || "/"),
+      dir: sessionDir(info.cwd, z.dir),
       sessionId: info.sessionId,
       ...(file && { transcript: file }),
       title: pickTitle(scan, names[info.sessionId]?.name),
@@ -560,6 +560,16 @@ export async function killSession(name: string): Promise<void> {
   // zmx kill returns before the session is gone from the list; wait, so the next list agrees.
   for (const end = Date.now() + 3000; Date.now() < end; await Bun.sleep(25))
     if (!parseZmxList(await zmxListAsync()).some((s) => s.name === name)) return;
+}
+
+// The folder a session is listed under: where Claude runs (its cwd), else where it was started. Except a
+// session Claude moved into its own worktree (`claude --worktree`, made in <folder>/.claude/worktrees/):
+// that is still the folder's work, so it's listed there and not as a project of its own.
+export function sessionDir(cwd: string | undefined, started: string): string {
+  const dir = realDir(cwd || started || "/");
+  if (!cwd || !started) return dir;
+  const top = realDir(started);
+  return dir.startsWith(join(top, ".claude", "worktrees") + "/") ? top : dir;
 }
 
 // Resolve symlinks so a session shows under the folder Claude really runs in.
