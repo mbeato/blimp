@@ -22,11 +22,12 @@ const REVIEW = { required: "review waits", approved: "approved", changes: "chang
 // The pull request Home names: the first open one, else the newest (the list is newest first).
 export const shownPr = (work: Work | undefined) => work?.prs?.find((p) => p.state.toLowerCase() === "open") ?? work?.prs?.[0];
 
-// Home's words for that pull request: "PR #14 · checks fail · review waits", "PR #14 merged".
+// Home's words for that pull request: "PR #14 · checks fail · review waits", "PR #14 merged", "PR #14 closed". Any
+// other state reads as open, as the phone has it (ios/BlimpKit WorkText.swift, pr).
 export function prWords(work: Work | undefined): string | undefined {
   const pr = shownPr(work);
   if (!pr) return undefined;
   const state = pr.state.toLowerCase();
-  if (state !== "open") return `PR #${pr.number} ${state}`;
+  if (state === "merged" || state === "closed") return `PR #${pr.number} ${state}`;
   return [`PR #${pr.number}`, pr.checks && CHECKS[pr.checks], pr.review && REVIEW[pr.review], pr.conflict && "conflicts"].filter(Boolean).join(" · ");
 }

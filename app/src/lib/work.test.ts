@@ -50,6 +50,9 @@ test("the first open pull request, else the newest; merged and closed say so", (
   expect(prWords({ prs: [pr(15, "CLOSED"), pr(14, "OPEN", { checks: "pass" })] })).toBe("PR #14 · checks pass");
   expect(prWords({ prs: [pr(15, "MERGED"), pr(14, "CLOSED")] })).toBe("PR #15 merged");
   expect(prWords({ prs: [pr(14, "Closed")] })).toBe("PR #14 closed");
+  // a state this app doesn't know reads as open, as the phone has it
+  expect(prWords({ prs: [pr(14, "DRAFT", { checks: "pass" })] })).toBe("PR #14 · checks pass");
+  expect(prWords({ prs: [pr(14, "")] })).toBe("PR #14");
   expect(prWords({ prs: [] })).toBeUndefined();
   expect(prWords({ branch: "x" })).toBeUndefined();
   expect(prWords(undefined)).toBeUndefined();
