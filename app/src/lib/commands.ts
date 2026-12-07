@@ -49,7 +49,7 @@ export const COMMANDS: Command[] = [
 
   { id: "prev-tab", title: "Show Previous Tab", menu: "Window", key: { key: "[", shift: true, code: "BracketLeft" } },
   { id: "next-tab", title: "Show Next Tab", menu: "Window", key: { key: "]", shift: true, code: "BracketRight" } },
-  { id: "home", title: "Go to Home", menu: "Window" },
+  { id: "home", title: "Go to Home", menu: "Window", key: { key: "h", shift: true } },
 
   { id: "shortcuts", title: "Keyboard Shortcuts", menu: "Help" },
   { id: "help", title: "blimp Help", menu: "Help" },

@@ -8,11 +8,12 @@ export const branchLine = (s: Session) => (s.work?.branch ? `On branch ${s.work.
 const CHECKS = { pass: "checks pass", fail: "checks fail", pending: "checks running" } as const;
 const REVIEW = { required: "review waits", approved: "approved", changes: "changes asked" } as const;
 
-// Home's words for the branch's pull request: the first open one, else the newest (the list is newest first).
-// "PR #14 · checks fail · review waits", "PR #14 merged".
+// The pull request Home names: the first open one, else the newest (the list is newest first).
+export const shownPr = (work: Work | undefined) => work?.prs?.find((p) => p.state.toLowerCase() === "open") ?? work?.prs?.[0];
+
+// Home's words for that pull request: "PR #14 · checks fail · review waits", "PR #14 merged".
 export function prWords(work: Work | undefined): string | undefined {
-  const prs = work?.prs ?? [];
-  const pr = prs.find((p) => p.state.toLowerCase() === "open") ?? prs[0];
+  const pr = shownPr(work);
   if (!pr) return undefined;
   const state = pr.state.toLowerCase();
   if (state !== "open") return `PR #${pr.number} ${state}`;

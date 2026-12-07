@@ -1,0 +1,189 @@
+import { useEffect, useState } from "react";
+import type { Prompt } from "../lib/api";
+import { answerBody, failureWords, promptWait, rowAnswer, stopBody } from "../lib/answer";
+import type { ServerLink } from "../lib/connection";
+import { home, type HomeLine } from "../lib/home";
+import { openWebLink } from "../lib/links";
+import { relTime } from "../lib/time";
+import { prWords, shownPr } from "../lib/work";
+import { Mark } from "./TerminalPane";
+
+const OTHER_KEY = "blimp.homeOtherOpen";
+const GROUPS = [
+  ["needs", "Needs you"],
+  ["done", "Finished, not read"],
+  ["working", "Working"],
+  ["limited", "Stopped by a limit"],
+] as const;
+
+// What became of an answer sent from a row, for the wait it was sent on ("<server>/<session>/<prompt.at>"): sent, its
+// buttons stay off until the prompt changes or the session stops waiting; or why it wasn't, with the buttons back on.
+type Sent = { failed?: string };
+
+// Home's list (lib/home.ts): every running session on every connected server under its heading, and the rest folded
+// under "N other" (the choice is kept on this computer). A click on a row opens its session, as ⌘K does; a waiting
+// session's row answers what fits in a row (lib/answer.ts). Nothing running anywhere: nothing shown.
+export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (link: ServerLink, name: string) => void }) {
+  const [, tick] = useState(0);
+  const [sent, setSent] = useState<Record<string, Sent>>({});
+  const [confirm, setConfirm] = useState("");
+  const [otherOpen, setOtherOpen] = useState(() => {
+    try {
+      return localStorage.getItem(OTHER_KEY) === "open";
+    } catch {
+      return false;
+    }
+  });
+  const now = Date.now();
+  const list = home(props.links, now);
+
+  // The ages, at least once a minute while Home is in front.
+  useEffect(() => {
+    if (!props.shown) return;
+    const t = setInterval(() => tick((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, [props.shown]);
+
+  // Again when the first row's buttons may show (blimpd has read the real options).
+  const waits = list.needs.map((l) => (l.session.prompt ? promptWait(l.session.prompt, now) : 0)).filter((w) => w > 0);
+  const next = waits.length ? Math.min(...waits) : 0;
+  useEffect(() => {
+    if (!next) return;
+    const t = setTimeout(() => tick((n) => n + 1), next + 50);
+    return () => clearTimeout(t);
+  });
+
+  const toggleOther = () =>
+    setOtherOpen((o) => {
+      try {
+        localStorage.setItem(OTHER_KEY, o ? "closed" : "open");
+      } catch {}
+      return !o;
+    });
+
+  if (GROUPS.every(([k]) => !list[k].length) && !list.other.length) return null;
+
+  const linkOf = (l: HomeLine) => props.links.find((x) => x.key === l.server);
+  const open = (l: HomeLine) => {
+    const link = linkOf(l);
+    if (link) props.onPick(link, l.name);
+  };
+  const waitKey = (l: HomeLine, p: Prompt) => `${l.id}/${p.at ?? ""}`;
+  const send = (l: HomeLine, p: Prompt, body: ReturnType<typeof answerBody>) => {
+    const key = waitKey(l, p);
+    setConfirm("");
+    setSent((s) => ({ ...s, [key]: {} }));
+    const api = linkOf(l)?.api;
+    (api ? api.answer(l.name, body) : Promise.reject(new Error("not connected"))).catch((e: unknown) =>
+      setSent((s) => ({ ...s, [key]: { failed: failureWords(e instanceof Error ? e.message : String(e)) } })),
+    );
+  };
+
+  const answers = (l: HomeLine) => {
+    const p = l.session.state === "waiting" ? l.session.prompt : undefined;
+    if (!p) return null;
+    const a = rowAnswer(p);
+    if (a.kind === "none" || promptWait(p, now) > 0) return null;
+    const key = waitKey(l, p);
+    const state = sent[key];
+    const off = !!state && !state.failed;
+    const button = (label: string, onClick: () => void, name = label) => (
+      <button key={label} disabled={off} aria-label={`${name}: ${l.title}`} onClick={onClick}>
+        {label}
+      </button>
+    );
+    let buttons;
+    if (a.kind === "open") buttons = button(a.label, () => open(l));
+    else if (a.kind === "chips") buttons = a.labels.map((label, i) => button(label, () => send(l, p, answerBody(p, i))));
+    else if (a.kind === "trust") buttons = button("Trust folder", () => send(l, p, answerBody(p, a.yes)));
+    else if (confirm === key)
+      buttons = (
+        <>
+          <span className="home-confirm">Allow this?</span>
+          {button("Yes, allow", () => send(l, p, answerBody(p, a.allow)))}
+          {button("Cancel", () => setConfirm(""))}
+        </>
+      );
+    else
+      buttons = (
+        <>
+          {button("Allow", () => (p.risky ? setConfirm(key) : send(l, p, answerBody(p, a.allow))))}
+          {button("Deny", () => send(l, p, a.deny === undefined ? stopBody(p) : answerBody(p, a.deny)))}
+        </>
+      );
+    return (
+      <>
+        <div className="home-answers">{buttons}</div>
+        {state && <div className={state.failed ? "home-failed" : "home-sent"}>{state.failed ?? "Sent…"}</div>}
+      </>
+    );
+  };
+
+  const row = (l: HomeLine, group: string) => {
+    const s = l.session;
+    const pr = prWords(s.work);
+    const prUrl = shownPr(s.work)?.url;
+    const input = s.state === "waiting" ? s.prompt?.input : undefined;
+    const age = group === "limited" ? "" : relTime(group === "needs" || group === "working" ? l.since : l.activity, now);
+    return (
+      <div
+        key={l.id}
+        className="home-row"
+        data-session={l.name}
+        // A click anywhere on the row but its buttons opens the session; the title is the button for the keyboard.
+        onClick={(e) => !(e.target as Element).closest("button") && open(l)}
+      >
+        <button className="home-open" title={`${l.title}\n${l.where}`} onClick={() => open(l)}>
+          <Mark s={s} />
+          <span className="home-title">{l.title}</span>
+          <span className="home-where">{l.where}</span>
+          {age && <span className="home-age">{age}</span>}
+        </button>
+        {(l.words || pr) && (
+          <div className="home-sub">
+            {l.words && (
+              <span className="home-words" title={l.words}>
+                {l.words}
+              </span>
+            )}
+            {pr && (
+              <button className="home-pr link-button" title={pr} onClick={() => prUrl && openWebLink(prUrl)}>
+                {pr}
+              </button>
+            )}
+          </div>
+        )}
+        {input && (
+          <div className={"home-input" + (s.prompt?.risky ? " risky" : "")} title={input}>
+            {input}
+          </div>
+        )}
+        {group === "needs" && answers(l)}
+      </div>
+    );
+  };
+
+  return (
+    <section className="home-list" aria-label="Sessions">
+      {GROUPS.map(([key, label]) =>
+        list[key].length ? (
+          <div key={key} className={"home-group home-" + key} role="group" aria-label={label}>
+            <h2>
+              {label} <span className="home-count">{list[key].length}</span>
+            </h2>
+            {list[key].map((l) => row(l, key))}
+          </div>
+        ) : null,
+      )}
+      {list.other.length > 0 && (
+        <div className="home-group home-other" role="group" aria-label="Other sessions">
+          <button className="home-fold" aria-expanded={otherOpen} onClick={toggleOther}>
+            <span className={"tree-twisty" + (otherOpen ? " open" : "")}>›</span>
+            {list.other.length} other
+          </button>
+          {otherOpen && list.other.map((l) => row(l, "other"))}
+        </div>
+      )}
+    </section>
+  );
+}
