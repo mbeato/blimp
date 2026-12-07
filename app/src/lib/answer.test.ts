@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Prompt } from "./api";
-import { answerBody, choices, failureWords, promptWait, rowAnswer, stopBody } from "./answer";
+import { answerBody, buttonsChange, buttonsState, choices, failureWords, promptWait, rowAnswer, rowTimes, stopBody, type RowTimes } from "./answer";
 
 // The same cases as the phone's (ios/BlimpKit/Tests/BlimpKitTests/PromptChoicesTests.swift), plus trust.
 
@@ -22,6 +22,63 @@ test("the buttons wait for the real options until blimpd stops looking", () => {
   expect(promptWait(permission(["Yes", "Yes, and don't ask again for git commands", "No"]), 10_000)).toBe(0);
   expect(promptWait(question([q("Which?")]), 0)).toBe(0);
   expect(promptWait(trust, 0)).toBe(0);
+});
+
+// A row's times as HomeList keeps them, render by render: each (place, now) in turn.
+const timesAt = (p: Prompt, renders: [number, number][]) => renders.reduce<RowTimes | undefined>((t, [place, now]) => rowTimes(t, p, place, now), undefined)!;
+
+test("a row's buttons show 2.5 s after this Mac first saw the wait at the most, whatever the server's clock says", () => {
+  // the server's clock 90 s ahead of the Mac's: prompt.at is in the Mac's future
+  const ahead = permission(["Yes", "No"], 100_000);
+  expect(buttonsState(ahead, timesAt(ahead, [[0, 10_000]]), 10_000)).toBe("hidden");
+  expect(buttonsState(ahead, timesAt(ahead, [[0, 10_000], [0, 12_499]]), 12_499)).toBe("hidden");
+  expect(buttonsState(ahead, timesAt(ahead, [[0, 10_000], [0, 12_500]]), 12_500)).not.toBe("hidden");
+  // the clocks agree: once blimpd has had its 2.5 s
+  const p = permission(["Yes", "No"], 10_000);
+  expect(buttonsState(p, timesAt(p, [[0, 10_200], [0, 12_499]]), 12_499)).toBe("hidden");
+  expect(buttonsState(p, timesAt(p, [[0, 10_200], [0, 12_500]]), 12_500)).not.toBe("hidden");
+});
+
+test("a row's buttons are off for 0.6 s once they first show, so a click meant for what was there can't answer", () => {
+  const p = permission(["Yes", "No"], 10_000);
+  const t = timesAt(p, [[0, 10_000], [0, 12_550]]);
+  expect(t.shown).toBe(12_550);
+  expect(buttonsState(p, t, 12_550)).toBe("off");
+  expect(buttonsState(p, t, 13_149)).toBe("off");
+  expect(buttonsState(p, t, 13_150)).toBe("on");
+  // the real options read part way: they show then, off at first
+  const real = permission(["Yes", "Yes, and don't ask again", "No"], 10_000);
+  const r = rowTimes(timesAt(p, [[0, 10_000]]), real, 0, 11_000);
+  expect(buttonsState(real, r, 11_000)).toBe("off");
+  expect(buttonsState(real, r, 11_600)).toBe("on");
+  // a new prompt in the row (another wait, so new times), or one first seen long after it began: off at first too
+  const later = question([q("Which?")]);
+  expect(buttonsState(later, rowTimes(undefined, later, 0, 50_000), 50_000)).toBe("off");
+  expect(buttonsState(later, rowTimes(undefined, later, 0, 50_000), 50_600)).toBe("on");
+});
+
+test("a row's buttons are off for 0.6 s after the row moves in Needs you (a row above it left)", () => {
+  const p = permission(["Yes", "No"], 10_000);
+  const t = timesAt(p, [[1, 10_000], [1, 13_000]]);
+  expect(buttonsState(p, t, 20_000)).toBe("on");
+  const moved = rowTimes(t, p, 0, 20_000);
+  expect(buttonsState(p, moved, 20_000)).toBe("off");
+  expect(buttonsState(p, moved, 20_599)).toBe("off");
+  expect(buttonsState(p, moved, 20_600)).toBe("on");
+  // in the same place: nothing new
+  expect(rowTimes(moved, p, 0, 30_000)).toBe(moved);
+});
+
+test("the next time a row's buttons change by time alone, to draw it again then", () => {
+  const p = permission(["Yes", "No"], 10_000);
+  // hidden: when blimpd has had its time, or 2.5 s after first seen, the sooner
+  expect(buttonsChange(p, timesAt(p, [[0, 10_400]]), 10_400)).toBe(12_500);
+  const ahead = permission(["Yes", "No"], 100_000);
+  expect(buttonsChange(ahead, timesAt(ahead, [[0, 10_000], [0, 11_000]]), 11_000)).toBe(12_500);
+  // off: when it turns on
+  expect(buttonsChange(p, timesAt(p, [[0, 10_000], [0, 12_550]]), 12_700)).toBe(13_150);
+  // on: never
+  expect(buttonsChange(p, timesAt(p, [[0, 10_000], [0, 12_550]]), 14_000)).toBeUndefined();
 });
 
 test("choices: a permission's options, one single-choice question's labels, trust's options; else none", () => {

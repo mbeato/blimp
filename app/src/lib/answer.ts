@@ -1,6 +1,7 @@
 // What a Needs you row on Home offers for what Claude asks, so that a click is never a surprise: the buttons wait
-// until blimpd has read the real options, "don't ask again" is never offered (Allow is option 0), a plan to approve
-// or several questions open the session, and a risky Allow asks again (HomeList). The phone builds the same, by the
+// until blimpd has read the real options and are off a moment once they show or the row moves (a click is for what
+// was under the pointer), "don't ask again" is never offered (Allow is option 0), a plan to approve or several
+// questions open the session, and a risky Allow asks again (HomeList). The phone builds the same, by the
 // same rules (ios/BlimpKit PromptChoices.swift: PromptReady, PromptChoices, RowAnswer; AnswerRequest.swift), but for
 // the folder trust question: the phone opens the chat, the Mac's row has a Trust folder button. Times are ms.
 
@@ -52,6 +53,39 @@ export function rowAnswer(p: Prompt | undefined): RowAnswer {
 export function promptWait(p: Prompt, now: number): number {
   const fallback = p.kind === "permission" && p.options?.length === 2 && p.options[0] === "Yes" && p.options[1] === "No";
   return fallback ? Math.min(SETTLE, Math.max(0, (p.at ?? 0) + SETTLE - now)) : 0;
+}
+
+// How long a row's buttons stay off once they first show, and once the row moves in Needs you (a row above it
+// left): a click meant for what was under the pointer a moment ago must not answer a question you weren't looking at.
+const STILL = 600;
+
+// A wait's row, on the Mac's clock: seen, when this Mac first saw the wait; shown, when its buttons first showed
+// (none yet); placed, when the row last took a new place (place: its index in Needs you).
+export type RowTimes = { seen: number; shown?: number; placed: number; place: number };
+
+// The buttons show once blimpd has read the real options, or 2.5 s after this Mac first saw the wait at the most
+// (a server's clock ahead of the Mac's would keep promptWait up).
+const ready = (p: Prompt, seen: number, now: number) => promptWait(p, now) === 0 || now - seen >= SETTLE;
+
+// The row's times as of now, given what they were (none: a wait not seen before) and where the row is.
+export function rowTimes(was: RowTimes | undefined, p: Prompt, place: number, now: number): RowTimes {
+  let t = was ?? { seen: now, placed: now, place };
+  if (t.place !== place) t = { ...t, placed: now, place };
+  if (t.shown === undefined && ready(p, t.seen, now)) t = { ...t, shown: now };
+  return t;
+}
+
+// hidden: not yet; off: drawn but not clickable (STILL after they first show or the row moved); on.
+export function buttonsState(p: Prompt, t: RowTimes, now: number): "hidden" | "off" | "on" {
+  if (!ready(p, t.seen, now)) return "hidden";
+  return now - Math.max(t.shown ?? now, t.placed) < STILL ? "off" : "on";
+}
+
+// When buttonsState changes next by time alone (the Mac's clock), so the row is drawn again then; none once on.
+export function buttonsChange(p: Prompt, t: RowTimes, now: number): number | undefined {
+  const state = buttonsState(p, t, now);
+  if (state === "hidden") return Math.min(t.seen + SETTLE, now + promptWait(p, now));
+  if (state === "off") return Math.max(t.shown ?? now, t.placed) + STILL;
 }
 
 // blimpd types the pick only while the wait that began at p.at is still up with the same choice under pick.

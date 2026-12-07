@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Prompt } from "../lib/api";
-import { answerBody, failureWords, promptWait, rowAnswer, stopBody } from "../lib/answer";
+import { answerBody, buttonsChange, buttonsState, failureWords, rowAnswer, rowTimes, stopBody, type RowTimes } from "../lib/answer";
 import type { ServerLink } from "../lib/connection";
 import { home, type HomeLine } from "../lib/home";
 import { openWebLink } from "../lib/links";
@@ -15,6 +15,12 @@ const GROUPS = [
   ["working", "Working"],
   ["limited", "Stopped by a limit"],
 ] as const;
+
+// The prompt a row answers from Home: a waiting session's, when the row has buttons for it.
+const rowPrompt = (l: HomeLine) => {
+  const p = l.session.state === "waiting" ? l.session.prompt : undefined;
+  return p && rowAnswer(p).kind !== "none" ? p : undefined;
+};
 
 // What became of an answer sent from a row, for the wait it was sent on ("<server>/<session>/<prompt.at>"): sent, its
 // buttons stay off until the prompt changes or the session stops waiting; or why it wasn't, with the buttons back on.
@@ -34,6 +40,7 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
       return false;
     }
   });
+  const times = useRef(new Map<string, RowTimes>());
   const now = Date.now();
   const list = home(props.links, now);
 
@@ -44,11 +51,26 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
     return () => clearInterval(t);
   }, [props.shown]);
 
-  // Again when the first row's buttons may show (blimpd has read the real options).
-  const waits = list.needs.map((l) => (l.session.prompt ? promptWait(l.session.prompt, now) : 0)).filter((w) => w > 0);
-  const next = waits.length ? Math.min(...waits) : 0;
+  // Each Needs you row's times, by wait (lib/answer.ts rowTimes): when this Mac first saw it, when its buttons first
+  // showed, when the row last moved. A wait no longer listed is let go.
+  const waitKey = (l: HomeLine, p: Prompt) => `${l.id}/${p.at ?? ""}`;
+  const listed = new Map<string, RowTimes>();
+  const changes: number[] = [];
+  list.needs.forEach((l, i) => {
+    const p = rowPrompt(l);
+    if (!p) return;
+    const key = waitKey(l, p);
+    const t = rowTimes(times.current.get(key), p, i, now);
+    listed.set(key, t);
+    const at = buttonsChange(p, t, now);
+    if (at !== undefined) changes.push(at);
+  });
+  times.current = listed;
+
+  // Again when a row's buttons show or turn on, while Home is in front.
+  const next = changes.length ? Math.max(0, Math.min(...changes) - now) : undefined;
   useEffect(() => {
-    if (!next) return;
+    if (!props.shown || next === undefined) return;
     const t = setTimeout(() => tick((n) => n + 1), next + 50);
     return () => clearTimeout(t);
   });
@@ -68,7 +90,6 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
     const link = linkOf(l);
     if (link) props.onPick(link, l.name);
   };
-  const waitKey = (l: HomeLine, p: Prompt) => `${l.id}/${p.at ?? ""}`;
   const send = (l: HomeLine, p: Prompt, body: ReturnType<typeof answerBody>) => {
     const key = waitKey(l, p);
     setConfirm("");
@@ -80,15 +101,17 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
   };
 
   const answers = (l: HomeLine) => {
-    const p = l.session.state === "waiting" ? l.session.prompt : undefined;
-    if (!p) return null;
+    const p = rowPrompt(l);
+    const key = p ? waitKey(l, p) : "";
+    const t = times.current.get(key);
     const a = rowAnswer(p);
-    if (a.kind === "none" || promptWait(p, now) > 0) return null;
-    const key = waitKey(l, p);
+    if (!p || !t || a.kind === "none") return null;
+    const drawn = buttonsState(p, t, now);
+    if (drawn === "hidden") return null;
     const state = sent[key];
-    const off = !!state && !state.failed;
-    const button = (label: string, onClick: () => void, name = label) => (
-      <button key={label} disabled={off} aria-label={`${name}: ${l.title}`} onClick={onClick}>
+    const off = drawn === "off" || (!!state && !state.failed);
+    const button = (label: string, onClick: () => void, focus = false) => (
+      <button key={label} disabled={off} autoFocus={focus} aria-label={`${label}: ${l.title}`} onClick={onClick}>
         {label}
       </button>
     );
@@ -101,7 +124,8 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
         <>
           <span className="home-confirm">Allow this?</span>
           {button("Yes, allow", () => send(l, p, answerBody(p, a.allow)))}
-          {button("Cancel", () => setConfirm(""))}
+          {/* the keyboard's focus was on Allow, now gone: the safe choice gets it */}
+          {button("Cancel", () => setConfirm(""), true)}
         </>
       );
     else
@@ -130,8 +154,9 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
         key={l.id}
         className="home-row"
         data-session={l.name}
-        // A click anywhere on the row but its buttons opens the session; the title is the button for the keyboard.
-        onClick={(e) => !(e.target as Element).closest("button") && open(l)}
+        // A click anywhere on the row but its buttons and its answers opens the session (a click that misses an answer,
+        // as a double click on a risky Allow, stays on Home); the title is the button for the keyboard.
+        onClick={(e) => !(e.target as Element).closest("button, .home-answers, .home-sent, .home-failed") && open(l)}
       >
         <button className="home-open" title={`${l.title}\n${l.where}`} onClick={() => open(l)}>
           <Mark s={s} />

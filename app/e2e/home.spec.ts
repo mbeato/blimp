@@ -1,7 +1,8 @@
 // Home's list: every running session under what it needs from you. A waiting session's permission prompt is under
 // Needs you with its folder and its command; Allow and Deny show once blimpd has had its 2.5 s to read the real
-// options, and Allow types the answer into the session. A turn stopped on a usage limit is under Stopped by a limit.
-// The bottom bar's waiting count goes to Home. BLIMP_HOME_SHOTS=<folder>: also saves Home with a row under each heading,
+// options, and Allow types the answer into the session. A row that slides up as the one above leaves has its buttons
+// off for a moment; a risky Allow's "Allow this?" puts the keyboard on Cancel, and a click on its words stays on Home.
+// A turn stopped on a usage limit is under Stopped by a limit. The bottom bar's waiting count goes to Home. BLIMP_HOME_SHOTS=<folder>: also saves Home with a row under each heading,
 // dark and light, there.
 
 import { execFileSync } from "node:child_process";
@@ -98,6 +99,39 @@ test("Allow sends the answer: blimpd types 1 into the session", async ({ page })
   killSession(name);
 });
 
+test("when a row above leaves Needs you, the next row's buttons are off for a moment as they slide up", async ({ page }) => {
+  const [above, below] = ["above", "below"].map(named);
+  const dir = fixtureDir("homemove");
+  fakeClaude(above, dir, { title: "Row above", hook: { state: "waiting", event: "Notification", prompt: push } });
+  fakeClaude(below, dir, { title: "Row below", hook: { state: "waiting", event: "Notification", prompt: push } });
+  await openApp(page);
+  const needs = page.locator(".welcome-page").getByRole("group", { name: "Needs you" });
+  await expect(needs.getByRole("button", { name: "Allow: Row below" })).toBeEnabled({ timeout: 8000 });
+  const order = await needs.locator(".home-row").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-session")));
+  expect(order.indexOf(above)).toBeLessThan(order.indexOf(below));
+
+  // Every change of the lower row's Allow from here on, off or on, with its time: a 0.6 s state polling could miss.
+  await page.evaluate((name) => {
+    const log: { off: boolean; t: number }[] = [];
+    (window as any).allowLog = log;
+    const allow = () => document.querySelector<HTMLButtonElement>(`.welcome-page .home-row[data-session="${name}"] .home-answers button`);
+    let was = allow()?.disabled;
+    new MutationObserver(() => {
+      const off = allow()?.disabled;
+      if (off !== was) log.push({ off: !!off, t: performance.now() });
+      was = off;
+    }).observe(document.querySelector(".welcome-page")!, { subtree: true, childList: true, attributes: true });
+  }, below);
+  hook(above, { state: "working" });
+  await expect(page.locator(".welcome-page").getByRole("group", { name: "Working" }).locator(`.home-row[data-session="${above}"]`)).toBeVisible({ timeout: 5000 });
+  await expect.poll(() => page.evaluate(() => (window as any).allowLog.length), { timeout: 3000 }).toBeGreaterThanOrEqual(2);
+  const [off, on] = await page.evaluate(() => (window as any).allowLog as { off: boolean; t: number }[]);
+  expect([off.off, on.off]).toEqual([true, false]);
+  expect(on.t - off.t).toBeGreaterThanOrEqual(550);
+  killSession(above);
+  killSession(below);
+});
+
 test("a turn stopped on a usage limit is under Stopped by a limit, with when it resumes", async ({ page }) => {
   const name = named("limit");
   const dir = fixtureDir("homelimit");
@@ -150,10 +184,15 @@ test("Home shows a row under each heading", async ({ page }) => {
   const risky = homeRow(page, s1);
   await expect(risky.locator(".home-input")).toHaveClass(/risky/);
   await expect(homeRow(page, s2).getByRole("button", { name: "Drawer: Phone swipe" })).toBeVisible();
-  // a risky Allow asks again in the row; Cancel takes it back
+  // a risky Allow asks again in the row, with the keyboard on Cancel; Cancel takes it back
   await risky.getByRole("button", { name: "Allow: Fix login redirect" }).click();
   await expect(risky).toContainText("Allow this?");
   await expect(risky.getByRole("button", { name: "Yes, allow: Fix login redirect" })).toBeVisible();
+  await expect(risky.getByRole("button", { name: "Cancel: Fix login redirect" })).toBeFocused();
+  // a click in the answers that misses a button (a double click's second on "Allow this?") stays on Home
+  await risky.locator(".home-confirm").click();
+  await expect(projectTab(page, "Home")).toHaveAttribute("aria-selected", "true");
+  await expect(risky).toContainText("Allow this?");
   await risky.getByRole("button", { name: "Cancel: Fix login redirect" }).click();
   await expect(risky.getByRole("button", { name: "Allow: Fix login redirect" })).toBeVisible();
   // the rest are folded under "N other", and the choice is kept
