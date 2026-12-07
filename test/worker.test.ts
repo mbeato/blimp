@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { workerArgs, workerSettings, workerSettingsPath, writeWorkerSettings } from "../src/worker";
+import { readWorkers, rememberWorker, trusted, workerArgs, workerSettings, workerSettingsPath, writeWorkerSettings } from "../src/worker";
 
 const fresh = () => realpathSync(mkdtempSync(join(tmpdir(), "blimp-worker-")));
 
@@ -57,6 +57,53 @@ describe("writeWorkerSettings", () => {
 
   test("lives in blimp's folder", () => {
     expect(workerSettingsPath()).toMatch(/\/worker-settings\.json$/);
+  });
+});
+
+describe("trusted", () => {
+  test("the folder or a folder above it accepted Claude's trust question", () => {
+    const dir = fresh();
+    const file = join(dir, ".claude.json");
+    const write = (projects: object) => writeFileSync(file, JSON.stringify({ numStartups: 3, projects }));
+    write({ "/h/u/repo": { hasTrustDialogAccepted: true } });
+    expect(trusted("/h/u/repo", file)).toBe(true);
+    expect(trusted("/h/u/repo/sub", file)).toBe(true);
+    expect(trusted("/h/u", file)).toBe(false); // a folder below it doesn't count
+    expect(trusted("/h/u/repo2", file)).toBe(false); // nor one that only starts the same
+    write({ "/h/u": { hasTrustDialogAccepted: true } });
+    expect(trusted("/h/u/repo", file)).toBe(true);
+    write({ "/h/u/repo": { hasTrustDialogAccepted: false } });
+    expect(trusted("/h/u/repo", file)).toBe(false);
+    write({ "/h/u/repo": { hasTrustDialogAccepted: false }, "/": { hasTrustDialogAccepted: true } });
+    expect(trusted("/h/u/repo", file)).toBe(true);
+    write({ "/h/u/repo": { allowedTools: [] } });
+    expect(trusted("/h/u/repo", file)).toBe(false);
+    writeFileSync(file, JSON.stringify({ numStartups: 3 }));
+    expect(trusted("/h/u/repo", file)).toBe(false);
+    // blimpd can't tell, so it doesn't refuse: Claude Code says so itself.
+    writeFileSync(file, "{ not json");
+    expect(trusted("/h/u/repo", file)).toBe(true);
+    expect(trusted("/h/u/repo", join(dir, "missing.json"))).toBe(true);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("the workers memo", () => {
+  test("remembers a worker by its zmx name; drops ended sessions, but nothing when zmx listed none", () => {
+    const dir = fresh();
+    const file = join(dir, "workers.json");
+    expect(readWorkers(file)).toEqual({});
+    rememberWorker("a", [], 1000, file);
+    rememberWorker("b", ["a"], 2000, file);
+    expect(readWorkers(file)).toEqual({ a: { at: 1000 }, b: { at: 2000 } });
+    rememberWorker("c", ["b"], 3000, file);
+    expect(readWorkers(file)).toEqual({ b: { at: 2000 }, c: { at: 3000 } });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    writeFileSync(file, JSON.stringify({ x: { at: "soon" }, y: 5, z: { at: 4000 } }));
+    expect(readWorkers(file)).toEqual({ z: { at: 4000 } });
+    writeFileSync(file, "nope");
+    expect(readWorkers(file)).toEqual({});
+    rmSync(dir, { recursive: true, force: true });
   });
 });
 

@@ -33,6 +33,7 @@ import { type Prompt, trustPrompt, withScreenOptions } from "./prompt";
 import { readRun, type Run } from "./runs";
 import { isUnread, readSeen, type Seen } from "./seen";
 import { type Work, withWork } from "./work";
+import { rememberWorker } from "./worker";
 
 export type ZmxSession = { name: string; pid: number; clients: number; created: number; dir: string; cmd: string };
 
@@ -504,7 +505,8 @@ export function newSessionName(dir: string, at: Date, taken: string[], custom?: 
 // One start at a time: two in the same second would pick the same name, and the second would just attach.
 let starting: Promise<unknown> = Promise.resolve();
 // exact: name as given (the assistant's), not <folder>-<name>; it must be a plain name no session has.
-export type StartOptions = { name?: string; exact?: boolean; kind?: string; run?: Launch };
+// worker: remembered as a worker (worker.ts) before it's listed, as its kind is.
+export type StartOptions = { name?: string; exact?: boolean; kind?: string; run?: Launch; worker?: true };
 export function startSession(dir: string, opts: StartOptions = {}): Promise<string> {
   const p = starting.then(() => start(dir, opts));
   starting = p.catch(() => {});
@@ -513,7 +515,7 @@ export function startSession(dir: string, opts: StartOptions = {}): Promise<stri
 
 const CLAUDE: Launch = { script: 'exec claude "$@"', args: ["claude"] };
 
-async function start(dir: string, { name: custom, exact, kind = "claude", run = CLAUDE }: StartOptions): Promise<string> {
+async function start(dir: string, { name: custom, exact, kind = "claude", run = CLAUDE, worker }: StartOptions): Promise<string> {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`not a folder: ${dir}`);
   const taken = parseZmxList(await zmxListAsync()).map((s) => s.name);
   if (exact && (!custom || !isSafeName(custom))) throw new Error(`not a session name: ${custom}`);
@@ -523,6 +525,7 @@ async function start(dir: string, { name: custom, exact, kind = "claude", run = 
   const cmd = run.script ? [shell, "-l", "-i", "-c", run.script, ...run.args] : [shell, "-l", "-i"];
   // Before it's listed, so it never shows up as the wrong kind.
   rememberKind(name, kind, taken);
+  if (worker) rememberWorker(name, taken);
   let connected = false;
   const proc = Bun.spawn([zmxPath(), "attach", name, ...cmd], {
     cwd: dir,

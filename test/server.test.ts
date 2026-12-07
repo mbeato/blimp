@@ -1365,6 +1365,96 @@ describe("starting sessions", () => {
     expect(await cli(["start", dir, "--effort", "extreme", "hi"])).toMatchObject({ code: 1, err: "blimpd start: effort must be low, medium, high, xhigh or max" });
   }, 20000);
 
+  // A repo with one commit, and Claude Code's settings file (in CLAUDE_CONFIG_DIR here) trusting the folders given.
+  const git = (cwd: string, ...args: string[]) => {
+    const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+  };
+  const repoAt = (dir: string) => {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "a"), "a");
+    git(dir, "init", "-q", "-b", "main");
+    git(dir, "add", ".");
+    git(dir, "commit", "-q", "-m", "a");
+    return dir;
+  };
+  const trust = (...dirs: string[]) => {
+    mkdirSync(join(tmp, "claude"), { recursive: true });
+    writeFileSync(join(tmp, "claude", ".claude.json"), JSON.stringify({ projects: Object.fromEntries(dirs.map((d) => [d, { hasTrustDialogAccepted: true }])) }));
+  };
+
+  test("a worktree and the worker profile go to Claude Code after the model and effort, before the --; a worker is remembered", async () => {
+    const repo = repoAt(join(homeDir, `${tag}-repo`));
+    const wt = join(homeDir, `${tag}-wt`);
+    git(repo, "worktree", "add", "-q", wt, "-b", "feat");
+    trust(repo);
+    const profile = `--permission-mode auto --settings ${join(tmp, "worker-settings.json")}`;
+    const started: Record<string, string> = {};
+    for (const [as, body, seen] of [
+      ["wt", { dir: repo, worktree: "t1" }, "--model opus --effort high --worktree t1 -- go]"],
+      ["wk", { dir: wt, worker: true }, `--model opus --effort high ${profile} -- go]`],
+      ["both", { dir: repo, worktree: "t2", worker: true }, `--model opus --effort high --worktree t2 ${profile} -- go]`],
+    ] as [string, object, string][]) {
+      const r = await api("/sessions", { method: "POST", body: JSON.stringify({ name: as, model: "opus", effort: "high", prompt: "go", ...body }) });
+      expect(r.status).toBe(201);
+      const { name } = await r.json();
+      made.push(name);
+      started[as] = name;
+      const s = await socket(`/sessions/${name}/attach?cols=100&rows=30`);
+      // Wrapped rows joined again: with the browser MCP's arguments the arguments line is longer than the terminal is wide.
+      await until(() => s.text.replace(/\r\n/g, "").includes(seen), `${seen} in Claude's arguments`);
+      s.ws.close();
+    }
+    const memo = JSON.parse(readFileSync(join(tmp, "workers.json"), "utf8"));
+    expect(Object.keys(memo).sort()).toEqual([started.both, started.wk].sort());
+    expect(memo[started.wk].at).toBeGreaterThan(Date.now() - 60_000);
+    expect(statSync(join(tmp, "worker-settings.json")).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(join(tmp, "worker-settings.json"), "utf8")).permissions.deny).toContain("Bash(git push:*)");
+  }, 20000);
+
+  test("a worktree and a worker are refused when they can't work, and nothing starts", async () => {
+    const repo = repoAt(join(homeDir, `${tag}-repo2`));
+    const wt = join(homeDir, `${tag}-wt2`);
+    git(repo, "worktree", "add", "-q", wt, "-b", "feat2");
+    const untrusted = repoAt(join(homeDir, `${tag}-repo3`));
+    mkdirSync(join(repo, ".claude", "worktrees", "t9"), { recursive: true });
+    trust(repo, wt);
+    const refused = async (body: object) => {
+      const r = await api("/sessions", { method: "POST", body: JSON.stringify(body) });
+      return [r.status, ((await r.json()) as any).error];
+    };
+    const before = zmxNames().length;
+    const badName = [400, "worktree must be 1 to 50 letters, digits and . _ -, starting with a letter or digit"];
+    for (const worktree of ["-x", ".x", "a/b", "../x", "a b", "x".repeat(51), "", 5]) expect(await refused({ dir: repo, worktree })).toEqual(badName);
+    expect(await refused({ dir: wt, worker: "yes", prompt: "go" })).toEqual([400, "worker must be true or false"]);
+    // 1. Claude Code only, and not on a resume.
+    for (const kind of ["claude-glm", "codex", "shell"]) {
+      expect(await refused({ dir: repo, kind, worktree: "t1" })).toEqual([400, "only Claude Code takes a worktree"]);
+      expect(await refused({ dir: wt, kind, worker: true })).toEqual([400, "only Claude Code can be a worker"]);
+    }
+    expect(await refused({ dir: repo, shell: true, worktree: "t1" })).toEqual([400, "only Claude Code takes a worktree"]);
+    const resume = "0123abcd-0123-0123-0123-0123456789ab";
+    expect(await refused({ dir: repo, kind: "claude", resume, worktree: "t1" })).toEqual([400, "a resumed conversation can't move to a new worktree"]);
+    expect(await refused({ dir: wt, kind: "claude", resume, worker: true })).toEqual([400, "a resumed conversation can't become a worker"]);
+    // 2. A repo's top folder, not a folder in it, not a linked worktree, not a folder outside any repo.
+    for (const dir of [join(repo, "src"), wt, join(homeDir, tag)]) {
+      mkdirSync(dir, { recursive: true });
+      expect(await refused({ dir, worktree: "t1" })).toEqual([400, `a worktree is made from a repo's top folder, and ${dir} isn't one`]);
+    }
+    // 3. Already there.
+    expect(await refused({ dir: repo, worktree: "t9" })).toEqual([409, "a worktree named t9 is already there"]);
+    // 4. A folder Claude Code doesn't trust: it would only say so and exit.
+    expect(await refused({ dir: untrusted, worktree: "t1" })).toEqual([
+      409,
+      `Claude Code doesn't trust ${untrusted} yet: open a session there once and accept its question, then start again`,
+    ]);
+    // 5. A worker needs its brief.
+    expect(await refused({ dir: wt, worker: true })).toEqual([400, "a worker needs a first message: its brief"]);
+    // 6. And its own worktree.
+    for (const dir of [repo, join(repo, "src")]) expect(await refused({ dir, worker: true, prompt: "go" })).toEqual([400, "a worker needs its own worktree: give worktree, or start it in one"]);
+    expect(zmxNames().length).toBe(before);
+  }, 20000);
+
   test("a viewer that attaches at once sees what the session printed, while `zmx list` asks all the time", async () => {
     // zmx counts a list asking at the same moment as a client, so blimpd once let its own client go before
     // it got there, and the first viewer got an empty screen (here, at the first start of each run).

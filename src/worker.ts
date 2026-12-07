@@ -8,11 +8,14 @@
 // rules are guard rails Claude Code keeps, not walls. A command that gets around them (a script that pushes)
 // isn't stopped by the system. The Bash sandbox and a key per session come later.
 
-import { chmodSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import { SECRET_FILES } from "./assistant";
 import { selfCommand } from "./browser/mcp";
-import { blimpDir } from "./sessions";
+import { HttpError } from "./files";
+import { blimpDir, realDir } from "./sessions";
+import { readRoot } from "./work";
 
 // cmd: this blimpd, as a session runs it. Its commands are denied under the bare name (blimpd on PATH) and
 // under that command, since Claude matches the text it runs (as assistantSettings does).
@@ -41,6 +44,72 @@ export const workerSettingsPath = () => join(blimpDir(), "worker-settings.json")
 // Written when blimpd starts and again before each worker starts, so a changed or deleted file is put back.
 export function writeWorkerSettings(file = workerSettingsPath(), cmd = selfCommand().join(" ")) {
   writeFileSync(file + ".tmp", JSON.stringify(workerSettings(cmd), null, 2) + "\n", { mode: 0o600 });
+  chmodSync(file + ".tmp", 0o600);
+  renameSync(file + ".tmp", file);
+}
+
+// Claude Code's own settings file, where it records the folders whose trust question was accepted: in the home
+// folder, or in CLAUDE_CONFIG_DIR when that is set (checked with Claude Code 2.1.339). Not claudeDir(), which
+// is ~/.claude when it isn't set.
+export const claudeJson = () => join(process.env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json");
+
+// Whether Claude Code trusts dir: it or a folder above it accepted the trust question. `claude --worktree` in a
+// folder that didn't exits at once. A file blimpd can't read or parse says nothing, so then it doesn't refuse.
+export function trusted(dir: string, file = claudeJson()): boolean {
+  let projects: any;
+  try {
+    projects = JSON.parse(readFileSync(file, "utf8")).projects;
+  } catch {
+    return true;
+  }
+  if (!projects || typeof projects !== "object") return false;
+  for (let d = dir; ; d = dirname(d)) {
+    if (projects[d]?.hasTrustDialogAccepted === true) return true;
+    if (d === dirname(d)) return false;
+  }
+}
+
+// POST /sessions' worktree and worker (real: its folder, as guard gave it; k: the kind it starts). git runs here,
+// once, for a start: never while the session list is built.
+export async function checkWorker(real: string, k: string, resume: unknown, prompt: unknown, worktree: unknown, worker: unknown) {
+  if (worktree === undefined && !worker) return;
+  if (worktree !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes a worktree");
+  if (worker && k !== "claude") throw new HttpError(400, "only Claude Code can be a worker");
+  if (resume && worktree !== undefined) throw new HttpError(400, "a resumed conversation can't move to a new worktree");
+  if (resume && worker) throw new HttpError(400, "a resumed conversation can't become a worker");
+  const root = await readRoot(real);
+  if (typeof worktree === "string") {
+    if (!root || root.worktree || realDir(root.root) !== real) throw new HttpError(400, `a worktree is made from a repo's top folder, and ${real} isn't one`);
+    if (existsSync(join(real, ".claude", "worktrees", worktree))) throw new HttpError(409, `a worktree named ${worktree} is already there`);
+    if (!trusted(real))
+      throw new HttpError(409, `Claude Code doesn't trust ${real} yet: open a session there once and accept its question, then start again`);
+  }
+  if (worker && prompt === undefined) throw new HttpError(400, "a worker needs a first message: its brief");
+  if (worker && worktree === undefined && !root?.worktree) throw new HttpError(400, "a worker needs its own worktree: give worktree, or start it in one");
+}
+
+// Which sessions are workers, by zmx name, and when each started (ms): <socket dir>/workers.json. Written before
+// the session is listed, as its kind is (rememberKind in sessions.ts); an entry is only believed for a session
+// that started about when it was written, since zmx names are used again.
+export const workersFile = () => join(blimpDir(), "workers.json");
+
+export function readWorkers(file = workersFile()): Record<string, { at: number }> {
+  let memo: any;
+  try {
+    memo = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return {};
+  }
+  const out: Record<string, { at: number }> = {};
+  for (const [n, w] of Object.entries(memo && typeof memo === "object" ? memo : {})) if (typeof (w as any)?.at === "number") out[n] = { at: (w as any).at };
+  return out;
+}
+
+// An empty live list is more likely a zmx list that failed than no sessions at all, so then nothing is dropped.
+export function rememberWorker(name: string, live: string[], at = Date.now(), file = workersFile()) {
+  const next: Record<string, { at: number }> = { [name]: { at } };
+  for (const [n, w] of Object.entries(readWorkers(file))) if (!live.length || live.includes(n)) next[n] ??= w;
+  writeFileSync(file + ".tmp", JSON.stringify(next), { mode: 0o600 });
   chmodSync(file + ".tmp", 0o600);
   renameSync(file + ".tmp", file);
 }

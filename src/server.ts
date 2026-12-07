@@ -65,7 +65,7 @@ import { nowView, summarize } from "./usage/summary";
 import { visualResponse } from "./visuals/http";
 import { cleanVisuals, makeVisual, visualKey } from "./visuals/store";
 import { widgetKey, widgetSummary } from "./widget";
-import { writeWorkerSettings } from "./worker";
+import { checkWorker, writeWorkerSettings } from "./worker";
 import { type AttachData, attachMessage, closeAttach, openAttach, termSize } from "./terminal";
 
 // GET /usage's and /usage/now's tz: minutes east of UTC, as the apps' clocks say.
@@ -151,7 +151,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
 
   if (path === "/sessions" && get) return Response.json(listSessions(claudeDir(), await zmxListAsync()));
   if (path === "/sessions" && req.method === "POST") {
-    const { dir, name, resume, shell, kind, prompt, model, effort } = (await req.json()) as Record<string, unknown>;
+    const { dir, name, resume, shell, kind, prompt, model, effort, worktree, worker } = (await req.json()) as Record<string, unknown>;
     if (typeof dir !== "string") throw new HttpError(400, "dir is required");
     if (name !== undefined && typeof name !== "string") throw new HttpError(400, "name must be a string");
     if (resume !== undefined && (typeof resume !== "string" || !/^[0-9a-f-]{36}$/.test(resume)))
@@ -166,6 +166,10 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
       throw new HttpError(400, "model must be 1 to 60 letters, digits and . _ - [ ], not starting with -");
     if (effort !== undefined && (typeof effort !== "string" || !["low", "medium", "high", "xhigh", "max"].includes(effort)))
       throw new HttpError(400, "effort must be low, medium, high, xhigh or max");
+    // The worktree Claude makes (worker.ts): a name that can't start with "-", so it's never read as an option.
+    if (worktree !== undefined && (typeof worktree !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$/.test(worktree)))
+      throw new HttpError(400, "worktree must be 1 to 50 letters, digits and . _ -, starting with a letter or digit");
+    if (worker !== undefined && typeof worker !== "boolean") throw new HttpError(400, "worker must be true or false");
     const real = guard(dir);
     if (!isDir(real)) throw new HttpError(400, `not a folder: ${dir}`);
     // shell: true is what the app sent before kinds. A resume without a kind goes on in the one it ran in.
@@ -176,10 +180,12 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (model !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes a model");
     if (effort !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes an effort");
     if (resume && (model !== undefined || effort !== undefined)) throw new HttpError(400, "a resumed conversation keeps its model");
-    const run = await launchFor(k, resume, undefined, undefined, undefined, { model, effort });
+    await checkWorker(real, k, resume, prompt, worktree, worker);
+    if (worker) writeWorkerSettings(); // put back if it was changed or deleted since blimpd started
+    const run = await launchFor(k, resume, undefined, undefined, undefined, { model, effort, worktree, worker });
     // Claude's first message, as an argument after "--", so one that starts with "-" isn't taken for an option.
     if (typeof prompt === "string") run.args.push("--", cleanText(prompt));
-    const started = await startSession(real, { name: name || undefined, kind: k, run });
+    const started = await startSession(real, { name: name || undefined, kind: k, run, ...(worker && { worker: true as const }) });
     // A session started in a hidden project shows it again: you went back to it. The session runs either way,
     // so a failed write mustn't answer 500 and get the start retried.
     try {
