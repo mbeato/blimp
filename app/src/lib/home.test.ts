@@ -1,0 +1,137 @@
+import { expect, test } from "bun:test";
+import type { Note, Session } from "./api";
+import { home, limitWords, type HomeServer } from "./home";
+
+const s = (name: string, extra: Partial<Session> = {}): Session => ({
+  name,
+  kind: "claude",
+  pid: 1,
+  clients: 0,
+  created: 1,
+  dir: "/home/max/blimp",
+  cmd: "claude",
+  sessionId: name + "-id",
+  title: name.toUpperCase(),
+  status: "idle",
+  state: "done",
+  updatedAt: 1000,
+  ...extra,
+});
+const note = (status: Note["status"], text: string): Note => ({ status, text, at: 1 });
+const server = (sessions: Session[], extra: Partial<HomeServer> = {}): HomeServer => ({ key: "max@box", name: "box", home: "/home/max", status: "connected", sessions, ...extra });
+const ids = (l: { name: string }[]) => l.map((x) => x.name);
+const NOW = new Date(2026, 11, 10, 12, 0).getTime();
+
+test("needs you: a session that waits, with what it asks, else its note; one done with a question in its note", () => {
+  const r = home(
+    [
+      server([
+        s("perm", { state: "waiting", stateSince: 100, prompt: { kind: "permission", summary: "Bash: git push" }, note: note("done", "old") }),
+        s("bare", { state: "waiting", stateSince: 200, prompt: { kind: "other" }, note: note("done", "release it?") }),
+        s("asks", { stateSince: 300, note: note("question", "ship v0.2.16?") }),
+      ]),
+    ],
+    NOW,
+  );
+  expect(r.needs.map((l) => `${l.title}: ${l.words}`)).toEqual(["PERM: Bash: git push", "BARE: release it?", "ASKS: ship v0.2.16?"]);
+});
+
+test("needs you: the oldest wait first", () => {
+  const r = home([server([s("new", { state: "waiting", stateSince: 9000 }), s("old", { state: "waiting", stateSince: 2000 }), s("mid", { stateSince: 5000, note: note("question", "?") })])], NOW);
+  expect(ids(r.needs)).toEqual(["old", "mid", "new"]);
+});
+
+test("stopped by a limit: a turn done on a usage limit, even one whose note asks, soonest reset first and those with none last", () => {
+  const r = home(
+    [
+      server([
+        s("none", { limit: {} }),
+        s("late", { limit: { until: NOW + 3 * 3600_000 }, note: note("question", "go on?") }),
+        s("soon", { limit: { until: NOW + 600_000 }, unread: true, note: note("done", "x") }),
+        // waiting beats a limit: it asks you something now
+        s("asking", { state: "waiting", limit: { until: NOW + 1 } }),
+      ]),
+    ],
+    NOW,
+  );
+  expect(ids(r.limited)).toEqual(["soon", "late", "none"]);
+  expect(r.limited.map((l) => l.words)).toEqual([limitWords({ until: NOW + 600_000 }, NOW), limitWords({ until: NOW + 3 * 3600_000 }, NOW), "stopped by a limit"]);
+  expect(ids(r.needs)).toEqual(["asking"]);
+});
+
+test("finished, not read: a turn done and unread, with its note, the newest first; not one done mid-way, and not once read", () => {
+  const r = home(
+    [
+      server([
+        s("older", { unread: true, updatedAt: 100, note: note("done", "chart done") }),
+        s("newer", { unread: true, updatedAt: 900, note: note("done", "tests pass") }),
+        s("part", { unread: true, note: note("progress", "half way") }),
+        s("read", { unread: false, note: note("done", "x") }),
+      ]),
+    ],
+    NOW,
+  );
+  expect(r.done.map((l) => `${l.name}: ${l.words}`)).toEqual(["newer: tests pass", "older: chart done"]);
+  expect(ids(r.other)).toEqual(["part", "read"]);
+});
+
+test("working: the longest-running first; the rest are other, the newest first", () => {
+  const r = home(
+    [
+      server([
+        s("busy", { state: "working", stateSince: 5000 }),
+        s("long", { state: "working", stateSince: 2000 }),
+        s("sh", { kind: "shell", sessionId: undefined, state: "unknown", updatedAt: 3000 }),
+        s("idle", { updatedAt: 2000 }),
+      ]),
+    ],
+    NOW,
+  );
+  expect(ids(r.working)).toEqual(["long", "busy"]);
+  expect(r.working.map((l) => l.words)).toEqual([undefined, undefined]);
+  expect(ids(r.other)).toEqual(["sh", "idle"]);
+  // a shell is named as the session list names it
+  expect(r.other[0].title).toBe("sh");
+  expect(Object.keys(r)).toEqual(["needs", "done", "working", "limited", "other"]);
+});
+
+test("where: the project and its branch; a worktree by its real project; the home folder as ~; the assistant", () => {
+  const r = home(
+    [
+      server([
+        s("a", { work: { branch: "eng-4012", root: "/home/max/blimp" } }),
+        s("wt", { dir: "/home/max/blimp-one-list/app", work: { branch: "one-list", root: "/home/max/blimp-one-list", worktree: true } }),
+        s("plain", { dir: "/home/max/notes" }),
+        s("home", { dir: "/home/max" }),
+        s("helper", { dir: "/home/max/.blimp/assistant", assistant: true }),
+      ]),
+    ],
+    NOW,
+  );
+  expect(r.other.map((l) => `${l.name}: ${l.where}`)).toEqual(["a: blimp · eng-4012", "wt: blimp-one-list · one-list", "plain: notes", "home: ~", "helper: Assistant"]);
+});
+
+test("a line is the server's and the session's, so two servers' sessions never clash; two servers name theirs", () => {
+  const r = home([server([s("x", { work: { branch: "b" } })]), server([s("x", { updatedAt: 2000 })], { key: "max@other", name: "other" })], NOW);
+  expect(r.other.map((l) => l.id)).toEqual(["max@other/x", "max@box/x"]);
+  expect(r.other.map((l) => l.server)).toEqual(["max@other", "max@box"]);
+  expect(r.other.map((l) => l.where)).toEqual(["blimp · other", "blimp · b · box"]);
+  expect(r.other[0].session.name).toBe("x");
+});
+
+test("an offline or connecting server is left out: its last list may be long out of date", () => {
+  const r = home(
+    [server([s("here", { state: "working" })]), server([s("gone", { state: "waiting" })], { key: "b", status: "offline" }), server([s("soon", { state: "waiting" })], { key: "c", status: "connecting" }), server([], { key: "d", sessions: null })],
+    NOW,
+  );
+  expect(ids([...r.needs, ...r.working])).toEqual(["here"]);
+});
+
+test("limitWords: resumes before the reset, limit reset after it, with the day when it isn't today", () => {
+  const at = (d: number, h: number, m: number) => new Date(2026, 11, d, h, m).getTime();
+  expect(limitWords({ until: at(10, 14, 5) }, NOW)).toBe("resumes 14:05");
+  expect(limitWords({ until: at(10, 9, 0) }, NOW)).toBe("limit reset at 09:00");
+  expect(limitWords({}, NOW)).toBe("stopped by a limit");
+  expect(limitWords({ until: at(13, 13, 0) }, NOW)).toBe("resumes Dec 13 13:00");
+  expect(limitWords({ until: at(8, 23, 30) }, NOW)).toBe("limit reset at Dec 8 23:30");
+});

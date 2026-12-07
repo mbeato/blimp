@@ -15,26 +15,29 @@ export type Inbox = { waiting: InboxLine[]; done: InboxLine[]; working: InboxLin
 export const askedWords = (p: Session["prompt"]): string | undefined =>
   p?.kind === "permission" ? p.summary : p?.kind === "question" ? p.questions?.[0]?.question : undefined;
 
-const sessionLine = (s: Session, words?: string): InboxLine => ({ id: "session-" + s.name, title: s.title, words, activity: lastActivity(s), since: s.stateSince ?? lastActivity(s), session: s });
+export const sessionLine = (s: Session, words?: string): InboxLine => ({ id: "session-" + s.name, title: s.title, words, activity: lastActivity(s), since: s.stateSince ?? lastActivity(s), session: s });
 const pastLine = (c: Conversation): InboxLine => ({ id: "past-" + c.sessionId, title: c.title, words: c.note?.text, activity: c.updatedAt, since: c.updatedAt, conversation: c });
 
 // A running session that waits on you: what it asks, or a question in its note.
-function waitingLine(s: Session): InboxLine | undefined {
+export function waitingLine(s: Session): InboxLine | undefined {
   if (s.state === "waiting") return sessionLine(s, askedWords(s.prompt) ?? s.note?.text);
   if (s.state === "done" && s.note?.status === "question") return sessionLine(s, s.note.text);
 }
 
+// A turn done with a reply you haven't seen (not one done mid-way, still going).
+export const unreadDone = (s: Session) => s.state === "done" && !!s.unread && s.note?.status !== "progress";
+
 const unreadPast = (past: Conversation[]) => past.filter((c) => c.unread && c.note?.status !== "progress");
 // stable sorts: ties keep the list's order
-const newestFirst = (l: InboxLine[]) => l.sort((a, b) => b.activity - a.activity);
-const oldestFirst = (l: InboxLine[]) => l.sort((a, b) => a.since - b.since);
+export const newestFirst = <T extends InboxLine>(l: T[]) => l.sort((a, b) => b.activity - a.activity);
+export const oldestFirst = <T extends InboxLine>(l: T[]) => l.sort((a, b) => a.since - b.since);
 
 export function inbox(running: Session[], past: Conversation[]): Inbox {
   const out: Inbox = { waiting: [], done: [], working: [], other: [] };
   for (const s of running) {
     const w = waitingLine(s);
     if (w) out.waiting.push(w);
-    else if (s.state === "done" && s.unread && s.note?.status !== "progress") out.done.push(sessionLine(s, s.note?.text));
+    else if (unreadDone(s)) out.done.push(sessionLine(s, s.note?.text));
     else if (s.state === "working") out.working.push(sessionLine(s));
     else out.other.push(sessionLine(s));
   }
