@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -287,29 +287,44 @@ describe("a turn that stopped on a usage limit", () => {
 
   test("says when it resumes, when the message names a reset time", () => {
     const hook = stop({ message: "You've hit your session limit · resets 2pm (Europe/Berlin)" });
-    expect(limitStop(hook, created, now)).toEqual({ until: Date.UTC(2026, 11, 7, 13, 0) });
+    expect(limitStop(hook, created)).toEqual({ until: Date.UTC(2026, 11, 7, 13, 0) });
+  });
+
+  test("the reset time is read at the stop's time, so it stays put once it has passed", () => {
+    // Stopped at 13:50 in Berlin. Read at 13:55 and at 15:00 (after the reset), it's still today's 2pm,
+    // not tomorrow's: the limit has reset and the session hasn't gone on.
+    const hook = stop({ at: Date.UTC(2026, 11, 7, 12, 50), message: "You've hit your session limit · resets 2pm (Europe/Berlin)" });
+    const at2pm = Date.UTC(2026, 11, 7, 13, 0);
+    try {
+      setSystemTime(new Date(Date.UTC(2026, 11, 7, 12, 55)));
+      expect(limitStop(hook, created)).toEqual({ until: at2pm });
+      setSystemTime(new Date(Date.UTC(2026, 11, 7, 14, 0)));
+      expect(limitStop(hook, created)).toEqual({ until: at2pm });
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("without a reset time it's still a limit stop, with no time", () => {
-    expect(limitStop(stop({ message: "You've hit your limit" }), created, now)).toEqual({});
-    expect(limitStop(stop({}), created, now)).toEqual({});
-    expect(limitStop(stop({ failure: "billing_error", message: 42 }), created, now)).toEqual({});
+    expect(limitStop(stop({ message: "You've hit your limit" }), created)).toEqual({});
+    expect(limitStop(stop({}), created)).toEqual({});
+    expect(limitStop(stop({ failure: "billing_error", message: 42 }), created)).toEqual({});
   });
 
   test("a turn that failed on another error is no limit stop", () => {
-    expect(limitStop(stop({ failure: "server_error", message: "resets 2pm (Europe/Berlin)" }), created, now)).toBeUndefined();
-    expect(limitStop(stop({ failure: "unknown" }), created, now)).toBeUndefined();
+    expect(limitStop(stop({ failure: "server_error", message: "resets 2pm (Europe/Berlin)" }), created)).toBeUndefined();
+    expect(limitStop(stop({ failure: "unknown" }), created)).toBeUndefined();
   });
 
   test("a stop older than the session was an earlier session's with the same name", () => {
-    expect(limitStop(stop({ at: created * 1000 - 1 }), created, now)).toBeUndefined();
-    expect(limitStop(stop({ at: created * 1000 }), created, now)).toEqual({});
+    expect(limitStop(stop({ at: created * 1000 - 1 }), created)).toBeUndefined();
+    expect(limitStop(stop({ at: created * 1000 }), created)).toEqual({});
   });
 
   test("a later hook record (the session works again) ends it", () => {
-    expect(limitStop({ state: "done", at: now, event: "Stop" }, created, now)).toBeUndefined();
-    expect(limitStop({ state: "working", at: now, event: "UserPromptSubmit" }, created, now)).toBeUndefined();
-    expect(limitStop({}, created, now)).toBeUndefined();
+    expect(limitStop({ state: "done", at: now, event: "Stop" }, created)).toBeUndefined();
+    expect(limitStop({ state: "working", at: now, event: "UserPromptSubmit" }, created)).toBeUndefined();
+    expect(limitStop({}, created)).toBeUndefined();
   });
 
   test("the session's row carries it, and its state stays as it was", async () => {
@@ -323,7 +338,7 @@ describe("a turn that stopped on a usage limit", () => {
     writeFileSync(join(home, "status", "web-1.json"), JSON.stringify({ state: "done", at: 9000, since: 9000, event: "StopFailure", failure: "rate_limit", message: "limit · resets 2pm (Europe/Berlin)" }));
     const s = list();
     expect(s.state).toBe("done");
-    expect(s.limit?.until).toBeGreaterThan(Date.now());
+    expect(s.limit?.until).toBe(Date.UTC(1970, 0, 1, 13, 0)); // read at the stop's time (9 s into 1970), long past now: kept
     writeFileSync(join(home, "status", "web-1.json"), JSON.stringify({ state: "done", at: 9500, since: 9500, event: "Stop" }));
     expect(list()).not.toHaveProperty("limit");
     rmSync(home, { recursive: true, force: true });

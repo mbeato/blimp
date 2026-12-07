@@ -253,9 +253,11 @@ export function deriveState(info: any, hook: any, createdSec = 0): { state: Stat
 // session didn't finish: it waits for the limit to reset. Which errors mean that, and when it resets,
 // are the account switcher's rules (accounts/rules.ts). Only the latest hook record counts, so the next
 // one (the session works again) ends it; one older than the session is an earlier session's.
-export function limitStop(hook: any, createdSec: number, now: number): { until?: number } | undefined {
+// The reset time is read at the stop's time, as the switcher does: read now, "resets 2pm" after 2pm
+// would mean tomorrow. So until can be past: the limit has reset and the session hasn't gone on.
+export function limitStop(hook: any, createdSec: number): { until?: number } | undefined {
   if (hook.event !== "StopFailure" || typeof hook.at !== "number" || hook.at < createdSec * 1000 || !OUT_ERRORS.includes(hook.failure)) return;
-  const until = resetAt(typeof hook.message === "string" ? hook.message : undefined, now);
+  const until = resetAt(typeof hook.message === "string" ? hook.message : undefined, hook.at);
   return until ? { until } : {};
 }
 
@@ -362,7 +364,7 @@ export function listSessions(
     // A run is listed with its Claude session's folder (it may run in a worktree of it), titled by its command.
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
     const act = file && activity ? sessionActivity(file, kind, Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;
-    const limit = limitStop(hook, z.created, Date.now());
+    const limit = limitStop(hook, z.created);
     return {
       ...z,
       kind,

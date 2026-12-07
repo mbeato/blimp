@@ -1,7 +1,7 @@
 // What the assistant's look commands print (src/overview.ts): every project's sessions and unread past
 // conversations, and a conversation's messages.
 
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { ChatMessage } from "../src/chat";
 import { ago, asks, messagesText, overviewText, type OverviewInput, type Past } from "../src/overview";
 import { promptFromHook } from "../src/prompt";
@@ -89,12 +89,36 @@ test("a session's branch, whether it's a worktree, and its pull requests with th
   expect(line({ work: { root: "/u/blimp" } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago');
 });
 
-test("a session stopped by a usage limit says so in place of idle, with when it resumes in the server's time", () => {
-  const until = T + 2 * 3_600_000;
-  const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(until);
-  const line = (o: Partial<Session>) => overviewText(input({ sessions: [s("blimp-1", { stateSince: T - 60_000, ...o })] })).split("\n")[1];
-  expect(line({ limit: { until } })).toBe(`  blimp-1  "blimp-1"  stopped by a limit, resumes ${clock}, 1m ago`);
-  expect(line({ limit: {} })).toBe('  blimp-1  "blimp-1"  stopped by a limit, 1m ago');
+describe("a session stopped by a usage limit", () => {
+  // Built on this machine's clock, as overview prints: 10:00 local on Jan 15.
+  const now = new Date(2027, 0, 15, 10, 0).getTime();
+  const at = (d: number, h: number, m = 0) => new Date(2027, 0, d, h, m).getTime();
+  const line = (o: Partial<Session>) => overviewText(input({ now, sessions: [s("blimp-1", { stateSince: now - 60_000, ...o })] })).split("\n")[1];
+
+  test("says so after its state, with when it resumes in the server's time", () => {
+    expect(line({ limit: { until: at(15, 14) } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit, resumes 14:00');
+    expect(line({ limit: {} })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit');
+  });
+
+  test("a reset on another day says the day", () => {
+    expect(line({ limit: { until: at(18, 13) } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit, resumes Jan 18 13:00');
+  });
+
+  test("a reset already past says the limit has reset", () => {
+    expect(line({ limit: { until: at(15, 9, 30) } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit, limit reset at 09:30');
+    expect(line({ limit: { until: now } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit, limit reset at 10:00');
+    expect(line({ limit: { until: at(14, 22) } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit, limit reset at Jan 14 22:00');
+  });
+
+  test("shown with an unread reply or a question in its note too, not hidden behind them", () => {
+    expect(line({ unread: true, limit: { until: at(15, 14) } })).toBe('  blimp-1  "blimp-1"  new reply, 1m ago | stopped by a limit, resumes 14:00');
+    expect(line({ note: { status: "question", text: "which one?", at: now }, limit: { until: at(15, 14) } }))
+      .toBe('  blimp-1  "blimp-1"  needs you, 1m ago | stopped by a limit, resumes 14:00 | note: which one?');
+  });
+
+  test("only on a session that is done: one working again isn't stopped", () => {
+    expect(line({ state: "working", limit: { until: at(15, 14) } })).toBe('  blimp-1  "blimp-1"  working, 1m ago');
+  });
 });
 
 test("nothing at all", () => {
