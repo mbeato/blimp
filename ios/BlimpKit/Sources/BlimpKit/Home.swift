@@ -92,19 +92,22 @@ public enum Drawer {
     }
 }
 
-/// What a running session's row says under its title, beside its age: a handoff, the branch, the jobs (the
-/// Mac's words, JobsText, WorkText, HandoffText); and a session a handoff started says which one it continues.
+/// What a running session's row says under its title, beside its age: a stop on a usage limit, a handoff, the
+/// branch, the pull request, the jobs (the Mac's words, JobsText, WorkText, HandoffText); and a session a handoff
+/// started says which one it continues.
 public struct RowCaption: Equatable, Sendable {
-    /// "Writing handoff · feat-x · 2 jobs · 14m"; nil: nothing to say.
+    /// "resumes 14:05 · feat-x · PR #14 · checks fail · 2 jobs · 14m"; nil: nothing to say.
     public let text: String?
     /// "Continued from Fix the login": its parent's title, or its zmx name once that's gone.
     public let continued: String?
     /// "On branch feat-x (worktree)", for its menu.
     public let branch: String?
 
-    /// all: the server's sessions, for the parent's title. now: ms.
-    public init(_ s: Session, all: [Session], now: Double) {
-        let parts = [HandoffText.words(s), WorkText.branch(s), JobsText.caption(s.jobs, now: now)].compactMap { $0 }
+    /// all: the server's sessions, for the parent's title. now: ms. zone: the limit's clock's.
+    public init(_ s: Session, all: [Session], now: Double, zone: TimeZone = .current) {
+        // A limit stop reads as done; while it works again (or waits), the limit is over.
+        let stopped = s.state == .done ? s.limit.map { WorkText.limit($0, now: now, zone: zone) } : nil
+        let parts = [stopped, HandoffText.words(s), WorkText.branch(s), WorkText.pr(s), JobsText.caption(s.jobs, now: now)].compactMap { $0 }
         text = parts.isEmpty ? nil : parts.joined(separator: " · ")
         continued = s.parent.map { p in "Continued from " + (all.first { $0.name == p }?.title ?? p) }
         branch = WorkText.branchLine(s)

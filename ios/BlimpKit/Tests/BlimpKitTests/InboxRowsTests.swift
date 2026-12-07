@@ -96,12 +96,13 @@ private let minute = 60_000.0
     #expect(Drawer.badge([done], needs: [], onScreen: nil) == .unread)
 }
 
-@Test func aRowsCaptionHasTheHandoffTheBranchAndTheJobsAndItsParent() throws {
+@Test func aRowsCaptionHasTheHandoffTheBranchThePullRequestAndTheJobsAndItsParent() throws {
     guard case .sessions(let list) = EventsMessage.decode(Data(sessions03.utf8)) else { throw Failed() }
     let now = 1792624236489.0
     let web1 = RowCaption(list[0], all: list, now: now)
-    // waiting: the handoff's words give way; 1 job running for 18m (a running one beats the failed one)
-    #expect(web1.text == "feat-x · 1 job · 18m")
+    // waiting: the handoff's words give way; its open PR, gh said nothing more; 1 job running for 18m (a running
+    // one beats the failed one)
+    #expect(web1.text == "feat-x · PR #42 · 1 job · 18m")
     #expect(web1.continued == nil)
     #expect(web1.branch == "On branch feat-x")
     #expect(RowCaption(list[1], all: list, now: now).branch == "On branch feat-x (worktree)")
@@ -111,7 +112,7 @@ private let minute = 60_000.0
     #expect(RowCaption(list[3], all: [], now: now).continued == "Continued from web-1")
     var writing = list[1]
     writing.handoff = Handoff(state: .writing)
-    #expect(RowCaption(writing, all: list, now: now).text == "Writing handoff · feat-x")
+    #expect(RowCaption(writing, all: list, now: now).text == "Writing handoff · feat-x · PR #42")
 }
 
 @Test func aBannerIsForASessionThatStartedWaitingOrFinishedWorkingNotTheOneOnScreen() {

@@ -111,3 +111,73 @@ private func row(_ name: String, state: SessionState = .done, title: String? = n
     #expect(ContextText.meter(list[0].context)?.label == "Context 62% (621k of 1M tokens)")
     #expect(ContextText.meter(list[1].context) == nil)
 }
+
+private func pr(_ number: Int, _ state: String, checks: String? = nil, review: String? = nil, conflict: Bool? = nil) -> PullRequest {
+    PullRequest(number: number, title: "PR \(number)", state: state, url: "https://github.com/x/y/pull/\(number)", checks: checks, review: review,
+                conflict: conflict)
+}
+
+@Test func aPullRequestsWordsAreItsChecksItsReviewAndAConflictInThatOrder() {
+    let words = { (p: PullRequest) in WorkText.pr(row("a", work: Work(prs: [p]))) }
+    #expect(words(pr(14, "OPEN")) == "PR #14")
+    #expect(words(pr(14, "OPEN", checks: "fail", review: "required")) == "PR #14 · checks fail · review waits")
+    #expect(words(pr(14, "open", checks: "pass", review: "approved", conflict: true)) == "PR #14 · checks pass · approved · conflicts")
+    #expect(words(pr(14, "OPEN", checks: "pending", review: "changes")) == "PR #14 · checks running · changes asked")
+    #expect(words(pr(14, "OPEN", conflict: false)) == "PR #14")
+    // A word this app doesn't know adds nothing.
+    #expect(words(pr(14, "OPEN", checks: "skipped", review: "dismissed")) == "PR #14")
+    #expect(words(pr(14, "MERGED", checks: "pass")) == "PR #14 merged")
+    #expect(words(pr(14, "Closed")) == "PR #14 closed")
+}
+
+@Test func theRowNamesTheFirstOpenPullRequestElseTheNewestAndNoneWithoutAny() {
+    #expect(WorkText.pr(row("a")) == nil)
+    #expect(WorkText.pr(row("a", work: Work(branch: "feat-x", prs: []))) == nil)
+    #expect(WorkText.pr(row("a", work: Work(prs: [pr(15, "MERGED"), pr(14, "OPEN", checks: "fail")]))) == "PR #14 · checks fail")
+    #expect(WorkText.pr(row("a", work: Work(prs: [pr(15, "CLOSED"), pr(14, "MERGED")]))) == "PR #15 closed")
+}
+
+private let berlin = TimeZone(identifier: "Europe/Berlin")!
+// 2026-12-07 13:05:00 in Berlin (12:05 UTC).
+private let at1305: Double = 1_796_645_100_000
+
+@Test func aLimitStopSaysWhenItResumesOrWhenItReset() {
+    #expect(WorkText.limit(Limit(), now: at1305, zone: berlin) == "stopped by a limit")
+    #expect(WorkText.limit(Limit(until: at1305 + 60 * minute), now: at1305, zone: berlin) == "resumes 14:05")
+    #expect(WorkText.limit(Limit(until: at1305 - 65 * minute), now: at1305, zone: berlin) == "limit reset at 12:00")
+    // Not today in that zone: with the day.
+    #expect(WorkText.limit(Limit(until: at1305 + 3 * 24 * 60 * minute - 5 * minute), now: at1305, zone: berlin) == "resumes Dec 10 13:00")
+    #expect(WorkText.limit(Limit(until: at1305 - 14 * 60 * minute), now: at1305, zone: berlin) == "limit reset at Dec 6 23:05")
+}
+
+@Test func aSessionsPlaceIsItsProjectAndBranchAndTheAssistantsIsAssistant() {
+    #expect(WorkText.place(row("a")) == "w")
+    #expect(WorkText.place(row("a", work: Work(branch: "feat-x"))) == "w · feat-x")
+    // Named by its checkout's top folder, not the folder it started in.
+    var sub = Session(name: "a", created: 1, dir: "/home/u/web/app", kind: "claude", label: nil, sessionId: "s", title: "A", updatedAt: nil,
+                      state: .done, stateSince: nil, prompt: nil)
+    sub.work = Work(branch: "feat-x", root: "/home/u/web")
+    #expect(WorkText.place(sub) == "web · feat-x")
+    var assistant = row("assistant")
+    assistant.assistant = true
+    #expect(WorkText.place(assistant) == "Assistant")
+}
+
+@Test func aRowsCaptionIsTheLimitTheHandoffTheBranchThePullRequestAndTheJobs() {
+    var s = row("a", work: Work(branch: "feat-x", prs: [pr(14, "OPEN", checks: "fail")]))
+    s.jobs = [job("j1", started: now - 3 * minute), job("j2")]
+    s.limit = Limit(until: now + 60 * minute)
+    let zone = TimeZone(identifier: "UTC")!
+    // now is 1970-01-12 13:46:40 UTC.
+    #expect(RowCaption(s, all: [], now: now, zone: zone).text == "resumes 14:46 · feat-x · PR #14 · checks fail · 2 jobs · 5m")
+    // The limit only on a done row.
+    var working = row("a", state: .working, work: s.work)
+    working.limit = s.limit
+    #expect(RowCaption(working, all: [], now: now, zone: zone).text == "feat-x · PR #14 · checks fail")
+    var stopped = row("a")
+    stopped.limit = Limit()
+    #expect(RowCaption(stopped, all: [], now: now).text == "stopped by a limit")
+    #expect(RowCaption(row("a", work: Work(prs: [pr(3, "MERGED")])), all: [], now: now).text == "PR #3 merged")
+    #expect(RowCaption(row("a", handoff: Handoff(state: .started, child: "b")), all: [], now: now).text == "Handed off")
+    #expect(RowCaption(row("a"), all: [], now: now).text == nil)
+}
