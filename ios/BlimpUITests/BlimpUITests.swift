@@ -4,9 +4,10 @@
 // message, answer a permission prompt; Stop and a folded long reply; start a session from the inbox and
 // end it; read a past conversation and resume it by sending; blimpd restarting; the Face ID lock, and a draft kept
 // through it; two questions at once; unread and asking marks; a project's inbox and the chat's top bar; Allow from
-// Needs you, which lists another project's waits too, and opening one from there; the drawer's New session; a project from the drawer's strip; a server
-// browser tab from the drawer, tapped and typed into; a page Claude showed, from its card; a start that's stuck. What reached the sessions is checked by
-// the job afterwards. Screenshots stay in the .xcresult.
+// Needs you, which lists another project's waits too, and opening one from there; the drawer's New
+// session; a project from the drawer's strip; a server browser tab from the drawer, tapped and typed
+// into; a page Claude showed, from its card; a start that's stuck. What reached the sessions is checked
+// by the job afterwards. Screenshots stay in the .xcresult.
 //
 // The job runs them on three Macs at once (ios.yml lists which on each), in name order, sharing each Mac's
 // simulator and stand-ins: the first pairs (test1, or launchPaired), the rest launch paired (the Keychain
@@ -462,7 +463,8 @@ final class BlimpUITests: XCTestCase {
         shot("35a-needs-you-elsewhere")
         try pickProject("blimp-demo")
         try wait(line, "demo-perm under Needs you in its project's inbox")
-        if line.label.contains("in blimp-demo") { throw failed("no place on a row of the project on screen") }
+        // Until, not one read: the row may still be api-server's while the inbox redraws
+        try until(line, "NOT (label CONTAINS 'in blimp-demo')", "no place on a row of the project on screen")
         try until(line, "label CONTAINS 'npm run build'", "demo-perm's command on its row")
         let allow = element("inbox-allow-demo-perm")
         try wait(allow, "Allow on demo-perm's row")
@@ -484,8 +486,10 @@ final class BlimpUITests: XCTestCase {
         let line = element("inbox-session-demo-perm")
         try scrollTo(line, "demo-perm under Needs you in api-server's inbox")
         try until(line, "label CONTAINS 'in blimp-demo'", "demo-perm's row to say it's in blimp-demo")
-        line.tap()
-        try wait(message("message.user", "Build it"), "demo-perm's chat from api-server's inbox")
+        let chat = message("message.user", "Build it")
+        try tap(line, until: "exists == true", on: chat, "demo-perm's chat from api-server's inbox") {
+            line.isHittable && !chat.exists
+        }
         let back = element("inboxBack")
         try until(back, "label CONTAINS 'blimp-demo'", "the back arrow to name demo-perm's project")
         shot("37a-needs-you-other-project-chat")
