@@ -97,8 +97,8 @@ const SEND_TOOLS = [
   "mcp__claude_ai_Zapier__execute_zapier_write_action",
 ];
 
-// Known secret files, never read: deny beats allow and ask.
-const SECRET_FILES = [
+// Known secret files, never read: deny beats allow and ask. Workers are denied them too (worker.ts).
+export const SECRET_FILES = [
   "Read(~/.ssh/**)",
   "Read(~/.aws/**)",
   "Read(~/.blimp/token)",

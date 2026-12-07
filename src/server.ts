@@ -65,6 +65,7 @@ import { nowView, summarize } from "./usage/summary";
 import { visualResponse } from "./visuals/http";
 import { cleanVisuals, makeVisual, visualKey } from "./visuals/store";
 import { widgetKey, widgetSummary } from "./widget";
+import { writeWorkerSettings } from "./worker";
 import { type AttachData, attachMessage, closeAttach, openAttach, termSize } from "./terminal";
 
 // GET /usage's and /usage/now's tz: minutes east of UTC, as the apps' clocks say.
@@ -654,6 +655,7 @@ export function serve(): Server {
   // Sessions get blimp's own MCP (the show tool) from the start, and the browser's once the gate is up (it writes
   // the file again); without the gate, sessions just don't get the browser.
   writeMcpConfig(false);
+  writeWorkerSettings(); // the workers' profile (worker.ts), written again before each worker starts
   startBrowserGate().catch((e) => console.log(`browser: ${(e as Error).message}`));
   startNaming(); // off with {"names": false} in <socket dir>/config.json
   startNotes(); // the same switch
