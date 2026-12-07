@@ -6,6 +6,7 @@ import {
   checkZmxDir,
   deriveState,
   formatList,
+  limitStop,
   maxNameLength,
   newSessionName,
   parseZmxList,
@@ -277,6 +278,56 @@ test("rememberKind drops ended sessions, but nothing when zmx listed none (a fai
   rememberKind("d", "claude", ["a", "c"], memo);
   expect(JSON.parse(readFileSync(memo, "utf8"))).toEqual({ d: "claude", a: "codex", c: "claude-glm" });
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe("a turn that stopped on a usage limit", () => {
+  const now = Date.UTC(2026, 11, 7, 10, 0); // 11:00 in Berlin
+  const created = now / 1000 - 3600; // the session started an hour before
+  const stop = (o: object) => ({ state: "done", at: now - 60_000, event: "StopFailure", failure: "rate_limit", ...o });
+
+  test("says when it resumes, when the message names a reset time", () => {
+    const hook = stop({ message: "You've hit your session limit · resets 2pm (Europe/Berlin)" });
+    expect(limitStop(hook, created, now)).toEqual({ until: Date.UTC(2026, 11, 7, 13, 0) });
+  });
+
+  test("without a reset time it's still a limit stop, with no time", () => {
+    expect(limitStop(stop({ message: "You've hit your limit" }), created, now)).toEqual({});
+    expect(limitStop(stop({}), created, now)).toEqual({});
+    expect(limitStop(stop({ failure: "billing_error", message: 42 }), created, now)).toEqual({});
+  });
+
+  test("a turn that failed on another error is no limit stop", () => {
+    expect(limitStop(stop({ failure: "server_error", message: "resets 2pm (Europe/Berlin)" }), created, now)).toBeUndefined();
+    expect(limitStop(stop({ failure: "unknown" }), created, now)).toBeUndefined();
+  });
+
+  test("a stop older than the session was an earlier session's with the same name", () => {
+    expect(limitStop(stop({ at: created * 1000 - 1 }), created, now)).toBeUndefined();
+    expect(limitStop(stop({ at: created * 1000 }), created, now)).toEqual({});
+  });
+
+  test("a later hook record (the session works again) ends it", () => {
+    expect(limitStop({ state: "done", at: now, event: "Stop" }, created, now)).toBeUndefined();
+    expect(limitStop({ state: "working", at: now, event: "UserPromptSubmit" }, created, now)).toBeUndefined();
+    expect(limitStop({}, created, now)).toBeUndefined();
+  });
+
+  test("the session's row carries it, and its state stays as it was", async () => {
+    const home = mkdtempSync(join(tmpdir(), "blimp-"));
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    writeFileSync(join(home, "sessions", "42.json"), JSON.stringify({ sessionId: "s1", cwd: "/tmp", status: "idle", statusUpdatedAt: 1000 }));
+    const { listSessions } = await import("../src/sessions");
+    const zmxOut = "  name=web-1\tpid=42\tclients=0\tcreated=5\tcwd=/tmp\tcmd=claude";
+    const list = () => listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} }, {}, false, false)[0];
+    writeFileSync(join(home, "status", "web-1.json"), JSON.stringify({ state: "done", at: 9000, since: 9000, event: "StopFailure", failure: "rate_limit", message: "limit · resets 2pm (Europe/Berlin)" }));
+    const s = list();
+    expect(s.state).toBe("done");
+    expect(s.limit?.until).toBeGreaterThan(Date.now());
+    writeFileSync(join(home, "status", "web-1.json"), JSON.stringify({ state: "done", at: 9500, since: 9500, event: "Stop" }));
+    expect(list()).not.toHaveProperty("limit");
+    rmSync(home, { recursive: true, force: true });
+  });
 });
 
 describe("deriveState", () => {
