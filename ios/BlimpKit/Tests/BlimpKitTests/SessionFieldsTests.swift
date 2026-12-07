@@ -98,3 +98,35 @@ private struct DecodeFailed: Error {}
     let bad = try decode(#"{"name":"web-2",\#(base),"job":{"reason":3},"assistant":"yes"}"#)
     #expect(bad.name == "web-2" && bad.job == nil && bad.assistant == nil)
 }
+
+// blimpd's one list: a pull request's checks, review and conflict, and a turn stopped on a usage limit.
+@Test func decodesAPullRequestsChecksReviewAndConflictAndALimitStop() throws {
+    let json = #"{"name":"web-1","created":1,"dir":"/home/u/web","kind":"claude","title":"t","state":"done","limit":{"until":1792627836489},"#
+        + #""work":{"branch":"feat-x","root":"/home/u/web","prs":[{"number":14,"title":"Fix it","state":"OPEN","url":"https://github.com/x/y/pull/14","checks":"fail","review":"required","conflict":true}]}}"#
+    let s = try JSONDecoder().decode(Session.self, from: Data(json.utf8))
+    #expect(s.limit == Limit(until: 1792627836489))
+    #expect(s.work?.prs == [PullRequest(number: 14, title: "Fix it", state: "OPEN", url: "https://github.com/x/y/pull/14",
+                                        checks: "fail", review: "required", conflict: true)])
+}
+
+@Test func anOlderBlimpdsPullRequestAndSessionHaveNoChecksAndNoLimit() throws {
+    let list = try list03()
+    let pr = try #require(list[0].work?.prs?.first)
+    #expect(pr.checks == nil && pr.review == nil && pr.conflict == nil)
+    #expect(list.allSatisfy { $0.limit == nil })
+    #expect(try JSONDecoder().decode(Session.self, from: Data(sessionJSON.utf8)).limit == nil)
+}
+
+@Test func aChecksOrReviewWordThisAppDoesntKnowStillDecodes() throws {
+    let json = #"{"number":14,"title":"Fix it","state":"OPEN","url":"https://github.com/x/y/pull/14","checks":"skipped","review":"dismissed"}"#
+    let pr = try JSONDecoder().decode(PullRequest.self, from: Data(json.utf8))
+    #expect(pr.checks == "skipped" && pr.review == "dismissed" && pr.conflict == nil)
+}
+
+@Test func aLimitWithNoTimeIsALimitAndOneOfAnotherShapeIsNil() throws {
+    let base = #""name":"x","created":1,"dir":"/","kind":"claude","title":"t","state":"done""#
+    let empty = try JSONDecoder().decode(Session.self, from: Data(#"{\#(base),"limit":{}}"#.utf8))
+    #expect(empty.limit == Limit(until: nil))
+    let word = try JSONDecoder().decode(Session.self, from: Data(#"{\#(base),"limit":"soon"}"#.utf8))
+    #expect(word.name == "x" && word.limit == nil)
+}
