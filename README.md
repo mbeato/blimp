@@ -176,7 +176,7 @@ The Home tab shows its server: a dot and its name. A solid dot means connected, 
 **Projects and windows**
 
 - Each open folder is a **tab** along the top of the window. Below it is that folder's own row of file tabs. A tab keeps its open files and terminals while you look at another one.
-- **Home** is the first tab: your home folder on the server. Its Welcome page lists your recent projects. With more than one server, it has a server picker. With more than one server, a project tab also shows its server's name, and so do the session search (⌘K) and the notifications.
+- **Home** is the first tab: your home folder on the server. Its Welcome page lists every running session on your connected servers, by what each needs: waiting for you, finished and not read, working, stopped by a usage limit. Answer a waiting session's question from its row, or click the row to open the session. Under that, your recent projects. With more than one server, it has a server picker. With more than one server, a project tab also shows its server's name, and so do the session search (⌘K) and the notifications.
 - **Open Folder…** (⌘O, or the **+** after the tabs) picks a folder: from the folders you used Claude in, by browsing the server, or by typing a path (like `~/projects/app`). While browsing, **New folder** makes a folder and goes into it. The folder opens in a new tab, or its tab comes to the front if it's already open.
 - Drag a tab to move it. Home stays first.
 - Close a tab with its **×** or a middle-click. Its sessions keep running. An amber dot on a tab means a session in that folder is waiting for you.
@@ -188,7 +188,7 @@ The Home tab shows its server: a dot and its name. A solid dot means connected, 
 - **Left:** the folder's files. Click a folder to open it, and a file to open it in a tab. The buttons at the top make a **new file** or a **new folder** in the folder you last clicked, and fold every folder.
 - **Top right:** the files you opened, one tab each. With no file open, the terminal fills the right side (on Home, the Welcome page shows instead).
 - **Bottom right:** the terminal, with the folder's sessions next to it. Drag the line above it to make it taller or shorter.
-- **Bottom:** a thin bar for the tab in front. On the left: the server, the branch and its pull request (click to open the pull request), how many sessions are working and waiting (click to jump to one), the focused session's model and how full its context is, and running jobs. On the right: the Claude account in use, its limits, Codex's limit and today's cost. A meter turns red over 80%. Hover for when each limit resets. Click the usage part to open the Usage window.
+- **Bottom:** a thin bar for the tab in front. On the left: the server, the branch and its pull request (click to open the pull request), how many sessions are working and waiting (click to go to Home), the focused session's model and how full its context is, and running jobs. On the right: the Claude account in use, its limits, Codex's limit and today's cost. A meter turns red over 80%. Hover for when each limit resets. Click the usage part to open the Usage window.
 - **The three buttons at the top right** show or hide the files (⌘B), the terminal (⌘J) and the session list (⌘⌥B), as in VS Code.
 
 **Sessions**
@@ -392,6 +392,7 @@ Sometimes Claude needs a key or a password, for example to call an API. Do not p
 | ⌘⇧N | New window. |
 | ⌘⇧W | Close the window. Its sessions keep running. |
 | ⌘⇧[ / ⌘⇧] | Show the previous / next project tab. After the last tab comes Home again. |
+| ⌘⇧H | Go to Home. |
 | ⌘O | Open Folder…: pick a folder on the server, in a new tab. |
 | ⌘P | Open a file by name in this folder. |
 | ⌘S | Save the open file now (edits also save by themselves). |
@@ -411,7 +412,7 @@ Sometimes Claude needs a key or a password, for example to call an API. Do not p
 | ↑ ↓ Enter | Move and pick in the session search and the dialogs. |
 | ⌘Q | Quit blimp. Sessions keep running on the server. |
 
-**Help > Keyboard Shortcuts** (or **All shortcuts** on the Welcome page) lists the menu commands' keys and the keys of the files pane and the terminal. The tables here have the rest (for example ⌘Q). The menu bar has every command, also the ones with no key: for example **File > New Shell**, **File > Close Project**, **Window > Go to Home**, **Server > Reconnect**.
+**Help > Keyboard Shortcuts** (or **All shortcuts** on the Welcome page) lists the menu commands' keys and the keys of the files pane and the terminal. The tables here have the rest (for example ⌘Q). The menu bar has every command, also the ones with no key: for example **File > New Shell**, **File > Close Project**, **Server > Reconnect**.
 
 In the terminal, keys work like the VS Code terminal on macOS:
 
