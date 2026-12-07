@@ -63,7 +63,8 @@ export const stopBody = (p: Prompt): AnswerBody => ({ id: crypto.randomUUID(), s
 // blimpd's refusal of an answer, in the words to show.
 export function failureWords(message: string): string {
   if (message === "the question changed") return "The question changed. Open it to answer.";
-  if (message === "the session ended") return "That session ended.";
+  // a 404 "no session named <name>": it ended just before
+  if (message === "the session ended" || message.startsWith("no session named")) return "That session ended.";
   // a blimpd older than 0.3 has no answer route
   if (message === "not found") return "This server's blimpd is too old to answer from here. Update it, or open the session.";
   if (message.startsWith("stopped:")) return "Stopped part way. Open it to answer again.";

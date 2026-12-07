@@ -38,7 +38,10 @@ test("a Needs you row answers what fits in a row and opens the session for the r
   expect(rowAnswer(permission(["Yes", "No"]))).toEqual({ kind: "allowDeny", allow: 0, deny: 1 });
   // "don't ask again" is never offered: Allow is option 0, Deny the last "No"
   expect(rowAnswer(permission(["Yes", "Yes, and don't ask again", "No, and tell Claude what to do differently"]))).toEqual({ kind: "allowDeny", allow: 0, deny: 2 });
-  expect(rowAnswer(permission(["Yes", "Maybe"]))).toEqual({ kind: "allowDeny", allow: 0, deny: undefined });
+  // no "No": Deny is Esc
+  const maybe = rowAnswer(permission(["Yes", "Maybe"]));
+  expect(maybe).toMatchObject({ kind: "allowDeny", allow: 0 });
+  expect(maybe.kind === "allowDeny" && maybe.deny).toBeUndefined();
   expect(rowAnswer(permission(["Yes", "No"], 1, "ExitPlanMode"))).toEqual({ kind: "open", label: "Review plan" });
   expect(rowAnswer(permission([]))).toEqual({ kind: "open", label: "Answer" });
   expect(rowAnswer(question([q("Which?")]))).toEqual({ kind: "chips", labels: ["A", "B"] });
@@ -76,6 +79,8 @@ test("an answer is for the wait it was given on: its time, the pick and the pick
 test("blimpd's refusals read as what to do", () => {
   expect(failureWords("the question changed")).toBe("The question changed. Open it to answer.");
   expect(failureWords("the session ended")).toBe("That session ended.");
+  // the session ended just before: blimpd's 404 for a name it doesn't have
+  expect(failureWords("no session named blimp-4")).toBe("That session ended.");
   // a blimpd older than 0.3 has no answer route
   expect(failureWords("not found")).toBe("This server's blimpd is too old to answer from here. Update it, or open the session.");
   expect(failureWords("stopped: Claude's screen didn't show the review. Finish it on the Mac.")).toBe("Stopped part way. Open it to answer again.");
