@@ -403,7 +403,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (typeof session !== "string" || typeof file !== "string" || typeof title !== "string") throw new HttpError(400, "session, path and title are required");
     const s = listSessionsLite(claudeDir(), await zmxListAsync()).find((x) => x.name === session);
     if (!s) throw new HttpError(404, `no session named ${session}`);
-    const v = makeVisual(session, s.dir, file, title);
+    const v = makeVisual(session, s.cwd ?? s.dir, file, title); // a relative path is from where Claude is
     server.publish("sessions", JSON.stringify({ type: "visual", ...v }));
     return Response.json({ id: v.id }, { status: 201 });
   }

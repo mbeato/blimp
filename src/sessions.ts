@@ -59,6 +59,8 @@ export type Session = ZmxSession & {
   context?: { used: number; limit: number };
   model?: string;
   git?: Git;
+  // The folder Claude is really in, only when it isn't dir: a session Claude moved into its own worktree.
+  cwd?: string;
   // One-click handoff (handoff.ts): on the session that handed off, its state, the new session and the
   // file; on that new session, the zmx name of the one it came from.
   handoff?: HandoffView;
@@ -369,12 +371,16 @@ export function listSessions(
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
     const act = file && activity ? sessionActivity(file, kind, Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;
     const limit = limitStop(hook, z.created);
+    const listed = sessionDir(info.cwd, z.dir);
+    const cwd = info.cwd ? realDir(info.cwd) : undefined;
     return {
       ...z,
       kind,
       // Claude Code's row shows its model once it has replied; other kinds keep their kind's label.
       label: kind === "claude" && act?.model ? modelLabel(act.model) : kindLabel(kind, custom),
-      dir: sessionDir(info.cwd, z.dir),
+      dir: listed,
+      // The folder Claude is really in, when that isn't dir: its own worktree (handoff, show tool, chat).
+      ...(cwd && cwd !== listed && { cwd }),
       sessionId: info.sessionId,
       ...(file && { transcript: file }),
       title: pickTitle(scan, names[info.sessionId]?.name),
@@ -576,7 +582,12 @@ export function sessionDir(cwd: string | undefined, started: string): string {
   const dir = realDir(cwd || started || "/");
   if (!cwd || !started) return dir;
   const top = realDir(started);
-  return dir.startsWith(join(top, ".claude", "worktrees") + "/") ? top : dir;
+  return worktreeOwner(dir) === top ? top : dir;
+}
+
+// The folder a worktree Claude made is in: <x> for <x>/.claude/worktrees/<name> or a folder in it.
+export function worktreeOwner(dir: string): string | undefined {
+  return dir.match(/^(.*)\/\.claude\/worktrees\/[^/]+(\/|$)/)?.[1];
 }
 
 // Resolve symlinks so a session shows under the folder Claude really runs in.

@@ -15,6 +15,7 @@ import {
   titleFromTranscript,
   transcriptTitle,
   transcriptTitles,
+  worktreeOwner,
   zmxDir,
   zmxEnv,
 } from "../src/sessions";
@@ -292,16 +293,32 @@ describe("a session Claude moved into its own worktree", () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  test("listSessions lists it under that folder", async () => {
+  test("worktreeOwner: the folder a worktree Claude made is in, for it or a folder in it", () => {
+    expect(worktreeOwner("/h/u/repo/.claude/worktrees/t1")).toBe("/h/u/repo");
+    expect(worktreeOwner("/h/u/repo/.claude/worktrees/t1/src/x")).toBe("/h/u/repo");
+    expect(worktreeOwner("/h/u/repo/.claude/worktrees")).toBeUndefined();
+    expect(worktreeOwner("/h/u/repo/.claude")).toBeUndefined();
+    expect(worktreeOwner("/h/u/repo")).toBeUndefined();
+    expect(worktreeOwner("/h/u/repo/x.claude/worktrees/t1")).toBeUndefined();
+  });
+
+  test("listSessions lists it under that folder, with the folder Claude is really in as cwd", async () => {
     const home = mkdtempSync(join(tmpdir(), "blimp-"));
     const repo = realpathSync(mkdtempSync(join(tmpdir(), "blimp-repo-")));
     const wt = join(repo, ".claude", "worktrees", "t1");
     mkdirSync(wt, { recursive: true });
     mkdirSync(join(home, "sessions"));
     writeFileSync(join(home, "sessions", "42.json"), JSON.stringify({ sessionId: "s1", cwd: wt, status: "busy" }));
+    writeFileSync(join(home, "sessions", "43.json"), JSON.stringify({ sessionId: "s2", cwd: repo, status: "busy" }));
     const { listSessionsLite } = await import("../src/sessions");
-    const [s] = listSessionsLite(home, `  name=w-1\tpid=42\tclients=1\tcreated=5\tcwd=${repo}\tcmd=claude`);
+    const zmxOut = [42, 43, 44].map((pid) => `  name=w-${pid}\tpid=${pid}\tclients=1\tcreated=5\tcwd=${repo}\tcmd=claude`).join("\n");
+    const [s, plain, none] = listSessionsLite(home, zmxOut);
     expect(s.dir).toBe(repo);
+    expect(s.cwd).toBe(wt);
+    // Only when it differs: Claude in the folder itself, or no status file.
+    expect([plain.dir, none.dir]).toEqual([repo, repo]);
+    expect(plain).not.toHaveProperty("cwd");
+    expect(none).not.toHaveProperty("cwd");
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   });

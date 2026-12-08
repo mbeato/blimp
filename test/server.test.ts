@@ -414,14 +414,14 @@ describe("chat", () => {
   const tline = (o: object) => JSON.stringify({ timestamp: T, ...o }) + "\n";
 
   // A session that looks like Claude to blimpd: its pid has a status file naming a transcript.
-  async function fakeClaude(suffix: string, sessionId: string, lines: string[], cmd = ["sh", "-c", LOOP]) {
+  async function fakeClaude(suffix: string, sessionId: string, lines: string[], cmd = ["sh", "-c", LOOP], cwd = tmp) {
     const name = await shSession(suffix, cmd);
     const pid = parseZmxList(zmx("list").stdout.toString()).find((s) => s.name === name)!.pid;
     mkdirSync(join(claudeDir, "sessions"), { recursive: true });
     mkdirSync(join(claudeDir, "projects", "p"), { recursive: true });
     const transcript = join(claudeDir, "projects", "p", `${sessionId}.jsonl`);
     writeFileSync(transcript, lines.join(""));
-    writeFileSync(join(claudeDir, "sessions", `${pid}.json`), JSON.stringify({ sessionId, cwd: tmp, status: "idle" }));
+    writeFileSync(join(claudeDir, "sessions", `${pid}.json`), JSON.stringify({ sessionId, cwd, status: "idle" }));
     return { name, pid, transcript };
   }
   const user = (uuid: string, text: string) => tline({ type: "user", uuid, message: { role: "user", content: text } });
@@ -490,6 +490,19 @@ describe("chat", () => {
     });
     expect((await listed(b.name)).work).toEqual(work);
     expect(JSON.stringify(await (await api("/sessions")).json())).not.toContain('"clash"');
+  });
+
+  test("a session in its own worktree: tool summaries name files from the folder Claude is in", async () => {
+    const wt = join(tmp, ".claude", "worktrees", "chat-wt");
+    mkdirSync(wt, { recursive: true });
+    const edit = tline({ type: "assistant", cwd: wt, message: { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "Edit", input: { file_path: join(wt, "src", "a.ts") } }] } });
+    const { name } = await fakeClaude("chat-wt", "9c9c9c9c-9c9c-4c9c-8c9c-9c9c9c9c9c9c", [user("u1", "fix a"), edit], undefined, wt);
+    const row = ((await (await api("/sessions")).json()) as any[]).find((s) => s.name === name);
+    expect([row.dir, row.cwd]).toEqual([realpathSync(tmp), wt]);
+    const c = await socket(`/sessions/${name}/chat`);
+    await until(() => c.messages.find((m) => m.type === "history"), "history");
+    expect(c.messages[0].messages.find((m: any) => m.role === "tool").summary).toBe("Edited src/a.ts");
+    c.ws.close();
   });
 
   test("GET /conversations/<id>/messages: a past conversation's messages, without starting Claude", async () => {
@@ -1614,6 +1627,21 @@ esac; done
     await until(() => s.text.replace(/\r\n/g, "").includes("-- Read notes/today/HANDOFF-tests.md and do it]"), "the first message in Claude's arguments");
     s.ws.close();
     expect(statSync(join(tmp, "handoffs.json")).mode & 0o777).toBe(0o600);
+  }, 30000);
+
+  test("a session in its own worktree hands off to a new session in that worktree", async () => {
+    const wt = join(tmp, ".claude", "worktrees", "ho-wt");
+    mkdirSync(wt, { recursive: true });
+    const { name } = await fakeClaude("ho5", "43434343-4343-4343-8343-434343434343", wt);
+    expect([(await listed(name)).dir, (await listed(name)).cwd]).toEqual([realpathSync(tmp), wt]);
+    expect((await handoff(name)).status).toBe(202);
+    const started = await until(async () => (await listed(name))?.handoff?.state === "started" && (await listed(name)), "the new session to start", 15000);
+    made.push(started.handoff.child);
+    expect(started.handoff.file).toBe(join(wt, "notes", "today", "HANDOFF-tests.md"));
+    expect((await listed(started.handoff.child)).dir).toBe(wt);
+    const s = await socket(`/sessions/${started.handoff.child}/attach?cols=100&rows=30`);
+    await until(() => s.text.replace(/\r\n/g, "").includes("-- Read notes/today/HANDOFF-tests.md and do it]"), "the first message, relative to the worktree");
+    s.ws.close();
   }, 30000);
 
   test("refused while Claude asks something, for a session that isn't Claude, and for one that isn't there", async () => {
@@ -2847,6 +2875,24 @@ describe("visuals", () => {
   const page = () => readFileSync(join(import.meta.dir, "fixtures", "visual.html"), "utf8");
   const raw = (path: string, init: RequestInit = {}) => api(path, init, false);
   const show = (body: object) => api("/visuals", { method: "POST", body: JSON.stringify(body) });
+
+  test("POST /visuals: a relative path is from the folder Claude is in, its own worktree for a session in one", async () => {
+    const base = join(homeDir, `${tag}-vis`);
+    const wt = join(base, ".claude", "worktrees", "v1");
+    mkdirSync(wt, { recursive: true });
+    writeFileSync(join(wt, "chart.html"), page());
+    const name = `${tag}-vis-wt`;
+    made.push(name);
+    Bun.spawnSync([zmxPath(), "attach", name, "sh"], { env, cwd: base, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    await until(() => zmxNames().includes(name), `zmx session ${name}`);
+    const pid = parseZmxList(zmx("list").stdout.toString()).find((s) => s.name === name)!.pid;
+    mkdirSync(join(tmp, "claude", "sessions"), { recursive: true });
+    writeFileSync(join(tmp, "claude", "sessions", `${pid}.json`), JSON.stringify({ sessionId: "5e5e5e5e-5e5e-4e5e-8e5e-5e5e5e5e5e5e", cwd: wt, status: "idle" }));
+    const r = await show({ session: name, path: "chart.html", title: "From the worktree" });
+    expect(r.status).toBe(201);
+    const { id } = await r.json();
+    expect(readFileSync(join(tmp, "visuals", id, "index.html"), "utf8")).toBe(page());
+  });
 
   test("POST /visuals copies a session's page and tells the apps; GET /visuals/key gives each app its key", async () => {
     const name = await shSession("visual");
