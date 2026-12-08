@@ -1440,6 +1440,8 @@ describe("starting sessions", () => {
     const wt = join(homeDir, `${tag}-wt`);
     git(repo, "worktree", "add", "-q", wt, "-b", "feat");
     const profile = `--permission-mode auto --settings ${join(tmp, "worker-settings.json")}`;
+    const settings = join(tmp, "worker-settings.json");
+    writeFileSync(settings, '{"permissions":{"deny":[]}}'); // changed since blimpd started: a worker's start puts it back
     const started: Record<string, string> = {};
     for (const [as, body, seen] of [
       ["wt", { dir: repo, worktree: "t1" }, "--model opus --effort high --worktree t1 -- go]"],
@@ -1460,8 +1462,14 @@ describe("starting sessions", () => {
     expect(Object.keys(memo)).toEqual(expect.arrayContaining([started.both, started.wk]));
     expect(memo).not.toHaveProperty(started.wt);
     expect(memo[started.wk].at).toBeGreaterThan(Date.now() - 60_000);
-    expect(statSync(join(tmp, "worker-settings.json")).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(readFileSync(join(tmp, "worker-settings.json"), "utf8")).permissions.deny).toContain("Bash(git push:*)");
+    expect(statSync(settings).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(settings, "utf8")).permissions.deny).toContain("Bash(git push:*)");
+    // Deleted: the next worker's start writes it again.
+    rmSync(settings);
+    const r = await api("/sessions", { method: "POST", body: JSON.stringify({ dir: wt, worker: true, prompt: "go" }) });
+    expect(r.status).toBe(201);
+    made.push(((await r.json()) as any).name);
+    expect(JSON.parse(readFileSync(settings, "utf8")).permissions.deny).toContain("Bash(git push:*)");
   }, 20000);
 
   test("a worktree and a worker are refused when they can't work, and nothing starts", async () => {
@@ -1474,8 +1482,9 @@ describe("starting sessions", () => {
       return [r.status, ((await r.json()) as any).error];
     };
     const before = zmxNames().length;
-    const badName = [400, "worktree must be 1 to 50 letters, digits and . _ -, starting with a letter or digit"];
-    for (const worktree of ["-x", ".x", "a/b", "../x", "a b", "x".repeat(51), "", 5]) expect(await refused({ dir: repo, worktree })).toEqual(badName);
+    const badName = [400, "worktree must be 1 to 50 letters, digits, _ and -, starting with a letter or digit"];
+    // No dots: git refuses a..b, x.lock and a. as a branch.
+    for (const worktree of ["-x", ".x", "a/b", "../x", "a b", "x".repeat(51), "", 5, "a..b", "x.lock", "a.", "a.b"]) expect(await refused({ dir: repo, worktree })).toEqual(badName);
     expect(await refused({ dir: wt, worker: "yes", prompt: "go" })).toEqual([400, "worker must be true or false"]);
     // 1. Claude Code only, and not on a resume.
     for (const kind of ["claude-glm", "codex", "shell"]) {

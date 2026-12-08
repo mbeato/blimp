@@ -67,6 +67,9 @@ describe("blimpMd", () => {
     for (const part of ["the goal;", "which files or area it owns;", "what done means and the command that proves it;", "commits its work on its branch and never pushes;", "a closing note"])
       expect(flat).toContain(part);
     expect(flat).toContain("A worker can't push, tag, merge or run blimpd commands, so don't ask it to.");
+    // Where it starts from, and that a refused start says why.
+    expect(flat).toContain("The folder is the repo's top folder: not a folder in it, not a worktree.");
+    expect(flat).toContain("A start that can't work is refused and says why");
   });
 
   test("names every command with blimpd's own path, says which ones ask, and the browser rule; for any user", () => {

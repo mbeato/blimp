@@ -167,8 +167,9 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (effort !== undefined && (typeof effort !== "string" || !["low", "medium", "high", "xhigh", "max"].includes(effort)))
       throw new HttpError(400, "effort must be low, medium, high, xhigh or max");
     // The worktree Claude makes (worker.ts): a name that can't start with "-", so it's never read as an option.
-    if (worktree !== undefined && (typeof worktree !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,49}$/.test(worktree)))
-      throw new HttpError(400, "worktree must be 1 to 50 letters, digits and . _ -, starting with a letter or digit");
+    // No dots: git refuses a..b, x.lock and a. as a branch (worktree-<name>).
+    if (worktree !== undefined && (typeof worktree !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$/.test(worktree)))
+      throw new HttpError(400, "worktree must be 1 to 50 letters, digits, _ and -, starting with a letter or digit");
     if (worker !== undefined && typeof worker !== "boolean") throw new HttpError(400, "worker must be true or false");
     const real = guard(dir);
     if (!isDir(real)) throw new HttpError(400, `not a folder: ${dir}`);

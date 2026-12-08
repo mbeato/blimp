@@ -1,7 +1,7 @@
 // Workers (src/worker.ts): the profile blimpd writes for them, and the flags that start one.
 
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { awaitWorktree, isWorker, readWorkers, rememberWorker, workerArgs, workerSettings, workerSettingsPath, writeWorkerSettings } from "../src/worker";
@@ -29,6 +29,27 @@ describe("workerSettings", () => {
   test("no changes to blimp's folder", () => {
     expect(deny).toContain("Edit(~/.blimp/**)");
     expect(deny).toContain("Write(~/.blimp/**)");
+  });
+
+  test("each rule on a file in the home folder also names it from the filesystem root, by the home's path and its real path", () => {
+    const dir = fresh();
+    const real = join(dir, "Users", "u");
+    mkdirSync(real, { recursive: true });
+    symlinkSync(real, join(dir, "home"));
+    const home = join(dir, "home");
+    const d = workerSettings("/opt/blimpd", home).permissions.deny;
+    for (const r of ["Read(~/.ssh/**)", "Read(~/.blimp/**)", "Edit(~/.blimp/**)", "Write(~/.blimp/**)", "Read(~/.claude/.credentials.json)"]) {
+      const [, tool, rest] = r.match(/^(\w+)\(~\/(.*)\)$/)!;
+      expect(d).toContain(r);
+      expect(d).toContain(`${tool}(/${home}/${rest})`);
+      expect(d).toContain(`${tool}(/${real}/${rest})`);
+    }
+    expect(d).toContain(`Read(/${home}/.gnupg/**)`);
+    // A home that is its own real path: one absolute form, not two.
+    const plain = workerSettings("/opt/blimpd", real).permissions.deny;
+    expect(plain.filter((r) => r === `Write(/${real}/.blimp/**)`)).toHaveLength(1);
+    expect(plain.filter((r) => r.startsWith("Bash("))).toEqual(d.filter((r) => r.startsWith("Bash(")));
+    rmSync(dir, { recursive: true, force: true });
   });
 
   test("only a deny list: it adds to the user's settings, and asks nothing", () => {
@@ -126,9 +147,11 @@ describe("the workers memo", () => {
 describe("isWorker", () => {
   test("a session is a worker when the memo was written as it started, not when an earlier session had its name", () => {
     const created = 1_800_000_000; // zmx's start, in seconds
-    const all = { w: { at: created * 1000 - 500 }, late: { at: created * 1000 + 800 }, old: { at: created * 1000 - 60_000 } };
+    // A slow start (a login shell, zmx) may take a while after the entry is written: up to 30 s still counts.
+    const all = { w: { at: created * 1000 - 500 }, late: { at: created * 1000 + 800 }, slow: { at: created * 1000 - 25_000 }, old: { at: created * 1000 - 31_000 } };
     expect(isWorker(all, "w", created)).toBe(true);
     expect(isWorker(all, "late", created)).toBe(true);
+    expect(isWorker(all, "slow", created)).toBe(true);
     expect(isWorker(all, "old", created)).toBe(false);
     expect(isWorker(all, "none", created)).toBe(false);
   });

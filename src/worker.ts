@@ -9,6 +9,7 @@
 // isn't stopped by the system. The Bash sandbox and a key per session come later.
 
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { SECRET_FILES } from "./assistant";
 import { selfCommand } from "./browser/mcp";
@@ -17,8 +18,16 @@ import { blimpDir, realDir, sessionExists, zmxOutput } from "./sessions";
 import { readRoot } from "./work";
 
 // cmd: this blimpd, as a session runs it. Its commands are denied under the bare name (blimpd on PATH) and
-// under that command, since Claude matches the text it runs (as assistantSettings does).
-export function workerSettings(cmd: string) {
+// under that command, since Claude matches the text it runs (as assistantSettings does). Each rule on a file in
+// the home folder (~/…) is there from the filesystem root too (//<path>, Claude Code's syntax), by the home's
+// path and its real path: sessions run with real paths, and a home folder can be a link (/home/u to /Users/u).
+export function workerSettings(cmd: string, home = homedir()) {
+  const homes = [...new Set([home, realDir(home)])];
+  const fromRoot = (rules: string[]) =>
+    rules.flatMap((r) => {
+      const m = r.match(/^(Read|Edit|Write)\(~\/(.*)\)$/);
+      return m ? [r, ...homes.map((h) => `${m[1]}(/${h}/${m[2]})`)] : [r];
+    });
   return {
     permissions: {
       deny: [
@@ -27,12 +36,7 @@ export function workerSettings(cmd: string) {
         "Bash(gh pr merge:*)",
         "Bash(gh release:*)",
         ...new Set(["Bash(blimpd:*)", `Bash(${cmd}:*)`]),
-        ...SECRET_FILES,
-        "Read(~/.blimp/**)",
-        "Read(~/.config/gh/**)",
-        "Read(~/.gnupg/**)",
-        "Edit(~/.blimp/**)",
-        "Write(~/.blimp/**)",
+        ...fromRoot([...SECRET_FILES, "Read(~/.blimp/**)", "Read(~/.config/gh/**)", "Read(~/.gnupg/**)", "Edit(~/.blimp/**)", "Write(~/.blimp/**)"]),
       ],
     },
   };
@@ -101,8 +105,8 @@ export function readWorkers(file = workersFile()): Workers {
 }
 
 // Whether session `name`, started at `created` (zmx's, in seconds), is a worker: its entry was written as it
-// started (a few seconds before zmx's start at most), not for an earlier session with the same name.
-export const isWorker = (all: Workers, name: string, created: number) => !!all[name] && all[name].at >= created * 1000 - 5000;
+// started (up to 30 s before zmx's start, so a slow start keeps it), not for an earlier session with the same name.
+export const isWorker = (all: Workers, name: string, created: number) => !!all[name] && all[name].at >= created * 1000 - 30_000;
 
 // An empty live list is more likely a zmx list that failed than no sessions at all, so then nothing is dropped.
 export function rememberWorker(name: string, live: string[], at = Date.now(), file = workersFile()) {
