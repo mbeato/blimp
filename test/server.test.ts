@@ -103,7 +103,10 @@ async function cli(args: string[], extra: Record<string, string> = {}) {
 // runs such a script with sh (blimpd's lookup too), after $BLIMP_TEST_PROFILE as a login profile
 // when there is one, and is a plain shell that echoes input otherwise. The scripts find the stand-ins for claude and codex
 // below, first on PATH: they print the terminal size they were started with, their arguments and
-// the GLM settings they got, then echo input, so no real Claude starts.
+// the GLM settings they got, then echo input, so no real Claude starts. Given --worktree <name>, they make
+// <here>/.claude/worktrees/<name> as Claude does, except names that ask them to end at once instead (after a second, as
+// Claude takes to load; quicker, zmx would refuse the start): gone-* with nothing said, refused-* after
+// Claude's own error line.
 const fakeShell = join(tmp, "fake-shell");
 writeFileSync(
   fakeShell,
@@ -128,6 +131,13 @@ echo "args:[$*]"
 echo "url=$ANTHROPIC_BASE_URL zaitoken=\${BLIMP_ZAI_TOKEN-unset} window=\${CLAUDE_CODE_MAX_CONTEXT_TOKENS-unset}"
 echo "model=$ANTHROPIC_MODEL fast=$ANTHROPIC_DEFAULT_HAIKU_MODEL apikey=\${ANTHROPIC_API_KEY-unset} custom=$CUSTOM_VAR"
 [ -n "$ANTHROPIC_AUTH_TOKEN" ] && [ "$ANTHROPIC_AUTH_TOKEN" = "$(cat "$HOME/.config/zai/key")" ] && echo "token=from-key-file"
+wt=; prev=; for a; do [ "$a" = -- ] && break; [ "$prev" = --worktree ] && wt=$a; prev=$a; done
+case "$wt" in
+  "") ;;
+  gone-*) sleep 1; exit 0 ;;
+  refused-*) echo "Error creating worktree: Workspace trust not yet accepted for $PWD"; sleep 1; exit 1 ;;
+  *) mkdir -p ".claude/worktrees/$wt" ;;
+esac
 exec cat
 `,
   );
@@ -1369,7 +1379,6 @@ describe("starting sessions", () => {
     const repo = repoAt(join(homeDir, `${tag}-cli-repo`));
     const wt = join(homeDir, `${tag}-cli-wt`);
     git(repo, "worktree", "add", "-q", wt, "-b", "cli-feat");
-    trust(repo);
     const profile = `--permission-mode auto --settings ${join(tmp, "worker-settings.json")}`;
     for (const [dir, args, seen] of [
       [repo, ["--worker", "--worktree", "w1", "build", "it"], `--worktree w1 ${profile} -- build it]`],
@@ -1399,7 +1408,7 @@ describe("starting sessions", () => {
     expect(await cli(["start", repo, "--worker", "hi"])).toMatchObject({ code: 1, err: "blimpd start: a worker needs its own worktree: give worktree, or start it in one" });
   }, 30000);
 
-  // A repo with one commit, and Claude Code's settings file (in CLAUDE_CONFIG_DIR here) trusting the folders given.
+  // A repo with one commit.
   const git = (cwd: string, ...args: string[]) => {
     const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(r.stderr.toString());
@@ -1412,16 +1421,11 @@ describe("starting sessions", () => {
     git(dir, "commit", "-q", "-m", "a");
     return dir;
   };
-  const trust = (...dirs: string[]) => {
-    mkdirSync(join(tmp, "claude"), { recursive: true });
-    writeFileSync(join(tmp, "claude", ".claude.json"), JSON.stringify({ projects: Object.fromEntries(dirs.map((d) => [d, { hasTrustDialogAccepted: true }])) }));
-  };
 
   test("a worktree and the worker profile go to Claude Code after the model and effort, before the --; a worker is remembered", async () => {
     const repo = repoAt(join(homeDir, `${tag}-repo`));
     const wt = join(homeDir, `${tag}-wt`);
     git(repo, "worktree", "add", "-q", wt, "-b", "feat");
-    trust(repo);
     const profile = `--permission-mode auto --settings ${join(tmp, "worker-settings.json")}`;
     const started: Record<string, string> = {};
     for (const [as, body, seen] of [
@@ -1451,9 +1455,7 @@ describe("starting sessions", () => {
     const repo = repoAt(join(homeDir, `${tag}-repo2`));
     const wt = join(homeDir, `${tag}-wt2`);
     git(repo, "worktree", "add", "-q", wt, "-b", "feat2");
-    const untrusted = repoAt(join(homeDir, `${tag}-repo3`));
     mkdirSync(join(repo, ".claude", "worktrees", "t9"), { recursive: true });
-    trust(repo, wt);
     const refused = async (body: object) => {
       const r = await api("/sessions", { method: "POST", body: JSON.stringify(body) });
       return [r.status, ((await r.json()) as any).error];
@@ -1478,16 +1480,26 @@ describe("starting sessions", () => {
     }
     // 3. Already there.
     expect(await refused({ dir: repo, worktree: "t9" })).toEqual([409, "a worktree named t9 is already there"]);
-    // 4. A folder Claude Code doesn't trust: it would only say so and exit.
-    expect(await refused({ dir: untrusted, worktree: "t1" })).toEqual([
-      409,
-      `Claude Code doesn't trust ${untrusted} yet: open a session there once and accept its question, then start again`,
-    ]);
-    // 5. A worker needs its brief.
+    // 4. A worker needs its brief.
     expect(await refused({ dir: wt, worker: true })).toEqual([400, "a worker needs a first message: its brief"]);
-    // 6. And its own worktree.
+    // 5. And its own worktree.
     for (const dir of [repo, join(repo, "src")]) expect(await refused({ dir, worker: true, prompt: "go" })).toEqual([400, "a worker needs its own worktree: give worktree, or start it in one"]);
     expect(zmxNames().length).toBe(before);
+  }, 20000);
+
+  test("after a start with a worktree, blimpd waits for Claude to make it; a Claude that ended at once is a 409 saying why", async () => {
+    const repo = repoAt(join(homeDir, `${tag}-repo4`));
+    const post = async (worktree: string) => {
+      const r = await api("/sessions", { method: "POST", body: JSON.stringify({ dir: repo, worktree, prompt: "go" }) });
+      return [r.status, await r.json()];
+    };
+    const [status, body] = (await post("made")) as [number, any];
+    made.push(body.name);
+    expect(status).toBe(201);
+    expect(existsSync(join(repo, ".claude", "worktrees", "made"))).toBe(true);
+    const second = "If no session was ever opened in that folder, open one there and accept its trust question, then start again.";
+    expect(await post("gone-1")).toEqual([409, { error: `Claude ended at once and made no worktree. ${second}` }]);
+    expect(await post("refused-1")).toEqual([409, { error: `Error creating worktree: Workspace trust not yet accepted for ${repo} ${second}` }]);
   }, 20000);
 
   test("a viewer that attaches at once sees what the session printed, while `zmx list` asks all the time", async () => {

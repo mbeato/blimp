@@ -1,10 +1,10 @@
 // Workers (src/worker.ts): the profile blimpd writes for them, and the flags that start one.
 
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isWorker, readWorkers, rememberWorker, trusted, workerArgs, workerSettings, workerSettingsPath, writeWorkerSettings } from "../src/worker";
+import { awaitWorktree, isWorker, readWorkers, rememberWorker, workerArgs, workerSettings, workerSettingsPath, writeWorkerSettings } from "../src/worker";
 
 const fresh = () => realpathSync(mkdtempSync(join(tmpdir(), "blimp-worker-")));
 
@@ -60,30 +60,46 @@ describe("writeWorkerSettings", () => {
   });
 });
 
-describe("trusted", () => {
-  test("the folder or a folder above it accepted Claude's trust question", () => {
+describe("awaitWorktree", () => {
+  const second = "If no session was ever opened in that folder, open one there and accept its trust question, then start again.";
+  const refusal = async (p: Promise<unknown>) => {
+    try {
+      await p;
+    } catch (e: any) {
+      return [e.status, e.message];
+    }
+    return "started";
+  };
+
+  test("Claude ended at once and made no worktree: 409, with Claude's own error line when its screen showed one", async () => {
     const dir = fresh();
-    const file = join(dir, ".claude.json");
-    const write = (projects: object) => writeFileSync(file, JSON.stringify({ numStartups: 3, projects }));
-    write({ "/h/u/repo": { hasTrustDialogAccepted: true } });
-    expect(trusted("/h/u/repo", file)).toBe(true);
-    expect(trusted("/h/u/repo/sub", file)).toBe(true);
-    expect(trusted("/h/u", file)).toBe(false); // a folder below it doesn't count
-    expect(trusted("/h/u/repo2", file)).toBe(false); // nor one that only starts the same
-    write({ "/h/u": { hasTrustDialogAccepted: true } });
-    expect(trusted("/h/u/repo", file)).toBe(true);
-    write({ "/h/u/repo": { hasTrustDialogAccepted: false } });
-    expect(trusted("/h/u/repo", file)).toBe(false);
-    write({ "/h/u/repo": { hasTrustDialogAccepted: false }, "/": { hasTrustDialogAccepted: true } });
-    expect(trusted("/h/u/repo", file)).toBe(true);
-    write({ "/h/u/repo": { allowedTools: [] } });
-    expect(trusted("/h/u/repo", file)).toBe(false);
-    writeFileSync(file, JSON.stringify({ numStartups: 3 }));
-    expect(trusted("/h/u/repo", file)).toBe(false);
-    // blimpd can't tell, so it doesn't refuse: Claude Code says so itself.
-    writeFileSync(file, "{ not json");
-    expect(trusted("/h/u/repo", file)).toBe(true);
-    expect(trusted("/h/u/repo", join(dir, "missing.json"))).toBe(true);
+    const folder = join(dir, ".claude", "worktrees", "t1");
+    const gone = async () => false;
+    expect(await refusal(awaitWorktree(folder, "s", 2000, gone, async () => "args\n"))).toEqual([409, `Claude ended at once and made no worktree. ${second}`]);
+    const said = "  Error creating worktree: Workspace trust not yet accepted for /h/u/repo  \n> ";
+    expect(await refusal(awaitWorktree(folder, "s", 2000, gone, async () => said))).toEqual([409, `Error creating worktree: Workspace trust not yet accepted for /h/u/repo ${second}`]);
+    // A screen that can't be read is no reason.
+    expect(await refusal(awaitWorktree(folder, "s", 2000, gone, async () => Promise.reject(new Error("zmx"))))).toEqual([409, `Claude ended at once and made no worktree. ${second}`]);
+    // The line caught while it ran, then the session gone.
+    let reads = 0;
+    const once = async () => (reads++ ? "" : said);
+    expect(await refusal(awaitWorktree(folder, "s", 2000, async () => reads < 2, once))).toEqual([409, `Error creating worktree: Workspace trust not yet accepted for /h/u/repo ${second}`]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("started once the worktree is there, and after the wait when there's neither (a big checkout takes time)", async () => {
+    const dir = fresh();
+    const folder = join(dir, ".claude", "worktrees", "t1");
+    const alive = async () => true;
+    setTimeout(() => mkdirSync(folder, { recursive: true }), 200);
+    let at = Date.now();
+    expect(await refusal(awaitWorktree(folder, "s", 3000, alive, async () => ""))).toBe("started");
+    expect(Date.now() - at).toBeLessThan(1000);
+    at = Date.now();
+    expect(await refusal(awaitWorktree(join(dir, "none"), "s", 300, alive, async () => ""))).toBe("started");
+    expect(Date.now() - at).toBeGreaterThanOrEqual(290);
+    // Made just before Claude ended: started.
+    expect(await refusal(awaitWorktree(folder, "s", 300, async () => false, async () => ""))).toBe("started");
     rmSync(dir, { recursive: true, force: true });
   });
 });

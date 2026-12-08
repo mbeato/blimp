@@ -9,12 +9,11 @@
 // isn't stopped by the system. The Bash sandbox and a key per session come later.
 
 import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { SECRET_FILES } from "./assistant";
 import { selfCommand } from "./browser/mcp";
 import { HttpError } from "./files";
-import { blimpDir, realDir } from "./sessions";
+import { blimpDir, realDir, sessionExists, zmxOutput } from "./sessions";
 import { readRoot } from "./work";
 
 // cmd: this blimpd, as a session runs it. Its commands are denied under the bare name (blimpd on PATH) and
@@ -48,27 +47,6 @@ export function writeWorkerSettings(file = workerSettingsPath(), cmd = selfComma
   renameSync(file + ".tmp", file);
 }
 
-// Claude Code's own settings file, where it records the folders whose trust question was accepted: in the home
-// folder, or in CLAUDE_CONFIG_DIR when that is set (checked with Claude Code 2.1.339). Not claudeDir(), which
-// is ~/.claude when it isn't set.
-export const claudeJson = () => join(process.env.CLAUDE_CONFIG_DIR || homedir(), ".claude.json");
-
-// Whether Claude Code trusts dir: it or a folder above it accepted the trust question. `claude --worktree` in a
-// folder that didn't exits at once. A file blimpd can't read or parse says nothing, so then it doesn't refuse.
-export function trusted(dir: string, file = claudeJson()): boolean {
-  let projects: any;
-  try {
-    projects = JSON.parse(readFileSync(file, "utf8")).projects;
-  } catch {
-    return true;
-  }
-  if (!projects || typeof projects !== "object") return false;
-  for (let d = dir; ; d = dirname(d)) {
-    if (projects[d]?.hasTrustDialogAccepted === true) return true;
-    if (d === dirname(d)) return false;
-  }
-}
-
 // POST /sessions' worktree and worker (real: its folder, as guard gave it; k: the kind it starts). git runs here,
 // once, for a start: never while the session list is built.
 export async function checkWorker(real: string, k: string, resume: unknown, prompt: unknown, worktree: unknown, worker: unknown) {
@@ -81,11 +59,26 @@ export async function checkWorker(real: string, k: string, resume: unknown, prom
   if (typeof worktree === "string") {
     if (!root || root.worktree || realDir(root.root) !== real) throw new HttpError(400, `a worktree is made from a repo's top folder, and ${real} isn't one`);
     if (existsSync(join(real, ".claude", "worktrees", worktree))) throw new HttpError(409, `a worktree named ${worktree} is already there`);
-    if (!trusted(real))
-      throw new HttpError(409, `Claude Code doesn't trust ${real} yet: open a session there once and accept its question, then start again`);
   }
   if (worker && prompt === undefined) throw new HttpError(400, "a worker needs a first message: its brief");
   if (worker && worktree === undefined && !root?.worktree) throw new HttpError(400, "a worker needs its own worktree: give worktree, or start it in one");
+}
+
+// After a start with a worktree, POST /sessions waits for Claude to make it (folder), polling every 100 ms
+// for up to `wait` ms. Claude Code refuses some folders and ends within two seconds: one whose trust question
+// was never accepted, and (checked with 2.1.339) a repo under a trusted home folder too. Its rule isn't
+// modelled here; this sees what it did. The folder there: started. The session (name) gone first: 409, with
+// Claude's own error line in place of the first sentence when a read of its screen caught one. Neither by
+// the end: started, since a big checkout takes time.
+export async function awaitWorktree(folder: string, name: string, wait = 5000, alive = sessionExists, screen = (n: string) => zmxOutput("history", n)) {
+  let said: string | undefined;
+  for (const end = Date.now() + wait; Date.now() < end; await Bun.sleep(100)) {
+    if (existsSync(folder)) return;
+    const text = await screen(name).catch(() => "");
+    said = text.split("\n").map((l) => l.trim()).find((l) => l.startsWith("Error creating worktree:")) ?? said;
+    if (!(await alive(name)) && !existsSync(folder))
+      throw new HttpError(409, `${said ?? "Claude ended at once and made no worktree."} If no session was ever opened in that folder, open one there and accept its trust question, then start again.`);
+  }
 }
 
 // Which sessions are workers, by zmx name, and when each started (ms): <socket dir>/workers.json. Written before

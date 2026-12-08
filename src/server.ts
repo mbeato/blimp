@@ -65,7 +65,7 @@ import { nowView, summarize } from "./usage/summary";
 import { visualResponse } from "./visuals/http";
 import { cleanVisuals, makeVisual, visualKey } from "./visuals/store";
 import { widgetKey, widgetSummary } from "./widget";
-import { checkWorker, writeWorkerSettings } from "./worker";
+import { awaitWorktree, checkWorker, writeWorkerSettings } from "./worker";
 import { type AttachData, attachMessage, closeAttach, openAttach, termSize } from "./terminal";
 
 // GET /usage's and /usage/now's tz: minutes east of UTC, as the apps' clocks say.
@@ -186,6 +186,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     // Claude's first message, as an argument after "--", so one that starts with "-" isn't taken for an option.
     if (typeof prompt === "string") run.args.push("--", cleanText(prompt));
     const started = await startSession(real, { name: name || undefined, kind: k, run, ...(worker && { worker: true as const }) });
+    if (typeof worktree === "string") await awaitWorktree(join(real, ".claude", "worktrees", worktree), started);
     // A session started in a hidden project shows it again: you went back to it. The session runs either way,
     // so a failed write mustn't answer 500 and get the start retried.
     try {
