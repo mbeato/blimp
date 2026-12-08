@@ -89,6 +89,14 @@ test("a session's branch, whether it's a worktree, and its pull requests with th
   expect(line({ work: { root: "/u/blimp" } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago');
 });
 
+test("a worker says so, after its branch", () => {
+  const pr = { title: "t", url: "https://github.com/o/r/pull/1" };
+  const line = (o: Partial<Session>) => overviewText(input({ sessions: [s("blimp-1", { stateSince: T - 60_000, ...o })] })).split("\n")[1];
+  expect(line({ worker: true, work: { branch: "worktree-fix", worktree: true, prs: [{ ...pr, number: 7, state: "OPEN" }] } }))
+    .toBe('  blimp-1  "blimp-1"  idle, 1m ago | branch: worktree-fix (worktree) | worker | PR #7 open');
+  expect(line({ worker: true })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | worker');
+});
+
 describe("a session stopped by a usage limit", () => {
   // Built on this machine's clock, as overview prints: 10:00 local on Jan 15.
   const now = new Date(2027, 0, 15, 10, 0).getTime();

@@ -11,9 +11,11 @@ import {
   newSessionName,
   parseZmxList,
   rememberKind,
+  sessionDir,
   titleFromTranscript,
   transcriptTitle,
   transcriptTitles,
+  worktreeOwner,
   zmxDir,
   zmxEnv,
 } from "../src/sessions";
@@ -266,6 +268,80 @@ test("a session remembered as a shell that Claude now runs in is Claude Code", a
   const { listSessions } = await import("../src/sessions");
   const zmxOut = "  name=sh-1\tpid=50\tclients=0\tcreated=5\tcwd=/tmp\n  name=sh-2\tpid=51\tclients=0\tcreated=6\tcwd=/tmp\n  name=cx-3\tpid=52\tclients=0\tcreated=7\tcwd=/tmp";
   expect(listSessions(home, zmxOut, join(home, "status"), memo).map((s) => s.kind)).toEqual(["claude", "shell", "codex"]);
+  rmSync(home, { recursive: true, force: true });
+});
+
+describe("a session Claude moved into its own worktree", () => {
+  test("still belongs to the folder it was started in; any other folder is its own", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "blimp-")));
+    const repo = join(tmp, "repo");
+    const wt = join(repo, ".claude", "worktrees", "t1");
+    mkdirSync(join(wt, "src"), { recursive: true });
+    mkdirSync(join(tmp, "repo2", ".claude", "worktrees", "t1"), { recursive: true });
+    mkdirSync(join(tmp, "other"));
+    symlinkSync(repo, join(tmp, "link"));
+    expect(sessionDir(wt, repo)).toBe(repo);
+    expect(sessionDir(join(wt, "src"), repo)).toBe(repo);
+    expect(sessionDir(wt, join(tmp, "link"))).toBe(repo); // compared as real folders
+    expect(sessionDir(repo, repo)).toBe(repo);
+    expect(sessionDir(join(repo, ".claude", "worktrees"), repo)).toBe(join(repo, ".claude", "worktrees")); // not inside one
+    expect(sessionDir(join(tmp, "other"), repo)).toBe(join(tmp, "other"));
+    expect(sessionDir(join(tmp, "repo2", ".claude", "worktrees", "t1"), repo)).toBe(join(tmp, "repo2", ".claude", "worktrees", "t1"));
+    expect(sessionDir(wt, "")).toBe(wt);
+    expect(sessionDir(undefined, repo)).toBe(repo);
+    expect(sessionDir(undefined, "")).toBe("/");
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test("worktreeOwner: the folder a worktree Claude made is in, for it or a folder in it", () => {
+    expect(worktreeOwner("/h/u/repo/.claude/worktrees/t1")).toBe("/h/u/repo");
+    expect(worktreeOwner("/h/u/repo/.claude/worktrees/t1/src/x")).toBe("/h/u/repo");
+    expect(worktreeOwner("/h/u/repo/.claude/worktrees")).toBeUndefined();
+    expect(worktreeOwner("/h/u/repo/.claude")).toBeUndefined();
+    expect(worktreeOwner("/h/u/repo")).toBeUndefined();
+    expect(worktreeOwner("/h/u/repo/x.claude/worktrees/t1")).toBeUndefined();
+  });
+
+  test("listSessions lists it under that folder, with the folder Claude is really in as cwd", async () => {
+    const home = mkdtempSync(join(tmpdir(), "blimp-"));
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "blimp-repo-")));
+    const wt = join(repo, ".claude", "worktrees", "t1");
+    mkdirSync(wt, { recursive: true });
+    mkdirSync(join(home, "sessions"));
+    writeFileSync(join(home, "sessions", "42.json"), JSON.stringify({ sessionId: "s1", cwd: wt, status: "busy" }));
+    writeFileSync(join(home, "sessions", "43.json"), JSON.stringify({ sessionId: "s2", cwd: repo, status: "busy" }));
+    const { listSessionsLite } = await import("../src/sessions");
+    const zmxOut = [42, 43, 44].map((pid) => `  name=w-${pid}\tpid=${pid}\tclients=1\tcreated=5\tcwd=${repo}\tcmd=claude`).join("\n");
+    const [s, plain, none] = listSessionsLite(home, zmxOut);
+    expect(s.dir).toBe(repo);
+    expect(s.cwd).toBe(wt);
+    // Only when it differs: Claude in the folder itself, or no status file.
+    expect([plain.dir, none.dir]).toEqual([repo, repo]);
+    expect(plain).not.toHaveProperty("cwd");
+    expect(none).not.toHaveProperty("cwd");
+    rmSync(home, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  });
+});
+
+test("a worker's row says so; a later session given an ended worker's name doesn't", async () => {
+  const home = mkdtempSync(join(tmpdir(), "blimp-"));
+  const { listSessions, listSessionsLite } = await import("../src/sessions");
+  const zmxOut = "  name=w-1\tpid=60\tclients=0\tcreated=100\tcwd=/tmp\tcmd=claude\n  name=w-2\tpid=61\tclients=0\tcreated=200\tcwd=/tmp\tcmd=claude";
+  const workers = { "w-1": { at: 100_200 }, "w-2": { at: 150_000 } }; // w-2's entry is an earlier w-2's
+  const rows = listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, workers);
+  expect(rows.map((r) => r.worker)).toEqual([true, undefined]);
+  expect(rows[1]).not.toHaveProperty("worker");
+  // The lite list too, from <socket dir>/workers.json.
+  const old = process.env.BLIMPD_SOCKET;
+  process.env.BLIMPD_SOCKET = join(home, "blimpd.sock");
+  try {
+    writeFileSync(join(home, "workers.json"), JSON.stringify(workers));
+    expect(listSessionsLite(home, zmxOut).map((r) => r.worker)).toEqual([true, undefined]);
+  } finally {
+    if (old === undefined) delete process.env.BLIMPD_SOCKET;
+    else process.env.BLIMPD_SOCKET = old;
+  }
   rmSync(home, { recursive: true, force: true });
 });
 

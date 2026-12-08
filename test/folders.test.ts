@@ -110,6 +110,24 @@ test("recentFolders: the list is cut to 30 after the opened folders join it", ()
   expect(list.map((f) => f.dir)).not.toContain(web);
 });
 
+test("recentFolders: a folder in a worktree Claude made counts as the folder it's in", () => {
+  const c = join(root, "claude-worktrees");
+  const repo = join(root, "work", "wt-repo");
+  const wt = join(repo, ".claude", "worktrees", "t1");
+  mkdirSync(join(wt, "src"), { recursive: true });
+  const t = (dir: string, id: string, mtimeSec: number) => {
+    const folder = join(c, "projects", projectFolderName(dir));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${id}.jsonl`), line({ type: "user", cwd: dir, message: { content: "hi" } }));
+    utimesSync(join(folder, `${id}.jsonl`), mtimeSec, mtimeSec);
+  };
+  t(repo, "a1a1a1a1-1111-1111-1111-111111111111", 1000);
+  t(wt, "b2b2b2b2-2222-2222-2222-222222222222", 3000);
+  t(join(wt, "src"), "c3c3c3c3-3333-3333-3333-333333333333", 2000);
+  expect(recentFolders(c, [])).toEqual([{ dir: repo, lastUsed: 3_000_000 }]);
+  expect(recentFolders(c, [], new Set([repo]))).toEqual([]);
+});
+
 test("conversations: the folder's transcripts, newest first, with titles", () => {
   expect(conversations(web, claude)).toEqual([
     { sessionId: "22222222-2222-2222-2222-222222222222", title: "Web v2", updatedAt: 3_000_000, unread: false },

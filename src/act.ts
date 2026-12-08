@@ -30,19 +30,25 @@ export async function recordJob(command: string, session: string, reason: string
   }
 }
 
-// blimpd start <folder> [--model <m>] [--effort <e>] <first message…> [--job <reason>]: a new Claude session there.
-// Only the words right after the folder are read as the two flags, so the message can say --model. The running
-// blimpd checks their values, so a bad one is its error.
+// blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message…> [--job <reason>]:
+// a new Claude session there, a worker (worker.ts) with --worker. Only the words right after the folder are read
+// as the four flags, so the message can say --model. The running blimpd checks their values, so a bad one is its error.
+const FLAGS = ["--worker", "--worktree", "--model", "--effort"];
 export async function runStart(argv: string[]): Promise<number> {
   const fail = (m: string) => (console.error(`blimpd start: ${m}`), 1);
-  const usage = "usage: blimpd start <folder> [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+  const usage = "usage: blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
   const { args, job } = takeJob(argv);
   const [folder, ...words] = args;
-  const picked: { model?: string; effort?: string } = {};
-  while (words[0] === "--model" || words[0] === "--effort") {
-    const [flag, value] = words.splice(0, 2);
-    const key = flag === "--model" ? "model" : "effort";
-    if (value === undefined || value.startsWith("-") || picked[key] !== undefined) return fail(usage);
+  const picked: { worker?: true; worktree?: string; model?: string; effort?: string } = {};
+  while (FLAGS.includes(words[0])) {
+    const key = words.shift()!.slice(2) as keyof typeof picked;
+    if (picked[key] !== undefined) return fail(usage);
+    if (key === "worker") {
+      picked.worker = true;
+      continue;
+    }
+    const value = words.shift();
+    if (value === undefined || value.startsWith("-")) return fail(usage);
     picked[key] = value;
   }
   const text = words.join(" ");

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserMcpConfigPath, mcpConfig, mcpConfigPath } from "../src/browser/mcp";
 import { installed, kindLabel, launchFor, listKinds, modelLabel, readKindsFile } from "../src/kinds";
+import { workerSettingsPath } from "../src/worker";
 
 // A temp home with nothing in it: no Z.ai key, no ~/.codex, no kinds.json.
 const home = mkdtempSync(join(tmpdir(), "blimp-kinds-"));
@@ -177,6 +178,24 @@ test("a model and an effort go to Claude Code after its MCP config; not on a res
     args: ["claude", "--mcp-config", mcpConfigPath(), "--model", "opus", "--effort", "max"],
   });
   expect((await launchFor("claude", "abc", home, kindsWith("model-none-tool-2"), no, { model: "opus" })).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--resume", "abc"]);
+});
+
+test("a worktree and the worker profile go to Claude Code after the model and effort; only to Claude Code", async () => {
+  const bin = join(home, "bin-worker");
+  process.env.SHELL = loginShellWith(bin);
+  program(bin, "claude");
+  const f = kindsWith("worker-tool");
+  const no = () => false;
+  const opts = { model: "opus", effort: "high", worktree: "t1", worker: true };
+  const profile = ["--permission-mode", "auto", "--settings", workerSettingsPath()];
+  expect((await launchFor("claude", undefined, home, f, no, opts)).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--model", "opus", "--effort", "high", "--worktree", "t1", ...profile]);
+  expect((await launchFor("claude", undefined, home, f, no, { worktree: "t1" })).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--worktree", "t1"]);
+  expect((await launchFor("claude", undefined, home, f, no, { worker: true })).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), ...profile]);
+  expect((await launchFor("claude-glm", undefined, home, f, no, opts)).args).toEqual(["claude", "--mcp-config", mcpConfigPath()]);
+  expect((await launchFor("claude", "abc", home, f, no, opts)).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--resume", "abc"]);
+  // The login shell found nothing: Claude Code still gets them.
+  process.env.SHELL = loginShellWith(join(home, "bin-worker-none"));
+  expect((await launchFor("claude", undefined, home, kindsWith("worker-none-tool"), no, opts)).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--model", "opus", "--effort", "high", "--worktree", "t1", ...profile]);
 });
 
 test("mcp.json: blimp's server always, the browser's when asked", () => {

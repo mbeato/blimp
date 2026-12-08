@@ -74,6 +74,7 @@ function sessionLine(s: Session, now: number): string {
   if (s.limit && s.state === "done") line += limitPart(s.limit, now);
   if (s.note) line += ` | note: ${s.note.text}`;
   if (s.work?.branch) line += ` | branch: ${s.work.branch}${s.work.worktree ? " (worktree)" : ""}`;
+  if (s.worker) line += " | worker";
   for (const p of s.work?.prs ?? []) line += prPart(p);
   if (s.state === "waiting" && s.prompt) line += `\n    asks: ${asks(s.prompt)}`;
   return line;
