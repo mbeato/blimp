@@ -2235,6 +2235,35 @@ describe("kinds and keys", () => {
     expect((await post({ dir, kind: "kinds.json" })).status).toBe(400);
     rmSync(file);
   }, 30000);
+
+  test("a custom kind can say it runs Claude Code as a built-in kind: it starts by its own command and is that kind everywhere", async () => {
+    const file = join(kTmp, "kinds.json");
+    const mine = { id: "my-glm", label: "My GLM", command: [join(fakeBin, "claude"), "--flag"] };
+    const conv = "0123abcd-0123-0123-0123-0123456789ad";
+    const refused = async (body: object) => {
+      const r = await post({ dir, ...body });
+      return [r.status, ((await r.json()) as any).error];
+    };
+    // A plain custom kind isn't Claude Code to blimpd: no first message and no resume.
+    writeFileSync(file, JSON.stringify({ kinds: [mine] }));
+    expect(await refused({ kind: "my-glm", prompt: "hi" })).toEqual([400, "only Claude Code takes a first message"]);
+    expect(await refused({ kind: "my-glm", resume: conv })).toEqual([400, "only Claude Code can resume a conversation"]);
+    // Saying which built-in kind it runs changes what it's allowed and how it's listed, not how it starts.
+    writeFileSync(file, JSON.stringify({ kinds: [{ ...mine, kind: "claude-glm" }] }));
+    expect((await kinds()).find((k) => k.id === "my-glm")).toEqual({ id: "my-glm", label: "My GLM", available: true });
+    const r = await startKind("my-glm", "k-mine", "fake-claude size=", { resume: conv, prompt: "hi" });
+    expect(r.text).toContain(`args:[--flag --resume ${conv} -- hi]`);
+    expect(r.text).not.toContain("mcp-config"); // its command brings what Claude Code needs, as before
+    const sessions: any[] = await (await kApi("/sessions")).json();
+    expect(sessions.find((x) => x.name === r.name)).toMatchObject({ kind: "claude-glm", label: "GLM" });
+    expect(JSON.parse(readFileSync(join(kTmp, "session-kinds.json"), "utf8"))[r.name]).toBe("claude-glm");
+    // A model and an effort are still for the built-in Claude Code alone: they wouldn't reach this command.
+    expect(await refused({ kind: "my-glm", model: "opus" })).toEqual([400, "only Claude Code takes a model"]);
+    // A kind that isn't Claude Code makes the file wrong, as a whole.
+    writeFileSync(file, JSON.stringify({ kinds: [{ ...mine, kind: "shell" }] }));
+    expect((await kinds()).find((k) => k.id === "kinds.json")?.note).toContain('can run Claude Code only as "claude" or "claude-glm"');
+    rmSync(file);
+  }, 30000);
 });
 
 // blimp names Claude sessions itself (names.ts), with a stand-in claude first on this blimpd's PATH:

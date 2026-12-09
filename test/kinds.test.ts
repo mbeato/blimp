@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserMcpConfigPath, mcpConfig, mcpConfigPath } from "../src/browser/mcp";
-import { installed, kindLabel, launchFor, listKinds, modelLabel, readKindsFile } from "../src/kinds";
+import { installed, kindLabel, launchFor, listKinds, modelLabel, readKindsFile, sessionKind } from "../src/kinds";
 import { workerSettingsPath } from "../src/worker";
 
 // A temp home with nothing in it: no Z.ai key, no ~/.codex, no kinds.json.
@@ -204,4 +204,33 @@ test("mcp.json: blimp's server always, the browser's when asked", () => {
   expect(JSON.parse(mcpConfig(["bun", "/src/main.ts"], true))).toEqual({
     mcpServers: { blimp: { command: "bun", args: ["/src/main.ts", "visuals-mcp"] }, "blimp-browser": { command: "bun", args: ["/src/main.ts", "browser-mcp"] } },
   });
+});
+
+test("a custom kind may say it runs Claude Code as a built-in kind: its sessions are that kind, and a resume reaches its command", async () => {
+  const bin = join(home, "bin-as");
+  process.env.SHELL = loginShellWith(bin);
+  program(bin, "as-glm");
+  const f = join(home, "runs-as.json");
+  const no = () => false;
+  const mine = { id: "my-glm", label: "My GLM", command: ["as-glm", "--mcp-config", "/x.json"] };
+  writeFileSync(f, JSON.stringify({ kinds: [mine] }));
+  expect(readKindsFile(f).kinds[0].kind).toBeUndefined();
+  expect(sessionKind("my-glm", f)).toBe("my-glm");
+  expect((await launchFor("my-glm", undefined, home, f, no)).args).toEqual(["blimp", ...mine.command]);
+  writeFileSync(f, JSON.stringify({ kinds: [{ ...mine, kind: "claude-glm" }] }));
+  expect(readKindsFile(f).kinds[0].kind).toBe("claude-glm");
+  // It is that kind everywhere, and still starts by its own command; a resume goes to it last, as to Claude Code.
+  expect(sessionKind("my-glm", f)).toBe("claude-glm");
+  expect(sessionKind("claude-glm", f)).toBe("claude-glm");
+  expect(sessionKind("shell", f)).toBe("shell");
+  expect((await launchFor("my-glm", undefined, home, f, no)).args).toEqual(["blimp", ...mine.command]);
+  expect((await launchFor("my-glm", "abc", home, f, no)).args).toEqual(["blimp", ...mine.command, "--resume", "abc"]);
+  // Anything else as the kind makes the file wrong, as a whole.
+  for (const kind of ["shell", "codex", "Claude", "claude-glm-morph", "", 1, null]) {
+    writeFileSync(f, JSON.stringify({ kinds: [{ ...mine, kind }] }));
+    const bad = readKindsFile(f);
+    expect(bad.kinds).toEqual([]);
+    expect(bad.note).toContain('kind "my-glm" can run Claude Code only as "claude" or "claude-glm"');
+  }
+  rmSync(f);
 });
