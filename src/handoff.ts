@@ -9,7 +9,7 @@
 import { chmodSync, closeSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { HttpError } from "./files";
-import { CLAUDE_KINDS, launchFor } from "./kinds";
+import { isClaudeKind, launchFor, readKindsFile } from "./kinds";
 import { cleanText } from "./prompt";
 import { blimpDir, isSafeName, parseZmxList, startSession, zmxListAsync } from "./sessions";
 import { Asking, findSession, typeInto } from "./typing";
@@ -249,7 +249,7 @@ const asking = new Set<string>();
 export async function askHandoff(name: string, file = handoffsFile()): Promise<HandoffView> {
   const s = isSafeName(name) ? await findSession(name) : undefined;
   if (!s) throw new HttpError(404, `no session named ${name}`);
-  if (!CLAUDE_KINDS.includes(s.kind)) throw new HttpError(400, "Only a Claude Code session can hand off.");
+  if (!isClaudeKind(s.kind, readKindsFile().kinds)) throw new HttpError(400, "Only a Claude Code session can hand off.");
   if (!s.transcript) throw new HttpError(409, "Claude hasn't started a conversation here yet.");
   if (asking.has(name) || readHandoffs(file)[name]?.state === "writing") throw new HttpError(409, "A handoff is already being written.");
   if (s.state === "waiting") throw new HttpError(409, new Asking().message);

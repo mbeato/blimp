@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ChatMessage, type ChatScan, newScan, readAppended } from "./chat";
-import { CLAUDE_KINDS } from "./kinds";
+import { type Custom, isClaudeKind, readKindsFile } from "./kinds";
 import { blimpDir, claudeDir, listSessionsLite, loginShell, type Session, transcriptPath, transcriptTitles, zmxListAsync } from "./sessions";
 
 export type Name = { name: string; at: number; prompts: number }; // at: ms; prompts: user prompts then
@@ -104,9 +104,9 @@ export function wantsName(
   sum: { prompts: number; replies: number },
   had: Name | undefined,
   now: number,
-  opts: { custom?: string; failedAt?: number } = {},
+  opts: { custom?: string; failedAt?: number; kinds?: Custom[] } = {},
 ): boolean {
-  if (!CLAUDE_KINDS.includes(s.kind) || (s.state !== "done" && s.state !== "waiting")) return false;
+  if (!isClaudeKind(s.kind, opts.kinds) || (s.state !== "done" && s.state !== "waiting")) return false;
   if (opts.custom || sum.prompts < 1 || sum.replies < 1) return false;
   if (opts.failedAt !== undefined && now - opts.failedAt < 10 * MIN) return false;
   if (!had) return true;
@@ -210,10 +210,11 @@ export async function nameTick(ask = askClaude, now = Date.now): Promise<void> {
   try {
     const dir = claudeDir();
     const sessions = listSessionsLite(dir, await zmxListAsync());
+    const custom = readKindsFile().kinds;
     const names = readNames();
     const live = new Set<string>();
     for (const s of sessions) {
-      if (!s.sessionId || !CLAUDE_KINDS.includes(s.kind)) continue;
+      if (!s.sessionId || !isClaudeKind(s.kind, custom)) continue;
       const file = transcriptPath(dir, s.sessionId);
       if (!file) continue;
       live.add(file);
@@ -225,7 +226,7 @@ export async function nameTick(ask = askClaude, now = Date.now): Promise<void> {
         continue;
       }
       const titles = transcriptTitles(file);
-      if (!wantsName(s, sum, names[s.sessionId], now(), { custom: titles?.custom, failedAt: failed.get(s.sessionId) })) continue;
+      if (!wantsName(s, sum, names[s.sessionId], now(), { custom: titles?.custom, failedAt: failed.get(s.sessionId), kinds: custom })) continue;
       const t = now();
       while (calls.length && t - calls[0] >= 60 * MIN) calls.shift();
       if (calls.length >= 30) return;
