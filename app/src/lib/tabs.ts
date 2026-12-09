@@ -76,10 +76,16 @@ export const setPanes = (l: Layout, i: number, p: Panes): Layout => ({
   ),
 });
 
-// Adds sessions to a scoped tab's owned list without duplicates; no-op on unscoped tabs.
-export function addOwned(l: Layout, i: number, names: string[]): Layout {
+// Adds sessions to a scoped tab's owned list without duplicates. No-op on unscoped tabs unless
+// `scope: true`, which promotes the tab to scoped preserving existing panes and groups.
+export function addOwned(l: Layout, i: number, names: string[], opts?: { scope?: boolean }): Layout {
   const t = l.tabs[i];
-  if (!t || t.owned === undefined) return l;
+  if (!t) return l;
+  if (t.owned === undefined) {
+    if (!opts?.scope) return l;
+    const owned = [...new Set([...t.panes, ...t.groups.flat(), ...names])];
+    return { ...l, tabs: l.tabs.map((tab, j) => (j === i ? { ...tab, owned } : tab)) };
+  }
   const next = [...t.owned];
   for (const n of names) if (!next.includes(n)) next.push(n);
   if (next.length === t.owned.length) return l;

@@ -203,9 +203,20 @@ describe("scoped tabs and owned sessions", () => {
     expect(r2.tabs[1]).toMatchObject({ panes: [], groups: [], owned: [] });
   });
 
-  test("addOwned adds without duplicates on scoped tabs and is a no-op on unscoped tabs", () => {
+  test("addOwned adds without duplicates on scoped tabs and is a no-op on unscoped tabs unless scope: true", () => {
     const unscoped = two();
     expect(addOwned(unscoped, 1, ["a"])).toBe(unscoped);
+    expect(addOwned(unscoped, 1, ["a"], { scope: false })).toBe(unscoped);
+
+    // Promoting an unscoped non-primary tab preserves existing panes and groups alongside new names.
+    const populated = {
+      ...unscoped,
+      tabs: unscoped.tabs.map((t, i) => (i === 1 ? { ...t, panes: ["p1"], groups: [["g1", "g2"]] } : t)),
+    };
+    const promoted = addOwned(populated, 1, ["p1", "n1", "n1"]);
+    expect(promoted).toBe(populated);
+    const scopedFromUnscoped = addOwned(populated, 1, ["p1", "n1", "n1"], { scope: true });
+    expect(scopedFromUnscoped.tabs[1].owned).toEqual(["p1", "g1", "g2", "n1"]);
 
     const scoped = openTab(newLayout("s1"), "s1", "/dir", "a", { scoped: true });
     const added = addOwned(scoped, 1, ["a", "b", "b", "c"]);

@@ -141,6 +141,25 @@ impl Inner {
         OwnershipPayload { claimed, primary: self.primary_owners() }
     }
 
+    fn register_open(&mut self, label: &str, saved: Saved) {
+        if let Some(o) = self.open.iter_mut().find(|o| o.label == label) {
+            o.saved = saved;
+            o.closed = None;
+        } else {
+            self.open.push(Open { label: label.to_string(), saved, closed: None });
+        }
+    }
+
+    fn save_layout(&mut self, label: &str, layout: String, bounds: Option<[f64; 4]>) {
+        match self.open.iter_mut().find(|o| o.label == label) {
+            Some(o) => {
+                o.saved.layout = layout;
+                o.saved.bounds = o.saved.bounds.or(bounds);
+            }
+            None => self.open.push(Open { label: label.to_string(), saved: Saved { layout, bounds }, closed: None }),
+        }
+    }
+
     fn forget(&mut self, label: &str, now: Instant) {
         self.projects.remove(label);
         self.viewing.remove(label);
@@ -156,7 +175,7 @@ impl Inner {
 
 /// The windows to save: open ones, and ones closed within QUIT_GRACE.
 fn kept(open: &[Open], now: Instant) -> Vec<Saved> {
-    open.iter().filter(|o| o.closed.is_none_or(|t| now.duration_since(t) < QUIT_GRACE)).map(|o| o.saved.clone()).collect()
+    open.iter().filter(|o| !o.saved.layout.is_empty() && o.closed.is_none_or(|t| now.duration_since(t) < QUIT_GRACE)).map(|o| o.saved.clone()).collect()
 }
 
 const STORE: &str = "windows.json";
@@ -233,9 +252,21 @@ pub fn create(app: &AppHandle, windows: &Windows, init: &str, at: Option<(f64, f
 }
 
 fn create_sized(app: &AppHandle, windows: &Windows, init: &str, at: Option<(f64, f64)>, size: Option<(f64, f64)>) -> Result<(), String> {
+    create_with_saved(app, windows, init, at, size, None)
+}
+
+fn create_with_saved(
+    app: &AppHandle,
+    windows: &Windows,
+    init: &str,
+    at: Option<(f64, f64)>,
+    size: Option<(f64, f64)>,
+    saved: Option<Saved>,
+) -> Result<(), String> {
     let n = windows.next.fetch_add(1, Ordering::Relaxed) + 1;
+    let label = format!("w-{n}");
     let init = serde_json::to_string(init).map_err(|e| e.to_string())?;
-    let mut b = WebviewWindowBuilder::new(app, format!("w-{n}"), WebviewUrl::App("index.html".into()))
+    let mut b = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
         .title("blimp")
         .inner_size(1400.0, 900.0)
         .min_inner_size(900.0, 600.0)
@@ -246,7 +277,12 @@ fn create_sized(app: &AppHandle, windows: &Windows, init: &str, at: Option<(f64,
     if let Some((w, h)) = size {
         b = b.inner_size(w, h);
     }
-    b.build().map(|_| ()).map_err(|e| e.to_string())
+    windows.inner.lock().unwrap().register_open(&label, saved.unwrap_or(Saved { layout: String::new(), bounds: None }));
+    if let Err(e) = b.build() {
+        windows.inner.lock().unwrap().open.retain(|o| o.label != label);
+        return Err(e.to_string());
+    }
+    Ok(())
 }
 
 fn bounds(w: &Window) -> Option<[f64; 4]> {
@@ -274,11 +310,7 @@ fn percent(s: &str) -> String {
 pub fn save_window_layout(app: AppHandle, window: Window, windows: State<'_, Windows>, layout: String) {
     {
         let mut inner = windows.inner.lock().unwrap();
-        let label = window.label().to_string();
-        match inner.open.iter_mut().find(|o| o.label == label) {
-            Some(o) => o.saved.layout = layout,
-            None => inner.open.push(Open { label, saved: Saved { layout, bounds: bounds(&window) }, closed: None }),
-        }
+        inner.save_layout(window.label(), layout, bounds(&window));
     }
     windows.persist(&app);
 }
@@ -288,18 +320,23 @@ pub fn save_window_layout(app: AppHandle, window: Window, windows: State<'_, Win
 /// they were. None: nothing to restore (or already done), so the caller starts as usual.
 #[tauri::command]
 pub fn restore_windows(app: AppHandle, window: Window, windows: State<'_, Windows>) -> Option<String> {
-    let mut list = windows.inner.lock().unwrap().previous.take()?;
-    if list.is_empty() {
-        return None;
-    }
-    let first = list.remove(0);
+    let (first, list) = {
+        let mut inner = windows.inner.lock().unwrap();
+        let mut list = inner.previous.take()?;
+        if list.is_empty() {
+            return None;
+        }
+        let first = list.remove(0);
+        inner.register_open(window.label(), first.clone());
+        (first, list)
+    };
     if let Some(b) = first.bounds.filter(|b| on_screen(&app, b)) {
         let _ = window.set_position(LogicalPosition::new(b[0], b[1]));
         let _ = window.set_size(LogicalSize::new(b[2], b[3]));
     }
     for s in list {
         let b = s.bounds.filter(|b| on_screen(&app, b));
-        let _ = create_sized(&app, &windows, &format!("layout={}", percent(&s.layout)), b.map(|b| (b[0], b[1])), b.map(|b| (b[2], b[3])));
+        let _ = create_with_saved(&app, &windows, &format!("layout={}", percent(&s.layout)), b.map(|b| (b[0], b[1])), b.map(|b| (b[2], b[3])), Some(s));
     }
     Some(first.layout)
 }
@@ -625,5 +662,21 @@ mod tests {
         let o2 = inner.ownership();
         assert_eq!(o2.claimed.get("win1"), Some(&vec!["s/a".to_string()]));
         assert_eq!(o2.claimed.get("win2"), Some(&vec!["s/b".to_string(), "s/c".to_string()]));
+    }
+
+    #[test]
+    fn primary_owners_respects_registered_open_order_even_when_save_layout_arrives_out_of_order() {
+        let mut inner = Inner::default();
+        // restore_windows registers main first, then w-1.
+        inner.register_open("main", Saved { layout: "{}".into(), bounds: None });
+        inner.register_open("w-1", Saved { layout: "{}".into(), bounds: None });
+
+        // w-1's webview reports save_layout and set_ownership before main does.
+        inner.save_layout("w-1", "{\"tabs\":[]}".into(), None);
+        inner.save_layout("main", "{\"tabs\":[]}".into(), None);
+        inner.set_ownership("w-1", vec![], vec!["s\n/proj".into()]);
+        inner.set_ownership("main", vec![], vec!["s\n/proj".into()]);
+
+        assert_eq!(inner.primary_owners().get("s\n/proj").map(String::as_str), Some("main"));
     }
 }

@@ -242,6 +242,7 @@ export function App() {
   // per project ("<server key>\n<dir>"): each running session appears in at most one open window's
   // session list at a time.
   const [ownership, setOwnershipState] = useState<Ownership>({ claimed: {}, primary: {} });
+  const [ownershipReady, setOwnershipReady] = useState(() => !inTauri());
   const [myLabel, setMyLabel] = useState("");
   const me = useRef<string | null>(null);
   // Another window took one of this window's sessions, or has one this window filled in on its own.
@@ -268,6 +269,7 @@ export function App() {
       if (live) {
         setMyLabel(me.current ?? "");
         setOwnershipState(o);
+        setOwnershipReady(true);
       }
     })();
     return () => void (live = false);
@@ -278,6 +280,7 @@ export function App() {
       me.current = label;
       setMyLabel(label);
       setOwnershipState(o);
+      if (label) setOwnershipReady(true);
     }).then((f) => (off = f));
     return () => {
       off();
@@ -864,7 +867,7 @@ export function App() {
         const key = wbKey(l, r);
         const opener = refFor(openers, key, () => {});
         const pk = projectKey(t.server, r);
-        const isPrimary = t.owned === undefined && (!ownership.primary[pk] || ownership.primary[pk] === myLabel);
+        const isPrimary = t.owned === undefined && ownershipReady && (!inTauri() || !ownership.primary[pk] || ownership.primary[pk] === myLabel);
         return (
           <Workbench
             key={key}
@@ -896,7 +899,7 @@ export function App() {
                 onAddOwned={(names) =>
                   setLayout((x) => {
                     const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
-                    return x && idx >= 0 ? addOwned(x, idx, names) : x;
+                    return x && idx >= 0 ? addOwned(x, idx, names, { scope: ownershipReady && !isPrimary }) : x;
                   })
                 }
                 isPrimary={isPrimary}

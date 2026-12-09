@@ -275,8 +275,8 @@ export function TerminalPane(props: {
       props.onTake(name);
       const t = targetAt(x, y);
       if (t) return onPanes((q) => dropAt(q, name, t.at, t.side));
-      if (overListAt(x, y)) return onPanes((q) => (q.panes.length && (props.isPrimary || props.owned !== undefined) ? q : show(q, name)));
-      onPanes((q) => (q.panes.length ? (props.owned !== undefined ? q : dropAt(q, name, q.panes.length - 1, "right")) : show(q, name)));
+      if (overListAt(x, y)) return onPanes((q) => (q.panes.length ? q : show(q, name)));
+      onPanes((q) => (q.panes.length ? (props.owned !== undefined || !props.isPrimary ? q : dropAt(q, name, q.panes.length - 1, "right")) : show(q, name)));
     },
     release: (name) => {
       away.add(name);
