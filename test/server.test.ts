@@ -3104,3 +3104,68 @@ describe("texting the assistant", () => {
       expect([r.status, await r.json()]).toEqual([403, { error: "messages is off" }]);
   });
 });
+
+describe("markers", () => {
+  const markersFile = join(tmp, "markers.json");
+  const putMarker = (key: string, body: unknown) =>
+    api(`/markers/${key}`, { method: "PUT", body: JSON.stringify(body) });
+
+  test("PUT and DELETE /markers/:key validate key and body, persist atomically at mode 0600, and trigger events tick", async () => {
+    const uuid = "0505a17a-ca61-499f-92c7-2b0bbef7682e";
+    const nameKey = "name:blimp-123456";
+
+    // Unauthorized
+    expect((await api(`/markers/${uuid}`, { method: "PUT", body: JSON.stringify({ kind: "color", value: "red" }) }, false)).status).toBe(401);
+    expect((await api(`/markers/${uuid}`, { method: "DELETE" }, false)).status).toBe(401);
+
+    // Bad keys
+    for (const badKey of ["random-string", "..%2Fetc", "name%3A..%2Fbad", "name%3A"]) {
+      expect((await putMarker(badKey, { kind: "color", value: "red" })).status).toBe(400);
+      expect((await api(`/markers/${badKey}`, { method: "DELETE" })).status).toBe(400);
+    }
+
+    // Bad bodies
+    expect((await api(`/markers/${uuid}`, { method: "PUT", body: "not json" })).status).toBe(400);
+    for (const badBody of [null, [], {}, { kind: "color", value: "pink" }, { kind: "icon", value: "skull" }, { kind: "color", value: "star" }, { kind: "icon", value: "red" }, { kind: "other", value: "red" }]) {
+      expect((await putMarker(uuid, badBody)).status).toBe(400);
+    }
+    expect(existsSync(markersFile)).toBe(false);
+
+    // Connect an events listener to exercise publishSessionsNow(server) on PUT/DELETE
+    const e = await socket("/events");
+    await until(() => e.messages.some((m) => m.type === "sessions"), "initial sessions on events");
+
+    try {
+      const r1 = await putMarker(uuid, { kind: "color", value: "blue" });
+      expect(r1.status).toBe(204);
+      expect(await r1.text()).toBe("");
+      expect(statSync(markersFile).mode & 0o777).toBe(0o600);
+      expect(existsSync(`${markersFile}.tmp`)).toBe(false);
+
+      const r2 = await putMarker(nameKey, { kind: "icon", value: "rocket" });
+      expect(r2.status).toBe(204);
+
+      const stored = JSON.parse(readFileSync(markersFile, "utf8"));
+      expect(stored[uuid]).toMatchObject({ kind: "color", value: "blue" });
+      expect(typeof stored[uuid].at).toBe("number");
+      expect(stored[nameKey]).toMatchObject({ kind: "icon", value: "rocket" });
+      expect(typeof stored[nameKey].at).toBe("number");
+
+      // Update existing key
+      expect((await putMarker(nameKey, { kind: "color", value: "green" })).status).toBe(204);
+      expect(JSON.parse(readFileSync(markersFile, "utf8"))[nameKey]).toMatchObject({ kind: "color", value: "green" });
+
+      // Delete one, then the other, then deleting absent valid key still returns 204
+      expect((await api(`/markers/${nameKey}`, { method: "DELETE" })).status).toBe(204);
+      const afterDel = JSON.parse(readFileSync(markersFile, "utf8"));
+      expect(afterDel[nameKey]).toBeUndefined();
+      expect(afterDel[uuid]).toMatchObject({ kind: "color", value: "blue" });
+
+      expect((await api(`/markers/${uuid}`, { method: "DELETE" })).status).toBe(204);
+      expect(JSON.parse(readFileSync(markersFile, "utf8"))).toEqual({});
+      expect((await api(`/markers/${uuid}`, { method: "DELETE" })).status).toBe(204);
+    } finally {
+      e.ws.close();
+    }
+  });
+});

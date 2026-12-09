@@ -32,6 +32,7 @@ let last = "";
 let lastPorts = "";
 let ticks = 0;
 let checking = false;
+let pending = false;
 
 // With each running folder's paragraph (digests.ts), so a new one reaches the phone as the list does.
 const sessionsMessage = (zmx: string) => {
@@ -58,7 +59,20 @@ async function tick(server: Server) {
   } catch {
   } finally {
     checking = false;
+    if (pending && listeners > 0) {
+      pending = false;
+      void tick(server);
+    }
   }
+}
+
+export function publishSessionsNow(server: Server): void {
+  if (listeners <= 0) return;
+  if (checking) {
+    pending = true;
+    return;
+  }
+  void tick(server);
 }
 
 export async function openEvents(ws: ServerWebSocket<EventsData>, server: Server) {
@@ -148,5 +162,6 @@ export function closeEvents(ws: ServerWebSocket<EventsData>) {
     ticker = undefined;
     last = "";
     lastPorts = "";
+    pending = false;
   }
 }

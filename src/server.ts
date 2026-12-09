@@ -13,13 +13,14 @@ import { newScan, readLast } from "./chat";
 import { writeMcpConfig } from "./browser/mcp";
 import { browserTabs, closeTab, hasTab, onBrowserChange, openTab, startBrowserGate, viewTab } from "./browser/service";
 import { type ChatData, chatData, chatMessage, closeChat, openChat } from "./chatsocket";
-import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents } from "./events";
+import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishSessionsNow } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDir, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
 import { conversations, projectFolderName, recentFolders, resumedKind, tempRoots } from "./folders";
 import { CLAUDE_KINDS, installed, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
 import { saveJob } from "./jobs";
+import { isValidMarkerKey, parseMarker, removeMarker, setMarker } from "./markers";
 import { markSent, messagesOn, readRelayKey } from "./messages/store";
 import { startMessages, theTexter } from "./messages/texter";
 import { addOpened, readOpened } from "./opened";
@@ -269,6 +270,20 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   }
   if (secret && secret[2] && req.method === "POST") {
     await tellSecret(decodeURIComponent(secret[1]), ((await req.json()) as Record<string, unknown> | null)?.session);
+    return new Response(null, { status: 204 });
+  }
+
+  // Manual color dots and icons on sessions and past conversations (markers.ts).
+  const marker = path.match(/^\/markers\/([^/]+)$/);
+  if (marker && (req.method === "PUT" || req.method === "DELETE")) {
+    const key = decodeURIComponent(marker[1]);
+    if (!isValidMarkerKey(key)) throw new HttpError(400, "invalid marker key");
+    if (req.method === "PUT") {
+      setMarker(key, parseMarker(await req.json()));
+    } else {
+      removeMarker(key);
+    }
+    publishSessionsNow(server);
     return new Response(null, { status: 204 });
   }
 
