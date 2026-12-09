@@ -3,7 +3,22 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserMcpConfigPath, mcpConfig, mcpConfigPath } from "../src/browser/mcp";
-import { installed, kindLabel, launchFor, listKinds, modelLabel, readKindsFile } from "../src/kinds";
+import {
+  customKindModel,
+  effectiveKind,
+  harnessOf,
+  installed,
+  isAntigravityCommand,
+  isAntigravityKind,
+  isClaudeKind,
+  kindLabel,
+  launchFor,
+  listKinds,
+  modelLabel,
+  pillFor,
+  readKindsFile,
+  type Custom,
+} from "../src/kinds";
 
 // A temp home with nothing in it: no Z.ai key, no ~/.codex, no kinds.json.
 const home = mkdtempSync(join(tmpdir(), "blimp-kinds-"));
@@ -187,13 +202,189 @@ test("mcp.json: blimp's server always, the browser's when asked", () => {
   });
 });
 
-test("a custom kind may run as a built-in Claude kind; anything else is refused", () => {
+test("a custom kind may run as a built-in Claude or Antigravity kind; anything else is refused", () => {
   const f = join(home, "runas.json");
   writeFileSync(f, JSON.stringify({ kinds: [{ id: "mine", label: "Mine", command: ["claude-glm"], kind: "claude-glm" }] }));
   expect(readKindsFile(f).kinds[0].kind).toBe("claude-glm");
+  writeFileSync(f, JSON.stringify({ kinds: [{ id: "agy-wrap", label: "AGY", command: ["agy-wrap"], kind: "antigravity" }] }));
+  expect(readKindsFile(f).kinds[0].kind).toBe("antigravity");
   writeFileSync(f, JSON.stringify({ kinds: [{ id: "mine", label: "Mine", command: ["zsh"], kind: "shell" }] }));
   const bad = readKindsFile(f);
   expect(bad.kinds).toEqual([]);
-  expect(bad.note).toContain('can run as only "claude" or "claude-glm"');
+  expect(bad.note).toContain('can run as only "claude", "claude-glm", or "antigravity"');
+  // A custom kind cannot shadow built-in "antigravity".
+  writeFileSync(f, JSON.stringify({ kinds: [{ id: "antigravity", label: "Mine", command: ["agy"] }] }));
+  expect(readKindsFile(f).note).toContain("built-in");
   rmSync(f);
+});
+
+test("listKinds includes antigravity right after codex only when agy is installed", () => {
+  const f = join(home, "agy-list.json");
+  writeFileSync(f, JSON.stringify({ kinds: [{ id: "aider", label: "Aider", command: ["aider"] }] }));
+  expect(listKinds(new Set(["claude", "codex", "aider"]), home, f).map((k) => k.id)).toEqual([
+    "claude",
+    "claude-glm",
+    "codex",
+    "aider",
+    "shell",
+  ]);
+  const withAgy = listKinds(new Set(["claude", "codex", "agy", "aider"]), home, f);
+  expect(withAgy.map((k) => k.id)).toEqual(["claude", "claude-glm", "codex", "antigravity", "aider", "shell"]);
+  expect(withAgy[3]).toEqual({ id: "antigravity", label: "Antigravity", available: true });
+  rmSync(f);
+});
+
+test("isAntigravityCommand and customKindModel inspect custom commands", () => {
+  expect(isAntigravityCommand(["/Users/mbeato/.local/bin/agy", "--model", "gemini-4-neon-high"])).toBe(true);
+  expect(isAntigravityCommand(["agy"])).toBe(true);
+  expect(isAntigravityCommand(["/usr/local/bin/agy-wrapper"])).toBe(false);
+  expect(isAntigravityCommand(["claude"])).toBe(false);
+  expect(isAntigravityCommand([])).toBe(false);
+
+  expect(customKindModel(["/Users/mbeato/.local/bin/agy", "--model", "gemini-4-neon-high"])).toBe("gemini-4-neon-high");
+  expect(customKindModel(["agy", "--model=foo"])).toBe("foo");
+  expect(customKindModel(["agy", "--model"])).toBeUndefined();
+  expect(customKindModel(["agy", "--model="])).toBeUndefined();
+  expect(customKindModel(["agy", "--model", "--other"])).toBeUndefined();
+  expect(customKindModel(["agy"])).toBeUndefined();
+});
+
+test("effectiveKind, isClaudeKind, and isAntigravityKind classify built-in and custom kinds", () => {
+  const custom: Custom[] = [
+    { id: "gemini-neon", label: "Gemini Neon", command: ["/Users/mbeato/.local/bin/agy", "--model", "gemini-4-neon-high"], env: {} },
+    { id: "agy-wrapper", label: "AGY Wrap", command: ["my-agy"], env: {}, kind: "antigravity" },
+    { id: "claude-custom", label: "Custom Claude", command: ["my-claude"], env: {}, kind: "claude" },
+    { id: "claude-glm-morph", label: "GLM + Morph", command: ["claude-glm-morph"], env: {}, kind: "claude-glm" },
+    { id: "penharness", label: "PenHarness", command: ["penharness"], env: {} },
+  ];
+
+  expect(effectiveKind("gemini-neon", custom)).toBe("antigravity");
+  expect(effectiveKind("agy-wrapper", custom)).toBe("antigravity");
+  expect(effectiveKind("claude-custom", custom)).toBe("claude");
+  expect(effectiveKind("claude-glm-morph", custom)).toBe("claude-glm");
+  expect(effectiveKind("penharness", custom)).toBe("penharness");
+  expect(effectiveKind("antigravity", custom)).toBe("antigravity");
+
+  expect(isAntigravityKind("antigravity", custom)).toBe(true);
+  expect(isAntigravityKind("gemini-neon", custom)).toBe(true);
+  expect(isAntigravityKind("agy-wrapper", custom)).toBe(true);
+  expect(isAntigravityKind("claude", custom)).toBe(false);
+  expect(isAntigravityKind("penharness", custom)).toBe(false);
+
+  expect(isClaudeKind("claude", custom)).toBe(true);
+  expect(isClaudeKind("claude-glm", custom)).toBe(true);
+  expect(isClaudeKind("claude-morph", custom)).toBe(true);
+  expect(isClaudeKind("claude-custom", custom)).toBe(true);
+  expect(isClaudeKind("claude-glm-morph", custom)).toBe(true);
+  expect(isClaudeKind("gemini-neon", custom)).toBe(false);
+  expect(isClaudeKind("penharness", custom)).toBe(false);
+});
+
+test("launchFor supports built-in antigravity, custom antigravity resume, and custom claude resume", async () => {
+  const bin = join(home, "bin-agy");
+  process.env.SHELL = loginShellWith(bin);
+  program(bin, "agy");
+  program(bin, "claude-glm-morph");
+  program(bin, "codex");
+
+  const nestedBin = join(home, "bin-agy-nested");
+  mkdirSync(nestedBin, { recursive: true });
+  program(nestedBin, "agy");
+  const fullAgy = join(nestedBin, "agy");
+  const fullMorph = join(bin, "claude-glm-morph");
+
+  const f = join(home, "agy-kinds.json");
+  writeFileSync(
+    f,
+    JSON.stringify({
+      kinds: [
+        { id: "gemini-neon", label: "Gemini Neon", command: [fullAgy, "--model", "gemini-4-neon-high"] },
+        { id: "claude-glm-morph", label: "GLM + Morph", command: [fullMorph], kind: "claude-glm" },
+        { id: "review", label: "Review", command: ["codex", "--profile", "x"] },
+      ],
+    }),
+  );
+
+  expect(await launchFor("antigravity", undefined, home, f)).toEqual({
+    script: 'exec agy "$@"',
+    args: ["agy"],
+  });
+  expect(await launchFor("antigravity", "uuid-1234", home, f)).toEqual({
+    script: 'exec agy "$@"',
+    args: ["agy", "--resume", "uuid-1234"],
+  });
+  expect(await launchFor("antigravity", undefined, home, f, undefined, { model: "gemini-4-neon-high" })).toEqual({
+    script: 'exec agy "$@"',
+    args: ["agy", "--model", "gemini-4-neon-high"],
+  });
+  expect(await launchFor("antigravity", "uuid-1234", home, f, undefined, { model: "gemini-4-neon-high" })).toEqual({
+    script: 'exec agy "$@"',
+    args: ["agy", "--resume", "uuid-1234"],
+  });
+  expect(await launchFor("gemini-neon", "uuid-5678", home, f)).toEqual({
+    script: 'exec "$@"',
+    args: ["blimp", fullAgy, "--model", "gemini-4-neon-high", "--resume", "uuid-5678"],
+    env: {},
+  });
+  expect(await launchFor("claude-glm-morph", "uuid-9999", home, f)).toEqual({
+    script: 'exec "$@"',
+    args: ["blimp", fullMorph, "--resume", "uuid-9999"],
+    env: {},
+  });
+  expect(await launchFor("review", "uuid-ignored", home, f)).toEqual({
+    script: 'exec "$@"',
+    args: ["blimp", "codex", "--profile", "x"],
+    env: {},
+  });
+
+  // When agy is not in the login shell's PATH, built-in antigravity cannot start.
+  process.env.SHELL = loginShellWith(join(home, "bin-no-agy"));
+  program(join(home, "bin-no-agy"), "claude");
+  await expect(launchFor("antigravity", undefined, home, kindsWith("no-agy-tool"))).rejects.toThrow("no kind of session called antigravity");
+  rmSync(f);
+});
+
+test("harnessOf and pillFor derive harness and pill text across all kinds and models", () => {
+  const custom: Custom[] = [
+    { id: "claude-morph", label: "Claude on Morph", command: ["claude-morph"], env: {}, kind: "claude" },
+    { id: "claude-glm-morph", label: "GLM + Morph", command: ["claude-glm-morph"], env: {}, kind: "claude-glm" },
+    { id: "gemini-neon", label: "Gemini Neon", command: ["/Users/mbeato/.local/bin/agy", "--model", "gemini-4-neon-high"], env: {} },
+    { id: "penharness", label: "PenHarness", command: ["penharness"], env: {} },
+  ];
+
+  expect(harnessOf("claude", custom)).toBe("claude");
+  expect(harnessOf("claude-morph", custom)).toBe("claude");
+  expect(harnessOf("claude-glm", custom)).toBe("glm");
+  expect(harnessOf("claude-glm-morph", custom)).toBe("glm");
+  expect(harnessOf("codex", custom)).toBe("codex");
+  expect(harnessOf("codex-login", custom)).toBe("codex");
+  expect(harnessOf("antigravity", custom)).toBe("antigravity");
+  expect(harnessOf("gemini-neon", custom)).toBe("antigravity");
+  expect(harnessOf("shell", custom)).toBe("shell");
+  expect(harnessOf("run", custom)).toBe("run");
+  expect(harnessOf("penharness", custom)).toBe("custom");
+
+  expect(pillFor("claude", "claude-fable-4", custom)).toEqual({ harness: "claude", text: "Claude · Fable" });
+  expect(pillFor("claude", undefined, custom)).toEqual({ harness: "claude", text: "Claude" });
+  expect(pillFor("claude-morph", "claude-opus-5", custom)).toEqual({ harness: "claude", text: "Claude on Morph · Opus" });
+  expect(pillFor("claude-morph", undefined, custom)).toEqual({ harness: "claude", text: "Claude on Morph" });
+
+  expect(pillFor("claude-glm", "GLM-5.4", custom)).toEqual({ harness: "glm", text: "GLM 5.4" });
+  expect(pillFor("claude-glm", undefined, custom)).toEqual({ harness: "glm", text: "GLM" });
+  expect(pillFor("claude-glm", undefined, custom, "GLM-5.3")).toEqual({ harness: "glm", text: "GLM 5.3" });
+  expect(pillFor("claude-glm-morph", undefined, custom)).toEqual({ harness: "glm", text: "GLM + Morph" });
+
+  expect(pillFor("codex", undefined, custom)).toEqual({ harness: "codex", text: "Codex" });
+  expect(pillFor("codex-login", undefined, custom)).toEqual({ harness: "codex", text: "Codex sign-in" });
+
+  expect(pillFor("antigravity", "gemini-4-neon-high", custom)).toEqual({ harness: "antigravity", text: "AGY · Neon" });
+  expect(pillFor("antigravity", undefined, custom)).toEqual({ harness: "antigravity", text: "AGY" });
+  expect(pillFor("gemini-neon", undefined, custom)).toEqual({ harness: "antigravity", text: "AGY · Neon" });
+  expect(pillFor("gemini-neon", "gemini-4-pro", custom)).toEqual({ harness: "antigravity", text: "AGY · Pro" });
+
+  expect(pillFor("shell", undefined, custom)).toEqual({ harness: "shell", text: "Shell" });
+  expect(pillFor("run", undefined, custom)).toEqual({ harness: "run", text: "Run" });
+  expect(pillFor("penharness", undefined, custom)).toEqual({ harness: "custom", text: "PenHarness" });
+  expect(pillFor("gone-from-file", undefined, custom)).toEqual({ harness: "custom", text: "gone-from-file" });
+  expect(kindLabel("antigravity", custom)).toBe("Antigravity");
 });
