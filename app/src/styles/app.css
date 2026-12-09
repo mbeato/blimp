@@ -1051,6 +1051,21 @@ body.dragging-session * {
   background: var(--bg-side);
 }
 
+.slist.drop-list {
+  position: relative;
+}
+
+.slist.drop-list::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 1px solid var(--focus);
+  border-radius: 4px;
+  background: var(--selected);
+  pointer-events: none;
+}
+
 .slist-scroll {
   flex: 1;
   min-height: 0;

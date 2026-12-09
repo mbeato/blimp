@@ -112,6 +112,30 @@ describe("the list's order", () => {
   });
 });
 
+describe("owned sessions on Panes", () => {
+  test("prune drops ended sessions from owned too and returns same object when nothing ended", () => {
+    const p = { ...P(["a"], 0), owned: ["a", "b", "c"] };
+    expect(prune(p, () => true)).toBe(p);
+    expect(prune(p, (n) => n !== "b")).toEqual({ ...P(["a"], 0), owned: ["a", "c"] });
+    expect(prune(p, () => false)).toEqual({ ...P([], 0), owned: [] });
+  });
+
+  test("forget removes moved sessions from owned as well as panes and groups", () => {
+    const p = { ...P(["a"], 0, [["b", "c"]]), owned: ["a", "b", "c", "d"] };
+    expect(forget(p, ["b", "d"])).toEqual({ ...P(["a"], 0), owned: ["a", "c"] });
+    expect(forget(p, ["z"])).toBe(p);
+  });
+
+  test("show, dropAt, removePane, unsplit preserve owned", () => {
+    const owned = ["a", "b", "c"];
+    const p = { ...P(["a", "b"], 0, [["c", "d"]]), owned };
+    expect(show(p, "c").owned).toEqual(owned);
+    expect(dropAt(p, "d", 0, "left").owned).toEqual(owned);
+    expect(removePane(p, 1).owned).toEqual(owned);
+    expect(unsplit(p, "a").owned).toEqual(owned);
+  });
+});
+
 describe("dropTarget", () => {
   test("left or right half of the split under the pointer", () => {
     const s = [0.5, 0.5];

@@ -36,17 +36,26 @@ pub struct Windows {
     next: AtomicU64,
 }
 
+#[derive(Clone, Serialize)]
+pub struct OwnershipPayload {
+    claimed: HashMap<String, Vec<String>>,
+    primary: HashMap<String, String>,
+}
+
 #[derive(Default)]
 struct Inner {
     /// Window label -> the "<server key>\n<folder>" of each of its tabs.
     projects: HashMap<String, Vec<String>>,
+    /// Window label -> the "<server key>\n<folder>" of its unscoped (non-pop-out) tabs.
+    unscoped_projects: HashMap<String, Vec<String>>,
     /// Window label -> the "<server key>/<session>"s on screen (one per terminal split), only
     /// while that window has focus.
     viewing: HashMap<String, Vec<String>>,
     /// Waits already announced: "<server key>/<session>/<wait start>".
     noticed: HashSet<String>,
-    /// Window label -> the "<server key>/<session>" of every split in every one of its tabs, kept
-    /// while the window is in the background too, so other windows can say "in another window".
+    /// Window label -> the "<server key>/<session>" explicitly claimed across its tabs (active
+    /// splits and kept split groups, plus all `owned` sessions on scoped tabs), kept while in the
+    /// background too so sessions appear in at most one window at a time.
     shown: HashMap<String, Vec<String>>,
     /// "<server key>/<session>" -> the window that last took it on purpose (a click, a drop, ⌘K),
     /// until that window stops showing it: if another window shows it too, this one keeps it.
@@ -91,6 +100,58 @@ impl Inner {
         self.taken.insert(session.to_string(), label.to_string());
         self.shown.iter().filter(|(l, v)| *l != label && v.iter().any(|s| s == session)).map(|(l, _)| l.clone()).collect()
     }
+
+    fn set_ownership(&mut self, label: &str, claimed: Vec<String>, unscoped_projects: Vec<String>) -> Vec<(String, String)> {
+        self.unscoped_projects.insert(label.to_string(), unscoped_projects);
+        self.show(label, claimed)
+    }
+
+    fn primary_owners(&self) -> HashMap<String, String> {
+        let mut primary = HashMap::new();
+        for o in self.open.iter().filter(|o| o.closed.is_none()) {
+            if let Some(projects) = self.unscoped_projects.get(&o.label) {
+                for p in projects {
+                    primary.entry(p.clone()).or_insert_with(|| o.label.clone());
+                }
+            }
+        }
+        // Fallback if a window reported unscoped_projects before save_window_layout added it to `open`.
+        let mut extra: Vec<&String> = self.unscoped_projects.keys().filter(|l| !self.open.iter().any(|o| &o.label == *l)).collect();
+        extra.sort();
+        for label in extra {
+            if let Some(projects) = self.unscoped_projects.get(label) {
+                for p in projects {
+                    primary.entry(p.clone()).or_insert_with(|| label.clone());
+                }
+            }
+        }
+        primary
+    }
+
+    fn ownership(&self) -> OwnershipPayload {
+        let mut claimed = HashMap::new();
+        for (label, sessions) in &self.shown {
+            let filtered = sessions
+                .iter()
+                .filter(|s| !self.taken.get(*s).is_some_and(|owner| owner != label && self.shown.get(owner).is_some_and(|v| v.contains(*s))))
+                .cloned()
+                .collect();
+            claimed.insert(label.clone(), filtered);
+        }
+        OwnershipPayload { claimed, primary: self.primary_owners() }
+    }
+
+    fn forget(&mut self, label: &str, now: Instant) {
+        self.projects.remove(label);
+        self.viewing.remove(label);
+        self.shown.remove(label);
+        self.unscoped_projects.remove(label);
+        self.taken.retain(|_, l| l != label);
+        self.focus_order.retain(|l| l != label);
+        if let Some(o) = self.open.iter_mut().find(|o| o.label == label) {
+            o.closed = Some(now);
+        }
+    }
 }
 
 /// The windows to save: open ones, and ones closed within QUIT_GRACE.
@@ -132,19 +193,12 @@ impl Windows {
     /// A window closed: forget what it showed, and tell the others. Its tabs stay saved for a
     /// moment, in case this is the app quitting (QUIT_GRACE).
     pub fn forget(&self, app: &AppHandle, label: &str) {
-        let shown = {
+        let ownership = {
             let mut inner = self.inner.lock().unwrap();
-            inner.projects.remove(label);
-            inner.viewing.remove(label);
-            inner.shown.remove(label);
-            inner.taken.retain(|_, l| l != label);
-            inner.focus_order.retain(|l| l != label);
-            if let Some(o) = inner.open.iter_mut().find(|o| o.label == label) {
-                o.closed = Some(Instant::now());
-            }
-            inner.shown.clone()
+            inner.forget(label, Instant::now());
+            inner.ownership()
         };
-        let _ = app.emit("shown", shown);
+        let _ = app.emit("ownership", ownership);
         self.persist(app);
     }
 
@@ -354,10 +408,11 @@ pub fn focus_project(
     let label = {
         let inner = windows.inner.lock().unwrap();
         inner
-            .projects
-            .iter()
-            .find(|(k, v)| *k != window.label() && v.contains(&project))
-            .map(|(k, _)| k.clone())
+            .primary_owners()
+            .get(&project)
+            .filter(|l| *l != window.label())
+            .cloned()
+            .or_else(|| inner.projects.iter().find(|(k, v)| *k != window.label() && v.contains(&project)).map(|(k, _)| k.clone()))
     };
     let Some(w) = label.and_then(|l| app.get_window(&l)) else {
         return Ok(false);
@@ -368,25 +423,26 @@ pub fn focus_project(
     Ok(true)
 }
 
-/// Every session this window has in a split, in any tab. Every window gets the new map ("shown"),
-/// and so does the caller, as the return value.
+/// Every session this window explicitly claims across its tabs and the unscoped projects it has
+/// open. Every window gets the updated ownership map ("ownership"), and so does the caller.
 #[tauri::command]
-pub fn set_shown(
+pub fn set_ownership(
     app: AppHandle,
     window: Window,
     windows: State<'_, Windows>,
-    sessions: Vec<String>,
-) -> HashMap<String, Vec<String>> {
-    let (shown, release) = {
+    claimed: Vec<String>,
+    unscoped_projects: Vec<String>,
+) -> OwnershipPayload {
+    let (ownership, release) = {
         let mut inner = windows.inner.lock().unwrap();
-        let release = inner.show(window.label(), sessions);
-        (inner.shown.clone(), release)
+        let release = inner.set_ownership(window.label(), claimed, unscoped_projects);
+        (inner.ownership(), release)
     };
-    let _ = app.emit("shown", shown.clone());
+    let _ = app.emit("ownership", ownership.clone());
     for (l, s) in release {
         let _ = app.emit_to(l.as_str(), "release-session", s);
     }
-    shown
+    ownership
 }
 
 /// A click on a session another window shows: that window comes forward and shows it
@@ -401,7 +457,12 @@ pub fn focus_session(
 ) -> Result<bool, String> {
     let label = {
         let inner = windows.inner.lock().unwrap();
-        inner.shown.iter().find(|(k, v)| *k != window.label() && v.contains(&session)).map(|(k, _)| k.clone())
+        inner
+            .taken
+            .get(&session)
+            .filter(|l| *l != window.label() && inner.shown.get(*l).is_some_and(|v| v.contains(&session)))
+            .cloned()
+            .or_else(|| inner.shown.iter().find(|(k, v)| *k != window.label() && v.contains(&session)).map(|(k, _)| k.clone()))
     };
     let Some(w) = label.and_then(|l| app.get_window(&l)) else {
         return Ok(false);
@@ -502,5 +563,67 @@ mod tests {
     #[test]
     fn layouts_go_into_a_query_safely() {
         assert_eq!(percent(r#"{"a":"b c&d"}"#), "%7B%22a%22%3A%22b%20c%26d%22%7D");
+    }
+
+    #[test]
+    fn two_unscoped_windows_pick_first_open_as_primary_and_promote_second_on_forget() {
+        let mut inner = Inner::default();
+        inner.open.push(open("main", None));
+        inner.open.push(open("w-1", None));
+
+        inner.set_ownership("main", vec![], vec!["s\n/proj".into()]);
+        inner.set_ownership("w-1", vec![], vec!["s\n/proj".into()]);
+        assert_eq!(inner.ownership().primary.get("s\n/proj").map(String::as_str), Some("main"));
+
+        inner.forget("main", Instant::now());
+        let o = inner.ownership();
+        assert_eq!(o.primary.get("s\n/proj").map(String::as_str), Some("w-1"));
+        assert!(!o.claimed.contains_key("main"));
+    }
+
+    #[test]
+    fn scoped_popout_keeps_all_owned_sessions_claimed_until_closed() {
+        let mut inner = Inner::default();
+        inner.open.push(open("win1", None));
+        inner.open.push(open("win2", None));
+
+        inner.set_ownership("win1", vec!["s/a".into()], vec!["s\n/proj".into()]);
+        // win2 is scoped and claims both s/b and s/c even when only s/b is focused in panes.
+        inner.set_ownership("win2", vec!["s/b".into(), "s/c".into()], vec![]);
+
+        let o = inner.ownership();
+        assert_eq!(o.claimed.get("win1"), Some(&vec!["s/a".to_string()]));
+        assert_eq!(o.claimed.get("win2"), Some(&vec!["s/b".to_string(), "s/c".to_string()]));
+        assert_eq!(o.primary.get("s\n/proj").map(String::as_str), Some("win1"));
+
+        // Closing win2 removes all its claims so s/b and s/c return to win1.
+        inner.forget("win2", Instant::now());
+        let after = inner.ownership();
+        assert!(!after.claimed.contains_key("win2"));
+    }
+
+    #[test]
+    fn take_transfers_session_from_win1_to_win2_and_releases_win1() {
+        let mut inner = Inner::default();
+        inner.open.push(open("win1", None));
+        inner.open.push(open("win2", None));
+
+        inner.set_ownership("win1", vec!["s/a".into(), "s/c".into()], vec!["s\n/proj".into()]);
+        inner.set_ownership("win2", vec!["s/b".into()], vec![]);
+
+        assert_eq!(inner.take("win2", "s/c"), vec!["win1".to_string()]);
+        let release = inner.set_ownership("win2", vec!["s/b".into(), "s/c".into()], vec![]);
+        assert_eq!(release, vec![go("win1", "s/c")]);
+
+        // Even before win1 processes release-session, ownership.claimed assigns s/c exclusively to win2.
+        let o = inner.ownership();
+        assert_eq!(o.claimed.get("win1"), Some(&vec!["s/a".to_string()]));
+        assert_eq!(o.claimed.get("win2"), Some(&vec!["s/b".to_string(), "s/c".to_string()]));
+
+        // win1 processes release-session and drops s/c cleanly.
+        assert!(inner.set_ownership("win1", vec!["s/a".into()], vec!["s\n/proj".into()]).is_empty());
+        let o2 = inner.ownership();
+        assert_eq!(o2.claimed.get("win1"), Some(&vec!["s/a".to_string()]));
+        assert_eq!(o2.claimed.get("win2"), Some(&vec!["s/b".to_string(), "s/c".to_string()]));
     }
 }

@@ -25,17 +25,24 @@ export const tabKey = (t: Tab) => `${t.server}\n${t.dir ?? ""}`;
 
 // Opens a folder in a new tab, or brings its tab to the front, and shows `session` there if given.
 // dir null is Home, which is always the first tab: another server's Home replaces it.
-export function openTab(l: Layout, server: string, dir: string | null, session?: string): Layout {
+export function openTab(l: Layout, server: string, dir: string | null, session?: string, opts?: { scoped?: boolean }): Layout {
   const tabs = [...l.tabs];
   let i: number;
   if (dir === null) {
     i = 0;
     if (tabs[0].server !== server) tabs[0] = homeTab(server);
+    if (opts?.scoped && tabs[0].owned === undefined && !tabs[0].panes.length && !tabs[0].groups.length) {
+      tabs[0] = { ...tabs[0], owned: [] };
+    }
   } else {
     i = tabs.findIndex((t) => t.server === server && t.dir === dir);
-    if (i < 0) i = tabs.push({ server, dir, panes: [], focus: 0, groups: [] }) - 1;
+    if (i < 0) i = tabs.push({ server, dir, panes: [], focus: 0, groups: [], ...(opts?.scoped && { owned: [] }) }) - 1;
   }
-  if (session) tabs[i] = { ...tabs[i], ...showSession(tabs[i], session) };
+  if (session) {
+    const t = tabs[i];
+    const owned = t.owned ? (t.owned.includes(session) ? t.owned : [...t.owned, session]) : undefined;
+    tabs[i] = { ...t, ...showSession(t, session), ...(owned !== undefined && { owned }) };
+  }
   return { ...l, tabs, active: i };
 }
 
@@ -55,8 +62,52 @@ export function stepTab(l: Layout, by: 1 | -1): Layout {
 
 export const setPanes = (l: Layout, i: number, p: Panes): Layout => ({
   ...l,
-  tabs: l.tabs.map((t, j) => (j === i ? { ...t, panes: p.panes, focus: p.focus, groups: p.groups, ...(p.order && { order: p.order }) } : t)),
+  tabs: l.tabs.map((t, j) =>
+    j === i
+      ? {
+          ...t,
+          panes: p.panes,
+          focus: p.focus,
+          groups: p.groups,
+          ...(p.order && { order: p.order }),
+          ...(p.owned !== undefined && { owned: p.owned }),
+        }
+      : t,
+  ),
 });
+
+// Adds sessions to a scoped tab's owned list without duplicates; no-op on unscoped tabs.
+export function addOwned(l: Layout, i: number, names: string[]): Layout {
+  const t = l.tabs[i];
+  if (!t || t.owned === undefined) return l;
+  const next = [...t.owned];
+  for (const n of names) if (!next.includes(n)) next.push(n);
+  if (next.length === t.owned.length) return l;
+  return { ...l, tabs: l.tabs.map((tab, j) => (j === i ? { ...tab, owned: next } : tab)) };
+}
+
+export function setOwned(l: Layout, i: number, owned: string[] | undefined): Layout {
+  const t = l.tabs[i];
+  if (!t) return l;
+  const next = owned === undefined ? undefined : [...new Set(owned)];
+  return {
+    ...l,
+    tabs: l.tabs.map((tab, j) => {
+      if (j !== i) return tab;
+      if (next === undefined) {
+        const { owned: _dropped, ...rest } = tab;
+        return rest;
+      }
+      return { ...tab, owned: next };
+    }),
+  };
+}
+
+export function removeOwned(t: Tab, names: string[]): Tab {
+  if (t.owned === undefined) return t;
+  const owned = t.owned.filter((n) => !names.includes(n));
+  return owned.length === t.owned.length ? t : { ...t, owned };
+}
 
 // Project tab from dragged to the place `to` (Home stays first); the tab in front stays in front.
 export function moveTab(l: Layout, from: number, to: number): Layout {
@@ -115,7 +166,8 @@ export function decodeLayout(text: string): Layout | null {
     // The session list's order, once dragged.
     const order = Array.isArray(t.order) ? t.order.filter((n: unknown): n is string => typeof n === "string") : null;
     const pageOrder = Array.isArray(t.pageOrder) ? t.pageOrder.filter((n: unknown): n is string => typeof n === "string") : null;
-    tabs.push({ server: t.server, dir: t.dir, panes, focus, groups, ...(order && { order }), ...(pageOrder && { pageOrder }) });
+    const owned = Array.isArray(t.owned) ? [...new Set(t.owned.filter((n: unknown): n is string => typeof n === "string"))] : null;
+    tabs.push({ server: t.server, dir: t.dir, panes, focus, groups, ...(order && { order }), ...(pageOrder && { pageOrder }), ...(owned && { owned }) });
   }
   if (!tabs.length) return null;
   const front = tabs[Number.isInteger(v.active) ? Math.max(0, Math.min(v.active, tabs.length - 1)) : 0];
@@ -132,9 +184,13 @@ export function decodeLayout(text: string): Layout | null {
 export function dropHomeTabs(l: Layout, homeOf: (server: string) => string | undefined): Layout {
   const i = l.tabs.findIndex((t, j) => j > 0 && t.dir === homeOf(t.server));
   if (i < 0) return l;
-  const front = l.active === i ? l.tabs[0] : l.tabs[l.active];
-  const tabs = l.tabs.filter((_, j) => j !== i);
-  return dropHomeTabs({ ...l, tabs, active: tabs.indexOf(front) }, homeOf);
+  const dropped = l.tabs[i];
+  const front = l.active === i || l.active === 0 ? null : l.tabs[l.active];
+  let tabs = l.tabs.filter((_, j) => j !== i);
+  if (dropped.owned !== undefined && tabs[0].server === dropped.server && !tabs[0].owned && !tabs[0].panes.length && !tabs[0].groups.length) {
+    tabs = [{ ...dropped, dir: null }, ...tabs.slice(1)];
+  }
+  return dropHomeTabs({ ...l, tabs, active: front ? tabs.indexOf(front) : 0 }, homeOf);
 }
 
 // Tabs only for saved servers: a removed server's tabs close, and Home moves to the first server

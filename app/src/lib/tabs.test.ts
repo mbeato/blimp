@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { closeTab, decodeLayout, dropHomeTabs, encodeLayout, keepServers, moveTab, newLayout, openTab, releaseSession, setPageOrder, stepTab, type Layout } from "./tabs";
+import { addOwned, closeTab, decodeLayout, dropHomeTabs, encodeLayout, keepServers, moveTab, newLayout, openTab, releaseSession, removeOwned, setOwned, setPageOrder, stepTab, type Layout } from "./tabs";
 
 const two = (): Layout => openTab(newLayout("s1"), "s1", "/h/a");
 
@@ -156,5 +156,78 @@ describe("stepTab", () => {
     const l = newLayout("s1");
     expect(stepTab(l, 1)).toBe(l);
     expect(stepTab(l, -1)).toBe(l);
+  });
+});
+
+describe("scoped tabs and owned sessions", () => {
+  test("openTab with scoped: true creates a tab with owned and panes", () => {
+    const l = openTab(newLayout("s1"), "s1", "/dir", "a", { scoped: true });
+    expect(l.tabs[1]).toMatchObject({ server: "s1", dir: "/dir", panes: ["a"], owned: ["a"] });
+
+    const empty = openTab(newLayout("s1"), "s1", "/dir", undefined, { scoped: true });
+    expect(empty.tabs[1].owned).toEqual([]);
+    expect(empty.tabs[1].panes).toEqual([]);
+
+    // Opening a session on an existing scoped tab adds it to owned without duplicates.
+    const l2 = openTab(openTab(l, "s1", "/dir", "b", { scoped: true }), "s1", "/dir", "a");
+    expect(l2.tabs[1].owned).toEqual(["a", "b"]);
+    expect(l2.tabs[1].panes).toEqual(["a"]);
+
+    // Opening a session on an existing unscoped tab does not make it scoped.
+    const unscoped = openTab(two(), "s1", "/h/a", "x", { scoped: true });
+    expect(unscoped.tabs[1].owned).toBeUndefined();
+  });
+
+  test("encodeLayout and decodeLayout round-trip owned and omit when absent", () => {
+    const scoped = setOwned(openTab(two(), "s1", "/h/b", "a"), 2, ["a", "b"]);
+    const round = decodeLayout(encodeLayout(scoped))!;
+    expect(round.tabs[2].owned).toEqual(["a", "b"]);
+    expect(round.tabs[1]).not.toHaveProperty("owned");
+    expect(round.tabs[1].owned).toBeUndefined();
+
+    // Empty owned array stays scoped on round-trip.
+    const emptyScoped = setOwned(two(), 1, []);
+    expect(decodeLayout(encodeLayout(emptyScoped))!.tabs[1].owned).toEqual([]);
+  });
+
+  test("releaseSession removes the session from owned as well as panes and groups", () => {
+    let l = openTab(newLayout("s1"), "s1", "/h/a", "x", { scoped: true });
+    l = addOwned(l, 1, ["y", "z"]);
+    l = { ...l, tabs: l.tabs.map((t, i) => (i === 1 ? { ...t, panes: ["x"], groups: [["y", "z"]] } : t)) };
+
+    const r1 = releaseSession(l, "s1/y");
+    expect(r1.tabs[1]).toMatchObject({ panes: ["x"], groups: [], owned: ["x", "z"] });
+
+    // Removing the last owned session keeps owned: [] (still scoped).
+    const r2 = releaseSession(releaseSession(r1, "s1/x"), "s1/z");
+    expect(r2.tabs[1]).toMatchObject({ panes: [], groups: [], owned: [] });
+  });
+
+  test("addOwned adds without duplicates on scoped tabs and is a no-op on unscoped tabs", () => {
+    const unscoped = two();
+    expect(addOwned(unscoped, 1, ["a"])).toBe(unscoped);
+
+    const scoped = openTab(newLayout("s1"), "s1", "/dir", "a", { scoped: true });
+    const added = addOwned(scoped, 1, ["a", "b", "b", "c"]);
+    expect(added.tabs[1].owned).toEqual(["a", "b", "c"]);
+    expect(addOwned(added, 1, ["b"])).toBe(added);
+  });
+
+  test("removeOwned removes names on scoped tabs and is a no-op on unscoped tabs", () => {
+    const unscoped = two().tabs[1];
+    expect(removeOwned(unscoped, ["a"])).toBe(unscoped);
+
+    const scoped = openTab(newLayout("s1"), "s1", "/dir", "a", { scoped: true }).tabs[1];
+    const withMore = { ...scoped, owned: ["a", "b", "c"] };
+    expect(removeOwned(withMore, ["b", "c"]).owned).toEqual(["a"]);
+    expect(removeOwned(withMore, ["z"])).toBe(withMore);
+  });
+
+  test("dropHomeTabs merges a scoped tab for the home folder into Home", () => {
+    const l = openTab(newLayout("s1"), "s1", "/h", "x", { scoped: true });
+    const d = dropHomeTabs(l, () => "/h");
+    expect(d.tabs).toHaveLength(1);
+    expect(d.tabs[0]).toMatchObject({ server: "s1", dir: null, panes: ["x"], owned: ["x"] });
+    expect(d.active).toBe(0);
   });
 });

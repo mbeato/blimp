@@ -122,13 +122,16 @@ export function TerminalPane(props: {
   dir: string;
   panes: Panes;
   onPanes: (f: (p: Panes) => Panes) => void;
+  owned?: string[];
+  onAddOwned: (names: string[]) => void;
+  isPrimary: boolean;
   front: boolean;
   showList: boolean;
   onOpenPath: (path: string, line?: number, col?: number) => void;
   onOpenUrl: (url: string) => void;
   onNotice: (msg: string) => void;
   onMoveOut: (names: string[], at?: { x: number; y: number }) => void;
-  elsewhere: (name: string) => boolean;
+  claimedElsewhere: (name: string) => boolean;
   onTake: (name: string) => void;
   // A session dragged in another window is over this pane's window, here (page pixels): show
   // where it would land.
@@ -170,10 +173,12 @@ export function TerminalPane(props: {
   // Moved to another window: not picked to fill an empty terminal here (the user can still
   // click or drag them back).
   const away = useRef(new Set<string>()).current;
+  const seenElsewhere = useRef(new Set<string>()).current;
   const pastes = useRef(new Map<string, (text: string) => void>()).current;
   // Divider positions, for the splits they were dragged for (another set of splits: equal again).
   const [sizes, setSizes] = useState<{ names: string; shares: number[] }>({ names: "", shares: [] });
   const terms = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   // Ended from here: still listed until the server's next update, but not to be shown again.
   const ended = useRef(new Set<string>()).current;
@@ -188,13 +193,24 @@ export function TerminalPane(props: {
   const isRunning = (name: string) => running.some((s) => s.name === name);
   for (const name of pending.keys()) if (isRunning(name) || Date.now() - pending.get(name)! > 15_000) pending.delete(name);
   for (const name of ended) if (loaded && !isRunning(name)) ended.delete(name);
+  for (const name of away) {
+    if (props.claimedElsewhere(name)) seenElsewhere.add(name);
+    else if (seenElsewhere.has(name)) {
+      away.delete(name);
+      seenElsewhere.delete(name);
+    }
+  }
+  for (const name of seenElsewhere) if (!away.has(name)) seenElsewhere.delete(name);
   const alive = (name: string) => !ended.has(name) && (isRunning(name) || pending.has(name));
   const live = running.filter((s) => !ended.has(s.name));
 
   // Splits whose session ended close; with none left, show another one of this folder's.
   const fill = (q: Panes) => {
     const next = prune(q, alive);
-    const pick = next.panes.length ? null : pickSession(live.filter((s) => !away.has(s.name) && !props.elsewhere(s.name)));
+    const allowed = props.isPrimary ? null : new Set([...(next.owned ?? []), ...next.panes, ...next.groups.flat()]);
+    const pick = next.panes.length
+      ? null
+      : pickSession(live.filter((s) => (!allowed || allowed.has(s.name)) && !away.has(s.name) && !props.claimedElsewhere(s.name)));
     return pick ? show(next, pick.name) : next;
   };
   const stale = loaded && fill(p) !== p;
@@ -251,12 +267,16 @@ export function TerminalPane(props: {
   props.actions.current = {
     newClaude: () => void start({}),
     startKind: (kind) => void start({ kind }),
-    // At the drop point, or on the right when it's not over the terminal (or the tab just came forward).
+    // At the drop point, over the list (add without splitting), or fallback when a tab came forward.
     dropIn: (name, x, y) => {
       away.delete(name);
+      seenElsewhere.delete(name);
+      props.onAddOwned([name]);
       props.onTake(name);
       const t = targetAt(x, y);
-      onPanes((q) => (t ? dropAt(q, name, t.at, t.side) : q.panes.length ? dropAt(q, name, q.panes.length - 1, "right") : show(q, name)));
+      if (t) return onPanes((q) => dropAt(q, name, t.at, t.side));
+      if (overListAt(x, y)) return onPanes((q) => (q.panes.length && (props.isPrimary || props.owned !== undefined) ? q : show(q, name)));
+      onPanes((q) => (q.panes.length ? (props.owned !== undefined ? q : dropAt(q, name, q.panes.length - 1, "right")) : show(q, name)));
     },
     release: (name) => {
       away.add(name);
@@ -329,6 +349,8 @@ export function TerminalPane(props: {
       }
       pending.set(child, Date.now());
       away.delete(child);
+      seenElsewhere.delete(child);
+      props.onAddOwned([child]);
       props.onTake(child);
       onPanes((q) => {
         const i = q.panes.indexOf(n.parent);
@@ -349,6 +371,8 @@ export function TerminalPane(props: {
   };
   const showBeside = (claude: string, name: string) => {
     away.delete(name);
+    seenElsewhere.delete(name);
+    props.onAddOwned([name]);
     props.onTake(name);
     onPanes((q) => (q.panes.includes(claude) ? dropAt(q, name, q.panes.indexOf(claude), "right") : show(q, name)));
   };
@@ -357,6 +381,8 @@ export function TerminalPane(props: {
 
   const showHere = (name: string) => {
     away.delete(name);
+    seenElsewhere.delete(name);
+    props.onAddOwned([name]);
     props.onTake(name);
     onPanes((q) => show(q, name));
   };
@@ -440,6 +466,13 @@ export function TerminalPane(props: {
     return dropTarget(sharesRef.current, (x - r.left) / r.width);
   };
 
+  const overListAt = (x: number, y: number) => {
+    const el = list.current;
+    if (!props.showList || !el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  };
+
   // The list's row (a session, or a split group) that has this session.
   const itemOf = (name: string) => itemsRef.current.findIndex((it) => (Array.isArray(it) ? it.some((x) => x.name === name) : it.name === name));
 
@@ -509,6 +542,8 @@ export function TerminalPane(props: {
       const t = targetAt(ev.clientX, ev.clientY);
       if (t) {
         away.delete(s.name);
+        seenElsewhere.delete(s.name);
+        props.onAddOwned([s.name]);
         onPanes((q) => dropAt(q, s.name, t.at, t.side));
         props.onTake(s.name);
       }
@@ -560,14 +595,16 @@ export function TerminalPane(props: {
   };
   // A drag of this pane's own, or one from another window over this one (props.hoverAt).
   const t = drag ? drag.target : props.hoverAt ? targetAt(props.hoverAt.x, props.hoverAt.y) : null;
+  const hoverList = !!props.hoverAt && !t && overListAt(props.hoverAt.x, props.hoverAt.y);
   const half = t && p.panes.length ? shares[t.at] / 2 : 1;
   const overlay = t && { left: (p.panes.length ? lefts[t.at] + (t.side === "right" ? half : 0) : 0) * 100, width: half * 100 };
 
   // Newest first. The splits on screen are joined as a group, in their left-to-right order and
   // numbered as their headers are; kept split groups the same way but dimmer (a click on one
   // brings its group back). Each group sits where its newest session would be.
-  // A session another window shows is listed only there (unless it's in a split here too).
-  const listed = running.filter((s) => p.panes.includes(s.name) || !props.elsewhere(s.name));
+  // Each running session appears in at most one open window's list at a time.
+  const mine = props.isPrimary ? null : new Set([...(props.owned ?? []), ...p.panes, ...p.groups.flat()]);
+  const listed = running.filter((s) => (!mine || mine.has(s.name)) && !props.claimedElsewhere(s.name));
   const toSessions = (g: string[]) => g.map((n) => listed.find((x) => x.name === n)).filter((x): x is Session => !!x);
   const group = split ? toSessions(p.panes) : [];
   const kept = p.groups.map(toSessions).filter((g) => g.length > 1);
@@ -749,7 +786,7 @@ export function TerminalPane(props: {
         )}
         {loaded && !p.panes.length && (
           <div className="empty-center">
-            <p>{live.length ? "Pick a session on the right, or start one." : "No session in this folder."}</p>
+            <p>{listed.some((s) => !ended.has(s.name)) ? "Pick a session on the right, or start one." : "No session in this folder."}</p>
             <div className="empty-actions">
               <button className="primary" disabled={!api || busy} onClick={() => void start({})}>
                 New Claude session
@@ -765,7 +802,7 @@ export function TerminalPane(props: {
       {props.showList && (
         <Splitter label="Resize sessions" onDrag={(x) => setListWidth(clamp(box.current!.getBoundingClientRect().right - x, 160, 520))} />
       )}
-      <nav className="slist" aria-label="Sessions" hidden={!props.showList} style={{ width: listWidth }}>
+      <nav className={"slist" + (hoverList ? " drop-list" : "")} ref={list} aria-label="Sessions" hidden={!props.showList} style={{ width: listWidth }}>
         <div className="pane-head">
           <span className="pane-title">Sessions</span>
           <div className="menu-anchor">

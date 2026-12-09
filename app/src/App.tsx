@@ -25,21 +25,21 @@ import {
   focusSession,
   onDragHover,
   onDropSession,
+  onOwnership,
   onReleaseSession,
   onSelectSession,
-  onShown,
   openWindow,
   projectKey,
   readLayout,
   restoreWindows,
   saveWindowLayout,
-  setShown,
+  setOwnership,
   setViewing,
   setWindowProjects,
   takeSession,
   windowLabel,
   type Hover,
-  type Shown,
+  type Ownership,
   setWindowTitle,
   writeLayout,
   type Place,
@@ -47,7 +47,7 @@ import {
 import { openWebLink } from "./lib/links";
 import { forgetProject, lastLayout, lastServer, recentProjects, rememberLayout, rememberProject } from "./lib/recent";
 import { tildify } from "./lib/sessions";
-import { closeTab, dropHomeTabs, homeTab, keepServers, moveTab, newLayout, openTab, releaseSession, setPageOrder, setPanes, stepTab, tabKey, type Layout, type Show, type Tab } from "./lib/tabs";
+import { addOwned, closeTab, dropHomeTabs, homeTab, keepServers, moveTab, newLayout, openTab, releaseSession, setPageOrder, setPanes, stepTab, tabKey, type Layout, type Show, type Tab } from "./lib/tabs";
 import { startReorder } from "./lib/reorder";
 import { changeSettings, getSettings, startSettings, textSize, useSettings } from "./lib/settings";
 import { blimpdBehind, canUpdate, updateLink } from "./lib/updates";
@@ -238,29 +238,47 @@ export function App() {
     };
   }, [viewingKey]);
 
-  // Sessions other windows show ("<server key>/<name>"): their rows say so, and a click there
-  // brings that window forward instead of showing the session twice.
-  const [elsewhere, setElsewhere] = useState<Set<string>>(new Set());
+  // Sessions other windows explicitly claim ("<server key>/<name>") and primary unscoped window
+  // per project ("<server key>\n<dir>"): each running session appears in at most one open window's
+  // session list at a time.
+  const [ownership, setOwnershipState] = useState<Ownership>({ claimed: {}, primary: {} });
+  const [myLabel, setMyLabel] = useState("");
   const me = useRef<string | null>(null);
   // Another window took one of this window's sessions, or has one this window filled in on its own.
   const releasing = useRef<Promise<() => void> | null>(null);
-  const others = (s: Shown) => new Set(Object.entries(s).flatMap(([label, keys]) => (label === me.current ? [] : keys)));
-  const shownKey = (layout?.tabs ?? []).flatMap((t) => t.panes.map((n) => `${t.server}/${n}`)).join("\n");
+  const elsewhere = new Set(Object.entries(ownership.claimed).flatMap(([label, keys]) => (label === myLabel ? [] : keys)));
+  const tabClaimed = (t: Tab) => [...new Set([...t.panes, ...t.groups.flat(), ...(t.owned ?? [])])].map((n) => `${t.server}/${n}`);
+  const claimedKey = [...new Set((layout?.tabs ?? []).flatMap(tabClaimed))].join("\n");
+  const unscopedKey = [
+    ...new Set(
+      (layout?.tabs ?? [])
+        .filter((t) => t.owned === undefined)
+        .map((t) => (rootOf(t) ? projectKey(t.server, rootOf(t)!) : ""))
+        .filter(Boolean),
+    ),
+  ].join("\t");
   useEffect(() => {
     let live = true;
     void (async () => {
       me.current ??= await windowLabel();
-      // Listening first: the answer to what this window shows can be to let one go (a launch, when
-      // every window says what it shows at once), and an event sent before then is lost.
+      // Listening first: the answer to what this window claims can be to let one go (a launch, when
+      // every window reports ownership at once), and an event sent before then is lost.
       await (releasing.current ??= onReleaseSession((key) => releaseRef.current(key)));
-      const s = await setShown(shownKey ? shownKey.split("\n") : []);
-      if (live) setElsewhere(others(s));
+      const o = await setOwnership(claimedKey ? claimedKey.split("\n") : [], unscopedKey ? unscopedKey.split("\t") : []);
+      if (live) {
+        setMyLabel(me.current ?? "");
+        setOwnershipState(o);
+      }
     })();
     return () => void (live = false);
-  }, [shownKey]);
+  }, [claimedKey, unscopedKey]);
   useEffect(() => {
     let off = () => {};
-    void onShown((s, label) => ((me.current = label), setElsewhere(others(s)))).then((f) => (off = f));
+    void onOwnership((o, label) => {
+      me.current = label;
+      setMyLabel(label);
+      setOwnershipState(o);
+    }).then((f) => (off = f));
     return () => {
       off();
       void releasing.current?.then((f) => f());
@@ -275,7 +293,9 @@ export function App() {
       const l = links.get(t.server);
       const r = rootOf(t);
       const name = key.startsWith(t.server + "/") ? key.slice(t.server.length + 1) : null;
-      if (l && r && name && t.panes.includes(name)) actions.get(wbKey(l, r))?.current.release(name);
+      if (l && r && name && (t.panes.includes(name) || t.groups.some((g) => g.includes(name)) || t.owned?.includes(name))) {
+        actions.get(wbKey(l, r))?.current.release(name);
+      }
     }
     setLayout((l) => l && releaseSession(l, key));
   };
@@ -322,8 +342,8 @@ export function App() {
   const moveOut = (t: Tab, names: string[], at?: { x: number; y: number }) => {
     const dir = rootOf(t);
     if (!dir) return;
-    if (at && names.length === 1) return void dropSession({ server: t.server, dir, session: names[0] }, at.x, at.y);
-    const folder = { ...homeTab(t.server), dir: t.dir, panes: names };
+    if (at && names.length === 1) return void dropSession({ server: t.server, dir, session: names[0], scoped: true }, at.x, at.y);
+    const folder = { ...homeTab(t.server), dir: t.dir, panes: names, owned: names };
     void openWindow(t.dir ? { tabs: [homeTab(t.server), folder], active: 1, show: layout!.show } : { tabs: [folder], active: 0, show: layout!.show });
   };
 
@@ -335,7 +355,7 @@ export function App() {
     if (!p.server || !p.session) return;
     const dir = tabDir(p.server, p.dir);
     dropped.current = { server: p.server, dir, name: p.session, x, y };
-    setLayout((l) => l && openTab(l, p.server!, dir));
+    setLayout((l) => l && openTab(l, p.server!, dir, undefined, l.tabs[l.active]?.owned !== undefined ? { scoped: true } : undefined));
     rerender();
   };
   useEffect(() => {
@@ -843,6 +863,8 @@ export function App() {
         if (!l || !r) return isFront ? <div key={tabKey(t)} className="wb-connecting">{welcome}</div> : null;
         const key = wbKey(l, r);
         const opener = refFor(openers, key, () => {});
+        const pk = projectKey(t.server, r);
+        const isPrimary = t.owned === undefined && (!ownership.primary[pk] || ownership.primary[pk] === myLabel);
         return (
           <Workbench
             key={key}
@@ -870,12 +892,20 @@ export function App() {
                 dir={r}
                 panes={t}
                 onPanes={(f) => updatePanes(tabKey(t), f)}
+                owned={t.owned}
+                onAddOwned={(names) =>
+                  setLayout((x) => {
+                    const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
+                    return x && idx >= 0 ? addOwned(x, idx, names) : x;
+                  })
+                }
+                isPrimary={isPrimary}
                 front={isFront}
                 showList={show.sessions}
                 onOpenPath={(p, line, col) => opener.current(p, line, col)}
                 onNotice={setNotice}
                 onMoveOut={(names, at) => moveOut(t, names, at)}
-                elsewhere={(n) => elsewhere.has(`${t.server}/${n}`)}
+                claimedElsewhere={(n) => elsewhere.has(`${t.server}/${n}`)}
                 hoverAt={hover && hoverHere(t) ? hover : null}
                 onTake={(n) => takeSession(`${t.server}/${n}`)}
                 onOpenPort={(p) => pageOpeners.get(key)?.current(p)}

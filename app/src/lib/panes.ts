@@ -4,11 +4,18 @@
 
 // groups: split groups not on screen now, each of two or more sessions.
 // order: the session list's order, once its rows have been dragged (names, top to bottom).
-export type Panes = { panes: string[]; focus: number; groups: string[][]; order?: string[] };
+// owned: scoped tab's explicitly assigned sessions; undefined for an unscoped (main) tab.
+export type Panes = { panes: string[]; focus: number; groups: string[][]; order?: string[]; owned?: string[] };
 export type Side = "left" | "right";
 
 const clampFocus = (panes: string[], focus: number) => Math.max(0, Math.min(focus, panes.length - 1));
-const at = (p: Panes, panes: string[], focus: number, groups = p.groups, order = p.order): Panes => ({ panes, focus: clampFocus(panes, focus), groups, ...(order && { order }) });
+const at = (p: Panes, panes: string[], focus: number, groups = p.groups, order = p.order, owned = p.owned): Panes => ({
+  panes,
+  focus: clampFocus(panes, focus),
+  groups,
+  ...(order && { order }),
+  ...(owned !== undefined && { owned }),
+});
 
 // Kept groups without these sessions; a group left with one session is no group.
 const without = (groups: string[][], names: string[]) => groups.map((g) => g.filter((n) => !names.includes(n))).filter((g) => g.length > 1);
@@ -53,22 +60,31 @@ export function unsplit(p: Panes, name: string): Panes {
   return g ? at(p, p.panes, p.focus, p.groups.filter((x) => x !== g)) : p;
 }
 
-// Sessions gone from this window (moved to another): out of the splits and the kept groups.
+// Sessions gone from this window (moved to another): out of the splits, kept groups, and owned.
 export function forget(p: Panes, names: string[]): Panes {
-  if (!p.panes.some((n) => names.includes(n)) && !p.groups.some((g) => g.some((n) => names.includes(n)))) return p;
+  const inOwned = p.owned?.some((n) => names.includes(n)) ?? false;
+  if (!inOwned && !p.panes.some((n) => names.includes(n)) && !p.groups.some((g) => g.some((n) => names.includes(n)))) return p;
   const focused = p.panes[p.focus];
   const panes = p.panes.filter((n) => !names.includes(n));
   const f = panes.indexOf(focused);
-  return at(p, panes, f >= 0 ? f : p.focus, without(p.groups, names));
+  const owned = p.owned ? p.owned.filter((n) => !names.includes(n)) : undefined;
+  return at(p, panes, f >= 0 ? f : p.focus, without(p.groups, names), p.order, owned);
 }
 
-// Drops ended sessions: from the splits on screen, the kept groups and the list's order.
+// Drops ended sessions: from the splits on screen, kept groups, list's order, and owned.
 export function prune(p: Panes, alive: (name: string) => boolean): Panes {
-  if (p.panes.every(alive) && p.groups.every((g) => g.every(alive)) && (p.order ?? []).every(alive)) return p;
+  if (p.panes.every(alive) && p.groups.every((g) => g.every(alive)) && (p.order ?? []).every(alive) && (p.owned ?? []).every(alive)) return p;
   const focused = p.panes[p.focus];
   const panes = p.panes.filter(alive);
   const f = panes.indexOf(focused);
-  return at(p, panes, f >= 0 ? f : p.focus, p.groups.map((g) => g.filter(alive)).filter((g) => g.length > 1), p.order?.filter(alive));
+  return at(
+    p,
+    panes,
+    f >= 0 ? f : p.focus,
+    p.groups.map((g) => g.filter(alive)).filter((g) => g.length > 1),
+    p.order?.filter(alive),
+    p.owned?.filter(alive),
+  );
 }
 
 // Where a drop at x (0..1 across the terminal) lands: which split, and which half of it.
