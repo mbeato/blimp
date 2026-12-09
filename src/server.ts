@@ -16,7 +16,7 @@ import { type ChatData, chatData, chatMessage, closeChat, openChat } from "./cha
 import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDir, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
 import { conversations, projectFolderName, recentFolders, resumedKind, tempRoots } from "./folders";
-import { CLAUDE_KINDS, installed, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
+import { CLAUDE_KINDS, installed, launchFor, listKinds, readKindsFile, removeZaiKey, sessionKind, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
 import { saveJob } from "./jobs";
@@ -175,8 +175,11 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (!isDir(real)) throw new HttpError(400, `not a folder: ${dir}`);
     // shell: true is what the app sent before kinds. A resume without a kind goes on in the one it ran in.
     const k = shell ? "shell" : (kind ?? (resume ? resumedKind(real, resume, claudeDir(), readKindsFile().glm) : "claude"));
-    if (resume && !CLAUDE_KINDS.includes(k)) throw new HttpError(400, "only Claude Code can resume a conversation");
-    if (prompt !== undefined && !CLAUDE_KINDS.includes(k)) throw new HttpError(400, "only Claude Code takes a first message");
+    // A custom kind may say it runs Claude Code as a built-in one (kinds.json "kind"): it still starts by its
+    // own command (launchFor gets k) and is that built-in kind in the checks here and in what the session reports.
+    const as = sessionKind(k);
+    if (resume && !CLAUDE_KINDS.includes(as)) throw new HttpError(400, "only Claude Code can resume a conversation");
+    if (prompt !== undefined && !CLAUDE_KINDS.includes(as)) throw new HttpError(400, "only Claude Code takes a first message");
     // GLM sets its own model; Codex and a shell have none.
     if (model !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes a model");
     if (effort !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes an effort");
@@ -186,7 +189,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     const run = await launchFor(k, resume, undefined, undefined, undefined, { model, effort, worktree, worker });
     // Claude's first message, as an argument after "--", so one that starts with "-" isn't taken for an option.
     if (typeof prompt === "string") run.args.push("--", cleanText(prompt));
-    const started = await startSession(real, { name: name || undefined, kind: k, run, ...(worker && { worker: true as const }) });
+    const started = await startSession(real, { name: name || undefined, kind: as, run, ...(worker && { worker: true as const }) });
     if (typeof worktree === "string") await awaitWorktree(join(real, ".claude", "worktrees", worktree), started);
     // A session started in a hidden project shows it again: you went back to it. The session runs either way,
     // so a failed write mustn't answer 500 and get the start retried.

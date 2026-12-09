@@ -371,7 +371,7 @@ Sessions run on the server, so keys and sign-ins live there too. **Settings > Mo
     "glm": { "model": "GLM-5.3", "fast": "GLM-5.3-Flash" } }
   ```
 
-  Each kind shows in the arrow menu by its label and runs its command in your login shell, in the folder. An `id` is letters, digits, `-` and `_`, and can't be a built-in one. `glm` changes the models Claude Code on GLM uses. If the file is wrong, blimp ignores all of it, and the menu says why.
+  Each kind shows in the arrow menu by its label and runs its command in your login shell, in the folder. If the command runs Claude Code, say which built-in kind it is with `"kind": "claude"` or `"kind": "claude-glm"`: the session then behaves everywhere like that kind (its conversation title, Shift+Enter, reopening a past conversation, a first message from the phone) while it still starts by your command. An `id` is letters, digits, `-` and `_`, and can't be a built-in one. `glm` changes the models Claude Code on GLM uses. If the file is wrong, blimp ignores all of it, and the menu says why.
 
 ### Secrets for Claude
 

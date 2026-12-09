@@ -21,7 +21,8 @@ export type Kind = { id: string; label: string; available: boolean; note?: strin
 // shell itself). Arguments go to the script as "$@", never pasted into it.
 export type Launch = { script?: string; args: string[]; env?: Record<string, string> };
 
-type Custom = { id: string; label: string; command: string[]; env: Record<string, string> };
+// kind: a custom kind that runs Claude Code may say which built-in kind it is (sessionKind).
+type Custom = { id: string; label: string; command: string[]; env: Record<string, string>; kind?: "claude" | "claude-glm" };
 type KindsFile = { kinds: Custom[]; glm: { model?: string; fast?: string }; note?: string };
 
 // run: a command Claude handed over, started by runs.ts (never from the kinds menu).
@@ -52,6 +53,12 @@ export function readKindsFile(file = kindsFile()): KindsFile {
   }
 }
 
+// The kind a session started as `id` is everywhere but in how it starts (POST /sessions' checks,
+// Session.kind): a custom kind's own id, unless it says it runs Claude Code as a built-in one.
+export function sessionKind(id: string, file = kindsFile()): string {
+  return readKindsFile(file).kinds.find((k) => k.id === id)?.kind ?? id;
+}
+
 const isStrings = (v: unknown): v is Record<string, string> =>
   !!v && typeof v === "object" && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string");
 
@@ -68,7 +75,8 @@ function parseKinds(f: any): KindsFile {
       throw new Error(`${what} needs a command: a list of words, like ["aider", "--model", "x"]`);
     if (k.env !== undefined && (!isStrings(k.env) || !Object.keys(k.env).every((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n))))
       throw new Error(`${what} has an env that isn't names and text`);
-    kinds.push({ id: k.id, label: k.label.trim(), command: k.command, env: k.env ?? {} });
+    if (k.kind !== undefined && !CLAUDE_KINDS.includes(k.kind)) throw new Error(`${what} can run Claude Code only as "claude" or "claude-glm"`);
+    kinds.push({ id: k.id, label: k.label.trim(), command: k.command, env: k.env ?? {}, ...(k.kind && { kind: k.kind }) });
   }
   const glm = f.glm ?? {};
   if (!isStrings(glm) || Object.keys(glm).some((n) => n !== "model" && n !== "fast")) throw new Error('glm takes only "model" and "fast", as text');
@@ -233,7 +241,9 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
     };
   }
   const custom = readKindsFile(file).kinds.find((k) => k.id === id)!;
-  return { script: 'exec "$@"', args: ["blimp", ...custom.command], env: custom.env };
+  // One that runs Claude Code as a built-in kind resumes like it does: the conversation goes to its
+  // command last (the first message, added by POST /sessions, after it), as to Claude Code.
+  return { script: 'exec "$@"', args: ["blimp", ...custom.command, ...(custom.kind && resume ? resumeArgs : [])], env: custom.env };
 }
 
 // Text as one shell word, whatever is in it.
