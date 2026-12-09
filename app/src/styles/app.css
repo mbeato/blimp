@@ -966,7 +966,57 @@ h2 {
 .menu.context-menu {
   position: fixed;
   right: auto;
-  min-width: 230px;
+  min-width: 256px;
+}
+
+.marker-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px;
+}
+
+.marker-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.menu .marker-picker button {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 5px;
+  text-align: center;
+}
+
+.marker-picker .marker-dot {
+  width: 11px;
+  height: 11px;
+}
+
+.marker-picker button.marker-pick-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.marker-picker button.active {
+  background: var(--selected);
+  box-shadow: inset 0 0 0 1.5px var(--focus);
+}
+
+.menu .marker-picker button.marker-clear {
+  width: auto;
+  margin-left: auto;
+  padding: 0 6px;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.menu .marker-picker button.marker-clear:hover {
+  color: var(--fg);
 }
 
 /* The row being dragged, lifted off the list and under the pointer where it was grabbed. */
@@ -1073,6 +1123,95 @@ body.dragging-session * {
   padding: 4px 0 10px;
 }
 
+.slist-markers {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.slist-marker-chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.marker-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.marker-chip:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.marker-chip.active {
+  background: var(--selected);
+  border-color: var(--focus);
+  color: var(--fg);
+}
+
+.marker-chip-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.marker-group-btn {
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.marker-group-btn:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.marker-group-btn.active {
+  background: var(--selected);
+  border-color: var(--focus);
+  color: var(--fg);
+}
+
+.marker-dot {
+  flex: none;
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.marker-dot.marker-red { background: var(--marker-red); }
+.marker-dot.marker-orange { background: var(--marker-orange); }
+.marker-dot.marker-yellow { background: var(--marker-yellow); }
+.marker-dot.marker-green { background: var(--marker-green); }
+.marker-dot.marker-blue { background: var(--marker-blue); }
+.marker-dot.marker-purple { background: var(--marker-purple); }
+
+.marker-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+}
+
 .srow {
   position: relative;
   display: flex;
@@ -1111,7 +1250,7 @@ body.dragging-session * {
   flex-direction: column;
   align-items: flex-end;
   gap: 2px;
-  max-width: 45%;
+  max-width: 55%;
 }
 
 .srow-line {
@@ -1123,13 +1262,27 @@ body.dragging-session * {
 
 /* Under the time. */
 .srow-doing {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--fg-faint);
+}
+
+.srow-words {
+  flex: 0 0 auto;
+  max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
-  line-height: 14px;
-  color: var(--fg-faint);
+}
+
+.srow-sep {
+  flex: none;
 }
 
 .srow-doing.state-working {
@@ -1143,6 +1296,7 @@ body.dragging-session * {
 /* "2 jobs": background work Claude started. A click opens the jobs popover. Not amber even on a
    waiting row: amber is only for waiting. */
 .srow-jobs {
+  flex: none;
   color: var(--fg-dim);
   cursor: pointer;
 }
@@ -1208,13 +1362,10 @@ body.dragging-session * {
   color: var(--fg-faint);
 }
 
-/* The kind's label, as words in the line rather than a tag. */
-.srow-doing .kind-label {
-  padding: 0;
-  border: none;
-  font-size: inherit;
-  line-height: inherit;
-  color: inherit;
+/* Compact tinted harness/model pill on running rows, split headers, and Earlier rows. */
+.srow-doing .harness-pill {
+  padding: 0 4px;
+  line-height: 14px;
 }
 
 /* How full Claude's context window is, from half full: a thin bar along the row's bottom edge, quieter
@@ -1330,7 +1481,17 @@ body.dragging-session * {
 
 .srow-main.earlier {
   width: 100%;
+  gap: 6px;
   color: var(--fg-dim);
+}
+
+.srow-main.earlier .harness-pill {
+  max-width: 96px;
+}
+
+.srow-main > .marker-dot,
+.srow-main > .marker-icon {
+  margin-left: -2px;
 }
 
 .srow-main.earlier:disabled {
@@ -1647,15 +1808,46 @@ body.dragging-session * {
   background: var(--line);
 }
 
-/* A session's kind beside its title (GLM, Codex, or one of the user's own). */
-.kind-label {
-  flex: none;
-  padding: 0 4px;
-  border: 1px solid var(--line);
+/* Harness/model pill (Claude terracotta, GLM teal, Codex emerald, Antigravity indigo, neutral). */
+.harness-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+  padding: 0 5px;
   border-radius: 4px;
   font-size: 10px;
-  line-height: 14px;
-  color: var(--fg-dim);
+  font-weight: 500;
+  line-height: 15px;
+  background: var(--pill-neutral-bg);
+  color: var(--pill-neutral-fg);
+}
+
+.harness-pill.harness-claude {
+  background: var(--pill-claude-bg);
+  color: var(--pill-claude-fg);
+}
+
+.harness-pill.harness-glm {
+  background: var(--pill-glm-bg);
+  color: var(--pill-glm-fg);
+}
+
+.harness-pill.harness-codex {
+  background: var(--pill-codex-bg);
+  color: var(--pill-codex-fg);
+}
+
+.harness-pill.harness-antigravity {
+  background: var(--pill-agy-bg);
+  color: var(--pill-agy-fg);
+}
+
+.tsplit-head .harness-pill {
+  max-width: 140px;
 }
 
 .menu-key {

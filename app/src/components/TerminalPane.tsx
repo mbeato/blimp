@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import type { Conversation, Kind, Port, Session } from "../lib/api";
+import { ApiError, type Conversation, type Harness, type Kind, type Marker, type Pill, type Port, type Session } from "../lib/api";
 import { errorText, type ServerLink } from "../lib/connection";
 import { dropAt, dropTarget, equalShares, forget, moveDivider, prune, removePane, show, unsplit, type Panes, type Side } from "../lib/panes";
 import { freeName, pastedImages, plainName, upload, type Item } from "../lib/transfers";
-import { earlier, folderSessions, hasState, isClaude, lastActivity, listItems, moveItem, pickSession, sessionReference, sessionTitle } from "../lib/sessions";
+import { earlier, folderSessions, hasState, isAntigravity, isClaude, lastActivity, listItems, moveItem, pickSession, sessionReference, sessionTitle } from "../lib/sessions";
+import { ICON_GLYPH, ICON_LABEL, MARKER_COLORS, MARKER_ICONS, filterConvsByMarker, filterItemsByMarker, groupItemsByMarker, markerId, markerKey, usedMarkers } from "../lib/markers";
 import { dragHover } from "../lib/place";
 import { relTime } from "../lib/time";
 import { Splitter } from "./Splitter";
@@ -51,6 +52,7 @@ export const noActions: PaneActions = {
 };
 
 const EARLIER_KEY = "blimp.earlierOpen";
+const MARKER_GROUP_KEY = "blimp.markerGroup";
 
 // Where files dropped on a terminal go on the server.
 const UPLOADS = ".blimp/uploads";
@@ -73,9 +75,29 @@ const MIN_SPLIT_PX = 160;
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
+function sessionPill(s: Session): Pill | null {
+  if (s.pill) return s.pill;
+  if (!s.label) return null;
+  const harness: Harness = isClaude(s)
+    ? s.kind === "claude-glm" || s.kind === "claude-glm-morph"
+      ? "glm"
+      : "claude"
+    : isAntigravity(s)
+      ? "antigravity"
+      : s.kind === "codex" || s.kind === "codex-login"
+        ? "codex"
+        : s.kind === "shell"
+          ? "shell"
+          : s.kind === "run"
+            ? "run"
+            : "custom";
+  return { harness, text: s.label };
+}
+
 // A running session's row says what it's doing under its title: its state, else its kind; and
-// the kind's label (GLM, Codex, or one of the user's own) beside it.
-const doing = (s: Session) => STATE_LABEL[s.state] || (s.kind === "shell" ? "Shell" : isClaude(s) ? "Claude Code" : "");
+// the pill beside it (omitting redundant "Shell" / "Claude Code" when a pill is shown).
+const doing = (s: Session, hasPill: boolean) =>
+  STATE_LABEL[s.state] || (hasPill ? "" : s.kind === "shell" ? "Shell" : isClaude(s) ? "Claude Code" : "");
 
 // A session being dragged from the list, and where it would land.
 // The row (or split header) being dragged is drawn at the pointer, as grabbed: (dx, dy) from
@@ -160,8 +182,28 @@ export function TerminalPane(props: {
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
-  // Right-click menu on a session (its row or its split's header), at the pointer.
-  const [ctx, setCtx] = useState<{ name: string; x: number; y: number } | null>(null);
+  // Right-click menu on a session (its row or split header) or an Earlier conversation, at the pointer.
+  const [ctx, setCtx] = useState<
+    | { kind: "session"; name: string; x: number; y: number }
+    | { kind: "past"; conv: Conversation; x: number; y: number }
+    | null
+  >(null);
+  const [markerFilter, setMarkerFilter] = useState<string | null>(null);
+  const [markerGroup, setMarkerGroup] = useState(() => {
+    try {
+      return localStorage.getItem(MARKER_GROUP_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleMarkerGroup = () =>
+    setMarkerGroup((g) => {
+      const next = !g;
+      try {
+        localStorage.setItem(MARKER_GROUP_KEY, next ? "1" : "0");
+      } catch {}
+      return next;
+    });
   // A session's jobs popover, under (or over) its row's "2 jobs".
   const [jobsAt, setJobsAt] = useState<{ name: string; at: DOMRect } | null>(null);
   // Give a Secret's dialog, for this session.
@@ -480,6 +522,7 @@ export function TerminalPane(props: {
   // the row count: below the last), as long as that moves the row. Never inside a group: a group's
   // rows are one row here.
   const gapAt = (name: string, x: number, y: number): number | null => {
+    if (!canReorderRef.current) return null;
     const el = scroll.current;
     const r = el?.getBoundingClientRect();
     if (!el || !r || !r.width || x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
@@ -587,7 +630,38 @@ export function TerminalPane(props: {
   const openMenu = (e: ReactMouseEvent, name: string) => {
     e.preventDefault();
     e.stopPropagation();
-    setCtx({ name, x: e.clientX, y: e.clientY });
+    setCtx({ kind: "session", name, x: e.clientX, y: e.clientY });
+  };
+  const applyMarker = (target: { key: string; pastSessionId?: string; prev?: Marker }, next: Marker | null) => {
+    setCtx(null);
+    if (!api) return props.onNotice("Not connected.");
+    if (!target.key) return;
+    if (target.pastSessionId) {
+      setConvs((list) =>
+        list?.map((c) => {
+          if (c.sessionId !== target.pastSessionId) return c;
+          const { marker: _, ...rest } = c;
+          return next ? { ...rest, marker: next } : rest;
+        }) ?? null,
+      );
+    }
+    const req = next ? api.setMarker(target.key, next) : api.removeMarker(target.key);
+    req.catch((e) => {
+      if (target.pastSessionId) {
+        setConvs((list) =>
+          list?.map((c) => {
+            if (c.sessionId !== target.pastSessionId) return c;
+            const { marker: _, ...rest } = c;
+            return target.prev ? { ...rest, marker: target.prev } : rest;
+          }) ?? null,
+        );
+      }
+      props.onNotice(
+        e instanceof ApiError && e.status === 404
+          ? "This server's blimpd is too old for markers. Update it first."
+          : `Couldn't save marker: ${errorText(e)}`,
+      );
+    });
   };
   const titleOf = (name: string) => {
     const s = running.find((x) => x.name === name);
@@ -605,17 +679,28 @@ export function TerminalPane(props: {
   // Each running session appears in at most one open window's list at a time.
   const mine = props.isPrimary ? null : new Set([...(props.owned ?? []), ...p.panes, ...p.groups.flat()]);
   const listed = running.filter((s) => (!mine || mine.has(s.name)) && !props.claimedElsewhere(s.name));
+  const markers = usedMarkers(listed, past);
+  const markersKey = markers.map((m) => `${m.id}:${m.count}`).join(",");
+  const activeMarkerFilter = markerFilter && markers.some((m) => m.id === markerFilter) ? markerFilter : null;
+  useEffect(() => {
+    if (markerFilter && !markers.some((m) => m.id === markerFilter)) setMarkerFilter(null);
+  }, [markerFilter, markersKey]);
   const toSessions = (g: string[]) => g.map((n) => listed.find((x) => x.name === n)).filter((x): x is Session => !!x);
   const group = split ? toSessions(p.panes) : [];
   const kept = p.groups.map(toSessions).filter((g) => g.length > 1);
-  const items = listItems(listed, group.length > 1 ? [group, ...kept] : kept, p.order);
+  const rawItems = listItems(listed, group.length > 1 ? [group, ...kept] : kept, p.order);
+  const items = filterItemsByMarker(markerGroup ? groupItemsByMarker(rawItems) : rawItems, activeMarkerFilter);
   const itemsRef = useRef(items);
   itemsRef.current = items;
+  const canReorderRef = useRef(true);
+  canReorderRef.current = !markerGroup && !activeMarkerFilter;
+  const visiblePast = filterConvsByMarker(past, activeMarkerFilter);
   // The row being dragged within the list (with its whole group).
   const moving = drag && drag.gap !== null ? itemOf(drag.s.name) : -1;
   const row = (s: Session, num?: number, item?: number) => {
     const meter = contextMeter(s.context);
     const parent = s.parent ? link.sessions?.find((x) => x.name === s.parent) : undefined;
+    const pill = sessionPill(s);
     return (
       <div
         key={s.name}
@@ -627,7 +712,7 @@ export function TerminalPane(props: {
           (link.status !== "connected" ? " stale" : "") +
           (drag?.s.name === s.name ? " dragging" : "")
         }
-        title={`${s.kind === "shell" ? "Shell" : sessionTitle(s)}${s.label ? ` · ${s.label}` : ""}\n${s.name}${STATE_LABEL[s.state] ? ` · ${STATE_LABEL[s.state]}` : ""}${branchLine(s) ? `\n${branchLine(s)}` : ""}${meter ? `\n${meter.label}` : ""}\nDrag onto the terminal to split, or out of the window; right-click for more`}
+        title={`${s.kind === "shell" ? "Shell" : sessionTitle(s)}${pill && s.kind !== "shell" ? ` · ${pill.text}` : ""}\n${s.name}${STATE_LABEL[s.state] ? ` · ${STATE_LABEL[s.state]}` : ""}${branchLine(s) ? `\n${branchLine(s)}` : ""}${meter ? `\n${meter.label}` : ""}\nDrag onto the terminal to split, or out of the window; right-click for more`}
         onContextMenu={(e) => openMenu(e, s.name)}
       >
         {confirm === s.name ? (
@@ -649,6 +734,7 @@ export function TerminalPane(props: {
               }}
             >
               <Mark s={s} />
+              {s.marker && <MarkerBadge marker={s.marker} />}
               {num && <span className="split-num">{num}</span>}
               <span className="srow-title">
                 {s.parent && (
@@ -706,7 +792,11 @@ export function TerminalPane(props: {
                 >
                   <span className="split-num">{i + 1}</span>
                   <span className="tsplit-title">{titleOf(name)}</span>
-                  {sessionOf(name)?.label && <span className="kind-label">{sessionOf(name)!.label}</span>}
+                  {(() => {
+                    const splitSession = sessionOf(name);
+                    const splitPill = splitSession ? sessionPill(splitSession) : null;
+                    return splitPill && <HarnessPill pill={splitPill} />;
+                  })()}
                   <button className="tab-close" title="Close split (the session keeps running)" aria-label={`Close split: ${titleOf(name)}`} onClick={() => closeSplit(name)}>
                     ×
                   </button>
@@ -851,6 +941,38 @@ export function TerminalPane(props: {
           </div>
         </div>
         <div className="slist-scroll" ref={scroll}>
+          {markers.length > 0 && (
+            <div className="slist-markers" role="toolbar" aria-label="Filter and group by marker">
+              <div className="slist-marker-chips">
+                {markers.map((u) => {
+                  const active = activeMarkerFilter === u.id;
+                  const label = u.marker.kind === "color" ? u.marker.value[0].toUpperCase() + u.marker.value.slice(1) : ICON_LABEL[u.marker.value];
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      className={"marker-chip" + (active ? " active" : "")}
+                      aria-pressed={active}
+                      title={`${label} (${u.count})`}
+                      onClick={() => setMarkerFilter((f) => (f === u.id ? null : u.id))}
+                    >
+                      <MarkerBadge marker={u.marker} />
+                      <span className="marker-chip-count">{u.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                className={"marker-group-btn" + (markerGroup ? " active" : "")}
+                aria-pressed={markerGroup}
+                title="Group sessions by marker"
+                onClick={toggleMarkerGroup}
+              >
+                Group
+              </button>
+            </div>
+          )}
           <AssistantGroup sessions={link.sessions ?? []} onOpen={props.onPick} />
           <InboxSummary inbox={inbox(listed, past)} disabled={busy || !api} onSession={(s) => showHere(s.name)} onPast={(c) => void start({ resume: c.sessionId })} />
           {/* Each row (a session, or a split group) is one data-item: a drag drops between them. */}
@@ -890,79 +1012,149 @@ export function TerminalPane(props: {
               <span className="srow-time">{x.command}</span>
             </button>
           ))}
-          {past.length > 0 && (
-            <button className="slist-label slist-fold" aria-expanded={showEarlier} onClick={() => toggleEarlier()}>
-              <span className={"tree-twisty" + (showEarlier ? " open" : "")}>›</span>
-              Earlier <span className="slist-count">{past.length}</span>
+          {visiblePast.length > 0 && (
+            <button className="slist-label slist-fold" aria-expanded={showEarlier || !!activeMarkerFilter} onClick={() => toggleEarlier()}>
+              <span className={"tree-twisty" + (showEarlier || activeMarkerFilter ? " open" : "")}>›</span>
+              Earlier <span className="slist-count">{visiblePast.length}</span>
             </button>
           )}
-          {showEarlier && past.map((c) => (
-            <button key={c.sessionId} className="srow-main earlier" disabled={busy || !api} title={`Resume: ${c.title}`} onClick={() => void start({ resume: c.sessionId })}>
-              <span className="srow-mark" aria-label={c.unread ? "New reply" : undefined}>{c.unread && <span className="unread-dot" />}</span>
-              <span className="srow-title">{c.title}</span>
-              <span className="srow-time">{relTime(c.updatedAt, now)}</span>
-            </button>
-          ))}
+          {(showEarlier || activeMarkerFilter) &&
+            visiblePast.map((c) => (
+              <button
+                key={c.sessionId}
+                className="srow-main earlier"
+                disabled={busy || !api}
+                title={`Resume: ${c.title}${c.pill ? ` · ${c.pill.text}` : ""}`}
+                onClick={() => void start({ resume: c.sessionId })}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCtx({ kind: "past", conv: c, x: e.clientX, y: e.clientY });
+                }}
+              >
+                <span className="srow-mark" aria-label={c.unread ? "New reply" : undefined}>
+                  {c.unread && <span className="unread-dot" />}
+                </span>
+                {c.marker && <MarkerBadge marker={c.marker} />}
+                <span className="srow-title">{c.title}</span>
+                {c.pill && <HarnessPill pill={c.pill} />}
+                <span className="srow-time">{relTime(c.updatedAt, now)}</span>
+              </button>
+            ))}
         </div>
       </nav>
       {drag && !drag.out && <DragGhost s={drag.s} label={drag.label} x={drag.x - drag.dx} y={drag.y - drag.dy} w={drag.w} h={drag.h} tall={drag.row} />}
       {jobsAt && jobsKey && <JobsPopover jobs={popJobs!} at={jobsAt.at} now={now} onClose={() => setJobsAt(null)} />}
-      {ctx && (
-        <>
-          <div
-            className="menu-scrim"
-            onClick={() => setCtx(null)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setCtx(null);
-            }}
-          />
-          {/* Kept in the window by its real height: how many items it has depends on the session (a PR each). */}
-          <div className="menu context-menu" role="menu" ref={(el) => void (el && (el.style.top = `${Math.max(4, Math.min(ctx.y, innerHeight - el.offsetHeight - 4))}px`))} style={{ left: Math.min(ctx.x, innerWidth - 240) }} onKeyDown={(e) => e.key === "Escape" && setCtx(null)}>
-            <button role="menuitem" autoFocus onClick={() => moveOut([ctx.name])}>
-              Open in New Window
-            </button>
-            {split && p.panes.includes(ctx.name) && (
-              <button role="menuitem" onClick={() => moveOut(p.panes)}>
-                Open All Splits in New Window
-              </button>
-            )}
-            {((split && p.panes.includes(ctx.name)) || p.groups.some((g) => g.includes(ctx.name))) && (
-              <button role="menuitem" onClick={() => (setCtx(null), onPanes((q) => unsplit(q, ctx.name)))}>
-                Unsplit
-              </button>
-            )}
-            {sessionOf(ctx.name) && (
-              <button role="menuitem" title="For another session: its Claude can read this one's conversation and send it a message" onClick={() => (setCtx(null), void navigator.clipboard.writeText(sessionReference(sessionOf(ctx.name)!)).catch(() => {}))}>
-                Copy Reference
-              </button>
-            )}
-            {sessionOf(ctx.name) && isClaude(sessionOf(ctx.name)!) && (
-              <button role="menuitem" disabled={sessionOf(ctx.name)!.handoff?.state === "writing"} title="Claude writes down where the work stands, then a new session picks it up from there"
-                onClick={() => void handOff(sessionOf(ctx.name)!)}
+      {ctx &&
+        (() => {
+          const ctxSession = ctx.kind === "session" ? sessionOf(ctx.name) : undefined;
+          const ctxConv = ctx.kind === "past" ? (convs?.find((x) => x.sessionId === ctx.conv.sessionId) ?? ctx.conv) : undefined;
+          const ctxMarkerTarget = ctxSession
+            ? { key: markerKey(ctxSession), prev: ctxSession.marker }
+            : ctxConv
+              ? { key: markerKey(ctxConv), pastSessionId: ctxConv.sessionId, prev: ctxConv.marker }
+              : null;
+          return (
+            <>
+              <div
+                className="menu-scrim"
+                onClick={() => setCtx(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setCtx(null);
+                }}
+              />
+              {/* Kept in the window by its real height: how many items it has depends on the session (a PR each). */}
+              <div
+                className="menu context-menu"
+                role="menu"
+                ref={(el) => {
+                  if (!el) return;
+                  el.style.top = `${Math.max(4, Math.min(ctx.y, innerHeight - el.offsetHeight - 4))}px`;
+                  el.style.left = `${Math.max(4, Math.min(ctx.x, innerWidth - el.offsetWidth - 4))}px`;
+                }}
+                style={{ left: Math.min(ctx.x, innerWidth - 268) }}
+                onKeyDown={(e) => e.key === "Escape" && setCtx(null)}
               >
-                Continue in New Session
-              </button>
-            )}
-            {api && sessionOf(ctx.name)?.sessionId && (
-              <button role="menuitem" title="A key or password for Claude, without pasting it into the chat" onClick={() => (setCtx(null), setSecretFor(ctx.name))}>
-                Give a Secret…
-              </button>
-            )}
-            {/* The bar's Send goes with the reply (at your next prompt); a run's own menu keeps it. */}
-            {sessionOf(ctx.name)?.run?.exit !== undefined && (
-              <button role="menuitem" title="Type its exit code and the last lines of its output into Claude" onClick={() => (setCtx(null), sendRunResult(sessionOf(ctx.name)!))}>
-                Send Result to Claude
-              </button>
-            )}
-            {sessionOf(ctx.name)?.work?.prs?.map((pr) => (
-              <button key={pr.number} role="menuitem" title={`${pr.title} (${pr.state.toLowerCase()})`} onClick={() => (setCtx(null), openWebLink(pr.url))}>
-                Open PR #{pr.number}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
+                {ctxMarkerTarget && (
+                  <>
+                    <MarkerPicker
+                      current={ctxMarkerTarget.prev}
+                      disabled={!api}
+                      onPick={(next) => applyMarker(ctxMarkerTarget, next)}
+                    />
+                    <div className="menu-sep" role="separator" />
+                  </>
+                )}
+                {ctx.kind === "session" ? (
+                  <>
+                    <button role="menuitem" autoFocus onClick={() => moveOut([ctx.name])}>
+                      Open in New Window
+                    </button>
+                    {split && p.panes.includes(ctx.name) && (
+                      <button role="menuitem" onClick={() => moveOut(p.panes)}>
+                        Open All Splits in New Window
+                      </button>
+                    )}
+                    {((split && p.panes.includes(ctx.name)) || p.groups.some((g) => g.includes(ctx.name))) && (
+                      <button role="menuitem" onClick={() => (setCtx(null), onPanes((q) => unsplit(q, ctx.name)))}>
+                        Unsplit
+                      </button>
+                    )}
+                    {ctxSession && (
+                      <button
+                        role="menuitem"
+                        title="For another session: its Claude can read this one's conversation and send it a message"
+                        onClick={() => (setCtx(null), void navigator.clipboard.writeText(sessionReference(ctxSession)).catch(() => {}))}
+                      >
+                        Copy Reference
+                      </button>
+                    )}
+                    {ctxSession && isClaude(ctxSession) && (
+                      <button
+                        role="menuitem"
+                        disabled={ctxSession.handoff?.state === "writing"}
+                        title="Claude writes down where the work stands, then a new session picks it up from there"
+                        onClick={() => void handOff(ctxSession)}
+                      >
+                        Continue in New Session
+                      </button>
+                    )}
+                    {api && ctxSession?.sessionId && (
+                      <button role="menuitem" title="A key or password for Claude, without pasting it into the chat" onClick={() => (setCtx(null), setSecretFor(ctx.name))}>
+                        Give a Secret…
+                      </button>
+                    )}
+                    {/* The bar's Send goes with the reply (at your next prompt); a run's own menu keeps it. */}
+                    {ctxSession?.run?.exit !== undefined && (
+                      <button role="menuitem" title="Type its exit code and the last lines of its output into Claude" onClick={() => (setCtx(null), sendRunResult(ctxSession))}>
+                        Send Result to Claude
+                      </button>
+                    )}
+                    {ctxSession?.work?.prs?.map((pr) => (
+                      <button key={pr.number} role="menuitem" title={`${pr.title} (${pr.state.toLowerCase()})`} onClick={() => (setCtx(null), openWebLink(pr.url))}>
+                        Open PR #{pr.number}
+                      </button>
+                    ))}
+                  </>
+                ) : (
+                  <button
+                    role="menuitem"
+                    autoFocus
+                    disabled={busy || !api}
+                    onClick={() => {
+                      const id = ctx.conv.sessionId;
+                      setCtx(null);
+                      void start({ resume: id });
+                    }}
+                  >
+                    Resume
+                  </button>
+                )}
+              </div>
+            </>
+          );
+        })()}
       {secretFor && api && <SecretDialog api={api} session={secretFor} title={sessionOf(secretFor) ? sessionTitle(sessionOf(secretFor)!) : secretFor} onClose={() => setSecretFor(null)} />}
     </div>
   );
@@ -976,6 +1168,7 @@ export function DragGhost(props: { s?: Session; label: string; x: number; y: num
     <div className={"drag-ghost" + (props.tall && props.s ? " tall" : "")} style={{ left: props.x, top: props.y, width: props.w, height: props.h }} aria-hidden>
       <span className="srow-line">
         {props.s ? <Mark s={props.s} /> : <span className="srow-mark" />}
+        {props.s?.marker && <MarkerBadge marker={props.s.marker} />}
         <span className="srow-title">{props.label}</span>
       </span>
       {props.tall && props.s && <Doing s={props.s} />}
@@ -983,16 +1176,97 @@ export function DragGhost(props: { s?: Session; label: string; x: number; y: num
   );
 }
 
-// jobs: "2 jobs" (or "job done") before the kind's label, so a narrow list cuts the label first. A
+function HarnessPill(props: { pill: Pill }) {
+  return <span className={`harness-pill harness-${props.pill.harness}`}>{props.pill.text}</span>;
+}
+
+function MarkerBadge(props: { marker: Marker }) {
+  const { marker } = props;
+  if (marker.kind === "color") {
+    return <span className={`marker-dot marker-${marker.value}`} aria-label={`${marker.value} marker`} />;
+  }
+  return (
+    <span className="marker-icon" aria-label={ICON_LABEL[marker.value]}>
+      {ICON_GLYPH[marker.value]}
+    </span>
+  );
+}
+
+function MarkerPicker(props: { current?: Marker; disabled: boolean; onPick: (m: Marker | null) => void }) {
+  const activeId = props.current ? markerId(props.current) : null;
+  const toggle = (m: Marker) => props.onPick(activeId === markerId(m) ? null : m);
+  return (
+    <div className="marker-picker" role="group" aria-label="Session marker">
+      <div className="marker-picker-row">
+        {MARKER_COLORS.map((c) => {
+          const active = activeId === `color:${c}`;
+          const label = c[0].toUpperCase() + c.slice(1);
+          return (
+            <button
+              key={c}
+              type="button"
+              className={"marker-pick-color" + (active ? " active" : "")}
+              disabled={props.disabled}
+              aria-label={active ? `Clear ${c} marker` : `Mark ${c}`}
+              aria-pressed={active}
+              title={active ? `Clear ${label}` : label}
+              onClick={() => toggle({ kind: "color", value: c })}
+            >
+              <span className={`marker-dot marker-${c}`} aria-hidden />
+            </button>
+          );
+        })}
+      </div>
+      <div className="marker-picker-row">
+        {MARKER_ICONS.map((ic) => {
+          const active = activeId === `icon:${ic}`;
+          return (
+            <button
+              key={ic}
+              type="button"
+              className={"marker-pick-icon" + (active ? " active" : "")}
+              disabled={props.disabled}
+              aria-label={active ? `Clear ${ICON_LABEL[ic]} marker` : `Mark ${ICON_LABEL[ic]}`}
+              aria-pressed={active}
+              title={active ? `Clear ${ICON_LABEL[ic]}` : ICON_LABEL[ic]}
+              onClick={() => toggle({ kind: "icon", value: ic })}
+            >
+              <span aria-hidden>{ICON_GLYPH[ic]}</span>
+            </button>
+          );
+        })}
+        {props.current && (
+          <button
+            type="button"
+            className="marker-clear"
+            disabled={props.disabled}
+            title="Clear marker"
+            onClick={() => props.onPick(null)}
+          >
+            Clear
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// jobs: "2 jobs" (or "job done") before the pill, so a narrow list cuts the pill first. A
 // click on it opens the jobs popover (onJobs, with where it is), not the session.
 function Doing(props: { s: Session; now?: number; onJobs?: (at: DOMRect) => void }) {
   const { s, onJobs } = props;
-  const words = handoffWords(s) ?? doing(s);
+  const pill = sessionPill(s);
+  const words = handoffWords(s) ?? doing(s, !!pill);
   const jobs = jobsWords(s.jobs, props.now);
+  const hasLeft = !!(words || jobs);
   return (
     <span className={"srow-doing state-" + s.state}>
-      {words}
-      {words && jobs && <span aria-hidden> · </span>}
+      {words && <span className="srow-words">{words}</span>}
+      {words && jobs && (
+        <span className="srow-sep" aria-hidden>
+          ·
+        </span>
+      )}
       {jobs && (
         <span
           className="srow-jobs"
@@ -1004,8 +1278,12 @@ function Doing(props: { s: Session; now?: number; onJobs?: (at: DOMRect) => void
           {jobs}
         </span>
       )}
-      {words && s.label && <span aria-hidden> · </span>}
-      {s.label && <span className="kind-label">{s.label}</span>}
+      {hasLeft && pill && (
+        <span className="srow-sep" aria-hidden>
+          ·
+        </span>
+      )}
+      {pill && <HarnessPill pill={pill} />}
     </span>
   );
 }

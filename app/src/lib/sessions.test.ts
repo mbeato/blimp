@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Session } from "./api";
-import { earlier, folderSessions, hasState, isClaude, lastActivity, listItems, moveItem, pickSession, sessionReference, sessionTitle, tildify } from "./sessions";
+import { earlier, folderSessions, hasState, isAntigravity, isClaude, lastActivity, listItems, moveItem, pickSession, sessionReference, sessionTitle, tildify } from "./sessions";
 
 const s = (name: string, dir: string, created: number, extra: Partial<Session> = {}): Session => ({
   name,
@@ -131,4 +131,42 @@ test("kinds: Claude Code on Claude or GLM is titled by its conversation; Codex h
     [false, false, "web-1"],
     [false, false, "web-1"],
   ]);
+});
+
+test("harness and Antigravity: custom Claude kinds, Antigravity state/title, and earlier dedup", () => {
+  const customClaude = s("c-1", "/w", 1, { kind: "claude-team", harness: "claude", title: "Custom Claude" });
+  const customGlm = s("g-1", "/w", 1, { kind: "glm-box", harness: "glm", title: "Custom GLM" });
+  const customOther = s("o-1", "/w", 1, { kind: "penharness", harness: "custom", title: "Pen" });
+  expect(isClaude(customClaude)).toBe(true);
+  expect(isClaude(customGlm)).toBe(true);
+  expect(isClaude(customOther)).toBe(false);
+
+  const agyBuiltin = s("agy-1", "/w", 1, { kind: "antigravity", title: "Refactor auth" });
+  const agyCustom = s("agy-2", "/w", 1, { kind: "gemini-neon", harness: "antigravity", title: "Add dark mode" });
+  const agyBlank = s("agy-3", "/w", 1, { kind: "antigravity", harness: "antigravity", title: "(new session)" });
+  const agyEmpty = s("agy-4", "/w", 1, { kind: "antigravity", harness: "antigravity", title: "" });
+
+  expect(isAntigravity(agyBuiltin)).toBe(true);
+  expect(isAntigravity(agyCustom)).toBe(true);
+  expect(isAntigravity(customClaude)).toBe(false);
+
+  expect(hasState(agyBuiltin)).toBe(true);
+  expect(hasState(agyCustom)).toBe(true);
+
+  expect(sessionTitle(agyBuiltin)).toBe("Refactor auth");
+  expect(sessionTitle(agyCustom)).toBe("Add dark mode");
+  expect(sessionTitle(agyBlank)).toBe("agy-3");
+  expect(sessionTitle(agyEmpty)).toBe("agy-4");
+
+  const convs = [
+    { sessionId: "c-open", title: "Open Claude", updatedAt: 4, harness: "claude" as const },
+    { sessionId: "a-open", title: "Open AGY", updatedAt: 3, harness: "antigravity" as const },
+    { sessionId: "c-past", title: "Past Claude", updatedAt: 2, harness: "claude" as const },
+    { sessionId: "a-past", title: "Past AGY", updatedAt: 1, harness: "antigravity" as const },
+  ];
+  const running = [
+    s("r-claude", "/w", 1, { sessionId: "c-open", harness: "claude" }),
+    s("r-agy", "/w", 2, { kind: "gemini-neon", harness: "antigravity", sessionId: "a-open" }),
+  ];
+  expect(earlier(convs, running).map((c) => c.sessionId)).toEqual(["c-past", "a-past"]);
 });
