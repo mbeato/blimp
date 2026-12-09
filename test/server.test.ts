@@ -2145,8 +2145,8 @@ describe("kinds and keys", () => {
     expect(glm.text).toContain("fake-claude size=36 120");
     expect(glm.text).toContain(`args:[${withMcp(`--resume ${conv}`)}]`);
     // Claude Code's own key is unset, as claude-glm does, so the Z.ai one is used, at Z.ai.
-    expect(glm.text).toContain("model=GLM-5.3 fast=GLM-5.3-Flash apikey=unset");
-    // GLM-5.3's real window, so Claude Code doesn't compact at the 200k it assumes for a model it doesn't know.
+    expect(glm.text).toContain("model=GLM-5.4 fast=GLM-5.3-Flash apikey=unset");
+    // GLM-5.4's real window, so Claude Code doesn't compact at the 200k it assumes for a model it doesn't know.
     expect(glm.text).toContain("url=https://api.z.ai/api/anthropic zaitoken=unset window=1048576");
     // Resume with no kind (the apps' Earlier lists): a conversation that ran on GLM goes on on GLM.
     const glmConv = "0123abcd-0123-0123-0123-0123456789ac";
@@ -2155,7 +2155,7 @@ describe("kinds and keys", () => {
     writeFileSync(join(convDir, `${glmConv}.jsonl`), JSON.stringify({ type: "assistant", message: { role: "assistant", model: "GLM-5.3", content: [] } }) + "\n");
     const again = await startKind(undefined as any, "k-glm-again", "token=from-key-file", { resume: glmConv });
     expect(again.text).toContain(`args:[${withMcp(`--resume ${glmConv}`)}]`);
-    expect(again.text).toContain("model=GLM-5.3 fast=GLM-5.3-Flash apikey=unset");
+    expect(again.text).toContain("model=GLM-5.4 fast=GLM-5.3-Flash apikey=unset");
     const codex = await startKind("codex", "k-codex", "custom=");
     expect(codex.text).toContain("fake-codex size=36 120");
     expect(codex.text.match(/args:\[(.*)\]/)?.[1]).toMatch(codexMcp);

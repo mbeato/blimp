@@ -214,7 +214,7 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
     // after it: a profile's own ANTHROPIC_BASE_URL can't send the Z.ai key elsewhere. The key itself
     // comes in the environment (never on a command line) under a name no profile sets.
     const { glm } = readKindsFile(file);
-    const model = glm.model || "GLM-5.3";
+    const model = glm.model || "GLM-5.4";
     const set = {
       ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic",
       ANTHROPIC_MODEL: model,
