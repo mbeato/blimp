@@ -301,6 +301,14 @@ export function readConversationsMemo(file = conversationsMemoFile()): Record<st
   }
 }
 
+function writeConversationsMemo(next: Record<string, string>, file: string): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = file + ".tmp";
+  writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, file);
+}
+
 // An empty live list is more likely a zmx list that failed than no sessions at all, so then nothing is dropped.
 export function rememberConversation(name: string, conversationId: string, live: string[], file = conversationsMemoFile()): void {
   const memo = readConversationsMemo(file);
@@ -308,9 +316,21 @@ export function rememberConversation(name: string, conversationId: string, live:
   for (const [n, id] of Object.entries(memo)) {
     if (!live.length || live.includes(n)) next[n] ??= id;
   }
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify(next), { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
+  writeConversationsMemo(next, file);
+}
+
+export function forgetConversation(name: string, live: string[], file = conversationsMemoFile()): void {
+  if (!existsSync(file)) return;
+  const memo = readConversationsMemo(file);
+  let changed = false;
+  const next: Record<string, string> = {};
+  for (const [n, id] of Object.entries(memo)) {
+    if (n === name || (live.length > 0 && !live.includes(n))) {
+      changed = true;
+      continue;
+    }
+    next[n] = id;
+  }
+  if (!changed) return;
+  writeConversationsMemo(next, file);
 }

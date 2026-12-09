@@ -12,6 +12,7 @@ import {
   antigravityRecentFolders,
   antigravitySummary,
   conversationsMemoFile,
+  forgetConversation,
   parseAntigravityTime,
   parseWorkspaceDirs,
   readConversationsMemo,
@@ -431,6 +432,38 @@ describe("session-conversations memo", () => {
     writeFileSync(file, "{bad json");
     expect(readConversationsMemo(file)).toEqual({});
     rememberConversation("agy-4", "uuid-4", ["agy-4"], file);
+    expect(readConversationsMemo(file)).toEqual({ "agy-4": "uuid-4" });
+  });
+
+  test("forgetConversation removes target name, prunes dead sessions when live is non-empty, and no-ops when missing or unchanged", () => {
+    const missingFile = join(root, "memo-missing", "session-conversations.json");
+    forgetConversation("agy-1", ["agy-1"], missingFile);
+    expect(fs.existsSync(missingFile)).toBe(false);
+    expect(fs.existsSync(join(root, "memo-missing"))).toBe(false);
+
+    const file = join(root, "memo-forget", "session-conversations.json");
+    rememberConversation("agy-1", "uuid-1", [], file);
+    rememberConversation("agy-2", "uuid-2", [], file);
+    rememberConversation("agy-3", "uuid-3", [], file);
+
+    // Unchanged when name is absent and all existing entries are live (or live is empty)
+    const spy = spyOn(fs, "renameSync");
+    try {
+      forgetConversation("other", [], file);
+      forgetConversation("other", ["agy-1", "agy-2", "agy-3"], file);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Removes name even when name is in live, while preserving other live entries and pruning dead ones
+    forgetConversation("agy-1", ["agy-1", "agy-2"], file);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readConversationsMemo(file)).toEqual({ "agy-2": "uuid-2" });
+
+    // Empty live list removes only the target name and keeps remaining entries
+    rememberConversation("agy-4", "uuid-4", [], file);
+    forgetConversation("agy-2", [], file);
     expect(readConversationsMemo(file)).toEqual({ "agy-4": "uuid-4" });
   });
 });

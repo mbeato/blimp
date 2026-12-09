@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import pkg from "../package.json";
 import { answerOnce } from "./answer";
-import { antigravitySummary, rememberConversation } from "./antigravity";
+import { antigravitySummary } from "./antigravity";
 import { ASSISTANT, assistantDir, assistantOn, setAssistantOn, startAssistant } from "./assistant";
 import { newScan, readLast } from "./chat";
 import { writeMcpConfig } from "./browser/mcp";
@@ -17,7 +17,7 @@ import { type ChatData, chatData, chatMessage, closeChat, openChat } from "./cha
 import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishSessionsNow } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDir, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
 import { conversations, projectFolderName, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
-import { effectiveKind, installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
+import { installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
 import { saveJob } from "./jobs";
@@ -183,25 +183,18 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     } else {
       k = "claude";
     }
-    // A custom kind may declare or imply a built-in harness (kinds.json "kind" or `agy` command):
-    // gated as that harness while preserving the custom kind id in session-kinds.json.
-    const as = effectiveKind(k, custom);
     const claude = isClaudeKind(k, custom);
     const agy = isAntigravityKind(k, custom);
     if (resume && !claude && !agy) throw new HttpError(400, "only Claude Code or Antigravity can resume a conversation");
     if (prompt !== undefined && !claude) throw new HttpError(400, "only Claude Code takes a first message");
     // Built-in Claude Code and Antigravity take --model; GLM/Codex/Shell/custom kinds set their own or have none.
-    if (model !== undefined && k !== "claude" && k !== "antigravity") throw new HttpError(400, "only Claude Code takes a model");
-    if (effort !== undefined && as !== "claude") throw new HttpError(400, "only Claude Code takes an effort");
+    if (model !== undefined && k !== "claude" && k !== "antigravity") throw new HttpError(400, "only Claude Code or Antigravity takes a model");
+    if (effort !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes an effort");
     if (resume && (model !== undefined || effort !== undefined)) throw new HttpError(400, "a resumed conversation keeps its model");
     const run = await launchFor(k, resume, undefined, undefined, undefined, { model, effort });
     // Claude's first message, as an argument after "--", so one that starts with "-" isn't taken for an option.
     if (typeof prompt === "string") run.args.push("--", cleanText(prompt));
-    const started = await startSession(real, { name: name || undefined, kind: k, run });
-    if (resume) {
-      const taken = parseZmxList(await zmxListAsync()).map((s) => s.name);
-      rememberConversation(started, resume, taken);
-    }
+    const started = await startSession(real, { name: name || undefined, kind: k, run, ...(resume && { resume }) });
     // A session started in a hidden project shows it again: you went back to it. The session runs either way,
     // so a failed write mustn't answer 500 and get the start retried.
     try {

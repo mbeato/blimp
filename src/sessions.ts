@@ -22,7 +22,7 @@ import {
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { type Git, type Job, sessionActivity } from "./activity";
-import { antigravityDir, antigravitySummary, conversationsMemoFile, readConversationsMemo } from "./antigravity";
+import { antigravityDir, antigravitySummary, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
 import { type Handoffs, type HandoffView, handoffLinks, readHandoffs } from "./handoff";
 import { type Jobs, readJobs } from "./jobs";
@@ -557,7 +557,7 @@ export function newSessionName(dir: string, at: Date, taken: string[], custom?: 
 // One start at a time: two in the same second would pick the same name, and the second would just attach.
 let starting: Promise<unknown> = Promise.resolve();
 // exact: name as given (the assistant's), not <folder>-<name>; it must be a plain name no session has.
-export type StartOptions = { name?: string; exact?: boolean; kind?: string; run?: Launch };
+export type StartOptions = { name?: string; exact?: boolean; kind?: string; run?: Launch; resume?: string };
 export function startSession(dir: string, opts: StartOptions = {}): Promise<string> {
   const p = starting.then(() => start(dir, opts));
   starting = p.catch(() => {});
@@ -566,7 +566,7 @@ export function startSession(dir: string, opts: StartOptions = {}): Promise<stri
 
 const CLAUDE: Launch = { script: 'exec claude "$@"', args: ["claude"] };
 
-async function start(dir: string, { name: custom, exact, kind = "claude", run = CLAUDE }: StartOptions): Promise<string> {
+async function start(dir: string, { name: custom, exact, kind = "claude", run = CLAUDE, resume }: StartOptions): Promise<string> {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`not a folder: ${dir}`);
   const taken = parseZmxList(await zmxListAsync()).map((s) => s.name);
   if (exact && (!custom || !isSafeName(custom))) throw new Error(`not a session name: ${custom}`);
@@ -574,8 +574,10 @@ async function start(dir: string, { name: custom, exact, kind = "claude", run = 
   const name = exact ? custom! : newSessionName(dir, new Date(), taken, custom, maxNameLength());
   const shell = loginShell();
   const cmd = run.script ? [shell, "-l", "-i", "-c", run.script, ...run.args] : [shell, "-l", "-i"];
-  // Before it's listed, so it never shows up as the wrong kind.
+  // Before it's listed, so it never shows up as the wrong kind or a stale resumed conversation.
   rememberKind(name, kind, taken);
+  if (resume) rememberConversation(name, resume, taken);
+  else forgetConversation(name, taken);
   let connected = false;
   const proc = Bun.spawn([zmxPath(), "attach", name, ...cmd], {
     cwd: dir,

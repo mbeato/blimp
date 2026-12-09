@@ -1316,13 +1316,13 @@ describe("starting sessions", () => {
     const badModel = [400, "model must be 1 to 60 letters, digits and . _ - [ ], not starting with -"];
     for (const model of ["claude opus", "x".repeat(61), "opus;", "", 5, "--dangerously-skip-permissions"]) expect(await refused({ model })).toEqual(badModel);
     // 60 characters is not too long: what's refused is the kind, and no session starts.
-    expect(await refused({ kind: "shell", model: "m".repeat(60) })).toEqual([400, "only Claude Code takes a model"]);
+    expect(await refused({ kind: "shell", model: "m".repeat(60) })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
     for (const effort of ["extreme", "HIGH", "", 3]) expect(await refused({ effort })).toEqual([400, "effort must be low, medium, high, xhigh or max"]);
     for (const kind of ["claude-glm", "codex", "shell"]) {
-      expect(await refused({ kind, model: "opus" })).toEqual([400, "only Claude Code takes a model"]);
+      expect(await refused({ kind, model: "opus" })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
       expect(await refused({ kind, effort: "low" })).toEqual([400, "only Claude Code takes an effort"]);
     }
-    expect(await refused({ shell: true, model: "opus" })).toEqual([400, "only Claude Code takes a model"]);
+    expect(await refused({ shell: true, model: "opus" })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
     const resume = "0123abcd-0123-0123-0123-0123456789ab";
     expect(await refused({ kind: "claude", resume, model: "opus" })).toEqual([400, "a resumed conversation keeps its model"]);
     expect(await refused({ kind: "claude", resume, effort: "max" })).toEqual([400, "a resumed conversation keeps its model"]);
@@ -3438,5 +3438,40 @@ describe("antigravity", () => {
     const markersOnDisk = JSON.parse(readFileSync(join(aTmp, "markers.json"), "utf8"));
     expect(markersOnDisk[`name:${newName}`]).toBeUndefined();
     expect(markersOnDisk[promotedId]).toMatchObject({ kind: "color", value: "orange" });
+
+    // Reusing the same custom session name without `resume` clears its prior session-conversations.json entry
+    const rReuse1 = await post({ dir: projDir, name: "reused", resume: agyConv2 });
+    expect(rReuse1.status).toBe(201);
+    const { name: reusedName } = await rReuse1.json();
+    expect(JSON.parse(readFileSync(join(aTmp, "session-conversations.json"), "utf8"))[reusedName]).toBe(agyConv2);
+    expect((await aApi(`/sessions/${reusedName}`, { method: "DELETE" })).status).toBe(204);
+
+    const rReuse2 = await post({ dir: projDir, name: "reused", kind: "antigravity" });
+    expect(rReuse2.status).toBe(201);
+    const { name: reusedName2 } = await rReuse2.json();
+    expect(reusedName2).toBe(reusedName);
+    made.push(reusedName2);
+    const memoAfterReuse = JSON.parse(readFileSync(join(aTmp, "session-conversations.json"), "utf8"));
+    expect(memoAfterReuse[reusedName2]).toBeUndefined();
+    const sessionsAfterReuse: any[] = await (await aApi("/sessions")).json();
+    const freshReused = sessionsAfterReuse.find((s) => s.name === reusedName2);
+    expect(freshReused).toMatchObject({ kind: "antigravity", title: reusedName2, state: "unknown" });
+    expect(freshReused.sessionId).toBeUndefined();
+
+    // Custom kind with explicit kind: "claude" still rejects effort (only built-in "claude" forwards --effort in launchFor)
+    const customClaudeCmd = join(aBin, "custom-claude");
+    writeFileSync(customClaudeCmd, "#!/bin/sh\nexec cat\n");
+    chmodSync(customClaudeCmd, 0o755);
+    writeFileSync(
+      join(aTmp, "kinds.json"),
+      JSON.stringify({
+        kinds: [
+          { id: "gemini-neon", label: "Gemini Neon", command: [fullAgy, "--model", "gemini-4-neon-high"] },
+          { id: "claude-custom", label: "Custom Claude", command: [customClaudeCmd], kind: "claude" },
+        ],
+      }),
+    );
+    expect((await post({ dir: projDir, kind: "claude-custom", effort: "high" })).status).toBe(400);
+    expect((await post({ dir: projDir, kind: "claude-custom", model: "opus" })).status).toBe(400);
   }, 30000);
 });
