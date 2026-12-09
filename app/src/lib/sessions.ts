@@ -6,8 +6,10 @@ import type { Conversation, Session } from "./api";
 export const tildify = (dir: string, home: string) =>
   home && (dir === home || dir.startsWith(home + "/")) ? "~" + dir.slice(home.length) : dir;
 
-// Claude Code, on Claude or on GLM: titled by its conversation, ends at once when idle.
-export const isClaude = (s: Pick<Session, "kind">) => s.kind === "claude" || s.kind === "claude-glm";
+// Claude Code, on Claude, on GLM, or on Morph (the custom kinds): titled by its conversation,
+// ends at once when idle.
+export const isClaude = (s: Pick<Session, "kind">) =>
+  s.kind === "claude" || s.kind === "claude-glm" || s.kind === "claude-morph" || s.kind === "claude-glm-morph";
 
 // Kinds whose hooks report working / waiting / idle. Anything else shows a plain mark, like a shell.
 export const hasState = (s: Pick<Session, "kind">) => isClaude(s) || s.kind === "codex";

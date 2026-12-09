@@ -169,16 +169,19 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (!isDir(real)) throw new HttpError(400, `not a folder: ${dir}`);
     // shell: true is what the app sent before kinds. A resume without a kind goes on in the one it ran in.
     const k = shell ? "shell" : (kind ?? (resume ? resumedKind(real, resume, claudeDir(), readKindsFile().glm) : "claude"));
-    if (resume && !CLAUDE_KINDS.includes(k)) throw new HttpError(400, "only Claude Code can resume a conversation");
-    if (prompt !== undefined && !CLAUDE_KINDS.includes(k)) throw new HttpError(400, "only Claude Code takes a first message");
+    // A custom kind may say it runs as a built-in Claude one (kinds.json "kind"): the session is
+    // listed and gated as that kind everywhere, while still launching the entry's own command.
+    const as = readKindsFile().kinds.find((c) => c.id === k)?.kind ?? k;
+    if (resume && !CLAUDE_KINDS.includes(as)) throw new HttpError(400, "only Claude Code can resume a conversation");
+    if (prompt !== undefined && !CLAUDE_KINDS.includes(as)) throw new HttpError(400, "only Claude Code takes a first message");
     // GLM sets its own model; Codex and a shell have none.
-    if (model !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes a model");
-    if (effort !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes an effort");
+    if (model !== undefined && as !== "claude") throw new HttpError(400, "only Claude Code takes a model");
+    if (effort !== undefined && as !== "claude") throw new HttpError(400, "only Claude Code takes an effort");
     if (resume && (model !== undefined || effort !== undefined)) throw new HttpError(400, "a resumed conversation keeps its model");
     const run = await launchFor(k, resume, undefined, undefined, undefined, { model, effort });
     // Claude's first message, as an argument after "--", so one that starts with "-" isn't taken for an option.
     if (typeof prompt === "string") run.args.push("--", cleanText(prompt));
-    const started = await startSession(real, { name: name || undefined, kind: k, run });
+    const started = await startSession(real, { name: name || undefined, kind: as, run });
     // A session started in a hidden project shows it again: you went back to it. The session runs either way,
     // so a failed write mustn't answer 500 and get the start retried.
     try {

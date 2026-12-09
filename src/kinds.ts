@@ -20,14 +20,15 @@ export type Kind = { id: string; label: string; available: boolean; note?: strin
 // shell itself). Arguments go to the script as "$@", never pasted into it.
 export type Launch = { script?: string; args: string[]; env?: Record<string, string> };
 
-type Custom = { id: string; label: string; command: string[]; env: Record<string, string> };
+type Custom = { id: string; label: string; command: string[]; env: Record<string, string>; kind?: "claude" | "claude-glm" };
 type KindsFile = { kinds: Custom[]; glm: { model?: string; fast?: string }; note?: string };
 
 // run: a command Claude handed over, started by runs.ts (never from the kinds menu).
 const BUILT_IN = ["claude", "claude-glm", "codex", "shell", "codex-login", "run"];
 
-// Only these two are Claude Code: they can resume a conversation.
-export const CLAUDE_KINDS = ["claude", "claude-glm"];
+// Only these are Claude Code — they can resume a conversation. claude-morph and claude-glm-morph
+// are custom kinds from kinds.json (wrappers that exec the same claude binary).
+export const CLAUDE_KINDS = ["claude", "claude-glm", "claude-morph", "claude-glm-morph"];
 
 // The small label a session row shows (none for Claude Code and a shell).
 const SHORT: Record<string, string> = { "claude-glm": "GLM", codex: "Codex", "codex-login": "Codex sign-in", run: "Run" };
@@ -67,7 +68,9 @@ function parseKinds(f: any): KindsFile {
       throw new Error(`${what} needs a command: a list of words, like ["aider", "--model", "x"]`);
     if (k.env !== undefined && (!isStrings(k.env) || !Object.keys(k.env).every((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n))))
       throw new Error(`${what} has an env that isn't names and text`);
-    kinds.push({ id: k.id, label: k.label.trim(), command: k.command, env: k.env ?? {} });
+    if (k.kind !== undefined && k.kind !== "claude" && k.kind !== "claude-glm")
+      throw new Error(`${what} can run as only "claude" or "claude-glm"`);
+    kinds.push({ id: k.id, label: k.label.trim(), command: k.command, env: k.env ?? {}, ...(k.kind && { kind: k.kind }) });
   }
   const glm = f.glm ?? {};
   if (!isStrings(glm) || Object.keys(glm).some((n) => n !== "model" && n !== "fast")) throw new Error('glm takes only "model" and "fast", as text');
