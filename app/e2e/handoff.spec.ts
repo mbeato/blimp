@@ -68,7 +68,7 @@ test("Continue in New Session: Claude writes the handoff, then the new session o
 
   await row.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Continue in New Session" }).click();
-  await expect(row.locator(".srow-doing")).toHaveText("Writing handoff");
+  await expect(row.locator(".srow-doing .srow-words")).toHaveText("Writing handoff");
   // The request was typed into the session (cat shows it).
   await expect.poll(() => screenText(splitTerm(page, parent))).toContain("Write a handoff so a fresh session can continue this work");
 
@@ -83,7 +83,7 @@ test("Continue in New Session: Claude writes the handoff, then the new session o
   const name = (await child.getAttribute("data-session"))!;
   expect(name.startsWith(`${seed}-`)).toBe(true);
   await expect(child.locator(".srow-parent")).toHaveAttribute("title", "Continued from fix the login page");
-  await expect(row.locator(".srow-doing")).toHaveText("Handed off");
+  await expect(row.locator(".srow-doing .srow-words")).toHaveText("Handed off");
   // On screen beside the parent, on its right, started with the file to read.
   await expect(frontTab(page).locator(`.tsplit[data-split="${parent}"] .split-num`)).toHaveText("1");
   await expect(frontTab(page).locator(`.tsplit[data-split="${name}"] .split-num`)).toHaveText("2");
@@ -109,9 +109,9 @@ test("Continue in New Session while Claude asks something says to answer it firs
   mkdirSync(statusDir, { recursive: true });
   writeFileSync(join(statusDir, `${asking}.json`), JSON.stringify({ state: "waiting", at: Date.now(), event: "Notification" }));
   await openApp(page, { dir, session: asking });
-  await expect(sessionRow(page, asking).locator(".srow-doing")).toHaveText("Waiting for you");
+  await expect(sessionRow(page, asking).locator(".srow-doing .srow-words")).toHaveText("Waiting for you");
   await sessionRow(page, asking).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Continue in New Session" }).click();
   await expect(page.locator(".toast")).toHaveText("Couldn't continue in a new session: Claude is asking something. Answer it first.");
-  await expect(sessionRow(page, asking).locator(".srow-doing")).toHaveText("Waiting for you");
+  await expect(sessionRow(page, asking).locator(".srow-doing .srow-words")).toHaveText("Waiting for you");
 });

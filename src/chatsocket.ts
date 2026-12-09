@@ -9,6 +9,7 @@ import { type ChatMessage, type ChatScan, newScan, readAppended, readLast } from
 import { answer } from "./answer";
 import { cleanText } from "./prompt";
 import { existsSync } from "node:fs";
+import { isClaudeKind, readKindsFile } from "./kinds";
 import { claudeDir, type Session, transcriptPath } from "./sessions";
 import { Asking, findSession, forget, release, typed, type Typist, typist, wasTyped } from "./typing";
 import { isUpload, MAX_FILES } from "./uploads";
@@ -52,15 +53,19 @@ const send = (ws: ServerWebSocket<ChatData>, m: object) => ws.data.closed || ws.
 
 const find = findSession;
 
+const isClaudeChat = (s: Session) =>
+  s.harness !== undefined ? s.harness === "claude" || s.harness === "glm" : isClaudeKind(s.kind, readKindsFile().kinds);
+
 // The current conversation from the start: the last 200 messages.
 async function loadHistory(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
   const s = d.session!;
-  d.file = s.sessionId ? transcriptPath(claudeDir(), s.sessionId) : undefined;
+  d.file = undefined;
   d.scan = undefined;
   d.fresh = false;
+  if (!isClaudeChat(s) || !s.sessionId) return send(ws, { type: "unreadable" });
+  d.file = transcriptPath(claudeDir(), s.sessionId);
   if (!d.file) {
-    if (!s.sessionId) return send(ws, { type: "unreadable" });
     // A new session has no transcript until its first message: an empty chat, then tick appends.
     d.fresh = true;
     return send(ws, { type: "history", messages: [] });
@@ -93,7 +98,7 @@ async function tick(ws: ServerWebSocket<ChatData>) {
       if (changed) {
         send(ws, { type: "reset" });
         await loadHistory(ws);
-      } else if (s.sessionId && !d.scan) {
+      } else if (isClaudeChat(s) && s.sessionId && !d.scan) {
         const file = transcriptPath(claudeDir(), s.sessionId);
         if (file && d.fresh) {
           d.file = file; // the first message was written: all of it is new
@@ -126,9 +131,9 @@ async function start(ws: ServerWebSocket<ChatData>) {
       d.closed = true;
       return ws.close(4000, "ended");
     }
-    if (d.session.sessionId) await loadHistory(ws);
+    if (isClaudeChat(d.session) && d.session.sessionId) await loadHistory(ws);
     // Claude asks whether to trust its folder before it has a conversation: an empty one, like a new session's.
-    else send(ws, d.session.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
+    else send(ws, isClaudeChat(d.session) && d.session.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
     if (d.closed) return; // closed while the history was read
     d.timer = setInterval(() => tick(ws), 250);
   } catch {
@@ -162,9 +167,10 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
   const d = ws.data;
   try {
     await d.opened;
-    if (!d.session?.sessionId) {
+    if (!d.session || !isClaudeChat(d.session) || !d.session.sessionId) {
       // Before Claude has a conversation, the one thing to answer is its folder trust question.
-      const trust = m.type !== "interrupt" && (await find(d.name))?.prompt?.kind === "trust";
+      const current = m.type !== "interrupt" ? await find(d.name) : undefined;
+      const trust = !!current && isClaudeChat(current) && current.prompt?.kind === "trust";
       if (trust && m.type === "input") return fail("Claude is asking something. Answer it first.");
       if (!trust || m.type !== "answer") return fail("open this session on the Mac");
     }
