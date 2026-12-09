@@ -149,3 +149,14 @@ test("mcp.json: blimp's server always, the browser's when asked", () => {
     mcpServers: { blimp: { command: "bun", args: ["/src/main.ts", "visuals-mcp"] }, "blimp-browser": { command: "bun", args: ["/src/main.ts", "browser-mcp"] } },
   });
 });
+
+test("a custom kind may run as a built-in Claude kind; anything else is refused", () => {
+  const f = join(home, "runas.json");
+  writeFileSync(f, JSON.stringify({ kinds: [{ id: "mine", label: "Mine", command: ["claude-glm"], kind: "claude-glm" }] }));
+  expect(readKindsFile(f).kinds[0].kind).toBe("claude-glm");
+  writeFileSync(f, JSON.stringify({ kinds: [{ id: "mine", label: "Mine", command: ["zsh"], kind: "shell" }] }));
+  const bad = readKindsFile(f);
+  expect(bad.kinds).toEqual([]);
+  expect(bad.note).toContain('can run as only "claude" or "claude-glm"');
+  rmSync(f);
+});
