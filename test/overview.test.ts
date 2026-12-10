@@ -1,7 +1,7 @@
 // What the assistant's look commands print (src/overview.ts): every project's sessions and unread past
 // conversations, and a conversation's messages.
 
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { ChatMessage } from "../src/chat";
 import { ago, asks, messagesText, overviewText, type OverviewInput, type Past } from "../src/overview";
 import { promptFromHook } from "../src/prompt";
@@ -75,6 +75,58 @@ test("unread past conversations no running session has open, at most 5, with the
     '  earlier 4  "t4"  unread, 1h ago',
     '  earlier 5  "t5"  unread, 1h ago',
   ].join("\n"));
+});
+
+test("a session's branch, whether it's a worktree, and its pull requests with their checks, review and conflict", () => {
+  const pr = { title: "t", url: "https://github.com/o/r/pull/1" };
+  const line = (o: Partial<Session>) => overviewText(input({ sessions: [s("blimp-1", { stateSince: T - 60_000, ...o })] })).split("\n")[1];
+  expect(line({ note: { status: "done", text: "pushed", at: T }, work: { branch: "fix-list", root: "/u/blimp", prs: [{ ...pr, number: 7, state: "OPEN", checks: "fail", review: "changes", conflict: true }] } }))
+    .toBe('  blimp-1  "blimp-1"  idle, 1m ago | note: pushed | branch: fix-list | PR #7 open, checks fail, review changes, conflict');
+  expect(line({ work: { branch: "fix-list", prs: [{ ...pr, number: 8, state: "OPEN", checks: "pending" }, { ...pr, number: 6, state: "MERGED" }] } }))
+    .toBe('  blimp-1  "blimp-1"  idle, 1m ago | branch: fix-list | PR #8 open, checks pending | PR #6 merged');
+  expect(line({ work: { branch: "one-list", root: "/u/blimp-one-list", worktree: true } }))
+    .toBe('  blimp-1  "blimp-1"  idle, 1m ago | branch: one-list (worktree)');
+  expect(line({ work: { root: "/u/blimp" } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago');
+});
+
+test("a worker says so, after its branch", () => {
+  const pr = { title: "t", url: "https://github.com/o/r/pull/1" };
+  const line = (o: Partial<Session>) => overviewText(input({ sessions: [s("blimp-1", { stateSince: T - 60_000, ...o })] })).split("\n")[1];
+  expect(line({ worker: true, work: { branch: "worktree-fix", worktree: true, prs: [{ ...pr, number: 7, state: "OPEN" }] } }))
+    .toBe('  blimp-1  "blimp-1"  idle, 1m ago | branch: worktree-fix (worktree) | worker | PR #7 open');
+  expect(line({ worker: true })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | worker');
+});
+
+describe("a session stopped by a usage limit", () => {
+  // Built on this machine's clock, as overview prints: 10:00 local on Jan 15.
+  const now = new Date(2027, 0, 15, 10, 0).getTime();
+  const at = (d: number, h: number, m = 0) => new Date(2027, 0, d, h, m).getTime();
+  const line = (o: Partial<Session>) => overviewText(input({ now, sessions: [s("blimp-1", { stateSince: now - 60_000, ...o })] })).split("\n")[1];
+
+  test("says so after its state, with when it resumes in the server's time", () => {
+    expect(line({ limit: { until: at(15, 14) } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit, resumes 14:00');
+    expect(line({ limit: {} })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit');
+  });
+
+  test("a reset on another day says the day", () => {
+    expect(line({ limit: { until: at(18, 13) } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit, resumes Jan 18 13:00');
+  });
+
+  test("a reset already past says the limit has reset", () => {
+    expect(line({ limit: { until: at(15, 9, 30) } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit, limit reset at 09:30');
+    expect(line({ limit: { until: now } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit, limit reset at 10:00');
+    expect(line({ limit: { until: at(14, 22) } })).toBe('  blimp-1  "blimp-1"  idle, 1m ago | stopped by a limit, limit reset at Jan 14 22:00');
+  });
+
+  test("shown with an unread reply or a question in its note too, not hidden behind them", () => {
+    expect(line({ unread: true, limit: { until: at(15, 14) } })).toBe('  blimp-1  "blimp-1"  new reply, 1m ago | stopped by a limit, resumes 14:00');
+    expect(line({ note: { status: "question", text: "which one?", at: now }, limit: { until: at(15, 14) } }))
+      .toBe('  blimp-1  "blimp-1"  needs you, 1m ago | stopped by a limit, resumes 14:00 | note: which one?');
+  });
+
+  test("only on a session that is done: one working again isn't stopped", () => {
+    expect(line({ state: "working", limit: { until: at(15, 14) } })).toBe('  blimp-1  "blimp-1"  working, 1m ago');
+  });
 });
 
 test("nothing at all", () => {

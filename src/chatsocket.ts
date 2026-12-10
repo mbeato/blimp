@@ -70,7 +70,7 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
     d.fresh = true;
     return send(ws, { type: "history", messages: [] });
   }
-  d.scan = newScan(s.dir);
+  d.scan = newScan(s.cwd ?? s.dir);
   try {
     send(ws, { type: "history", messages: await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed) });
   } catch {
@@ -102,7 +102,7 @@ async function tick(ws: ServerWebSocket<ChatData>) {
         const file = transcriptPath(claudeDir(), s.sessionId);
         if (file && d.fresh) {
           d.file = file; // the first message was written: all of it is new
-          d.scan = newScan(s.dir);
+          d.scan = newScan(s.cwd ?? s.dir);
           d.fresh = false;
         } else if (file && existsSync(file)) await loadHistory(ws); // it wasn't readable when the socket opened
       }

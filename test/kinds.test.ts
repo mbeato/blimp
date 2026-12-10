@@ -17,8 +17,10 @@ import {
   modelLabel,
   pillFor,
   readKindsFile,
+  sessionKind,
   type Custom,
 } from "../src/kinds";
+import { workerSettingsPath } from "../src/worker";
 
 // A temp home with nothing in it: no Z.ai key, no ~/.codex, no kinds.json.
 const home = mkdtempSync(join(tmpdir(), "blimp-kinds-"));
@@ -192,6 +194,24 @@ test("a model and an effort go to Claude Code after its MCP config; not on a res
     args: ["claude", "--mcp-config", mcpConfigPath(), "--model", "opus", "--effort", "max"],
   });
   expect((await launchFor("claude", "abc", home, kindsWith("model-none-tool-2"), no, { model: "opus" })).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--resume", "abc"]);
+});
+
+test("a worktree and the worker profile go to Claude Code after the model and effort; only to Claude Code", async () => {
+  const bin = join(home, "bin-worker");
+  process.env.SHELL = loginShellWith(bin);
+  program(bin, "claude");
+  const f = kindsWith("worker-tool");
+  const no = () => false;
+  const opts = { model: "opus", effort: "high", worktree: "t1", worker: true };
+  const profile = ["--permission-mode", "auto", "--settings", workerSettingsPath()];
+  expect((await launchFor("claude", undefined, home, f, no, opts)).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--model", "opus", "--effort", "high", "--worktree", "t1", ...profile]);
+  expect((await launchFor("claude", undefined, home, f, no, { worktree: "t1" })).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--worktree", "t1"]);
+  expect((await launchFor("claude", undefined, home, f, no, { worker: true })).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), ...profile]);
+  expect((await launchFor("claude-glm", undefined, home, f, no, opts)).args).toEqual(["claude", "--mcp-config", mcpConfigPath()]);
+  expect((await launchFor("claude", "abc", home, f, no, opts)).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--resume", "abc"]);
+  // The login shell found nothing: Claude Code still gets them.
+  process.env.SHELL = loginShellWith(join(home, "bin-worker-none"));
+  expect((await launchFor("claude", undefined, home, kindsWith("worker-none-tool"), no, opts)).args).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--model", "opus", "--effort", "high", "--worktree", "t1", ...profile]);
 });
 
 test("mcp.json: blimp's server always, the browser's when asked", () => {
@@ -387,4 +407,32 @@ test("harnessOf and pillFor derive harness and pill text across all kinds and mo
   expect(pillFor("penharness", undefined, custom)).toEqual({ harness: "custom", text: "PenHarness" });
   expect(pillFor("gone-from-file", undefined, custom)).toEqual({ harness: "custom", text: "gone-from-file" });
   expect(kindLabel("antigravity", custom)).toBe("Antigravity");
+});
+test("a custom kind may say it runs Claude Code as a built-in kind: its sessions are that kind, and a resume reaches its command", async () => {
+  const bin = join(home, "bin-as");
+  process.env.SHELL = loginShellWith(bin);
+  program(bin, "as-glm");
+  const f = join(home, "runs-as.json");
+  const no = () => false;
+  const mine = { id: "my-glm", label: "My GLM", command: ["as-glm", "--mcp-config", "/x.json"] };
+  writeFileSync(f, JSON.stringify({ kinds: [mine] }));
+  expect(readKindsFile(f).kinds[0].kind).toBeUndefined();
+  expect(sessionKind("my-glm", f)).toBe("my-glm");
+  expect((await launchFor("my-glm", undefined, home, f, no)).args).toEqual(["blimp", ...mine.command]);
+  writeFileSync(f, JSON.stringify({ kinds: [{ ...mine, kind: "claude-glm" }] }));
+  expect(readKindsFile(f).kinds[0].kind).toBe("claude-glm");
+  // It is that kind everywhere, and still starts by its own command; a resume goes to it last, as to Claude Code.
+  expect(sessionKind("my-glm", f)).toBe("claude-glm");
+  expect(sessionKind("claude-glm", f)).toBe("claude-glm");
+  expect(sessionKind("shell", f)).toBe("shell");
+  expect((await launchFor("my-glm", undefined, home, f, no)).args).toEqual(["blimp", ...mine.command]);
+  expect((await launchFor("my-glm", "abc", home, f, no)).args).toEqual(["blimp", ...mine.command, "--resume", "abc"]);
+  // Anything else as the kind makes the file wrong, as a whole.
+  for (const kind of ["shell", "codex", "Claude", "claude-glm-morph", "", 1, null]) {
+    writeFileSync(f, JSON.stringify({ kinds: [{ ...mine, kind }] }));
+    const bad = readKindsFile(f);
+    expect(bad.kinds).toEqual([]);
+    expect(bad.note).toContain('kind "my-glm" can run as only "claude", "claude-glm", or "antigravity"');
+  }
+  rmSync(f);
 });

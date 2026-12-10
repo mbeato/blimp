@@ -63,21 +63,65 @@ test("shells, runs and sessions already read are the other sessions, newest firs
   expect(r.other.map((l) => l.words)).toEqual([undefined, undefined]);
 });
 
-test("needs you: the project's waiting sessions, oldest wait first, with its past questions; not another project's", () => {
-  const yes = perm("Ran `ls`");
-  const r = needsYou(
-    "/p",
-    [
-      s("new", { state: "waiting", stateSince: 9000, updatedAt: 9000, prompt: yes }),
-      s("far", { dir: "/q", state: "waiting", stateSince: 2000, updatedAt: 2000, prompt: yes }),
-      s("asks", { stateSince: 5000, updatedAt: 5000, note: note("question", "ship it?") }),
-      s("away", { dir: "/q", stateSince: 1000, updatedAt: 1000, note: note("question", "which one?") }),
-      s("busy", { state: "working", stateSince: 1000 }),
-    ],
-    [c("c1", { unread: true, updatedAt: 4000, note: note("question", "which?") }), c("c2", { unread: true, updatedAt: 3000, note: note("done", "x") })],
-  );
-  expect(r.map((l) => l.id)).toEqual(["past-c1", "session-asks", "session-new"]);
-  expect(r.map((l) => l.words)).toEqual(["which?", "ship it?", "Ran `ls`"]);
+test("needs you: the project's waiting sessions, oldest wait first, with its past questions; then the other projects'", () => {
+  const yes = { kind: "permission" as const, summary: "Ran `ls`" };
+  const sessions = [
+    s("new", { state: "waiting", stateSince: 9000, updatedAt: 9000, prompt: yes }),
+    s("far", { dir: "/q", state: "waiting", stateSince: 2000, updatedAt: 2000, prompt: yes }),
+    s("asks", { stateSince: 5000, updatedAt: 5000, note: note("question", "ship it?") }),
+    s("away", { dir: "/q", stateSince: 1000, updatedAt: 1000, note: note("question", "which one?") }),
+    s("busy", { state: "working", stateSince: 1000 }),
+  ];
+  const r = needsYou("/p", sessions, [c("c1", { unread: true, updatedAt: 4000, note: note("question", "which?") }), c("c2", { unread: true, updatedAt: 3000, note: note("done", "x") })]);
+  expect(r.map((l) => l.id)).toEqual(["past-c1", "session-asks", "session-new", "session-away", "session-far"]);
+  expect(r.map((l) => l.words)).toEqual(["which?", "ship it?", "Ran `ls`", "which one?", "Ran `ls`"]);
+  // another project's waits follow, in every project's
+  expect(needsYou("/q", sessions).map((l) => l.id)).toEqual(["session-away", "session-far", "session-asks", "session-new"]);
+});
+
+// The phone's cases (ios/BlimpKit/Tests/BlimpKitTests/InboxTests.swift).
+const waits = (name: string, dir: string, since: number, extra: Partial<Session> = {}) =>
+  s(name, { dir, state: "waiting", stateSince: since, updatedAt: since, prompt: { kind: "permission", summary: "Ran `ls`" }, ...extra });
+
+test("needs you lists this project's lines first, then the other projects' oldest first, each with its place", () => {
+  const sessions = [waits("here-new", "/p", 9000), waits("far-new", "/r", 7000), waits("far-old", "/q", 1000), waits("here-old", "/p", 5000), waits("far-mid", "/q", 3000)];
+  const r = needsYou("/p", sessions, [c("asked", { unread: true, updatedAt: 8000, note: note("question", "which?") })]);
+  // this project's first, even though the other projects' waits are older
+  expect(r.map((l) => l.id)).toEqual(["session-here-old", "past-asked", "session-here-new", "session-far-old", "session-far-mid", "session-far-new"]);
+  expect(r.map((l) => l.place)).toEqual([undefined, undefined, undefined, "q", "q", "r"]);
+});
+
+test("a hidden project's wait is left out, but never the shown project's", () => {
+  const sessions = [waits("here", "/p", 1000), waits("hid", "/h", 2000), waits("far", "/q", 3000)];
+  expect(needsYou("/p", sessions, [], new Set(["/h"])).map((l) => l.id)).toEqual(["session-here", "session-far"]);
+  // the project on screen is hidden: its own lines are still there
+  expect(needsYou("/p", sessions, [], new Set(["/p", "/h"])).map((l) => l.id)).toEqual(["session-here", "session-far"]);
+});
+
+test("the assistant's wait and another project's question note are listed with their place", () => {
+  const assistant = waits("assistant", "/home/u/.blimp/assistant", 2000, { assistant: true });
+  const asks = waits("asks", "/q", 1000, { state: "done", prompt: undefined, note: note("question", "ship it?") });
+  // done with a note that isn't a question, or working: not waiting on you
+  const fine = waits("fine", "/q", 500, { state: "done", prompt: undefined, note: note("done", "shipped") });
+  const busy = waits("busy", "/q", 500, { state: "working", prompt: undefined });
+  const r = needsYou("/p", [assistant, asks, fine, busy]);
+  expect(r.map((l) => l.id)).toEqual(["session-asks", "session-assistant"]);
+  expect(r.map((l) => l.place)).toEqual(["q", "Assistant"]);
+  expect(r.map((l) => l.words)).toEqual(["ship it?", "Ran `ls`"]);
+});
+
+test("only the shown project's past conversations are listed", () => {
+  const read = waits("read", "/q", 500, { state: "done", prompt: undefined, unread: false });
+  const r = needsYou("/p", [read, waits("far", "/q", 100)], [c("asked", { unread: true, updatedAt: 8000, note: note("question", "which?") })]);
+  expect(r.map((l) => l.id)).toEqual(["past-asked", "session-far"]);
+  expect(r.map((l) => l.place)).toEqual([undefined, "q"]);
+});
+
+test("a line from another project names its repo and branch", () => {
+  const sub = waits("sub", "/home/u/web/app", 1000, { work: { branch: "feat-x", root: "/home/u/web" } });
+  const tree = waits("tree", "/home/u/web-eng-12", 1500, { work: { branch: "eng-12", root: "/home/u/web-eng-12", worktree: true, main: "/home/u/web" } });
+  const here = waits("here", "/p", 2000, { work: { branch: "main", root: "/p" } });
+  expect(needsYou("/p", [sub, tree, here]).map((l) => l.place)).toEqual([undefined, "web · feat-x", "web · eng-12"]);
 });
 
 test("done: a session done and unread, with its note; once seen it's gone", () => {

@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { appendFileSync, chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -8,13 +8,16 @@ import {
   checkZmxDir,
   deriveState,
   formatList,
+  limitStop,
   maxNameLength,
   newSessionName,
   parseZmxList,
   rememberKind,
+  sessionDir,
   titleFromTranscript,
   transcriptTitle,
   transcriptTitles,
+  worktreeOwner,
   zmxDir,
   zmxEnv,
 } from "../src/sessions";
@@ -281,6 +284,80 @@ test("a session remembered as a shell that Claude now runs in is Claude Code", a
   rmSync(home, { recursive: true, force: true });
 });
 
+describe("a session Claude moved into its own worktree", () => {
+  test("still belongs to the folder it was started in; any other folder is its own", () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "blimp-")));
+    const repo = join(tmp, "repo");
+    const wt = join(repo, ".claude", "worktrees", "t1");
+    mkdirSync(join(wt, "src"), { recursive: true });
+    mkdirSync(join(tmp, "repo2", ".claude", "worktrees", "t1"), { recursive: true });
+    mkdirSync(join(tmp, "other"));
+    symlinkSync(repo, join(tmp, "link"));
+    expect(sessionDir(wt, repo)).toBe(repo);
+    expect(sessionDir(join(wt, "src"), repo)).toBe(repo);
+    expect(sessionDir(wt, join(tmp, "link"))).toBe(repo); // compared as real folders
+    expect(sessionDir(repo, repo)).toBe(repo);
+    expect(sessionDir(join(repo, ".claude", "worktrees"), repo)).toBe(join(repo, ".claude", "worktrees")); // not inside one
+    expect(sessionDir(join(tmp, "other"), repo)).toBe(join(tmp, "other"));
+    expect(sessionDir(join(tmp, "repo2", ".claude", "worktrees", "t1"), repo)).toBe(join(tmp, "repo2", ".claude", "worktrees", "t1"));
+    expect(sessionDir(wt, "")).toBe(wt);
+    expect(sessionDir(undefined, repo)).toBe(repo);
+    expect(sessionDir(undefined, "")).toBe("/");
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test("worktreeOwner: the folder a worktree Claude made is in, for it or a folder in it", () => {
+    expect(worktreeOwner("/h/u/repo/.claude/worktrees/t1")).toBe("/h/u/repo");
+    expect(worktreeOwner("/h/u/repo/.claude/worktrees/t1/src/x")).toBe("/h/u/repo");
+    expect(worktreeOwner("/h/u/repo/.claude/worktrees")).toBeUndefined();
+    expect(worktreeOwner("/h/u/repo/.claude")).toBeUndefined();
+    expect(worktreeOwner("/h/u/repo")).toBeUndefined();
+    expect(worktreeOwner("/h/u/repo/x.claude/worktrees/t1")).toBeUndefined();
+  });
+
+  test("listSessions lists it under that folder, with the folder Claude is really in as cwd", async () => {
+    const home = mkdtempSync(join(tmpdir(), "blimp-"));
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), "blimp-repo-")));
+    const wt = join(repo, ".claude", "worktrees", "t1");
+    mkdirSync(wt, { recursive: true });
+    mkdirSync(join(home, "sessions"));
+    writeFileSync(join(home, "sessions", "42.json"), JSON.stringify({ sessionId: "s1", cwd: wt, status: "busy" }));
+    writeFileSync(join(home, "sessions", "43.json"), JSON.stringify({ sessionId: "s2", cwd: repo, status: "busy" }));
+    const { listSessionsLite } = await import("../src/sessions");
+    const zmxOut = [42, 43, 44].map((pid) => `  name=w-${pid}\tpid=${pid}\tclients=1\tcreated=5\tcwd=${repo}\tcmd=claude`).join("\n");
+    const [s, plain, none] = listSessionsLite(home, zmxOut);
+    expect(s.dir).toBe(repo);
+    expect(s.cwd).toBe(wt);
+    // Only when it differs: Claude in the folder itself, or no status file.
+    expect([plain.dir, none.dir]).toEqual([repo, repo]);
+    expect(plain).not.toHaveProperty("cwd");
+    expect(none).not.toHaveProperty("cwd");
+    rmSync(home, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  });
+});
+
+test("a worker's row says so; a later session given an ended worker's name doesn't", async () => {
+  const home = mkdtempSync(join(tmpdir(), "blimp-"));
+  const { listSessions, listSessionsLite } = await import("../src/sessions");
+  const zmxOut = "  name=w-1\tpid=60\tclients=0\tcreated=100\tcwd=/tmp\tcmd=claude\n  name=w-2\tpid=61\tclients=0\tcreated=200\tcwd=/tmp\tcmd=claude";
+  const workers = { "w-1": { at: 100_200 }, "w-2": { at: 150_000 } }; // w-2's entry is an earlier w-2's
+  const rows = listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, join(home, "no-agy"), join(home, "no-conv.json"), join(home, "no-markers.json"), join(home, "no-kinds.json"), workers);
+  expect(rows.map((r) => r.worker)).toEqual([true, undefined]);
+  expect(rows[1]).not.toHaveProperty("worker");
+  // The lite list too, from <socket dir>/workers.json.
+  const old = process.env.BLIMPD_SOCKET;
+  process.env.BLIMPD_SOCKET = join(home, "blimpd.sock");
+  try {
+    writeFileSync(join(home, "workers.json"), JSON.stringify(workers));
+    expect(listSessionsLite(home, zmxOut).map((r) => r.worker)).toEqual([true, undefined]);
+  } finally {
+    if (old === undefined) delete process.env.BLIMPD_SOCKET;
+    else process.env.BLIMPD_SOCKET = old;
+  }
+  rmSync(home, { recursive: true, force: true });
+});
+
 test("rememberKind drops ended sessions, but nothing when zmx listed none (a failed list)", () => {
   const dir = mkdtempSync(join(tmpdir(), "blimp-"));
   const memo = join(dir, "session-kinds.json");
@@ -290,6 +367,71 @@ test("rememberKind drops ended sessions, but nothing when zmx listed none (a fai
   rememberKind("d", "claude", ["a", "c"], memo);
   expect(JSON.parse(readFileSync(memo, "utf8"))).toEqual({ d: "claude", a: "codex", c: "claude-glm" });
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe("a turn that stopped on a usage limit", () => {
+  const now = Date.UTC(2026, 11, 7, 10, 0); // 11:00 in Berlin
+  const created = now / 1000 - 3600; // the session started an hour before
+  const stop = (o: object) => ({ state: "done", at: now - 60_000, event: "StopFailure", failure: "rate_limit", ...o });
+
+  test("says when it resumes, when the message names a reset time", () => {
+    const hook = stop({ message: "You've hit your session limit · resets 2pm (Europe/Berlin)" });
+    expect(limitStop(hook, created)).toEqual({ until: Date.UTC(2026, 11, 7, 13, 0) });
+  });
+
+  test("the reset time is read at the stop's time, so it stays put once it has passed", () => {
+    // Stopped at 13:50 in Berlin. Read at 13:55 and at 15:00 (after the reset), it's still today's 2pm,
+    // not tomorrow's: the limit has reset and the session hasn't gone on.
+    const hook = stop({ at: Date.UTC(2026, 11, 7, 12, 50), message: "You've hit your session limit · resets 2pm (Europe/Berlin)" });
+    const at2pm = Date.UTC(2026, 11, 7, 13, 0);
+    try {
+      setSystemTime(new Date(Date.UTC(2026, 11, 7, 12, 55)));
+      expect(limitStop(hook, created)).toEqual({ until: at2pm });
+      setSystemTime(new Date(Date.UTC(2026, 11, 7, 14, 0)));
+      expect(limitStop(hook, created)).toEqual({ until: at2pm });
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("without a reset time it's still a limit stop, with no time", () => {
+    expect(limitStop(stop({ message: "You've hit your limit" }), created)).toEqual({});
+    expect(limitStop(stop({}), created)).toEqual({});
+    expect(limitStop(stop({ failure: "billing_error", message: 42 }), created)).toEqual({});
+  });
+
+  test("a turn that failed on another error is no limit stop", () => {
+    expect(limitStop(stop({ failure: "server_error", message: "resets 2pm (Europe/Berlin)" }), created)).toBeUndefined();
+    expect(limitStop(stop({ failure: "unknown" }), created)).toBeUndefined();
+  });
+
+  test("a stop older than the session was an earlier session's with the same name", () => {
+    expect(limitStop(stop({ at: created * 1000 - 1 }), created)).toBeUndefined();
+    expect(limitStop(stop({ at: created * 1000 }), created)).toEqual({});
+  });
+
+  test("a later hook record (the session works again) ends it", () => {
+    expect(limitStop({ state: "done", at: now, event: "Stop" }, created)).toBeUndefined();
+    expect(limitStop({ state: "working", at: now, event: "UserPromptSubmit" }, created)).toBeUndefined();
+    expect(limitStop({}, created)).toBeUndefined();
+  });
+
+  test("the session's row carries it, and its state stays as it was", async () => {
+    const home = mkdtempSync(join(tmpdir(), "blimp-"));
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    writeFileSync(join(home, "sessions", "42.json"), JSON.stringify({ sessionId: "s1", cwd: "/tmp", status: "idle", statusUpdatedAt: 1000 }));
+    const { listSessions } = await import("../src/sessions");
+    const zmxOut = "  name=web-1\tpid=42\tclients=0\tcreated=5\tcwd=/tmp\tcmd=claude";
+    const list = () => listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} }, {}, false, false)[0];
+    writeFileSync(join(home, "status", "web-1.json"), JSON.stringify({ state: "done", at: 9000, since: 9000, event: "StopFailure", failure: "rate_limit", message: "limit · resets 2pm (Europe/Berlin)" }));
+    const s = list();
+    expect(s.state).toBe("done");
+    expect(s.limit?.until).toBe(Date.UTC(1970, 0, 1, 13, 0)); // read at the stop's time (9 s into 1970), long past now: kept
+    writeFileSync(join(home, "status", "web-1.json"), JSON.stringify({ state: "done", at: 9500, since: 9500, event: "Stop" }));
+    expect(list()).not.toHaveProperty("limit");
+    rmSync(home, { recursive: true, force: true });
+  });
 });
 
 describe("deriveState", () => {

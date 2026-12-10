@@ -369,18 +369,26 @@ test("readStops keeps a stop only from the Claude session that wrote it", () => 
   const created = Math.floor(now / 1000) - 60;
   const fail = (name: string) =>
     writeHookStatus(JSON.stringify({ hook_event_name: "StopFailure", session_id: `sid-${name}`, error: "rate_limit", error_details: "429", last_assistant_message: "API Error" }), name, status);
-  for (const name of ["cur", "old", "glm", "noid", "later"]) fail(name);
+  for (const name of ["cur", "old", "glm", "noid", "later", "worker"]) fail(name);
   writeHookStatus(JSON.stringify({ hook_event_name: "Stop", session_id: "sid-later" }), "later", status);
   writeFileSync(join(status, "noat.json"), JSON.stringify({ state: "done", event: "StopFailure", failure: "rate_limit", sessionId: "sid-noat" }));
   writeFileSync(join(status, "textat.json"), JSON.stringify({ state: "done", at: String(now), event: "StopFailure", failure: "rate_limit", sessionId: "sid-textat" }));
   const sess = (name: string, o: object = {}) => ({ name, kind: "claude", created, sessionId: `sid-${name}`, ...o });
   const stops = readStops(
-    [sess("cur"), sess("old", { created: Math.floor(now / 1000) + 3600 }), sess("glm", { kind: "claude-glm" }), sess("noid", { sessionId: undefined }), sess("later"), sess("noat"), sess("textat"), sess("none")],
+    [sess("cur"), sess("old", { created: Math.floor(now / 1000) + 3600 }), sess("glm", { kind: "claude-glm" }), sess("noid", { sessionId: undefined }), sess("later"), sess("noat"), sess("textat"), sess("none"), sess("worker", { worker: true })],
     status,
   );
   expect(stops.length).toBe(1);
   expect(stops[0]).toEqual({ session: "cur", at: expect.any(Number), error: "rate_limit", details: "429", message: "API Error" });
   expect(stops[0].at).toBeGreaterThanOrEqual(created * 1000);
+});
+
+test("a worker's stop on a usage limit is no reason to switch, and nothing types continue into it", () => {
+  const status = join(root, "status-worker");
+  const created = Math.floor(Date.now() / 1000) - 60;
+  writeHookStatus(JSON.stringify({ hook_event_name: "StopFailure", session_id: "sid-w", error: "rate_limit", error_details: "429", last_assistant_message: "API Error" }), "w", status);
+  expect(readStops([{ name: "w", kind: "claude", created, sessionId: "sid-w", worker: true }], status)).toEqual([]);
+  expect(readStops([{ name: "w", kind: "claude", created, sessionId: "sid-w" }], status)).toHaveLength(1);
 });
 
 test("menuOn: a cursor on a numbered row or a confirm footer is a menu; Claude's prompt isn't; an unread screen counts as one", () => {

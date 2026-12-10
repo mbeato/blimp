@@ -230,6 +230,10 @@ The page describes the menu and Rust draws it, so none of this runs in the Linux
   Do: open three folders as project tabs, and three browser tabs in one of them. Drag the last project tab to the left, between two others, and then onto Home. Drag a browser tab past another. Click a tab without moving the mouse. Quit blimp and start it again.
   Expect: each tab moves where you let go of it, and never in front of Home. A click without moving just picks the tab. The new order is still there after the restart.
 
+- [ ] **A browser tab left for an hour sleeps.**
+  Do: open three browser tabs in a folder. Leave the middle one in the background for over an hour (another tab in front). Click it. Then let another tab sleep the same way, and close it with its ×.
+  Expect: after the hour, the middle tab is dimmed, and its tooltip says it's asleep. The click shows Waking… and then the page, loaded again, still in the middle of the strip and no longer dimmed. The closed tab leaves the strip.
+
 - [ ] **A right-click on a terminal link offers the blimp browser.**
   Do: right-click the same `https://` URL. Pick Open in Blimp Browser. Right-click it again and pick Copy Link, then paste somewhere. Right-click plain text in the terminal.
   Expect: a menu with Open in Blimp Browser, Open in Default Browser and Copy Link. The first opens the page in a browser tab next to the file tabs. Copy Link copies the URL. On plain text you get the usual Mac menu, not this one.
@@ -335,6 +339,44 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 - [ ] **Two servers keep their own picks.**
   Do: with two servers added, switch a session on each to the view the setting doesn't give. Quit blimp and open it again.
   Expect: each session still shows the view you picked for it, on both servers.
+
+## Home
+
+- [ ] **Allow from Home (real Claude).**
+  Do: in a blimp session in a project folder, ask Claude to run `ls -la` with Bash, so it asks first. Press ⌘⇧H at once. Watch the row, then click **Allow**.
+  Expect: Home's list has the session under **Needs you**, with an amber ?, its title, the project's name (and branch), "Bash: …" and `ls -la` under it in monospace. Allow and Deny show after about 2 seconds, not before. After the click the row says "Sent…" and its buttons go grey. Within a second or two the row leaves Needs you, and in the session's terminal Claude ran the command.
+
+- [ ] **Deny from Home.**
+  Do: as above, but click **Deny**.
+  Expect: the prompt closes in the session's terminal with Claude's own "No" (or Esc), and Claude stops to ask what to do instead. The row leaves Needs you.
+
+- [ ] **A question's choice from Home.**
+  Do: ask Claude "ask me with AskUserQuestion whether to use tabs or spaces, then stop". Go to Home.
+  Expect: the row shows the question and one button per option. A click on one sends it: the session's terminal shows that option picked, and Claude goes on with it.
+
+- [ ] **A risky command asks twice.**
+  Do: in a git repo with a remote, ask Claude to run `git push --dry-run`. Go to Home and click **Allow**.
+  Expect: the command under the row is red. Allow turns into "Allow this?" with **Yes, allow** and **Cancel** in the row. Cancel brings back Allow and Deny and sends nothing. Yes, allow sends it.
+
+- [ ] **Trust folder on a new folder.**
+  Do: make a new folder on the server that Claude has never opened. Open it in blimp and start a Claude session there. Go to Home.
+  Expect: the row is under Needs you with **Trust folder** (no "No, exit"). A click trusts the folder: Claude's screen in that session goes on to its prompt.
+
+- [ ] **A row opens its session.**
+  Do: on Home, click a row (not a button) of a session in a folder with no tab. Then open a second window (⌘⇧N), open a folder there, go back to the first window's Home and click a row of a session in the second window's folder.
+  Expect: the first click opens that folder in a new tab with the session in the terminal. The second brings the second window to the front with that session showing, as ⌘K does.
+
+- [ ] **⌘⇧H.**
+  Do: in a project tab, press ⌘⇧H. Open the **Window** menu.
+  Expect: Home comes to the front. The menu shows Go to Home with ⇧⌘H.
+
+- [ ] **The bottom bar's count.**
+  Do: with a session waiting, in a project tab, hover "N waiting" in the bottom bar, then click it.
+  Expect: the tooltip lists the waiting sessions, then "Go to Home". The click shows Home, with those sessions under Needs you.
+
+- [ ] **Two servers.**
+  Do: add a second server with a running session. Go to Home.
+  Expect: each row says its server's name after its project. Allow on a row from the second server answers that server's session. With one server offline, its sessions are not in the list.
 
 ## Notifications and Dock
 

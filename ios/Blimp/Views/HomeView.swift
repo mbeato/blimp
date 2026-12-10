@@ -8,7 +8,8 @@
 // from the drawer opens full screen over all of it (BrowserView), and not under the lock's cover. The feed from the
 // drawer's Feed button opens the same way (FeedView), and a page Claude showed, from its card in a chat (VisualView).
 // The assistant's icon at the top of the strip opens its chat (its folder isn't a project, so the project stays), with
-// its jobs bar (JobsBar) on top; a job opened there goes back to it.
+// its jobs bar (JobsBar) on top; a job opened there goes back to it. The inbox's Needs you also lists the other
+// projects' sessions waiting on you (not the hidden projects'): opening one brings its project along, as a banner does.
 import BlimpKit
 import SwiftUI
 
@@ -113,7 +114,7 @@ struct HomeView: View {
                        onAssistant: { show(.session(AssistantJobs.assistant)) },
                        actions: actions, onOpen: { show(.session($0)) },
                        tabs: store.dir.map { BrowserTab.inFolder(store.browserTabs, $0) } ?? [],
-                       onTab: { browserTab = $0.id; drawer = false }, onNewTab: newTab, onCloseTab: closeTab)
+                       onTab: openTab, onNewTab: newTab, onCloseTab: closeTab)
         }
         .overlay {
             if !covered, let browserTab, let tab = store.browserTabs.first(where: { $0.id == browserTab }) {
@@ -304,7 +305,8 @@ struct HomeView: View {
     /// The back arrow's words: Assistant in a job its jobs bar opened, else the project's name.
     private var backName: String { fromAssistant ? "Assistant" : projectName }
 
-    /// Needs you's rule (Drawer.badge), so the badge and the band agree. Not a hidden project's sessions (but the
+    /// Needs you's rule (Drawer.badge), so the badge and the band agree: Needs you lists every project's waits but the
+    /// hidden ones', so asking is exactly a line there that isn't on screen. Not a hidden project's sessions (but the
     /// one on screen's): nothing in the drawer would say where the mark comes from.
     private var mark: Mark {
         Drawer.badge(store.sessions.filter { !hidden.contains($0.dir) || $0.dir == store.dir }, needs: needs, onScreen: onScreen)
@@ -343,8 +345,11 @@ struct HomeView: View {
 
     private var earlier: [Conversation] { store.dir.flatMap { earlierBy[$0] } ?? [] }
 
-    /// The project's sessions waiting on you, oldest first: the inbox's top, and the top-left button's mark.
-    private var needs: [InboxLine] { store.dir.map { Inbox.needsYou(sessions: store.sessions, dir: $0, earlier: earlier) } ?? [] }
+    /// The project's sessions waiting on you, oldest first, then the other projects' (not the hidden ones'): the
+    /// inbox's top, and the top-left button's mark.
+    private var needs: [InboxLine] {
+        store.dir.map { Inbox.needsYou(sessions: store.sessions, dir: $0, earlier: earlier, hidden: hidden) } ?? []
+    }
 
     private var rows: [DrawerRow] {
         guard let dir = store.dir else { return [] }
@@ -378,6 +383,16 @@ struct HomeView: View {
             } catch {
                 actions.failure = Store.words(for: error)
             }
+        }
+    }
+
+    /// A tab from the drawer, full screen. A sleeping one wakes first, as a tab with a new id: it shows once the list
+    /// has that id.
+    private func openTab(_ tab: BrowserTab) {
+        drawer = false
+        guard tab.isAsleep else { browserTab = tab.id; return }
+        Task {
+            do { browserTab = try await store.wakeTab(tab.id) } catch { actions.failure = Store.words(for: error) }
         }
     }
 

@@ -26,8 +26,9 @@ projects. blimp keeps this session running, so this one chat carries on and ther
 
 ## Look freely
 
-- \`${cmd} overview\`: every project, its running sessions (name, title, state, note), what each waiting
-  session asks with its numbered options, and unread past conversations with their ids.
+- \`${cmd} overview\`: every project, its running sessions (name, title, state, note, branch, pull requests
+  with their checks and review, and whether a usage limit stopped it), what each waiting session asks with its
+  numbered options, and unread past conversations with their ids.
 - \`${cmd} read <session or conversation id> [--last N]\`: its latest messages (20 unless you say).
 - Any file in the home folder, with Read, Grep and Glob, which don't ask the user. Shell commands (ls, cat, grep,
   git and the like) ask the user every time, often on their phone, so use one only when those tools can't answer
@@ -53,6 +54,15 @@ jobs, which the user sees in their jobs list, and blimp tells you when it finish
 Don't get around the prompt with other commands that do the same thing (curl to blimpd's socket, zmx, typing
 into a terminal). Hand bigger work to a project session with \`start\` instead of doing it here, so this chat
 stays quick.
+
+A task that can be built alone on its own branch in a repo, from an agreed plan or a clear request, goes to a
+worker: \`${cmd} start <repo's folder> --worker --worktree <name> <brief>\`. The folder is the repo's top folder: not a
+folder in it, not a worktree. A start that can't work is refused and says why; tell the user what it said. The name
+is a few lowercase words with dashes (\`fix-login-timeout\`); the worker works in its own copy of the repo on the
+branch \`worktree-<name>\`, and doesn't ask before each edit. It sees nothing but its brief, so the brief says: the
+goal; which files or area it owns; what done means and the command that proves it; that it commits its work on its
+branch and never pushes; and that it ends with a closing note of what it did, what it couldn't do, and anything it
+found. A worker can't push, tag, merge or run blimpd commands, so don't ask it to.
 
 ## Job updates
 
@@ -96,8 +106,8 @@ const SEND_TOOLS = [
   "mcp__claude_ai_Zapier__execute_zapier_write_action",
 ];
 
-// Known secret files, never read: deny beats allow and ask.
-const SECRET_FILES = [
+// Known secret files, never read: deny beats allow and ask. Workers are denied them too (worker.ts).
+export const SECRET_FILES = [
   "Read(~/.ssh/**)",
   "Read(~/.aws/**)",
   "Read(~/.blimp/token)",

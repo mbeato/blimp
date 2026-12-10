@@ -12,7 +12,7 @@ import { antigravitySummary } from "./antigravity";
 import { ASSISTANT, assistantDir, assistantOn, setAssistantOn, startAssistant } from "./assistant";
 import { newScan, readLast } from "./chat";
 import { writeMcpConfig } from "./browser/mcp";
-import { browserTabs, closeTab, hasTab, onBrowserChange, openTab, startBrowserGate, viewTab } from "./browser/service";
+import { browserTabs, closeTab, hasTab, onBrowserChange, openTab, startBrowserGate, viewTab, wakeTab } from "./browser/service";
 import { type ChatData, chatData, chatMessage, closeChat, openChat } from "./chatsocket";
 import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishSessionsNow } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDir, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
@@ -67,6 +67,7 @@ import { nowView, summarize } from "./usage/summary";
 import { visualResponse } from "./visuals/http";
 import { cleanVisuals, makeVisual, visualKey } from "./visuals/store";
 import { widgetKey, widgetSummary } from "./widget";
+import { awaitWorktree, checkWorker, writeWorkerSettings } from "./worker";
 import { type AttachData, attachMessage, closeAttach, openAttach, termSize } from "./terminal";
 
 // GET /usage's and /usage/now's tz: minutes east of UTC, as the apps' clocks say.
@@ -152,7 +153,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
 
   if (path === "/sessions" && get) return Response.json(listSessions(claudeDir(), await zmxListAsync()));
   if (path === "/sessions" && req.method === "POST") {
-    const { dir, name, resume, shell, kind, prompt, model, effort } = (await req.json()) as Record<string, unknown>;
+    const { dir, name, resume, shell, kind, prompt, model, effort, worktree, worker } = (await req.json()) as Record<string, unknown>;
     if (typeof dir !== "string") throw new HttpError(400, "dir is required");
     if (name !== undefined && typeof name !== "string") throw new HttpError(400, "name must be a string");
     if (resume !== undefined && (typeof resume !== "string" || !/^[0-9a-f-]{36}$/.test(resume)))
@@ -167,6 +168,11 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
       throw new HttpError(400, "model must be 1 to 60 letters, digits and . _ - [ ], not starting with -");
     if (effort !== undefined && (typeof effort !== "string" || !["low", "medium", "high", "xhigh", "max"].includes(effort)))
       throw new HttpError(400, "effort must be low, medium, high, xhigh or max");
+    // The worktree Claude makes (worker.ts): a name that can't start with "-", so it's never read as an option.
+    // No dots: git refuses a..b, x.lock and a. as a branch (worktree-<name>).
+    if (worktree !== undefined && (typeof worktree !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$/.test(worktree)))
+      throw new HttpError(400, "worktree must be 1 to 50 letters, digits, _ and -, starting with a letter or digit");
+    if (worker !== undefined && typeof worker !== "boolean") throw new HttpError(400, "worker must be true or false");
     const real = guard(dir);
     if (!isDir(real)) throw new HttpError(400, `not a folder: ${dir}`);
     const kindsData = readKindsFile();
@@ -191,10 +197,13 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (model !== undefined && k !== "claude" && k !== "antigravity") throw new HttpError(400, "only Claude Code or Antigravity takes a model");
     if (effort !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes an effort");
     if (resume && (model !== undefined || effort !== undefined)) throw new HttpError(400, "a resumed conversation keeps its model");
-    const run = await launchFor(k, resume, undefined, undefined, undefined, { model, effort });
+    await checkWorker(real, k, resume, prompt, worktree, worker);
+    if (worker) writeWorkerSettings(); // put back if it was changed or deleted since blimpd started
+    const run = await launchFor(k, resume, undefined, undefined, undefined, { model, effort, worktree, worker });
     // Claude's first message, as an argument after "--", so one that starts with "-" isn't taken for an option.
     if (typeof prompt === "string") run.args.push("--", cleanText(prompt));
-    const started = await startSession(real, { name: name || undefined, kind: k, run, ...(resume && { resume }) });
+    const started = await startSession(real, { name: name || undefined, kind: k, run, ...(resume && { resume }), ...(worker && { worker: true as const }) });
+    if (typeof worktree === "string") await awaitWorktree(join(real, ".claude", "worktrees", worktree), started);
     // A session started in a hidden project shows it again: you went back to it. The session runs either way,
     // so a failed write mustn't answer 500 and get the start retried.
     try {
@@ -425,7 +434,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (typeof session !== "string" || typeof file !== "string" || typeof title !== "string") throw new HttpError(400, "session, path and title are required");
     const s = listSessionsLite(claudeDir(), await zmxListAsync()).find((x) => x.name === session);
     if (!s) throw new HttpError(404, `no session named ${session}`);
-    const v = makeVisual(session, s.dir, file, title);
+    const v = makeVisual(session, s.cwd ?? s.dir, file, title); // a relative path is from where Claude is
     server.publish("sessions", JSON.stringify({ type: "visual", ...v }));
     return Response.json({ id: v.id }, { status: 201 });
   }
@@ -457,6 +466,9 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (upgrade({ kind: "view", id, queue: [] })) return;
     throw new HttpError(400, "expected a WebSocket");
   }
+  // A sleeping tab opens again: the new tab's id, for the app to put where the old one was.
+  const wake = path.match(/^\/browser\/tabs\/([^/]+)\/wake$/);
+  if (wake && req.method === "POST") return Response.json({ id: await wakeTab(decodeURIComponent(wake[1])) });
   const tab = path.match(/^\/browser\/tabs\/([^/]+)$/);
   if (tab && req.method === "DELETE") {
     await closeTab(decodeURIComponent(tab[1]));
@@ -681,6 +693,7 @@ export function serve(): Server {
   // Sessions get blimp's own MCP (the show tool) from the start, and the browser's once the gate is up (it writes
   // the file again); without the gate, sessions just don't get the browser.
   writeMcpConfig(false);
+  writeWorkerSettings(); // the workers' profile (worker.ts), written again before each worker starts
   startBrowserGate().catch((e) => console.log(`browser: ${(e as Error).message}`));
   startNaming(); // off with {"names": false} in <socket dir>/config.json
   startNotes(); // the same switch

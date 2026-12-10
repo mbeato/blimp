@@ -23,6 +23,83 @@ describe("pull requests", () => {
     expect(parsePrs(`blimp-prs:${JSON.stringify([{ ...pr, url: "file:///etc/passwd" }, { number: "1" }, pr])}`)).toEqual([pr]);
   });
 
+  describe("an open pull request's checks, review and conflict", () => {
+    const one = (p: object) => parsePrs(`blimp-prs:${JSON.stringify([{ ...pr, ...p }])}`)![0];
+    const run = (conclusion: string | null, status = "COMPLETED") => ({ __typename: "CheckRun", status, conclusion, name: "test" });
+    const ctx = (state: string) => ({ __typename: "StatusContext", state, context: "ci" });
+
+    test("checks: any failed run or status fails; else anything not finished is pending; else they pass", () => {
+      expect(one({ statusCheckRollup: [run("SUCCESS"), run("SKIPPED"), ctx("SUCCESS")] }).checks).toBe("pass");
+      for (const c of ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"]) {
+        expect(one({ statusCheckRollup: [run("SUCCESS"), run(c)] }).checks).toBe("fail");
+      }
+      expect(one({ statusCheckRollup: [run("SUCCESS"), ctx("FAILURE")] }).checks).toBe("fail");
+      expect(one({ statusCheckRollup: [ctx("ERROR")] }).checks).toBe("fail");
+      // A failure wins over a run still going.
+      expect(one({ statusCheckRollup: [run(null, "IN_PROGRESS"), run("FAILURE")] }).checks).toBe("fail");
+      expect(one({ statusCheckRollup: [run("SUCCESS"), run(null, "IN_PROGRESS")] }).checks).toBe("pending");
+      expect(one({ statusCheckRollup: [run(null, "QUEUED")] }).checks).toBe("pending");
+      expect(one({ statusCheckRollup: [run("SUCCESS"), ctx("PENDING")] }).checks).toBe("pending");
+      expect(one({ statusCheckRollup: [ctx("EXPECTED")] }).checks).toBe("pending");
+    });
+
+    test("no checks, or a rollup gh didn't send: no checks field", () => {
+      expect(one({ statusCheckRollup: [] })).toEqual(pr);
+      expect(one({})).toEqual(pr);
+    });
+
+    test("review: approved, changes or required; anything else none", () => {
+      expect(one({ reviewDecision: "APPROVED" }).review).toBe("approved");
+      expect(one({ reviewDecision: "CHANGES_REQUESTED" }).review).toBe("changes");
+      expect(one({ reviewDecision: "REVIEW_REQUIRED" }).review).toBe("required");
+      expect(one({ reviewDecision: "" })).toEqual(pr); // what gh sends when the repo asks for no review
+    });
+
+    test("a pull request that conflicts with its base says so; one that merges cleanly doesn't", () => {
+      expect(one({ mergeable: "CONFLICTING" }).conflict).toBe(true);
+      expect(one({ mergeable: "MERGEABLE" })).toEqual(pr);
+      expect(one({ mergeable: "UNKNOWN" })).toEqual(pr);
+    });
+
+    test("a merged or closed pull request gets none of them", () => {
+      const all = { statusCheckRollup: [run("FAILURE")], reviewDecision: "APPROVED", mergeable: "CONFLICTING" };
+      expect(one({ ...all, state: "MERGED" })).toEqual({ ...pr, state: "MERGED" });
+      expect(one({ ...all, state: "CLOSED" })).toEqual({ ...pr, state: "CLOSED" });
+      expect(one(all)).toEqual({ ...pr, checks: "fail", review: "approved", conflict: true });
+    });
+
+    test("junk in a field leaves that field out, and the pull request is still listed", () => {
+      expect(one({ statusCheckRollup: "FAILURE", reviewDecision: 1, mergeable: ["CONFLICTING"] })).toEqual(pr);
+      expect(one({ statusCheckRollup: { state: "FAILURE" } })).toEqual(pr);
+      expect(one({ statusCheckRollup: [null, 3, "FAILURE", {}] })).toEqual(pr);
+      expect(one({ statusCheckRollup: [null, run("SUCCESS")] }).checks).toBe("pass");
+      expect(one({ reviewDecision: { a: 1 }, mergeable: null })).toEqual(pr);
+    });
+  });
+
+  test("an open pull request whose checks are still running is looked up again after 60 s, not 5 minutes", async () => {
+    let n = 0;
+    let checks: PR["checks"] = "pending";
+    const look = async (): Promise<PR[] | undefined> => (n++, [{ ...pr, checks }]);
+    const t = NOW + 20 * H; // a time no other test used
+    prsOf("/pending", "a", t, look);
+    await Bun.sleep(10);
+    expect(prsOf("/pending", "a", t + 59_000, look)).toEqual([{ ...pr, checks: "pending" }]);
+    await Bun.sleep(10);
+    expect(n).toBe(1);
+    checks = "pass";
+    prsOf("/pending", "a", t + 60_000, look);
+    await Bun.sleep(10);
+    expect(n).toBe(2);
+    // Now they pass: back to every 5 minutes.
+    expect(prsOf("/pending", "a", t + 2 * 60_000, look)).toEqual([{ ...pr, checks: "pass" }]);
+    await Bun.sleep(10);
+    expect(n).toBe(2);
+    prsOf("/pending", "a", t + 60_000 + 5 * 60_000, look);
+    await Bun.sleep(10);
+    expect(n).toBe(3);
+  });
+
   test("looked up in the background, at most every 5 minutes per checkout and branch, one gh at a time", async () => {
     const asked: string[] = [];
     let running = 0;
@@ -85,7 +162,7 @@ describe("a session's checkout", () => {
     git(repo, "commit", "-q", "-m", "a");
     git(repo, "worktree", "add", "-q", join(tmp, "wt"), "-b", "feat");
     expect(await readRoot(join(repo, "src"))).toEqual({ root: repo, worktree: false });
-    expect(await readRoot(join(tmp, "wt"))).toEqual({ root: join(tmp, "wt"), worktree: true });
+    expect(await readRoot(join(tmp, "wt"))).toEqual({ root: join(tmp, "wt"), worktree: true, main: repo });
     expect(await readRoot(tmp)).toBeUndefined(); // not a repo
     expect(await readRoot(join(tmp, "gone"))).toBeUndefined();
     rmSync(tmp, { recursive: true, force: true });
@@ -138,6 +215,23 @@ describe("withWork", () => {
     const out = await withWorkNow(rows, NOW);
     expect(out[0].work).toEqual({ branch: "feat", root: repo });
     expect(out[1].work).toEqual({ branch: "feat", root: repo });
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test("a session in a linked worktree also says the repo's main folder, so it can be named by its project", async () => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "blimp-work-")));
+    const repo = join(tmp, "web");
+    const wt = join(tmp, "web-eng-12");
+    mkdirSync(repo);
+    const git = (cwd: string, ...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd });
+    git(repo, "init", "-q", "-b", "main");
+    writeFileSync(join(repo, "a.txt"), "a");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "a");
+    git(repo, "worktree", "add", "-q", wt, "-b", "eng-12");
+    const out = await withWorkNow([{ name: "a", git: { cwd: wt, branch: "eng-12" } }, { name: "b", git: { cwd: repo, branch: "main" } }], NOW);
+    expect(out[0].work).toEqual({ branch: "eng-12", root: wt, worktree: true, main: repo });
+    expect(out[1].work).toEqual({ branch: "main", root: repo });
     rmSync(tmp, { recursive: true, force: true });
   });
 });

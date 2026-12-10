@@ -250,6 +250,8 @@ export async function askHandoff(name: string, file = handoffsFile()): Promise<H
   const s = isSafeName(name) ? await findSession(name) : undefined;
   if (!s) throw new HttpError(404, `no session named ${name}`);
   if (!isClaudeKind(s.kind, readKindsFile().kinds)) throw new HttpError(400, "Only a Claude Code session can hand off.");
+  // The new session would start without the worker profile.
+  if (s.worker) throw new HttpError(409, "A worker can't continue in a new session yet: start a new worker with what's left.");
   if (!s.transcript) throw new HttpError(409, "Claude hasn't started a conversation here yet.");
   if (asking.has(name) || readHandoffs(file)[name]?.state === "writing") throw new HttpError(409, "A handoff is already being written.");
   if (s.state === "waiting") throw new HttpError(409, new Asking().message);
@@ -271,7 +273,8 @@ export async function askHandoff(name: string, file = handoffsFile()): Promise<H
     // The sessions this one's earlier handoffs started stay linked to it.
     const old = all[name] && s.created * 1000 <= all[name].at ? all[name] : undefined;
     const earlier = [...(old?.earlier ?? []), ...(old?.child && old.startedAt ? [{ child: old.child, at: old.at, startedAt: old.startedAt }] : [])];
-    all[name] = { state: "writing", at, dir: s.dir, kind: s.kind, transcript: s.transcript, offset, ...(earlier.length && { earlier }) };
+    // The folder Claude is in: a session in its own worktree goes on there.
+    all[name] = { state: "writing", at, dir: s.cwd ?? s.dir, kind: s.kind, transcript: s.transcript, offset, ...(earlier.length && { earlier }) };
     saveHandoffs(all, live, at, file);
     return { state: "writing" };
   } finally {

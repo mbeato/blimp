@@ -13,7 +13,7 @@ import { shownNames } from "./names";
 import { shownNote, shownNotes, type ShownNote } from "./notes";
 import type { Opened } from "./opened";
 import { isUnread, readSeen } from "./seen";
-import { claudeDir, pickTitle, realDir, transcriptTitles } from "./sessions";
+import { claudeDir, pickTitle, realDir, transcriptTitles, worktreeOwner } from "./sessions";
 
 export type Conversation = {
   sessionId: string;
@@ -126,7 +126,8 @@ export function recentFolders(
       } catch {}
     };
     const newest = start(all[0].file);
-    const cwd = newest?.cwd;
+    // A worktree Claude made counts as the folder it's in: an ended worker isn't a project of its own.
+    const cwd = newest?.cwd && (worktreeOwner(newest.cwd) ?? newest.cwd);
     if (!cwd || hidden.has(cwd) || !existsSync(cwd) || temp.some((t) => under(cwd, t))) continue;
     // The newest conversation a person started. A folder where only scripts ran Claude (a benchmark's
     // claude -p in a folder per run) isn't a project, and a script's run doesn't move a project up.

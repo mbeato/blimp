@@ -65,6 +65,7 @@ test("the existing shortcuts keep their keys", () => {
     "toggle-terminal": "⌘J",
     "toggle-view": "⇧⌘J",
     "toggle-sessions": "⌥⌘B",
+    home: "⇧⌘H",
   };
   for (const [id, label] of Object.entries(want)) expect(keyLabel(COMMANDS.find((c) => c.id === id)!.key!)).toBe(label);
 });

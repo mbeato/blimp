@@ -298,11 +298,12 @@ export class Switcher {
 // The Claude sessions whose latest hook event is a StopFailure. Only a status file the session wrote
 // itself counts: one older than the session was left by an earlier session of the same name (the rule
 // deriveState in sessions.ts uses), and a session with no sessionId isn't running Claude. Only the
-// Claude kind: a GLM session talks to another provider, so its limit says nothing about the account.
-export function readStops(sessions: Pick<Session, "name" | "kind" | "created" | "sessionId">[], statusDir: string): Stop[] {
+// Claude kind: a GLM session talks to another provider, so its limit says nothing about the account. Not a
+// worker's (worker.ts): its stop is no reason to switch, and nothing types "continue" into it.
+export function readStops(sessions: Pick<Session, "name" | "kind" | "created" | "sessionId" | "worker">[], statusDir: string): Stop[] {
   const stops: Stop[] = [];
   for (const s of sessions) {
-    if (s.kind !== "claude" || !s.sessionId || !isSafeName(s.name)) continue;
+    if (s.kind !== "claude" || !s.sessionId || s.worker || !isSafeName(s.name)) continue;
     try {
       const j = JSON.parse(readFileSync(join(statusDir, `${s.name}.json`), "utf8"));
       if (j?.event === "StopFailure" && typeof j.at === "number" && j.at >= s.created * 1000)

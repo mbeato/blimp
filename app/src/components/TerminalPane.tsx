@@ -1369,7 +1369,7 @@ function Doing(props: { s: Session; now?: number; onJobs?: (at: DOMRect) => void
   );
 }
 
-function Mark(props: { s: Session }) {
+export function Mark(props: { s: Session }) {
   const { s } = props;
   // A shell, or a kind without hooks, has no state (Claude's and Codex's hooks are where states come from).
   if (!hasState(s) && s.state === "unknown") return <span className="srow-mark shell" aria-label={s.label ?? "Shell"}>{">_"}</span>;

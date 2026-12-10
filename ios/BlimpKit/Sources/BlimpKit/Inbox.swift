@@ -1,8 +1,9 @@
 // A project's inbox (docs/DESIGN.md, "Inbox"): its sessions and unread past conversations sorted under Waiting
 // on you, Done (finished, not read yet) and Working, each with a few words from what it asks or Haiku's note on
-// its last turn, and the rest folded as "other". Needs you: the project's sessions waiting on you, oldest first,
-// which the phone shows on top with its answers (another project's are in its own inbox). The Mac builds the
-// same (app/src/lib/inbox.ts), by the same rules.
+// its last turn, and the rest folded as "other". Needs you: this project's sessions waiting on you, oldest first,
+// then every other project's running sessions that wait, oldest first, each with its place (not a hidden
+// project's; the assistant's are in), which the phone shows on top with its answers. The Mac builds the same
+// (app/src/lib/inbox.ts), by the same rules.
 import Foundation
 
 public struct InboxLine: Equatable, Identifiable, Sendable {
@@ -13,6 +14,8 @@ public struct InboxLine: Equatable, Identifiable, Sendable {
     public let activity: Double
     /// Milliseconds: when it started waiting or working (its state's start), else its activity.
     public let since: Double
+    /// A line of another project's, in Needs you: where it is ("web · feat-x", WorkText.place). nil: the shown project's.
+    public let place: String?
 
     public var id: String {
         switch item {
@@ -26,12 +29,13 @@ public struct InboxLine: Equatable, Identifiable, Sendable {
         return nil
     }
 
-    init(_ s: Session, words: String?) {
+    init(_ s: Session, words: String?, place: String? = nil) {
         item = .running(s)
         title = s.title
         self.words = words
         activity = s.activity
         since = s.stateSince ?? s.activity
+        self.place = place
     }
 
     init(_ c: Conversation) {
@@ -40,6 +44,7 @@ public struct InboxLine: Equatable, Identifiable, Sendable {
         words = c.note?.text
         activity = c.updatedAt
         since = c.updatedAt
+        place = nil
     }
 }
 
@@ -63,9 +68,9 @@ public struct Inbox: Equatable, Sendable {
     }
 
     /// A running session that waits on you: what it asks, or a question in its note. nil: it doesn't.
-    static func waitingLine(_ s: Session) -> InboxLine? {
-        if s.state == .waiting { return InboxLine(s, words: asked(s.prompt) ?? s.note?.text) }
-        if s.state == .done, s.note?.status == .question { return InboxLine(s, words: s.note?.text) }
+    static func waitingLine(_ s: Session, place: String? = nil) -> InboxLine? {
+        if s.state == .waiting { return InboxLine(s, words: asked(s.prompt) ?? s.note?.text, place: place) }
+        if s.state == .done, s.note?.status == .question { return InboxLine(s, words: s.note?.text, place: place) }
         return nil
     }
 
@@ -88,10 +93,15 @@ public struct Inbox: Equatable, Sendable {
     }
 
     /// Needs you, in dir: each of its running sessions that waits on you (as Waiting on you has them), and its
-    /// unread past conversations with a question, the oldest wait first.
-    public static func needsYou(sessions: [Session], dir: String, earlier: [Conversation]) -> [InboxLine] {
+    /// unread past conversations with a question, the oldest wait first; then each running session of another
+    /// folder that waits on you, the oldest wait first, with its place. Not one whose folder is hidden (dir's own
+    /// never is); the assistant's is listed, as its questions need you too. Only dir's past conversations: the
+    /// phone fetches no other project's.
+    public static func needsYou(sessions: [Session], dir: String, earlier: [Conversation], hidden: Set<String> = []) -> [InboxLine] {
         let past = unreadPast(dir: dir, sessions: sessions, earlier: earlier).filter { $0.note?.status == .question }.map { InboxLine($0) }
-        return oldestFirst(sessions.filter { $0.dir == dir }.compactMap(waitingLine) + past)
+        let here = oldestFirst(sessions.filter { $0.dir == dir }.compactMap { waitingLine($0) } + past)
+        let away = sessions.filter { $0.dir != dir && !hidden.contains($0.dir) }.compactMap { waitingLine($0, place: WorkText.place($0)) }
+        return here + oldestFirst(away)
     }
 
     /// Only what changed since `since` (ms): the lines with activity from then on. Waiting on you stays whole.
@@ -139,8 +149,8 @@ public enum InboxText {
     }
 
     /// Coming back after a while: "4 finished, 1 asking, 2 working", leaving out a count of none. The rows that
-    /// "Show these" shows (inbox.changed(since:)): the project's finished and working since then, and its Needs
-    /// you, so the counts and the list agree. nil: nothing to say.
+    /// "Show these" shows (inbox.changed(since:)): the project's finished and working since then, and Needs you
+    /// (other projects' waits too), so the counts and the list agree. nil: nothing to say.
     public static func since(_ since: Double, inbox: Inbox, needs: [InboxLine]) -> String? {
         let shown = inbox.changed(since: since)
         let finished = shown.done.count

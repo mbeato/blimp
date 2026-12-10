@@ -20,5 +20,8 @@ if [ -d "$ZMX_DIR" ]; then
 fi
 pkill -9 -f "user-data-dir=$(dirname "$BLIMPD_SOCKET")/" 2>/dev/null
 # The picture testSendAPhoto uploads: blimpd saves it in the home folder's ~/.blimp/uploads, under this name only.
-rm -f "$HOME"/.blimp/uploads/blimp-e2e-photo*.jpg
+# Only one from an earlier run (over 10 minutes old): the shards share that folder, and one that ends while
+# another is in testSendAPhoto would delete the picture between its upload and its send ("a file isn't in
+# blimp's uploads folder any more"). This run's own is removed by the next.
+find "$HOME"/.blimp/uploads -maxdepth 1 -name 'blimp-e2e-photo*.jpg' -mmin +10 -delete 2>/dev/null
 true

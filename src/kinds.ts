@@ -13,6 +13,7 @@ import { HttpError } from "./files";
 import { browserReady } from "./browser/service";
 import { browserMcpConfigPath, mcpConfigPath, selfCommand } from "./browser/mcp";
 import { blimpDir, loginShell } from "./sessions";
+import { workerArgs } from "./worker";
 
 // What GET /kinds lists. note: why one can't start, or a status (Codex signed in or not).
 export type Kind = { id: string; label: string; available: boolean; note?: string };
@@ -52,6 +53,12 @@ export function readKindsFile(file = kindsFile()): KindsFile {
   } catch (e) {
     return { kinds: [], glm: {}, note: `~/.blimp/kinds.json is ignored: ${(e as Error).message}` };
   }
+}
+
+// The kind a session started as `id` is everywhere but in how it starts (POST /sessions' checks,
+// Session.kind): a custom kind's own id, unless it says it runs Claude Code as a built-in one.
+export function sessionKind(id: string, file = kindsFile()): string {
+  return readKindsFile(file).kinds.find((k) => k.id === id)?.kind ?? id;
 }
 
 const isStrings = (v: unknown): v is Record<string, string> =>
@@ -175,12 +182,15 @@ export function listKinds(have: Set<string>, home = homedir(), file = kindsFile(
 // Claude Code and Codex always get blimp's MCP (the show tool, visuals/mcp.ts), and the server browser's too when
 // there's a Chrome to run and npx to run that MCP with (browser: whether the first holds; a parameter for tests):
 // Claude Code gets the config file with both then (browser/mcp.json), else the one with blimp's only.
-// opts: a model and an effort for a new session (POST /sessions checked them). Not on a resume:
-// whether they beat the conversation's own model wasn't checked.
-export async function launchFor(id: string, resume?: string, home = homedir(), file = kindsFile(), browser = browserReady, opts: { model?: string; effort?: string } = {}): Promise<Launch> {
+// opts: a model and an effort for a new Claude Code session, and its own worktree and the worker profile
+// (worker.ts; POST /sessions checked them all). Not on a resume: whether they beat the conversation's own model
+// wasn't checked.
+export type LaunchOptions = { model?: string; effort?: string; worktree?: string; worker?: boolean };
+export async function launchFor(id: string, resume?: string, home = homedir(), file = kindsFile(), browser = browserReady, opts: LaunchOptions = {}): Promise<Launch> {
   const have = await installed(file);
   const resumeArgs = resume ? ["--resume", resume] : [];
-  const picked = id === "claude" && !resume ? [...(opts.model ? ["--model", opts.model] : []), ...(opts.effort ? ["--effort", opts.effort] : [])] : [];
+  const picked =
+    id === "claude" && !resume ? [...(opts.model ? ["--model", opts.model] : []), ...(opts.effort ? ["--effort", opts.effort] : []), ...workerArgs(opts)] : [];
   const browserMcp = have.has("npx") && browser();
   const claudeArgs = ["claude", "--mcp-config", browserMcp ? browserMcpConfigPath() : mcpConfigPath(), ...picked, ...resumeArgs];
   // The login shell found nothing at all, so it couldn't tell: Claude Code is tried anyway, as

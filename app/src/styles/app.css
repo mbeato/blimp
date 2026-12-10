@@ -2516,7 +2516,7 @@ body.dragging-session * {
 }
 
 .welcome-col {
-  width: 560px;
+  width: 640px;
   max-width: 100%;
 }
 
@@ -2628,16 +2628,157 @@ body.dragging-session * {
   color: var(--fg-faint);
 }
 
-.welcome-keys {
-  justify-content: start;
+.welcome-all-keys {
+  margin-top: 10px;
 }
 
-.welcome-keys dt {
+/* Home's list (HomeList): every running session on every connected server, by what it needs from you. */
+.home-count {
+  margin-left: 4px;
+  font-weight: 400;
+}
+
+.home-needs h2 {
+  color: var(--waiting);
+}
+
+.home-row {
+  margin: 0 -8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+}
+
+.home-row:hover {
+  background: var(--hover);
+}
+
+.home-open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
   text-align: left;
 }
 
-.welcome-all-keys {
-  margin-top: 10px;
+.home-title,
+.home-where,
+.home-words,
+.home-input {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-title {
+  flex: 1 1 auto;
+}
+
+.home-where {
+  flex: 0 1 auto;
+  max-width: 45%;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+.home-age {
+  flex: none;
+  min-width: 52px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+/* Under the title, in line with it: what it says or asks, then its pull request. */
+.home-sub,
+.home-input,
+.home-answers,
+.home-sent,
+.home-failed {
+  margin-left: 22px;
+}
+
+.home-sub {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.home-words {
+  flex: 0 1 auto;
+}
+
+.home-pr {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.home-input {
+  margin-top: 2px;
+  font: 12px ui-monospace, "SF Mono", Menlo, monospace;
+  color: var(--fg-dim);
+}
+
+/* A command that can push, deploy, delete or force. */
+.home-input.risky {
+  color: var(--danger);
+}
+
+.home-answers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.home-answers button {
+  padding: 2px 11px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--hover);
+}
+
+.home-answers button:hover:not(:disabled) {
+  background: var(--selected);
+}
+
+.home-answers button:disabled {
+  opacity: 0.4;
+}
+
+.home-confirm {
+  margin-right: 2px;
+}
+
+.home-sent,
+.home-failed {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.home-failed {
+  color: var(--danger);
+}
+
+.home-fold {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 22px 0 4px;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+.home-fold:hover {
+  color: var(--fg-dim);
 }
 
 /* ---- files ---- */
@@ -3546,6 +3687,11 @@ body.dragging-session * {
   max-width: 180px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* A sleeping browser tab: in the strip, but closed in the server's Chrome until it's opened. */
+.page-tab.asleep {
+  opacity: 0.5;
 }
 
 .page-loading {

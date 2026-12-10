@@ -171,6 +171,8 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     public var assistant: Bool? = nil
     /// On a session the assistant started or messaged: why, and when.
     public var job: AssistantJob? = nil
+    /// Its last turn stopped on a usage limit: when the limit resets, if known.
+    public var limit: Limit? = nil
 
     public var id: String { name }
     /// blimpd can show a session as chat only when Claude Code runs in it.
@@ -182,7 +184,7 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
 extension Session {
     private enum CodingKeys: String, CodingKey {
         case name, created, dir, kind, label, sessionId, title, updatedAt, state, stateSince, prompt, unread, note
-        case jobs, context, git, handoff, parent, runnable, runnableAt, run, work, assistant, job
+        case jobs, context, git, handoff, parent, runnable, runnableAt, run, work, assistant, job, limit
     }
 
     // The fields before blimpd 0.3 as the synthesized decoding had them; the newer ones each on their own.
@@ -213,6 +215,7 @@ extension Session {
         work = try? c.decodeIfPresent(Work.self, forKey: .work)
         assistant = try? c.decodeIfPresent(Bool.self, forKey: .assistant)
         job = try? c.decodeIfPresent(AssistantJob.self, forKey: .job)
+        limit = try? c.decodeIfPresent(Limit.self, forKey: .limit)
     }
 }
 
@@ -307,6 +310,20 @@ public struct PullRequest: Codable, Sendable, Equatable {
     public let state: String
     /// Always http(s): blimpd drops any other.
     public let url: String
+    // An open one's, as gh says them (blimpd's work.ts), each only when known. Plain words, so one this app doesn't
+    // know yet still decodes (WorkText.pr says nothing for it).
+    /// "pass", "fail", "pending".
+    public var checks: String? = nil
+    /// "approved", "changes", "required".
+    public var review: String? = nil
+    /// true: it conflicts with its base branch.
+    public var conflict: Bool? = nil
+}
+
+/// A session whose last turn stopped on a usage limit (blimpd's sessions.ts, limitStop): it reads as done, but waits
+/// for the limit to reset. until: ms, when it resets, if the message said; it can be past.
+public struct Limit: Codable, Sendable, Equatable {
+    public var until: Double? = nil
 }
 
 /// Which session is on what (blimpd's work.ts). blimpd 0.3 also sent `clash`: not read, so it decodes all the same.
@@ -315,6 +332,8 @@ public struct Work: Codable, Sendable, Equatable {
     public var root: String? = nil
     /// The checkout is a linked worktree, not the repo's main folder.
     public var worktree: Bool? = nil
+    /// A linked worktree's repo's main folder (where its common .git is). nil: not a worktree, or an older blimpd.
+    public var main: String? = nil
     public var prs: [PullRequest]? = nil
 }
 

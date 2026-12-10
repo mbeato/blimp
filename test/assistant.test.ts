@@ -60,6 +60,18 @@ describe("blimpMd", () => {
     expect(flat).toContain("Shell commands (ls, cat, grep, git and the like) ask the user every time");
   });
 
+  test("says when to start a worker, how, what its brief must say, and what it can't do", () => {
+    const flat = blimpMd("/opt/blimpd").replace(/\s+/g, " ");
+    expect(flat).toContain("`/opt/blimpd start <repo's folder> --worker --worktree <name> <brief>`");
+    expect(flat).toContain("the branch `worktree-<name>`");
+    for (const part of ["the goal;", "which files or area it owns;", "what done means and the command that proves it;", "commits its work on its branch and never pushes;", "a closing note"])
+      expect(flat).toContain(part);
+    expect(flat).toContain("A worker can't push, tag, merge or run blimpd commands, so don't ask it to.");
+    // Where it starts from, and that a refused start says why.
+    expect(flat).toContain("The folder is the repo's top folder: not a folder in it, not a worktree.");
+    expect(flat).toContain("A start that can't work is refused and says why");
+  });
+
   test("names every command with blimpd's own path, says which ones ask, and the browser rule; for any user", () => {
     const md = blimpMd("/opt/blimpd");
     for (const c of ["overview", "read <session or conversation id>", "start <folder> <message>", "send <session> <message>", "answer <session> <option number>"])
@@ -67,6 +79,7 @@ describe("blimpMd", () => {
     // The file wraps its lines; the sentences are checked with the line breaks taken out.
     const flat = md.replace(/\s+/g, " ");
     expect(flat).toContain("each one shows the user a permission prompt first");
+    expect(flat).toContain("its running sessions (name, title, state, note, branch, pull requests with their checks and review, and whether a usage limit stopped it)");
     expect(flat).toContain("Before anything that buys, books, sends, posts, signs up or accepts terms, stop and ask in the chat");
     expect(md).toContain("`/opt/blimpd start <folder> <message> [--job <a few words>]`");
     expect(flat).toContain("Start research and lookups with `/opt/blimpd start <folder> --model haiku <message>`, and building from an agreed plan with `--model opus` in the same place, right after the folder.");

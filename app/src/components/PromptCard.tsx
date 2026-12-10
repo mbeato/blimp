@@ -21,7 +21,7 @@ export function PromptCard(props: {
   onTerminal: () => void;
 }) {
   const p = props.prompt;
-  const at = p.at;
+  const at = p.at ?? 0;
   const id = useId();
   const [answered, setAnswered] = useState(false);
   useEffect(() => void (props.notice && setAnswered(false)), [props.notice]);
@@ -37,7 +37,7 @@ export function PromptCard(props: {
   // A permission's reason, or one question's own answer.
   const [typed, setTyped] = useState("");
   // A dialog's answers so far, per question: the picked options, and the typed text.
-  const questions: Question[] = p.kind === "question" ? p.questions : [];
+  const questions: Question[] = p.kind === "question" ? ((p.questions ?? []) as Question[]) : [];
   const [picks, setPicks] = useState<number[][]>(() => questions.map(() => []));
   const [texts, setTexts] = useState<string[]>(() => questions.map(() => ""));
 
@@ -72,7 +72,7 @@ export function PromptCard(props: {
         <div className="prompt-head">Trust this folder?</div>
         <div className="prompt-folder">{p.folder}</div>
         <div className="prompt-options">
-          {p.options.map((o, i) => (
+          {(p.options ?? []).map((o, i) => (
             <button key={i} disabled={off} onClick={() => answer({ at, pick: i, label: o })}>
               {o}
             </button>
@@ -92,7 +92,7 @@ export function PromptCard(props: {
         {p.input && <pre className="prompt-input">{p.input}</pre>}
         {p.plan && <MarkdownText className="prompt-plan" text={p.plan} />}
         <div className="prompt-options">
-          {p.options.map((o, i) => (
+          {(p.options ?? []).map((o, i) => (
             <button key={i} disabled={off} onClick={() => answer({ at, pick: i, label: o })}>
               {o}
             </button>

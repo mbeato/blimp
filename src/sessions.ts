@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
 import { antigravityDir, antigravitySummary, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
@@ -48,6 +49,7 @@ import { type Prompt, trustPrompt, withScreenOptions } from "./prompt";
 import { readRun, type Run } from "./runs";
 import { isUnread, readSeen, type Seen } from "./seen";
 import { type Work, withWork } from "./work";
+import { isWorker, readWorkers, rememberWorker, type Workers } from "./worker";
 
 export type ZmxSession = { name: string; pid: number; clients: number; created: number; dir: string; cmd: string };
 
@@ -77,12 +79,16 @@ export type Session = ZmxSession & {
   context?: { used: number; limit: number };
   model?: string;
   git?: Git;
+  // The folder Claude is really in, only when it isn't dir: a session Claude moved into its own worktree.
+  cwd?: string;
   // One-click handoff (handoff.ts): on the session that handed off, its state, the new session and the
   // file; on that new session, the zmx name of the one it came from.
   handoff?: HandoffView;
   parent?: string;
   // The assistant (assistant.ts), and on a session it started or messaged, why and when (jobs.ts).
   assistant?: true;
+  // A worker (worker.ts): started in its own worktree under the worker profile.
+  worker?: true;
   job?: { reason: string; at: number };
   // Commands in Claude's latest reply, newest first (runnable.ts): what the apps' Run button offers.
   runnable?: string[];
@@ -91,6 +97,8 @@ export type Session = ZmxSession & {
   run?: Omit<Run, "dir">;
   // Its checkout, branch and pull requests (work.ts), when known.
   work?: Work;
+  // Its last turn stopped on a usage limit (limitStop), and when the limit resets (ms) if the message said.
+  limit?: { until?: number };
 };
 
 export type State = "working" | "waiting" | "done" | "unknown";
@@ -269,6 +277,18 @@ export function deriveState(info: any, hook: any, createdSec = 0): { state: Stat
   return best ? { state: best.state, stateSince: since || undefined } : { state: "unknown" };
 }
 
+// A turn that ended on a usage limit (the hook records a StopFailure, hooks.ts) reads as done, but the
+// session didn't finish: it waits for the limit to reset. Which errors mean that, and when it resets,
+// are the account switcher's rules (accounts/rules.ts). Only the latest hook record counts, so the next
+// one (the session works again) ends it; one older than the session is an earlier session's.
+// The reset time is read at the stop's time, as the switcher does: read now, "resets 2pm" after 2pm
+// would mean tomorrow. So until can be past: the limit has reset and the session hasn't gone on.
+export function limitStop(hook: any, createdSec: number): { until?: number } | undefined {
+  if (hook.event !== "StopFailure" || typeof hook.at !== "number" || hook.at < createdSec * 1000 || !OUT_ERRORS.includes(hook.failure)) return;
+  const until = resetAt(typeof hook.message === "string" ? hook.message : undefined, hook.at);
+  return until ? { until } : {};
+}
+
 function readJson(path: string): any {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
@@ -355,6 +375,7 @@ export function listSessions(
   convMemoFile = conversationsMemoFile(),
   markersPath = markersFile(),
   kindsPath = kindsFile(),
+  workers: Workers = readWorkers(),
 ): Session[] {
   const memo = readJson(memoFile);
   const convMemo = readConversationsMemo(convMemoFile);
@@ -418,6 +439,9 @@ export function listSessions(
     const marker = shownMarker(storedMarker);
 
     const updatedAt = isAgy ? Math.max(agy?.updatedAt || 0, hookFresh ? (hook.at as number) : 0) || undefined : info.updatedAt;
+    const limit = limitStop(hook, z.created);
+    const listed = sessionDir(info.cwd, z.dir || agy?.dirs[0] || "");
+    const cwd = info.cwd ? realDir(info.cwd) : undefined;
 
     return {
       ...z,
@@ -428,7 +452,9 @@ export function listSessions(
       ...(marker && { marker }),
       // Claude Code's row shows its model once it has replied; other kinds keep their kind's label.
       label: kind === "claude" && act?.model ? modelLabel(act.model) : kindLabel(kind, custom),
-      dir: realDir(info.cwd || z.dir || agy?.dirs[0] || "/"),
+      dir: listed,
+      // The folder Claude is really in, when that isn't dir: its own worktree (handoff, show tool, chat).
+      ...(cwd && cwd !== listed && { cwd }),
       sessionId,
       ...(file && { transcript: file }),
       title: isAgy ? agy?.title || z.name : pickTitle(scan, sessionId ? names[sessionId]?.name : undefined),
@@ -443,8 +469,10 @@ export function listSessions(
       ...(isAgy && agyModel && { model: agyModel }),
       ...handoffLinks(handoffs, z.name, z.created),
       ...(z.name === ASSISTANT && { assistant: true as const }),
+      ...(isWorker(workers, z.name, z.created) && { worker: true as const }),
       ...(jobs[z.name] && { job: { reason: jobs[z.name].reason, at: jobs[z.name].at } }),
       ...(run && runFields(run)),
+      ...(limit && { limit }),
     };
   });
   return work ? withWork(rows) : rows;
@@ -562,7 +590,8 @@ export function newSessionName(dir: string, at: Date, taken: string[], custom?: 
 // One start at a time: two in the same second would pick the same name, and the second would just attach.
 let starting: Promise<unknown> = Promise.resolve();
 // exact: name as given (the assistant's), not <folder>-<name>; it must be a plain name no session has.
-export type StartOptions = { name?: string; exact?: boolean; kind?: string; run?: Launch; resume?: string };
+// worker: remembered as a worker (worker.ts) before it's listed, as its kind is.
+export type StartOptions = { name?: string; exact?: boolean; kind?: string; run?: Launch; resume?: string; worker?: true };
 export function startSession(dir: string, opts: StartOptions = {}): Promise<string> {
   const p = starting.then(() => start(dir, opts));
   starting = p.catch(() => {});
@@ -571,7 +600,7 @@ export function startSession(dir: string, opts: StartOptions = {}): Promise<stri
 
 const CLAUDE: Launch = { script: 'exec claude "$@"', args: ["claude"] };
 
-async function start(dir: string, { name: custom, exact, kind = "claude", run = CLAUDE, resume }: StartOptions): Promise<string> {
+async function start(dir: string, { name: custom, exact, kind = "claude", run = CLAUDE, resume, worker }: StartOptions): Promise<string> {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`not a folder: ${dir}`);
   const taken = parseZmxList(await zmxListAsync()).map((s) => s.name);
   if (exact && (!custom || !isSafeName(custom))) throw new Error(`not a session name: ${custom}`);
@@ -583,6 +612,7 @@ async function start(dir: string, { name: custom, exact, kind = "claude", run = 
   rememberKind(name, kind, taken);
   if (resume) rememberConversation(name, resume, taken);
   else forgetConversation(name, taken);
+  if (worker) rememberWorker(name, taken);
   let connected = false;
   const proc = Bun.spawn([zmxPath(), "attach", name, ...cmd], {
     cwd: dir,
@@ -620,6 +650,21 @@ export async function killSession(name: string): Promise<void> {
   // zmx kill returns before the session is gone from the list; wait, so the next list agrees.
   for (const end = Date.now() + 3000; Date.now() < end; await Bun.sleep(25))
     if (!parseZmxList(await zmxListAsync()).some((s) => s.name === name)) return;
+}
+
+// The folder a session is listed under: where Claude runs (its cwd), else where it was started. Except a
+// session Claude moved into its own worktree (`claude --worktree`, made in <folder>/.claude/worktrees/):
+// that is still the folder's work, so it's listed there and not as a project of its own.
+export function sessionDir(cwd: string | undefined, started: string): string {
+  const dir = realDir(cwd || started || "/");
+  if (!cwd || !started) return dir;
+  const top = realDir(started);
+  return worktreeOwner(dir) === top ? top : dir;
+}
+
+// The folder a worktree Claude made is in: <x> for <x>/.claude/worktrees/<name> or a folder in it.
+export function worktreeOwner(dir: string): string | undefined {
+  return dir.match(/^(.*)\/\.claude\/worktrees\/[^/]+(\/|$)/)?.[1];
 }
 
 // Resolve symlinks so a session shows under the folder Claude really runs in.

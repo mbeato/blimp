@@ -34,10 +34,10 @@ public struct NextWaiting: Equatable, Sendable {
     /// The session other than `name` the inbox lists first under Needs you, in dir (the chat's project): by its
     /// rule (it waits, or it's done with a question for you) and in its order (the oldest wait first, ties in the
     /// list's order). Only those with Claude (or Claude Code's folder trust question) in them: the chip opens it
-    /// to answer. nil when none waits.
+    /// to answer. Only dir's: Needs you's lines from other projects aren't this chat's. nil when none waits.
     public static func after(_ name: String, in sessions: [Session], dir: String) -> NextWaiting? {
         let others = Inbox.needsYou(sessions: sessions, dir: dir, earlier: []).compactMap(\.session).filter { s in
-            s.name != name && (s.isClaude || s.prompt != nil)
+            s.dir == dir && s.name != name && (s.isClaude || s.prompt != nil)
         }
         guard let first = others.first else { return nil }
         return NextWaiting(session: first, count: others.count)

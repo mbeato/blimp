@@ -8,7 +8,8 @@ export type SessionState = "working" | "waiting" | "done" | "unknown";
 export type Port = { port: number; host: "127.0.0.1" | "::1"; session: string; pid: number; command: string };
 
 // A tab of the server's browser (events `browser`): its folder, and the session that opened it.
-export type BrowserTab = { id: string; folder: string; url: string; title: string; openedBy?: string };
+// asleep: closed in the server's Chrome until it's woken (nobody used it for an hour).
+export type BrowserTab = { id: string; folder: string; url: string; title: string; openedBy?: string; asleep?: boolean };
 
 // A way to start a session (GET /kinds): claude, claude-glm, codex, shell, or one from the
 // server's ~/.blimp/kinds.json. note: why it can't start, or Codex's sign-in.
@@ -43,7 +44,7 @@ export type Session = {
   state: SessionState;
   stateSince?: number; // ms
   unread?: boolean; // Claude replied since this app or the phone last had it on screen (older blimpd: absent)
-  prompt?: Prompt; // what a waiting Claude asks, and when the wait started
+  prompt?: Prompt; // what a waiting Claude asks, and since when
   note?: Note; // Haiku's note on its last turn (older blimpd, or names off: absent)
   jobs?: Job[]; // background work Claude started, running or ended in the last 30 min (older blimpd, or none: absent)
   context?: { used: number; limit: number }; // tokens in Claude's context window, and its size (older blimpd: absent)
@@ -58,25 +59,41 @@ export type Session = {
   work?: Work; // its checkout, branch and pull requests (older blimpd: absent)
   assistant?: true; // the assistant's own session (blimpd's assistant.ts; older blimpd: absent)
   job?: AssistantJob; // a session the assistant started or messaged: why, and when (older blimpd, or none: absent)
+  limit?: { until?: number }; // its turn stopped on a usage limit; until: when the limit resets (ms), if known (older blimpd: absent)
 };
 
-// What a waiting Claude asks (blimpd's prompt.ts; docs/DESIGN.md, Chat), and at: when the wait started, which
-// an answer carries so it can't land on a later prompt. A permission's input, plan and risky: older blimpd: absent.
+// What a waiting Claude asks (blimpd's prompt.ts), and when the wait began (at, ms). kind: "permission", "question",
+// "trust" (the folder trust question) or "other". An older blimpd sends less, so everything but kind may be absent.
+// A permission's options are the stand-ins ["Yes", "No"] until blimpd has read the real ones off Claude's screen,
+// about 2 s after at. answerable: blimpd can type the answer (POST /sessions/<name>/answer).
 export type Question = { question: string; header?: string; multiSelect: boolean; preview?: true; options: { label: string; description?: string }[] };
-export type Prompt = { at: number } & (
-  | { kind: "permission"; tool: string; summary: string; options: string[]; keys: string[]; answerable: true; input?: string; plan?: string; risky?: boolean }
-  | { kind: "question"; questions: Question[]; answerable: boolean }
-  | { kind: "trust"; folder: string; options: string[]; answerable: true }
-  | { kind: "other"; answerable: false }
-);
+export type Prompt = {
+  kind: string;
+  at?: number;
+  answerable?: boolean;
+  tool?: string;
+  summary?: string;
+  options?: string[];
+  keys?: string[];
+  input?: string; // the command or path it asks about
+  plan?: string;
+  risky?: boolean; // it can push, deploy, delete or force
+  questions?: { question: string; header?: string; multiSelect?: boolean; preview?: true; options?: { label: string; description?: string }[] }[];
+  folder?: string; // trust: the folder it asks about
+};
+
+// POST /sessions/<name>/answer: choice number pick (0-based), whose text is label, for the wait that began at at; or
+// Esc (stop) while that wait is still up. blimpd types each id once, so a retry is safe.
+export type AnswerBody = { id: string; at?: number; pick: number; label: string } | { id: string; stop: true; at?: number };
 
 // Which session is on what (blimpd's work.ts). root: the checkout's top folder; worktree: a linked one.
-// prs: the branch's newest 3 pull requests, any state.
+// prs: the branch's newest 3 pull requests, any state. An open one's checks, review and conflict only when gh said.
 export type Work = {
   branch?: string;
   root?: string;
   worktree?: boolean;
-  prs?: { number: number; title: string; state: string; url: string }[];
+  main?: string; // for a linked worktree, the repo's main folder: the project it is
+  prs?: { number: number; title: string; state: string; url: string; checks?: "pass" | "fail" | "pending"; review?: "approved" | "changes" | "required"; conflict?: true }[];
 };
 
 // writing: Claude is writing the handoff file. started: child (a session's name) was started reading
@@ -195,6 +212,12 @@ export class Api {
     return this.post<Handoff>(`/sessions/${encodeURIComponent(name)}/handoff`, {});
   }
 
+  // Answers what a waiting Claude asks, without its terminal (Home's list). 409 with why in words ("the question
+  // changed", "the session ended", "stopped: …"), which the ApiError's message carries; an older blimpd: 404.
+  answer(name: string, body: AnswerBody) {
+    return this.post<{ id: string }>(`/sessions/${encodeURIComponent(name)}/answer`, body);
+  }
+
   kinds() {
     return this.json<Kind[]>("/kinds");
   }
@@ -302,6 +325,11 @@ export class Api {
 
   closeBrowserTab(id: string) {
     return this.req(`/browser/tabs/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  // Wakes a sleeping tab: the server opens its address again, as a tab with a new id.
+  wakeBrowserTab(id: string) {
+    return this.json<{ id: string }>(`/browser/tabs/${encodeURIComponent(id)}/wake`, { method: "POST" });
   }
 
   // The visual key: it reads visuals' pages and blimp's kit, and nothing else (blimpd's GET /visuals/key).

@@ -14,6 +14,7 @@ import type { ShownNote } from "./notes";
 import type { Prompt } from "./prompt";
 import { claudeDir, listSessionsLite, realDir, type Session, transcriptPath, zmxListAsync } from "./sessions";
 import { type WidgetState, widgetState } from "./widget";
+import type { PR } from "./work";
 
 export type Past = { sessionId: string; title: string; updatedAt: number; unread: boolean; note?: ShownNote };
 export type OverviewInput = { sessions: Session[]; folders: string[]; earlier: Map<string, Past[]>; hidden: Set<string>; skip: string; home: string; now: number };
@@ -47,11 +48,34 @@ export function asks(p: Prompt): string {
 
 const where = (dir: string, home: string) => (dir === home ? "~" : dir.startsWith(home + "/") ? "~" + dir.slice(home.length) : dir);
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// A time on this machine's clock (blimpd overview runs on the server, so the server's time zone): HH:MM
+// on now's day, else with the day, "Dec 10 13:00", since a weekly limit can reset days away.
+const clock = (ms: number, now: number) => {
+  const d = new Date(ms);
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return d.toDateString() === new Date(now).toDateString() ? hm : `${MONTHS[d.getMonth()]} ${d.getDate()} ${hm}`;
+};
+
+// A turn that ended on a usage limit (sessions.ts): the session is done but waits for the reset, not for
+// the user. Its reset time was read at the stop, so it can be past: the limit reset, nothing went on.
+const limitPart = ({ until }: { until?: number }, now: number) =>
+  ` | stopped by a limit${until === undefined ? "" : until > now ? `, resumes ${clock(until, now)}` : `, limit reset at ${clock(until, now)}`}`;
+
+// A pull request as "PR #12 open, checks fail, review changes, conflict": only what gh said (work.ts).
+const prPart = (p: PR) =>
+  ` | PR #${p.number} ${p.state.toLowerCase()}${p.checks ? `, checks ${p.checks}` : ""}${p.review ? `, review ${p.review}` : ""}${p.conflict ? ", conflict" : ""}`;
+
 function sessionLine(s: Session, now: number): string {
   const state = widgetState(s);
   const word = state ? WORDS[state] : s.kind === "shell" ? "shell" : s.state === "done" ? "idle" : s.state;
   let line = `${s.name}  "${s.title}"${s.label ? ` (${s.label})` : ""}  ${word}, ${ago(s.stateSince ?? s.updatedAt ?? s.created * 1000, now)}`;
+  if (s.limit && s.state === "done") line += limitPart(s.limit, now);
   if (s.note) line += ` | note: ${s.note.text}`;
+  if (s.work?.branch) line += ` | branch: ${s.work.branch}${s.work.worktree ? " (worktree)" : ""}`;
+  if (s.worker) line += " | worker";
+  for (const p of s.work?.prs ?? []) line += prPart(p);
   if (s.state === "waiting" && s.prompt) line += `\n    asks: ${asks(s.prompt)}`;
   return line;
 }

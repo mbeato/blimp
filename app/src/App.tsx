@@ -756,6 +756,7 @@ export function App() {
       onRemoveServer={removeServer}
       onForget={(d) => void forgetProject(homeLink.key, d).then(() => menuSoon(false))}
       onShortcuts={() => setDialog("shortcuts")}
+      onPick={(l, n) => void pickSession(l, n)}
     />
   );
   const show = layout.show;
@@ -927,7 +928,7 @@ export function App() {
         );
       })}
       {/* Under every workbench: where the front tab is (its server, branch, sessions, jobs), then its server's limits and today's cost. */}
-      <StatusBar link={link} folder={root} focused={front?.panes[front.focus]} onOpen={() => setDialog("usage")} onJump={() => setDialog("palette")} />
+      <StatusBar link={link} folder={root} focused={front?.panes[front.focus]} onOpen={() => setDialog("usage")} onJump={() => setLayout((l) => l && { ...l, active: 0 })} />
 
       {dialog === "palette" && <Palette links={linkList} onPick={(l, name) => void pickSession(l, name)} onClose={() => setDialog(null)} />}
       {dialog === "open" && connected.length > 0 && (

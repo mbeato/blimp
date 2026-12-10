@@ -90,7 +90,7 @@ export function StatusBar(props: { link: ServerLink; folder: string | null; focu
         {(info.working > 0 || info.waiting.length > 0) && (
           <button
             className="sb-item"
-            title={[...info.waiting.map((t) => `Waiting: ${t}`), "Jump to Session"].join("\n")}
+            title={[...info.waiting.map((t) => `Waiting: ${t}`), "Go to Home"].join("\n")}
             onClick={props.onJump}
           >
             <SessionsIcon />

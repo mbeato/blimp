@@ -4,9 +4,10 @@
 // message, answer a permission prompt; Stop and a folded long reply; start a session from the inbox and
 // end it; read a past conversation and resume it by sending; blimpd restarting; the Face ID lock, and a draft kept
 // through it; two questions at once; unread and asking marks; a project's inbox and the chat's top bar; Allow from
-// Needs you, in its own project's inbox only; the drawer's New session; a project from the drawer's strip; a server
-// browser tab from the drawer, tapped and typed into; a page Claude showed, from its card; a start that's stuck. What reached the sessions is checked by
-// the job afterwards. Screenshots stay in the .xcresult.
+// Needs you, which lists another project's waits too, and opening one from there; the drawer's New
+// session; a project from the drawer's strip; a server browser tab from the drawer, tapped and typed
+// into; a page Claude showed, from its card; a start that's stuck. What reached the sessions is checked
+// by the job afterwards. Screenshots stay in the .xcresult.
 //
 // The job runs them on three Macs at once (ios.yml lists which on each), in name order, sharing each Mac's
 // simulator and stand-ins: the first pairs (test1, or launchPaired), the rest launch paired (the Keychain
@@ -447,17 +448,23 @@ final class BlimpUITests: XCTestCase {
 
     // MARK: - Needs you
 
-    /// blimp-demo's inbox lists its demo-perm under Needs you, with its command, and api-server's doesn't; Allow
-    /// answers it from the row (blimpd's answer route, no chat opened), and the row says Answered. The job checks
-    /// demo-perm got 1. (After testInbox, by name: nothing else reads demo-perm.)
+    /// blimp-demo's inbox lists its demo-perm under Needs you, with its command, and so does api-server's, after its
+    /// own, saying it's in blimp-demo; Allow answers it from blimp-demo's row (blimpd's answer route, no chat opened),
+    /// and the row says Answered. The job checks demo-perm got 1. (After testInbox, by name: nothing else answers
+    /// demo-perm; testNeedsYouFromAnotherProject, next by name, only opens its chat.)
     func testNeedsYouAllowFromTheInbox() throws {
         try launchPaired()
         try pickProject("api-server")
         let line = element("inbox-session-demo-perm")
-        // pickProject waited for api-server's inbox; the sessions were listed before that
-        if line.waitForExistence(timeout: 3) { throw failed("no blimp-demo session in api-server's inbox") }
+        // Another project's wait, below api-server's own: its row names its project (the e2e folders aren't git
+        // checkouts, so no branch)
+        try scrollTo(line, "demo-perm under Needs you in api-server's inbox")
+        try until(line, "label CONTAINS 'in blimp-demo'", "demo-perm's row to say it's in blimp-demo")
+        shot("35a-needs-you-elsewhere")
         try pickProject("blimp-demo")
         try wait(line, "demo-perm under Needs you in its project's inbox")
+        // Until, not one read: the row may still be api-server's while the inbox redraws
+        try until(line, "NOT (label CONTAINS 'in blimp-demo')", "no place on a row of the project on screen")
         try until(line, "label CONTAINS 'npm run build'", "demo-perm's command on its row")
         let allow = element("inbox-allow-demo-perm")
         try wait(allow, "Allow on demo-perm's row")
@@ -468,6 +475,28 @@ final class BlimpUITests: XCTestCase {
         }
         try until(allow, "isEnabled == false", "Allow to stay off once answered")
         shot("36-needs-you-answered")
+    }
+
+    /// From api-server's inbox, a tap on demo-perm's row (in blimp-demo) opens its chat in its own project: the back
+    /// arrow names blimp-demo and goes to blimp-demo's inbox. Nothing is answered here. (By name after
+    /// testNeedsYouAllowFromTheInbox: demo-perm's status file still says it waits, so Needs you still lists it.)
+    func testNeedsYouFromAnotherProject() throws {
+        try launchPaired()
+        try pickProject("api-server")
+        let line = element("inbox-session-demo-perm")
+        try scrollTo(line, "demo-perm under Needs you in api-server's inbox")
+        try until(line, "label CONTAINS 'in blimp-demo'", "demo-perm's row to say it's in blimp-demo")
+        let chat = message("message.user", "Build it")
+        try tap(line, until: "exists == true", on: chat, "demo-perm's chat from api-server's inbox") {
+            line.isHittable && !chat.exists
+        }
+        let back = element("inboxBack")
+        try until(back, "label CONTAINS 'blimp-demo'", "the back arrow to name demo-perm's project")
+        shot("37a-needs-you-other-project-chat")
+        back.tap()
+        try until(element("screenTitle"), "label BEGINSWITH 'Inbox'", "an inbox from the back arrow")
+        try until(element("screenTitle"), "label CONTAINS 'blimp-demo'", "blimp-demo's inbox from the back arrow")
+        shot("37b-needs-you-back-in-its-project")
     }
 
     // MARK: - New session
@@ -855,6 +884,19 @@ final class BlimpUITests: XCTestCase {
             try wait(row, "\(step) in the folder browser", timeout: 10)
             row.tap()
         }
+    }
+
+    /// Scrolls the inbox up until `e` (a row below the screen) is there and can be tapped. The list is lazy, as the
+    /// folder browser's is (browse): a slow drag that holds before lifting doesn't fling past it.
+    private func scrollTo(_ e: XCUIElement, _ what: String) throws {
+        if !(e.waitForExistence(timeout: 5) && e.isHittable) {
+            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            for _ in 0..<10 where !(e.exists && e.isHittable) {
+                from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+        }
+        try until(e, "isHittable == true", what, timeout: 10)
     }
 
     /// Unfolds Earlier in the open drawer (folded at first, and kept as it was left).
