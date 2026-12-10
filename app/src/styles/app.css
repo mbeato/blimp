@@ -1906,12 +1906,29 @@ body.dragging-session * {
   border-radius: 50%;
 }
 
-.marker-dot.marker-red { background: var(--marker-red); }
-.marker-dot.marker-orange { background: var(--marker-orange); }
-.marker-dot.marker-yellow { background: var(--marker-yellow); }
-.marker-dot.marker-green { background: var(--marker-green); }
-.marker-dot.marker-blue { background: var(--marker-blue); }
-.marker-dot.marker-purple { background: var(--marker-purple); }
+.marker-dot.marker-red,
+.marker-bar.marker-red { background: var(--marker-red); }
+.marker-dot.marker-orange,
+.marker-bar.marker-orange { background: var(--marker-orange); }
+.marker-dot.marker-yellow,
+.marker-bar.marker-yellow { background: var(--marker-yellow); }
+.marker-dot.marker-green,
+.marker-bar.marker-green { background: var(--marker-green); }
+.marker-dot.marker-blue,
+.marker-bar.marker-blue { background: var(--marker-blue); }
+.marker-dot.marker-purple,
+.marker-bar.marker-purple { background: var(--marker-purple); }
+
+/* A colour marker on a row of the list: a bar on the row's left edge, so it doesn't sit beside the state mark. */
+.marker-bar {
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  pointer-events: none;
+}
 
 .marker-icon {
   flex: none;
@@ -2190,6 +2207,7 @@ body.dragging-session * {
 }
 
 .srow-main.earlier {
+  position: relative; /* for its marker's bar */
   width: 100%;
   gap: 6px;
   color: var(--fg-dim);
@@ -2199,7 +2217,6 @@ body.dragging-session * {
   max-width: 96px;
 }
 
-.srow-main > .marker-dot,
 .srow-main > .marker-icon {
   margin-left: -2px;
 }

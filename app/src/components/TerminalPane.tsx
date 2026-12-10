@@ -793,7 +793,7 @@ export function TerminalPane(props: {
               }}
             >
               <Mark s={s} />
-              {s.marker && <MarkerBadge marker={s.marker} />}
+              {s.marker && <MarkerBadge marker={s.marker} bar />}
               {num && <span className="split-num">{num}</span>}
               <span className="srow-title">
                 {s.parent && (
@@ -1116,7 +1116,7 @@ export function TerminalPane(props: {
                 <span className="srow-mark" aria-label={c.unread ? "New reply" : undefined}>
                   {c.unread && <span className="unread-dot" />}
                 </span>
-                {c.marker && <MarkerBadge marker={c.marker} />}
+                {c.marker && <MarkerBadge marker={c.marker} bar />}
                 <span className="srow-title">{c.title}</span>
                 {c.pill && <HarnessPill pill={c.pill} />}
                 <span className="srow-time">{relTime(c.updatedAt, now)}</span>
@@ -1261,10 +1261,11 @@ function HarnessPill(props: { pill: Pill }) {
   return <span className={`harness-pill harness-${props.pill.harness}`}>{props.pill.text}</span>;
 }
 
-function MarkerBadge(props: { marker: Marker }) {
+// bar: on a row of the list, a colour is a bar on the row's left edge, clear of the state mark beside the title.
+function MarkerBadge(props: { marker: Marker; bar?: boolean }) {
   const { marker } = props;
   if (marker.kind === "color") {
-    return <span className={`marker-dot marker-${marker.value}`} aria-label={`${marker.value} marker`} />;
+    return <span className={`${props.bar ? "marker-bar" : "marker-dot"} marker-${marker.value}`} aria-label={`${marker.value} marker`} />;
   }
   return (
     <span className="marker-icon" aria-label={ICON_LABEL[marker.value]}>
