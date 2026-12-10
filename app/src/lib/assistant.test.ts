@@ -26,7 +26,7 @@ const lines = (sessions: Session[]) => jobRows(sessions).map((r) => `${r.session
 test("each job is in one bucket: needs you, working or done; the rest aren't shown", () => {
   expect(
     lines([
-      s("wait", { ...job("run the tests"), dir: "/h/api", state: "waiting", stateSince: 3000, updatedAt: 3000, prompt: { kind: "permission", summary: "Ran `bun test`" } }),
+      s("wait", { ...job("run the tests"), dir: "/h/api", state: "waiting", stateSince: 3000, updatedAt: 3000, prompt: { at: 1, kind: "permission", tool: "Bash", summary: "Ran `bun test`", options: ["Yes", "No"], keys: ["1", "\x1b"], answerable: true } }),
       s("ask", { ...job("ship it"), stateSince: 1000, updatedAt: 1000, note: note("question", "ship v0.2.16?") }),
       s("work", { ...job("fix CI"), state: "working", stateSince: 2000, updatedAt: 2500, note: note("done", "an earlier turn") }),
       s("prog", { ...job("the docs"), stateSince: 1500, updatedAt: 1500, unread: true, note: note("progress", "half the pages done") }),

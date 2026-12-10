@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Conversation, Note, Session } from "./api";
+import type { Conversation, Note, Prompt, Session } from "./api";
 import { askedWords, inbox, needsYou } from "./inbox";
 
 const s = (name: string, extra: Partial<Session> = {}): Session => ({
@@ -19,6 +19,10 @@ const s = (name: string, extra: Partial<Session> = {}): Session => ({
 });
 const c = (id: string, extra: Partial<Conversation> = {}): Conversation => ({ sessionId: id, title: id.toUpperCase(), updatedAt: 500, ...extra });
 const note = (status: Note["status"], text: string): Note => ({ status, text, at: 1 });
+// Prompts as blimpd sends them (api.ts Prompt); these tests read only the summary and the questions.
+const perm = (summary: string): Prompt => ({ at: 1, kind: "permission", tool: "Bash", summary, options: ["Yes", "No"], keys: ["1", "\x1b"], answerable: true });
+const asks = (...qs: string[]): Prompt => ({ at: 1, kind: "question", questions: qs.map((question) => ({ question, multiSelect: false, options: [] })), answerable: true });
+const other: Prompt = { at: 1, kind: "other", answerable: false };
 const lines = (r: ReturnType<typeof inbox>) => ({
   waiting: r.waiting.map((l) => `${l.title}: ${l.words ?? ""}`),
   done: r.done.map((l) => `${l.title}: ${l.words ?? ""}`),
@@ -27,9 +31,9 @@ const lines = (r: ReturnType<typeof inbox>) => ({
 test("waiting on you: a session that waits, with what it asks; or one done with a question in its note", () => {
   const r = inbox(
     [
-      s("perm", { state: "waiting", prompt: { kind: "permission", summary: "Ran `bun test`" }, note: note("done", "old") }),
-      s("ask", { state: "waiting", prompt: { kind: "question", questions: [{ question: "Which layout?" }] } }),
-      s("other", { state: "waiting", prompt: { kind: "other" }, note: note("question", "release it?") }),
+      s("perm", { state: "waiting", prompt: perm("Ran `bun test`"), note: note("done", "old") }),
+      s("ask", { state: "waiting", prompt: asks("Which layout?") }),
+      s("other", { state: "waiting", prompt: other, note: note("question", "release it?") }),
       s("prose", { state: "done", note: note("question", "ship v0.2.16?") }),
     ],
     [],
@@ -60,7 +64,7 @@ test("shells, runs and sessions already read are the other sessions, newest firs
 });
 
 test("needs you: the project's waiting sessions, oldest wait first, with its past questions; not another project's", () => {
-  const yes = { kind: "permission" as const, summary: "Ran `ls`" };
+  const yes = perm("Ran `ls`");
   const r = needsYou(
     "/p",
     [
@@ -98,8 +102,8 @@ test("newest activity first within a heading; shells and idle read sessions don'
 });
 
 test("askedWords", () => {
-  expect(askedWords({ kind: "permission", summary: "Edited a.ts" })).toBe("Edited a.ts");
-  expect(askedWords({ kind: "question", questions: [{ question: "A?" }, { question: "B?" }] })).toBe("A?");
-  expect(askedWords({ kind: "other" })).toBeUndefined();
+  expect(askedWords(perm("Edited a.ts"))).toBe("Edited a.ts");
+  expect(askedWords(asks("A?", "B?"))).toBe("A?");
+  expect(askedWords(other)).toBeUndefined();
   expect(askedWords(undefined)).toBeUndefined();
 });

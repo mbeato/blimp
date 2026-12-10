@@ -24,6 +24,7 @@ export type Session = {
   name: string;
   kind: string; // a Kind's id ("codex-login" for Settings' Codex sign-in)
   harness?: Harness; // older blimpd: absent
+  chat?: true; // its conversation can be shown as chat, on chatUrl's socket (older blimpd: absent)
   pill?: Pill; // older blimpd: absent
   marker?: Marker; // older blimpd, or unset: absent
   model?: string; // older blimpd, or none: absent
@@ -42,7 +43,7 @@ export type Session = {
   state: SessionState;
   stateSince?: number; // ms
   unread?: boolean; // Claude replied since this app or the phone last had it on screen (older blimpd: absent)
-  prompt?: { kind: string; summary?: string; questions?: { question: string }[] }; // what a waiting Claude asks
+  prompt?: Prompt; // what a waiting Claude asks, and when the wait started
   note?: Note; // Haiku's note on its last turn (older blimpd, or names off: absent)
   jobs?: Job[]; // background work Claude started, running or ended in the last 30 min (older blimpd, or none: absent)
   context?: { used: number; limit: number }; // tokens in Claude's context window, and its size (older blimpd: absent)
@@ -58,6 +59,16 @@ export type Session = {
   assistant?: true; // the assistant's own session (blimpd's assistant.ts; older blimpd: absent)
   job?: AssistantJob; // a session the assistant started or messaged: why, and when (older blimpd, or none: absent)
 };
+
+// What a waiting Claude asks (blimpd's prompt.ts; docs/DESIGN.md, Chat), and at: when the wait started, which
+// an answer carries so it can't land on a later prompt. A permission's input, plan and risky: older blimpd: absent.
+export type Question = { question: string; header?: string; multiSelect: boolean; preview?: true; options: { label: string; description?: string }[] };
+export type Prompt = { at: number } & (
+  | { kind: "permission"; tool: string; summary: string; options: string[]; keys: string[]; answerable: true; input?: string; plan?: string; risky?: boolean }
+  | { kind: "question"; questions: Question[]; answerable: boolean }
+  | { kind: "trust"; folder: string; options: string[]; answerable: true }
+  | { kind: "other"; answerable: false }
+);
 
 // Which session is on what (blimpd's work.ts). root: the checkout's top folder; worktree: a linked one.
 // prs: the branch's newest 3 pull requests, any state.
@@ -273,6 +284,11 @@ export class Api {
 
   eventsUrl() {
     return this.wsUrl("/events");
+  }
+
+  // A Claude session's conversation as chat messages, and a way to type into it (lib/chat.ts).
+  chatUrl(name: string) {
+    return this.wsUrl(`/sessions/${encodeURIComponent(name)}/chat`);
   }
 
   // A live view of a server browser tab (lib/serverview.ts).
