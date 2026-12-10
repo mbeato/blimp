@@ -15,6 +15,12 @@ export type Entry = Price & { fast?: number; long?: { over: number; price: Price
 // (https://platform.claude.com/docs/en/about-claude/pricing), its fast mode section of the same page, and
 // OpenAI's (https://developers.openai.com/api/docs/pricing). Fast mode is twice every price of the model, cache
 // included. Codex caches without a write price, so both writes are the input price.
+// Read 2026-12-10: gpt-6.2-astra and gpt-6-luna from OpenAI's page (short context); GLM from Z.ai's
+// (https://docs.z.ai/guides/overview/pricing), whose cache storage is "Limited-time Free"; Gemini from Google's
+// (https://aistudio.google.com/docs/pricing), which charges Antigravity at these list rates. The Morph ids are
+// DeepSeek 4.1 Flash served by Morph, as the owner says: DeepSeek's own deepseek-flash peak price
+// (https://api-docs.deepseek.com/quick_start/pricing), not Morph's, which could not be read. None of these
+// has a write price, so both writes are the input price, as for Codex.
 export const PRICES: Record<string, Entry> = {
   "claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2, write5m: 10, write1h: 16, fast: 2 },
   "claude-fable-5-1": { input: 10, output: 50, cacheRead: 0.25, write5m: 12.5, write1h: 20 },
@@ -35,6 +41,16 @@ export const PRICES: Record<string, Entry> = {
   "claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1, write5m: 1.25, write1h: 2 },
   "gpt-6-astra": { input: 10, output: 50, cacheRead: 1, write5m: 10, write1h: 10 },
   "gpt-5.6-terra": { input: 2, output: 12, cacheRead: 0.2, write5m: 2, write1h: 2 },
+  "gpt-6.2-astra": { input: 8, output: 40, cacheRead: 0.4, write5m: 8, write1h: 8 },
+  "gpt-6-luna": { input: 0.1, output: 0.5, cacheRead: 0.01, write5m: 0.1, write1h: 0.1 },
+  "GLM-5.4": { input: 1.4, output: 4.4, cacheRead: 0.26, write5m: 1.4, write1h: 1.4 },
+  "GLM-5.3": { input: 1.4, output: 4.4, cacheRead: 0.26, write5m: 1.4, write1h: 1.4 },
+  "GLM-5.3-Flash": { input: 0.15, output: 0.5, cacheRead: 0.03, write5m: 0.15, write1h: 0.15 },
+  "morph-dsv41flash": { input: 0.3, output: 1.2, cacheRead: 0.006, write5m: 0.3, write1h: 0.3 },
+  "morph-dsv41flash-abliterated": { input: 0.3, output: 1.2, cacheRead: 0.006, write5m: 0.3, write1h: 0.3 },
+  "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15, write5m: 3, write1h: 3 },
+  "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075, write5m: 1.5, write1h: 1.5 },
+  "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2, write5m: 4, write1h: 4 },
 };
 
 // The id a price is kept under: Claude Code writes some ids with a date (-20251001) or [1m] on the end.
