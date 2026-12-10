@@ -6,7 +6,8 @@ import { peerMessage } from "./chatrows";
 import { backoff } from "./connection";
 
 // The socket's messages (blimpd's chat.ts). A tool message comes again under the same id once it has output.
-export type ToolMessage = { id: string; at: number; role: "tool"; name: string; summary: string; input: string; output?: string; error?: boolean };
+// title: what a command is for (a Bash call's description), when Claude gave one.
+export type ToolMessage = { id: string; at: number; role: "tool"; name: string; summary: string; title?: string; input: string; output?: string; error?: boolean };
 export type ChatMessage =
   | { id: string; at: number; role: "user"; text: string }
   | { id: string; at: number; role: "assistant"; text: string }

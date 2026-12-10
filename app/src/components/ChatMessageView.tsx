@@ -106,7 +106,7 @@ export function MarkdownText(props: { className: string; id?: string; text: stri
   );
 }
 
-// A tool call: its one-line summary; a click shows what went in and what came out.
+// A tool call: its title (a command's description) when it has one, else its one-line summary; a click shows what went in and what came out.
 function ToolRow(props: { m: Extract<ChatMessage, { role: "tool" }> }) {
   const { m } = props;
   const [open, setOpen] = useState(false);
@@ -114,7 +114,7 @@ function ToolRow(props: { m: Extract<ChatMessage, { role: "tool" }> }) {
     <div className={"chat-msg tool" + (m.error ? " error" : "")} data-id={m.id}>
       <button className={"chat-tool" + (m.error ? " error" : "")} aria-expanded={open} title={m.name} onClick={() => setOpen(!open)}>
         <span className={"tree-twisty" + (open ? " open" : "")}>›</span>
-        <span className="chat-tool-summary">{m.summary}</span>
+        <span className="chat-tool-summary">{m.title || m.summary}</span>
       </button>
       {open && (
         <div className="chat-tool-body">

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Job } from "./api";
 import type { ChatMessage } from "./chat";
-import { activity, nowDoing, peerMessage, pendingTools, ranFor, rows } from "./chatrows";
+import { activity, didWords, nowDoing, peerMessage, pendingTools, plainCommand, ranFor, rows } from "./chatrows";
 
 const user = (id: string, text: string): ChatMessage => ({ id, at: 1, role: "user", text });
 const says = (id: string, text: string): ChatMessage => ({ id, at: 2, role: "assistant", text });
@@ -57,7 +57,7 @@ test("two parallel pending tools are both in front and both out of the rows", ()
     { kind: "message", m: list[1] },
   ]);
   expect(activity({ messages: list, working: true, draft: false, asked: false }).front).toEqual([
-    { id: "t2", label: "Running `bun test`", since: 3 },
+    { id: "t2", label: "Running bun test", since: 3 },
     { id: "t3", label: "Reading a.ts", since: 3 },
   ]);
 });
@@ -94,12 +94,12 @@ test("working with nothing pending: Working…, unless a reply is being written"
 
 test("working with nothing pending names the turn's last finished tool, not one from before the last message", () => {
   const turn = [user("a", "hi"), tool("t1", "Read a.ts"), tool("t2", "Ran `bun test`"), says("b", "Tests pass, now the build")];
-  expect(activity({ messages: turn, working: true, draft: false, asked: false }).front).toEqual([{ id: "working", label: "Working…", line: "Ran `bun test`" }]);
+  expect(activity({ messages: turn, working: true, draft: false, asked: false }).front).toEqual([{ id: "working", label: "Working…", line: "Ran bun test" }]);
   const before = [user("a", "hi"), tool("t1", "Ran `bun test`"), says("b", "done"), user("c", "and now?")];
   expect(activity({ messages: before, working: true, draft: false, asked: false }).front).toEqual([{ id: "working", label: "Working…" }]);
   // A pending tool still wins, and the finished one stays in the rows.
   const pending = [...turn, tool("t3", "Ran `bun run build`", null)];
-  expect(activity({ messages: pending, working: true, draft: false, asked: false }).front).toEqual([{ id: "t3", label: "Running `bun run build`", since: 3 }]);
+  expect(activity({ messages: pending, working: true, draft: false, asked: false }).front).toEqual([{ id: "t3", label: "Running bun run build", since: 3 }]);
   expect(rows(turn, pendingTools(turn, true)).map((r) => (r.kind === "steps" ? r.id : r.m.id))).toEqual(["a", "t1", "b"]);
 });
 
@@ -134,13 +134,37 @@ test("ranFor: seconds under a minute, then minutes and hours", () => {
 });
 
 test("nowDoing says each summary in the present", () => {
-  expect(nowDoing(tool("t", "Ran `cd app && bun test`"))).toBe("Running `cd app && bun test`");
+  expect(nowDoing(tool("t", "Ran `cd app && bun test`"))).toBe("Running bun test");
   expect(nowDoing(tool("t", "Edited src/chat.ts"))).toBe("Editing src/chat.ts");
   expect(nowDoing(tool("t", "Wrote notes.md"))).toBe("Writing notes.md");
   expect(nowDoing(tool("t", "Read README.md"))).toBe("Reading README.md");
   expect(nowDoing(tool("t", "Searched for chatData"))).toBe("Searching for chatData");
   expect(nowDoing(tool("t", "Agent: find the bug"))).toBe("Agent: find the bug…");
   expect(nowDoing(tool("t", "WebFetch"))).toBe("WebFetch…");
+});
+
+test("a command's title, when it has one, is what the working lines say, as it is", () => {
+  const titled = { ...tool("t2", "Ran `bun test`", null), title: "Run the server tests" };
+  expect(nowDoing(titled)).toBe("Run the server tests");
+  expect(didWords(titled)).toBe("Run the server tests");
+  expect(activity({ messages: [user("a", "hi"), titled], working: true, draft: false, asked: false }).front).toEqual([{ id: "t2", label: "Run the server tests", since: 3 }]);
+  const done = [user("a", "hi"), { ...titled, output: "ok" }];
+  expect(activity({ messages: done, working: true, draft: false, asked: false }).front).toEqual([{ id: "working", label: "Working…", line: "Run the server tests" }]);
+  // Without one: the summary, a command's plain.
+  expect(didWords(tool("t", "Ran `cd app && bun test`"))).toBe("Ran bun test");
+  expect(didWords(tool("t", "Read a.ts"))).toBe("Read a.ts");
+});
+
+test("plainCommand drops leading exports and cds, and cuts to 60 characters", () => {
+  expect(plainCommand('export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"; cd /Users/mbeato/blimp-chat')).toBe("cd /Users/mbeato/blimp-chat");
+  expect(plainCommand('export PATH="$HOME/.bun/bin:$PATH" && cd /Users/me/p && bun test test/chat.test.ts')).toBe("bun test test/chat.test.ts");
+  expect(plainCommand("export A=1; export B='x y'; cd \"my dir\"; git status")).toBe("git status");
+  expect(plainCommand("cd x")).toBe("cd x");
+  expect(plainCommand("cd app && cd src;")).toBe("cd app && cd src;");
+  expect(plainCommand("bun test")).toBe("bun test");
+  expect(plainCommand("x".repeat(60))).toBe("x".repeat(60));
+  expect(plainCommand("x".repeat(61))).toBe("x".repeat(59) + "…");
+  expect(plainCommand("x".repeat(58) + "😀" + "y")).toBe("x".repeat(58) + "…");
 });
 
 const peer = (attrs: string, inner: string) =>

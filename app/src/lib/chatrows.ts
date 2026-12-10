@@ -53,10 +53,35 @@ const NOW: [string, string][] = [
   ["Searched for ", "Searching for "],
 ];
 
-// "Ran `x`" -> "Running `x`" and so on, for the working line. Any other summary as it is, with "…".
+// Shell boilerplate at the start of a command: `export NAME=…` and `cd <path>`, each ended by `;` or `&&`.
+const WORD = `(?:"[^"]*"|'[^']*'|[^\\s;&'"])+`;
+const BOILERPLATE = new RegExp(`^(?:export\\s+\\w+=${WORD}|cd\\s+${WORD})\\s*(?:;|&&)\\s*`);
+
+// A command as the activity lines say it: without leading exports and cds (unless that is all it is), at most 60
+// characters, cut with "…" (never between the two halves of an emoji).
+export function plainCommand(cmd: string): string {
+  let rest = cmd.trim();
+  for (let m; (m = BOILERPLATE.exec(rest)); ) rest = rest.slice(m[0].length);
+  if (!rest) rest = cmd.trim();
+  if (rest.length <= 60) return rest;
+  const head = rest.slice(0, 59);
+  return (/[\ud800-\udbff]$/.test(head) ? head.slice(0, -1) : head) + "…";
+}
+
+// A summary with a command's text plain: "Ran `export A=1; bun test`" -> "Ran bun test". Any other as it is.
+const plainSummary = (summary: string) => summary.replace(/^Ran `(.*)`$/s, (_, cmd: string) => "Ran " + plainCommand(cmd));
+
+// What a finished tool did, for the working line: its title (a command's description) when it has one, else its
+// summary, a command's plain.
+export const didWords = (t: Tool): string => t.title || plainSummary(t.summary);
+
+// What a running tool does: its title as it is, else its summary in the present ("Ran `x`" -> "Running x" and so on);
+// any other summary as it is, with "…".
 export function nowDoing(t: Tool): string {
-  for (const [was, is] of NOW) if (t.summary.startsWith(was)) return is + t.summary.slice(was.length);
-  return t.summary + "…";
+  if (t.title) return t.title;
+  const s = plainSummary(t.summary);
+  for (const [was, is] of NOW) if (s.startsWith(was)) return is + s.slice(was.length);
+  return s + "…";
 }
 
 // One line of the activity block: an optional kind word ("Agent", "Command"), what it is, since when (ms), and a
@@ -71,7 +96,7 @@ function lastDone(messages: ChatMessage[]): { line?: string } {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (m.role === "user") break;
-    if (m.role === "tool") return { line: m.summary };
+    if (m.role === "tool") return { line: didWords(m) };
   }
   return {};
 }

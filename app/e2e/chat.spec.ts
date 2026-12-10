@@ -271,8 +271,9 @@ test("the chat shows a running background job, and a foreground agent in place o
   await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
   await openApp(page, { dir: jobDir, session: jobbing, view: "chat" });
   const block = frontChat(page).locator(".chat-activity");
-  await expect(block).toContainText("In the background", { timeout: 10_000 });
-  await expect(block.locator(".chat-doing").filter({ hasText: "Run the build" }).locator(".chat-doing-kind")).toHaveText("Command");
+  const job = block.locator(".chat-doing").filter({ hasText: "Run the build" });
+  await expect(job.locator(".chat-doing-text")).toHaveText(/^Command · Run the build( · built 12 files)?$/, { timeout: 10_000 });
+  await expect(job.locator(".chat-doing-faint")).toHaveText(/^ · in the background · \d+s$/);
 
   // A working session whose last entry is an Agent call with no result yet.
   const agentDir = fixtureDir("chat-agent");
@@ -288,12 +289,11 @@ test("the chat shows a running background job, and a foreground agent in place o
     await openApp(page, { dir: agentDir, session: agenting, view: "chat" });
     const chat = frontChat(page);
     const line = chat.locator(".chat-activity .chat-doing").filter({ hasText: "Find the flaky test" });
-    await expect(line.locator(".chat-doing-kind")).toHaveText("Agent", { timeout: 10_000 });
-    await expect(line.locator(".chat-doing-label")).toHaveText("Find the flaky test");
+    await expect(line.locator(".chat-doing-text")).toHaveText("Agent · Find the flaky test", { timeout: 10_000 });
     await expect(chat.locator(".chat-msg.tool")).toHaveCount(0);
     await expect(chat.locator(".chat-msg.steps")).toHaveCount(0);
     // Claude's own turn, not a background job.
-    await expect(chat.locator(".chat-activity-caption")).toHaveCount(0);
+    await expect(line.locator(".chat-doing-faint")).toHaveText(/^ · \d+s$/);
   } finally {
     rmSync(status, { force: true });
   }

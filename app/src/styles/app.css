@@ -1297,7 +1297,7 @@ button.chat-card:hover {
 }
 
 /* What runs now, where the reply will come: small left-aligned lines like a tool's, each with the session list's
-   working mark, an optional kind word, what it is (cut), a job's last output line and how long it has run. */
+   working mark, then plain text, its parts set off by " · " (components/ChatActivity.tsx). */
 .chat-activity {
   display: flex;
   flex-direction: column;
@@ -1306,16 +1306,12 @@ button.chat-card:hover {
   color: var(--fg-faint);
 }
 
-.chat-activity-caption {
-  margin-top: 4px;
-  font-size: 0.9em;
-}
-
 .chat-doing {
   display: flex;
   align-items: center;
   gap: 8px;
   max-width: 100%;
+  white-space: nowrap;
 }
 
 .chat-doing-mark {
@@ -1325,39 +1321,23 @@ button.chat-card:hover {
   place-items: center;
 }
 
-.chat-doing-kind {
-  flex: none;
-  padding: 0 5px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  font-size: 0.9em;
-  color: var(--fg-dim);
+/* One font and size for every part; what it is cut with "…", the faint tail (in the background, the time) kept
+   right after it, not at the pane's far edge. */
+.chat-doing-words {
+  display: flex;
+  min-width: 0;
 }
 
-.chat-doing-label,
-.chat-doing-line {
+.chat-doing-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat-doing-label {
   color: var(--fg-dim);
 }
 
-.chat-doing-line {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 0.9em;
-}
-
-/* Set off from the label before it; the time stays right after the text, not at the pane's far edge. */
-.chat-doing-line::before {
-  content: "· ";
-}
-
-.chat-doing-time {
+.chat-doing-faint {
   flex: none;
+  white-space: pre;
 }
 
 .chat-jump {
