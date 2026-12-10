@@ -19,7 +19,7 @@ Base branch: a new branch `mac-chat` off `antigravity-session-list` (or off `mai
 - **Rejected: running each agent through its machine interface** (Codex `app-server`, `agy acp`, Claude's stream mode), as T3 Code does. It gives clean events and true streaming, but the session no longer lives in a terminal: no fallback, no plain `zmx attach`, and a second kind of session beside the current one. It may be tried later as a separate experiment, to compare.
 - **Rejected: using T3 Code for Codex and Gemini.** Two apps is the complaint, and those sessions would miss blimp's marks, notifications, ports and phone app.
 - **The chat does not have to cover everything.** It covers the everyday loop. Anything else is one click away in the terminal view of the same session.
-- **Stage 1 shows replies in whole blocks**, as the log gets them. A live preview read from the screen is a later step (below).
+- **Stage 1 showed replies in whole blocks**, as the log gets them. The live preview read from the screen is now built (below).
 
 ## Checked on host (2026-12-10)
 
@@ -143,11 +143,13 @@ First a probe of whether blimp can tell that Antigravity is asking something, an
 
 Then: a reader over `transcript.jsonl` (`USER_INPUT`, `PLANNER_RESPONSE`, `GENERIC`, by `step_index` and `status`), and sending through the typing queue.
 
-## Later step: live preview of a reply
+## Later step: live preview of a reply (built, 2026-12-10)
 
-The terminal underneath streams the reply. blimpd reads the growing text off the screen and sends it on the chat socket as a temporary message with a new role (`draft`). When the finished block arrives from the log, the draft is dropped. An app that doesn't know the role hides it, as the phone does with roles it doesn't know.
+The terminal underneath streams the reply. blimpd reads the growing text off the screen and sends it on the chat socket. When the finished block arrives from the log, the draft is dropped.
 
-This depends on how each agent draws its screen, so it starts with a probe on a real Claude Code session, and is built only if the text reads cleanly. The preview is plain text; formatting comes when the block lands.
+**Built**, after a probe on Claude Code 2.1.341 (2026-12-10): `zmx history` gives the screen as plain text in about 2 ms. While Claude writes, the reply is the last `● ` block above the input box, already without its Markdown marks, hard-wrapped at the terminal's width, and it only grows; its words are the words the log gets when it is finished. Tool calls are `● ` blocks too, told apart by their `Name(` start, `⎿` lines and `(ctrl+o to expand)`. Real screens from the probe are in `test/fixtures/draft/`.
+
+It is not a message role, as first planned: it is a `draft` frame (`{ "type": "draft", "text" }`, `""` clears it) on a socket that opts in with `?draft=1`, so the phone and older Mac apps get nothing new. The reading is `src/draft.ts`; the socket side and the limits are in `docs/DESIGN.md` (Chat). The preview is plain text; formatting comes when the block lands.
 
 ## Later experiment, outside this design
 
