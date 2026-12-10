@@ -31,7 +31,7 @@ export function ChatView(props: {
   pastes: Map<string, (text: string) => void>;
 }) {
   const { session } = props;
-  // The chat's text is as big as the terminal's.
+  // The chat's text follows the terminal's size, one step bigger: at the same size its letters look smaller than the terminal's.
   const { terminalFontSize } = useSettings();
   const [state, setState] = useState<ChatState>(initial);
   const client = useRef<ChatClient | null>(null);
@@ -182,7 +182,7 @@ export function ChatView(props: {
       className="chat"
       data-chat={session.name}
       hidden={!props.visible}
-      style={{ fontSize: terminalFontSize }}
+      style={{ fontSize: terminalFontSize + 1 }}
       // A screenshot on the clipboard is attached, as the terminal's paste uploads one (TerminalPane).
       onPaste={(e) => {
         const list = pastedImages([...e.clipboardData.files], e.clipboardData.types.includes("text/plain"));
