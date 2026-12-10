@@ -1165,6 +1165,15 @@ h2 {
   color: var(--fg-dim);
 }
 
+/* A message from another Claude session: folded like a tool; open, its words wrapped, or its result as Markdown. */
+.chat-msg.peer .chat-tool-body pre {
+  white-space: pre-wrap;
+}
+
+.chat-peer-body {
+  margin-top: 4px;
+}
+
 /* A run of tool calls folded into one line, like a tool's; open, each tool's own row. */
 .chat-steps-failed {
   color: var(--danger);

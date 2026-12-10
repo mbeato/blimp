@@ -2,6 +2,7 @@
 // into it. The frames become state through pure functions (onFrame, onClosed, queued), so they are tested
 // without a socket; ChatClient owns the socket, reconnects, and sends.
 
+import { peerMessage } from "./chatrows";
 import { backoff } from "./connection";
 
 // The socket's messages (blimpd's chat.ts). A tool message comes again under the same id once it has output.
@@ -65,7 +66,8 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
     case "append": {
       // The log only shows typed prompts as user messages, so each one arriving is the oldest sent message, now
       // there. One at a time: a message sent while Claude works is queued, and logged only when its turn comes.
-      let shown = f.messages.filter((m) => m.role === "user").length;
+      // A message from another Claude session is logged as a user entry too, but it isn't one you typed.
+      let shown = f.messages.filter((m) => m.role === "user" && !peerMessage(m.text)).length;
       const outgoing = shown ? s.outgoing.filter((o) => o.state !== "sent" || shown-- <= 0) : s.outgoing;
       // A reply in the log takes the place of its draft.
       const base = f.messages.some((m) => m.role === "assistant") ? noDraft(s) : s;

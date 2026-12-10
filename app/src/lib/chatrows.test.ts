@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Job } from "./api";
 import type { ChatMessage } from "./chat";
-import { activity, nowDoing, pendingTools, ranFor, rows } from "./chatrows";
+import { activity, nowDoing, peerMessage, pendingTools, ranFor, rows } from "./chatrows";
 
 const user = (id: string, text: string): ChatMessage => ({ id, at: 1, role: "user", text });
 const says = (id: string, text: string): ChatMessage => ({ id, at: 2, role: "assistant", text });
@@ -141,4 +141,26 @@ test("nowDoing says each summary in the present", () => {
   expect(nowDoing(tool("t", "Searched for chatData"))).toBe("Searching for chatData");
   expect(nowDoing(tool("t", "Agent: find the bug"))).toBe("Agent: find the bug…");
   expect(nowDoing(tool("t", "WebFetch"))).toBe("WebFetch…");
+});
+
+const peer = (attrs: string, inner: string) =>
+  `Another Claude session sent a message:\n<teammate-message${attrs}>\n${inner}\n</teammate-message>\n\nThis came from another Claude session, not from the user.`;
+
+test("peerMessage: a teammate's JSON result is its Markdown body", () => {
+  expect(peerMessage(peer(' teammate_id="chat-preview-builder" summary="done"', JSON.stringify({ result: "## Done\n\nAll **three** parts." })))).toEqual({
+    from: "chat-preview-builder",
+    body: "## Done\n\nAll **three** parts.",
+    markdown: true,
+  });
+});
+
+test("peerMessage: a body that isn't JSON with a result is plain text; no teammate_id has no sender", () => {
+  expect(peerMessage(peer(' teammate_id="team-lead"', "Build the plan in docs/plan.md"))).toEqual({ from: "team-lead", body: "Build the plan in docs/plan.md", markdown: false });
+  expect(peerMessage(peer("", '{"status":"ok"}'))).toEqual({ body: '{"status":"ok"}', markdown: false });
+});
+
+test("peerMessage: your own words are never folded", () => {
+  expect(peerMessage('Why does the log have a <teammate-message teammate_id="x"> block in it?')).toBeUndefined();
+  expect(peerMessage("Another Claude session sent a message: but nothing else")).toBeUndefined();
+  expect(peerMessage("hello")).toBeUndefined();
 });

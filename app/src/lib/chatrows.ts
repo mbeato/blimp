@@ -95,3 +95,22 @@ export function activity(o: { messages: ChatMessage[]; working: boolean; draft: 
 export function ranFor(ms: number): string {
   return ms < 60_000 ? `${Math.floor(Math.max(0, ms) / 1000)}s` : duration(ms);
 }
+
+// A message from another Claude session (a teammate agent), as Claude Code logs it: a user entry that starts with
+// "Another Claude session sent a message:" and holds a <teammate-message …> block. from: its teammate_id. body: the
+// block's JSON `result` (Markdown), else its inner text. undefined for anything else, your own words included.
+const PEER_START = "Another Claude session sent a message:";
+const PEER_BLOCK = /<teammate-message\b([^>]*)>([\s\S]*?)(?:<\/teammate-message>|$)/;
+
+export function peerMessage(text: string): { from?: string; body: string; markdown: boolean } | undefined {
+  if (!text.trimStart().startsWith(PEER_START)) return;
+  const m = PEER_BLOCK.exec(text);
+  if (!m) return;
+  const from = /\bteammate_id="([^"]*)"/.exec(m[1])?.[1] || undefined;
+  const inner = m[2].trim();
+  try {
+    const j = JSON.parse(inner);
+    if (j && typeof j === "object" && typeof j.result === "string") return { from, body: j.result, markdown: true };
+  } catch {} // not JSON: its text as it is
+  return { from, body: inner, markdown: false };
+}

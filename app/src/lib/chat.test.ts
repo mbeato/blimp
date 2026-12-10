@@ -37,6 +37,15 @@ test("a sent message stays until the log shows a user message", () => {
   expect(s.outgoing).toEqual([]);
 });
 
+test("a message from another Claude session doesn't take the place of a sent one", () => {
+  let s = onFrame(queued(live(), { id: "m1", text: "hello", files: [] }), { type: "ack", id: "m1" });
+  const peer = 'Another Claude session sent a message:\n<teammate-message teammate_id="lead">\nhi\n</teammate-message>';
+  s = onFrame(s, { type: "append", messages: [user("p", peer)] });
+  expect(s.outgoing.map((o) => o.id)).toEqual(["m1"]);
+  s = onFrame(s, { type: "append", messages: [user("u", "hello")] });
+  expect(s.outgoing).toEqual([]);
+});
+
 test("a message queued behind another stays until its own turn is logged", () => {
   let s = queued(queued(live(), { id: "m1", text: "first", files: [] }), { id: "m2", text: "second", files: [] });
   s = onFrame(onFrame(s, { type: "ack", id: "m1" }), { type: "ack", id: "m2" });

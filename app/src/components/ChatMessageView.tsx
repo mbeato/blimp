@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from "react";
 import DOMPurify from "dompurify";
 import type { ChatMessage } from "../lib/chat";
+import { peerMessage } from "../lib/chatrows";
 import { limiter } from "../lib/gallery";
 import { openWebLink } from "../lib/links";
 import { parseMarkdown } from "../lib/markdown";
@@ -15,6 +16,7 @@ export const ChatMessageView = memo(function ChatMessageView(props: { m: ChatMes
   const { m } = props;
   switch (m.role) {
     case "user":
+      if (peerMessage(m.text)) return <PeerRow id={m.id} text={m.text} />;
       return (
         <div className={"chat-msg " + m.role} data-id={m.id}>
           {m.text}
@@ -145,6 +147,22 @@ export function StepsRow(props: { tools: Extract<ChatMessage, { role: "tool" }>[
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+// A message from another Claude session (lib/chatrows.ts peerMessage): one folded line, like a tool's; a click shows
+// what it said, its result as Markdown when it sent one.
+function PeerRow(props: { id: string; text: string }) {
+  const p = peerMessage(props.text)!;
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="chat-msg peer" data-id={props.id}>
+      <button className="chat-tool" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className={"tree-twisty" + (open ? " open" : "")}>›</span>
+        <span className="chat-tool-summary">{p.from ? `Message from ${p.from}` : "Message from another session"}</span>
+      </button>
+      {open && (p.markdown ? <MarkdownText className="chat-msg assistant chat-peer-body" text={p.body} /> : <div className="chat-tool-body"><pre>{p.body}</pre></div>)}
     </div>
   );
 }
