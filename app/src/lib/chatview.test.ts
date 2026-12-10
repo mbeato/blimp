@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hasSwitch, pick, prune, readPicked, viewFor, whyNoChat } from "./chatview";
+import { hasSwitch, pick, pickedKey, prune, readPicked, viewFor, whyNoChat } from "./chatview";
 
 const claude = { name: "a", kind: "claude", harness: "claude" as const, chat: true as const };
 const codex = { name: "b", kind: "codex", harness: "codex" as const };
@@ -35,4 +35,10 @@ test("the remembered choices: read, set, and forget ended sessions", () => {
   expect(readPicked('{"a":"chat","b":"sideways","c":3}')).toEqual({ a: "chat" });
   expect(pick({ a: "chat" }, "b", "terminal")).toEqual({ a: "chat", b: "terminal" });
   expect(prune({ a: "chat", b: "terminal" }, ["b"])).toEqual({ b: "terminal" });
+});
+
+test("each server keeps its own picks, under a key of its own", () => {
+  expect(pickedKey("localhost")).toBe("blimp.sessionViews/localhost");
+  expect(pickedKey("max@box:2222")).toBe("blimp.sessionViews/max@box:2222");
+  expect(pickedKey("box")).not.toBe(pickedKey("max@box"));
 });

@@ -3,12 +3,13 @@
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { asked, e2e, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, openApp, said, screenText, sessionRow, startSession } from "./helpers";
+import { asked, e2e, elicitationHook, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, said, screenText, sessionRow, startSession, waiting } from "./helpers";
 
 const name = `blimpe2e-chat-${process.pid}`;
 const shell = `blimpe2e-chatsh-${process.pid}`;
 
 test.afterAll(() => (killSession(name), killSession(shell)));
+test.afterEach(() => notWaiting(name));
 
 test("a Claude session opens as chat, shows its conversation, and follows new replies", async ({ page }) => {
   const dir = fixtureDir("chat");
@@ -41,7 +42,7 @@ test("the switch shows the same session's terminal and comes back", async ({ pag
 
 test("with the setting on Terminal, a Claude session opens as a terminal with chat one click away", async ({ page }) => {
   const dir = fixtureDir("chat");
-  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews"));
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
   await openApp(page, { dir, session: name, view: "terminal" });
   const term = frontTerm(page);
   await expect(term.locator(".xterm")).toBeVisible();
@@ -72,7 +73,7 @@ test("a shell has no switch and no chat", async ({ page }) => {
 
 test("a message is typed into the session, and shows as yours", async ({ page }) => {
   const dir = fixtureDir("chat");
-  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews"));
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
   await openApp(page, { dir, session: name, view: "chat" });
   const chat = frontChat(page);
   const box = chat.getByLabel("Message");
@@ -88,7 +89,7 @@ test("a message is typed into the session, and shows as yours", async ({ page })
 
 test("a message is refused while the session asks something, and can be sent again", async ({ page }) => {
   const dir = fixtureDir("chat");
-  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews"));
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
   await openApp(page, { dir, session: name, view: "chat" });
   const { statusDir } = e2e();
   mkdirSync(statusDir, { recursive: true });
@@ -103,4 +104,76 @@ test("a message is refused while the session asks something, and can be sent aga
   await expect(sessionRow(page, name).locator(".ask")).toHaveCount(0, { timeout: 5000 });
   await chat.getByRole("button", { name: "Send again" }).click();
   await expect(chat.locator(".chat-msg.user.failed")).toHaveCount(0);
+});
+
+test("a permission shows what it would run, and its answer is typed", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  waiting(name, permissionHook("Bash", { command: "git push --force" }));
+  const chat = frontChat(page);
+  const card = chat.locator(".prompt-card.permission");
+  await expect(card).toContainText("git push --force");
+  await expect(card.locator(".risky")).toBeVisible();
+  // While it asks, the message box can't send: blimpd would refuse the message.
+  await expect(chat.getByLabel("Message")).toHaveAttribute("placeholder", "Answer the question above first");
+  await card.getByRole("button", { name: "Yes" }).click();
+  // One click is one answer: the card's buttons stay off until the prompt goes or changes.
+  await expect(card.getByRole("button", { name: "Yes" })).toBeDisabled();
+  await frontTab(page).locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
+  // The key for Yes, typed into cat (which echoes it).
+  await expect.poll(async () => (await screenText(frontTerm(page))).split("\n").map((l) => l.trim()).filter(Boolean).at(-1)).toMatch(/1$/);
+});
+
+test("a dialog of two questions is answered at once; a refused answer frees the card", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  waiting(name, questionHook([
+    { question: "Which color?", header: "Color", multiSelect: false, options: [{ label: "Red" }, { label: "Green" }] },
+    { question: "Which toppings?", header: "Toppings", multiSelect: true, options: [{ label: "Salt" }, { label: "Pepper" }] },
+  ]));
+  const chat = frontChat(page);
+  const card = chat.locator(".prompt-card.question");
+  const submit = card.getByRole("button", { name: "Submit" });
+  await expect(submit).toBeDisabled();
+  await card.getByLabel("Green").check();
+  await expect(submit).toBeDisabled();
+  await card.getByLabel("Pepper").check();
+  await card.getByLabel("Something else: Which toppings?").fill("chili");
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  // cat's screen isn't Claude's dialog, so blimpd stops at its first check: that comes back as the chat's
+  // notice, and the card can be answered again.
+  await expect(chat.locator(".chat-notice")).toContainText("Finish it on the Mac", { timeout: 10_000 });
+  await expect(submit).toBeEnabled();
+});
+
+test("a prompt the chat can't answer offers the terminal", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  waiting(name, elicitationHook());
+  const card = frontChat(page).locator(".prompt-card.other");
+  await expect(card).toContainText("This needs the terminal.");
+  await card.getByRole("button", { name: "Open terminal" }).click();
+  await expect(frontTerm(page).locator(".xterm")).toBeVisible();
+  await expect(frontTab(page).locator(".chat:visible")).toHaveCount(0);
+});
+
+test("Send Path to Session puts the path in the chat's message box, not in the terminal under it", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  writeFileSync(join(dir, "send-me.txt"), "x");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  const box = frontChat(page).getByLabel("Message");
+  await box.fill("look at ");
+  await frontTab(page).locator('.tree .tree-row[data-path$="/send-me.txt"]').click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Send Path to Session" }).click();
+  // At the cursor, unsent, with the box focused for what comes next.
+  await expect(box).toHaveValue(`look at ${join(dir, "send-me.txt")} `);
+  await expect(box).toBeFocused();
+  await frontTab(page).locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
+  await expect(frontTerm(page).locator(".xterm")).toBeVisible();
+  expect(await screenText(frontTerm(page))).not.toContain("send-me.txt");
 });

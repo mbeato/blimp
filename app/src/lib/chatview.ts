@@ -27,8 +27,9 @@ export function viewFor(s: Pick<Session, "name" | "chat">, setting: View, picked
   return Object.hasOwn(picked, s.name) ? picked[s.name] : setting;
 }
 
-// The views picked per session (by zmx name), in localStorage.
-export const PICKED_KEY = "blimp.sessionViews";
+// The views picked per session (by zmx name), in localStorage, one entry per server (its ServerLink key):
+// session names are only unique on their own server, and each pane prunes against its own server's list.
+export const pickedKey = (server: string) => `blimp.sessionViews/${server}`;
 
 const isView = (v: unknown): v is View => v === "chat" || v === "terminal";
 

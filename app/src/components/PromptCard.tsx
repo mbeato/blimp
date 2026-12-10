@@ -1,0 +1,221 @@
+import { useEffect, useId, useState } from "react";
+import type { Prompt, Question } from "../lib/api";
+import type { Answer } from "../lib/chat";
+import { MarkdownText } from "./ChatMessageView";
+
+// What a waiting Claude asks (Session.prompt), as a card in the chat with its answers as buttons (docs/DESIGN.md,
+// Chat and "Answering a question dialog"). Every answer carries the prompt's at and the labels as shown, so blimpd
+// refuses one that would land on another prompt.
+// ready: an answer can go now (the chat's socket is live); otherwise the buttons are off. notice: the chat's
+// notice, which is how a refused answer comes back. ChatView keys the card by its prompt, so a new prompt (a new
+// at, or other options under the same at) is a new card.
+// After an answer the buttons stay off, so one click is one answer, until that new card, a notice (it wasn't
+// typed), the socket dropping (an answer isn't kept for a socket that isn't open), or 10 s with nothing changed.
+export function PromptCard(props: {
+  prompt: Prompt;
+  ready: boolean;
+  notice?: string;
+  onAnswer: (a: Answer) => void;
+  onDismiss: (at: number) => void;
+  onDeny: (at: number, text: string) => void;
+  onTerminal: () => void;
+}) {
+  const p = props.prompt;
+  const at = p.at;
+  const id = useId();
+  const [answered, setAnswered] = useState(false);
+  useEffect(() => void (props.notice && setAnswered(false)), [props.notice]);
+  useEffect(() => void (!props.ready && setAnswered(false)), [props.ready]);
+  // And after 10 s with the same prompt still there: the answer was typed and didn't take. Asking again is safe,
+  // since blimpd refuses an answer whose prompt has changed.
+  useEffect(() => {
+    if (!answered) return;
+    const t = setTimeout(() => setAnswered(false), 10_000);
+    return () => clearTimeout(t);
+  }, [answered]);
+  const off = !props.ready || answered;
+  // A permission's reason, or one question's own answer.
+  const [typed, setTyped] = useState("");
+  // A dialog's answers so far, per question: the picked options, and the typed text.
+  const questions: Question[] = p.kind === "question" ? p.questions : [];
+  const [picks, setPicks] = useState<number[][]>(() => questions.map(() => []));
+  const [texts, setTexts] = useState<string[]>(() => questions.map(() => ""));
+
+  const once = (f: () => void) => {
+    if (off) return;
+    setAnswered(true);
+    f();
+  };
+  const answer = (a: Answer) => once(() => props.onAnswer(a));
+  const dismiss = (
+    <div className="prompt-foot">
+      <button type="button" className="prompt-dismiss" disabled={off} onClick={() => once(() => props.onDismiss(at))}>
+        Dismiss
+      </button>
+    </div>
+  );
+  const root = "prompt-card " + p.kind;
+
+  if (p.kind === "other" || !p.answerable)
+    return (
+      <div className={root} data-at={at}>
+        <div className="prompt-head">This needs the terminal.</div>
+        <div className="prompt-options">
+          <button onClick={props.onTerminal}>Open terminal</button>
+        </div>
+      </div>
+    );
+
+  if (p.kind === "trust")
+    return (
+      <div className={root} data-at={at}>
+        <div className="prompt-head">Trust this folder?</div>
+        <div className="prompt-folder">{p.folder}</div>
+        <div className="prompt-options">
+          {p.options.map((o, i) => (
+            <button key={i} disabled={off} onClick={() => answer({ at, pick: i, label: o })}>
+              {o}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+
+  if (p.kind === "permission")
+    return (
+      <div className={root} data-at={at}>
+        <div className="prompt-head">
+          <span className="prompt-tool">{p.tool}</span>
+          <span className="prompt-summary">{p.summary}</span>
+          {p.risky && <span className="risky">Risky</span>}
+        </div>
+        {p.input && <pre className="prompt-input">{p.input}</pre>}
+        {p.plan && <MarkdownText className="prompt-plan" text={p.plan} />}
+        <div className="prompt-options">
+          {p.options.map((o, i) => (
+            <button key={i} disabled={off} onClick={() => answer({ at, pick: i, label: o })}>
+              {o}
+            </button>
+          ))}
+        </div>
+        <form
+          className="prompt-text"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (typed.trim()) once(() => props.onDeny(at, typed.trim()));
+          }}
+        >
+          <input aria-label="No, because…" placeholder="No, because…" value={typed} onChange={(e) => setTyped(e.target.value)} />
+          <button type="submit" disabled={off || !typed.trim()}>
+            Send reason
+          </button>
+        </form>
+        {dismiss}
+      </div>
+    );
+
+  // One single-choice question: a click on an option answers it.
+  if (questions.length === 1 && !questions[0].multiSelect) {
+    const q = questions[0];
+    return (
+      <div className={root} data-at={at}>
+        <div className="prompt-head">
+          {q.header && <span className="prompt-header">{q.header}</span>}
+          <span>{q.question}</span>
+        </div>
+        <div className="prompt-options column">
+          {q.options.map((o, i) => (
+            <button key={i} className="prompt-option" disabled={off} onClick={() => answer({ at, pick: i, label: o.label })}>
+              <span>{o.label}</span>
+              {o.description && <small>{o.description}</small>}
+            </button>
+          ))}
+        </div>
+        {/* A question with previews takes only its options (blimpd refuses a typed answer). */}
+        {!q.preview && (
+          <form
+            className="prompt-text"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (typed.trim()) answer({ at, answers: [{ text: typed.trim() }], labels: [[]] });
+            }}
+          >
+            <input aria-label="Something else" placeholder="Something else" value={typed} onChange={(e) => setTyped(e.target.value)} />
+            <button type="submit" disabled={off || !typed.trim()}>
+              Send
+            </button>
+          </form>
+        )}
+        {dismiss}
+      </div>
+    );
+  }
+
+  // More than one question, or a multi-choice one: all of them, answered at once. A single-choice question takes
+  // exactly one pick or a text (typing clears its pick, a pick clears its text); a multi-choice one at least one.
+  const sorted = picks.map((list) => [...list].sort((a, b) => a - b));
+  const valid = questions.every((q, i) => (q.multiSelect ? sorted[i].length > 0 || !!texts[i].trim() : (sorted[i].length === 1) !== !!texts[i].trim()));
+  const setAt = <T,>(list: T[], i: number, v: T) => list.map((x, j) => (j === i ? v : x));
+  return (
+    <form
+      className={root}
+      data-at={at}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!valid) return;
+        answer({
+          at,
+          answers: questions.map((_, i) => ({ ...(sorted[i].length > 0 && { picks: sorted[i] }), ...(texts[i].trim() && { text: texts[i].trim() }) })),
+          labels: questions.map((q, i) => sorted[i].map((k) => q.options[k].label)),
+        });
+      }}
+    >
+      {questions.map((q, i) => (
+        <fieldset key={i} className="prompt-question">
+          <legend className="prompt-head">
+            {q.header && <span className="prompt-header">{q.header}</span>}
+            <span>{q.question}</span>
+          </legend>
+          {q.options.map((o, k) => (
+            <label key={k} className="prompt-choice">
+              <input
+                type={q.multiSelect ? "checkbox" : "radio"}
+                name={`${id}-${i}`}
+                checked={picks[i].includes(k)}
+                onChange={(e) => {
+                  if (q.multiSelect) setPicks(setAt(picks, i, e.target.checked ? [...picks[i], k] : picks[i].filter((x) => x !== k)));
+                  else {
+                    setPicks(setAt(picks, i, [k]));
+                    setTexts(setAt(texts, i, ""));
+                  }
+                }}
+              />
+              <span>
+                {o.label}
+                {o.description && <small>{o.description}</small>}
+              </span>
+            </label>
+          ))}
+          {!q.preview && (
+            <input
+              className="prompt-own"
+              aria-label={`Something else: ${q.question}`}
+              placeholder="Something else"
+              value={texts[i]}
+              onChange={(e) => {
+                setTexts(setAt(texts, i, e.target.value));
+                if (!q.multiSelect && e.target.value.trim()) setPicks(setAt(picks, i, []));
+              }}
+            />
+          )}
+        </fieldset>
+      ))}
+      <div className="prompt-options">
+        <button type="submit" disabled={off || !valid}>
+          Submit
+        </button>
+      </div>
+      {dismiss}
+    </form>
+  );
+}

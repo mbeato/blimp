@@ -64,8 +64,14 @@ export const ChatMessageView = memo(function ChatMessageView(props: { m: ChatMes
   }
 });
 
-// Claude's text: the plain text until its Markdown is ready (or if it can't be rendered), then the sanitized HTML.
+// Claude's text.
 function AssistantText(props: { id: string; text: string }) {
+  return <MarkdownText className="chat-msg assistant" id={props.id} text={props.text} />;
+}
+
+// Markdown (Claude's text, a plan to approve): the plain text until it's ready (or if it can't be rendered), then
+// the sanitized HTML.
+export function MarkdownText(props: { className: string; id?: string; text: string }) {
   const [html, setHtml] = useState<string | null>(null);
   useEffect(() => {
     const ac = new AbortController();
@@ -79,13 +85,13 @@ function AssistantText(props: { id: string; text: string }) {
   }, [props.text]);
   if (html === null)
     return (
-      <div className="chat-msg assistant plain" data-id={props.id}>
+      <div className={props.className + " plain"} data-id={props.id}>
         {props.text}
       </div>
     );
   return (
     <div
-      className="chat-msg assistant"
+      className={props.className}
       data-id={props.id}
       dangerouslySetInnerHTML={{ __html: html }}
       onClick={(e) => {

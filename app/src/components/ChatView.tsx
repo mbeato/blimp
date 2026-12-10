@@ -6,6 +6,7 @@ import { useSettings } from "../lib/settings";
 import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { ChatMessageView } from "./ChatMessageView";
+import { PromptCard } from "./PromptCard";
 
 // How near the end (px) still counts as reading the latest: the list then follows new messages.
 const NEAR_END = 24;
@@ -15,7 +16,8 @@ const MAX_FILES = 10;
 // A session's conversation as chat (lib/chat.ts), drawn over its terminal, which stays mounted under it
 // (TerminalPane). The socket is open only while the chat is the view on screen (visible).
 // drops: where the pane sends files let go on this split; set only while the chat is on screen, so in the
-// terminal view they're typed into the terminal as before.
+// terminal view they're typed into the terminal as before. pastes: the same for text pasted into the session from
+// elsewhere (Send Path to Session, a browser tab's Send to session): it goes in the message box, unsent.
 export function ChatView(props: {
   link: ServerLink;
   session: Session;
@@ -25,6 +27,7 @@ export function ChatView(props: {
   onOpenVisual: (id: string, title: string) => void;
   upload: (items: Item[]) => Promise<string[]>;
   drops: Map<string, (items: Item[]) => void>;
+  pastes: Map<string, (text: string) => void>;
 }) {
   const { session } = props;
   // The chat's text is as big as the terminal's.
@@ -85,7 +88,9 @@ export function ChatView(props: {
   // This view's own notice (too many files); the socket's (state.notice) shows in the same line.
   const [local, setLocal] = useState<string | null>(null);
   const live = state.phase === "live";
-  const canSend = live && !uploading && (!!text.trim() || files.length > 0);
+  // While Claude asks something the card answers it; blimpd would refuse a message.
+  const asked = !!session.prompt;
+  const canSend = live && !uploading && (!!text.trim() || files.length > 0) && !asked;
 
   // Pasted pictures and dropped files go up to ~/.blimp/uploads (the pane's upload) and go with the next message.
   const attach = async (list: Item[]) => {
@@ -115,6 +120,28 @@ export function ChatView(props: {
     props.drops.set(name, drop);
     return () => void (props.drops.get(name) === drop && props.drops.delete(name));
   }, [props.visible, session.name, props.drops]);
+
+  // Text pasted into the session from elsewhere: into the box at its cursor, unsent, the box focused, as it would
+  // land in Claude's input box in the terminal.
+  const caret = useRef<number | null>(null);
+  useEffect(() => {
+    if (!props.visible) return;
+    const name = session.name;
+    const paste = (s: string) => {
+      const el = box.current!;
+      const a = el.selectionStart;
+      caret.current = a + s.length;
+      setText(el.value.slice(0, a) + s + el.value.slice(el.selectionEnd));
+      el.focus();
+    };
+    props.pastes.set(name, paste);
+    return () => void (props.pastes.get(name) === paste && props.pastes.delete(name));
+  }, [props.visible, session.name, props.pastes]);
+  useLayoutEffect(() => {
+    if (caret.current === null) return;
+    box.current!.setSelectionRange(caret.current, caret.current);
+    caret.current = null;
+  }, [text]);
 
   const send = () => {
     const c = client.current;
@@ -195,11 +222,25 @@ export function ChatView(props: {
           )}
           {state.phase === "reconnecting" && <div className="chat-status">Reconnecting…</div>}
           {state.phase === "ended" && <div className="chat-status">This session has ended.</div>}
-          {session.state === "working" && (
-            <div className="chat-working">
-              Working…
-              <button onClick={() => client.current?.stop()}>Stop</button>
-            </div>
+          {session.prompt ? (
+            <PromptCard
+              key={JSON.stringify(session.prompt)}
+              prompt={session.prompt}
+              ready={live}
+              notice={state.notice}
+              // The last notice goes, so a refusal of this answer shows as a new one (and frees the card).
+              onAnswer={(a) => (client.current?.clearNotice(), client.current?.answer(a))}
+              onDismiss={(at) => (client.current?.clearNotice(), client.current?.dismiss(at))}
+              onDeny={(at, why) => (client.current?.clearNotice(), client.current?.deny(at, why))}
+              onTerminal={props.onTerminal}
+            />
+          ) : (
+            session.state === "working" && (
+              <div className="chat-working">
+                Working…
+                <button onClick={() => client.current?.stop()}>Stop</button>
+              </div>
+            )
           )}
         </div>
       </div>
@@ -258,7 +299,7 @@ export function ChatView(props: {
           <textarea
             ref={box}
             aria-label="Message"
-            placeholder="Message"
+            placeholder={asked ? "Answer the question above first" : "Message"}
             rows={1}
             value={text}
             onChange={(e) => setText(e.target.value)}

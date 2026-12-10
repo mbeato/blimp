@@ -21,7 +21,7 @@ import { RunBar } from "./RunBar";
 import { runBar } from "../lib/runs";
 import { openWebLink } from "../lib/links";
 import { branchLine } from "../lib/work";
-import { hasSwitch, pick as pickView, PICKED_KEY, prune as pruneViews, readPicked, viewFor, whyNoChat, type View } from "../lib/chatview";
+import { hasSwitch, pick as pickView, pickedKey, prune as pruneViews, readPicked, viewFor, whyNoChat, type View } from "../lib/chatview";
 import { useSettings } from "../lib/settings";
 import { ChatView } from "./ChatView";
 import { ViewSwitch } from "./ViewSwitch";
@@ -84,10 +84,10 @@ const MIN_SPLIT_PX = 160;
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
-// The views picked per session (lib/chatview.ts), as saved now.
-function savedViews() {
+// The views picked per session on a server (lib/chatview.ts), as saved now.
+function savedViews(server: string) {
   try {
-    return readPicked(localStorage.getItem(PICKED_KEY));
+    return readPicked(localStorage.getItem(pickedKey(server)));
   } catch {
     return {};
   }
@@ -231,13 +231,13 @@ export function TerminalPane(props: {
   const [hiddenRuns, setHiddenRuns] = useState<string[]>([]);
   // Chat or Terminal, per split (lib/chatview.ts): the setting, unless a view was picked for the session on
   // this Mac. Every tab and window shares the picks in localStorage, read again before each change so one
-  // tab's pick doesn't undo another's.
+  // tab's pick doesn't undo another's. Each server's are kept apart: this pane reads, writes and prunes only its own.
   const settings = useSettings();
-  const [picked, setPicked] = useState(savedViews);
+  const [picked, setPicked] = useState(() => savedViews(link.key));
   const changePicked = (f: (q: Record<string, View>) => Record<string, View>) => {
-    const next = f(savedViews());
+    const next = f(savedViews(link.key));
     try {
-      localStorage.setItem(PICKED_KEY, JSON.stringify(next));
+      localStorage.setItem(pickedKey(link.key), JSON.stringify(next));
     } catch {}
     setPicked(next);
   };
@@ -253,6 +253,8 @@ export function TerminalPane(props: {
   const pastes = useRef(new Map<string, (text: string) => void>()).current;
   // A split's chat on screen takes the files let go on it (ChatView), in place of its terminal.
   const chatDrops = useRef(new Map<string, (items: Item[]) => void>()).current;
+  // And the text pasted into its session from elsewhere (send), into its message box.
+  const chatPastes = useRef(new Map<string, (text: string) => void>()).current;
   // Divider positions, for the splits they were dragged for (another set of splits: equal again).
   const [sizes, setSizes] = useState<{ names: string; shares: number[] }>({ names: "", shares: [] });
   const terms = useRef<HTMLDivElement>(null);
@@ -315,7 +317,7 @@ export function TerminalPane(props: {
   useEffect(() => {
     if (link.status !== "connected" || !link.sessions) return;
     const live = link.sessions.map((s) => s.name);
-    const saved = savedViews();
+    const saved = savedViews(link.key);
     if (Object.keys(pruneViews(saved, live)).length < Object.keys(saved).length) changePicked((q) => pruneViews(q, live));
   }, [serverNames, link.status]);
 
@@ -380,11 +382,13 @@ export function TerminalPane(props: {
       return [...list.filter((s) => s.name === focused), ...list.filter((s) => s.name !== focused)].map((s) => ({ name: s.name, title: sessionTitle(s) }));
     },
     // On one line, so a shell doesn't run it. A session not on screen is shown first (its
-    // terminal takes the paste once it's up).
+    // terminal takes the paste once it's up). In chat view its message box takes it, unsent, as Claude's
+    // input box would: typed into the terminal under the chat, it would land there unseen.
     send: async (name, text) => {
-      if (!pastes.has(name)) showHere(name);
-      for (let i = 0; i < 50 && !pastes.has(name); i++) await new Promise((r) => setTimeout(r, 100));
-      pastes.get(name)?.(text);
+      const into = viewOf(sessionOf(name)) === "chat" ? chatPastes : pastes;
+      if (!into.has(name)) showHere(name);
+      for (let i = 0; i < 50 && !into.has(name); i++) await new Promise((r) => setTimeout(r, 100));
+      into.get(name)?.(text);
     },
     onScreen: () => {
       const name = p.panes[p.focus];
@@ -914,6 +918,7 @@ export function TerminalPane(props: {
                     onOpenVisual={(id, title) => link.openVisual({ id, title, session: name, dir, source: id, at: Date.now() })}
                     upload={uploadAll}
                     drops={chatDrops}
+                    pastes={chatPastes}
                   />
                 )}
               </div>

@@ -1291,6 +1291,179 @@ button.chat-card:hover {
   background: var(--selected);
 }
 
+/* What a waiting Claude asks (components/PromptCard.tsx): under the last message, its answers as buttons. */
+.prompt-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--waiting);
+  border-radius: 8px;
+  background: var(--bg-side);
+}
+
+.prompt-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  padding: 0;
+  font-weight: 600;
+}
+
+.prompt-summary {
+  min-width: 0;
+  font-weight: 400;
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
+.prompt-header {
+  font-size: 0.8em;
+  font-weight: 400;
+  color: var(--fg-faint);
+}
+
+.prompt-card .risky {
+  padding: 0 6px;
+  border: 1px solid var(--danger);
+  border-radius: 4px;
+  font-size: 0.8em;
+  font-weight: 600;
+  color: var(--danger);
+}
+
+.prompt-input,
+.prompt-folder {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--bg);
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.92em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.prompt-plan {
+  max-height: 360px;
+  overflow: auto;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+.prompt-plan.plain {
+  white-space: pre-wrap;
+}
+
+.prompt-plan h1,
+.prompt-plan h2,
+.prompt-plan h3 {
+  font-size: 1.05em;
+  font-weight: 600;
+  margin: 0.8em 0 0.3em;
+}
+
+.prompt-plan code,
+.prompt-plan pre {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.92em;
+}
+
+.prompt-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prompt-options.column {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.prompt-card button {
+  padding: 3px 11px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--fg);
+  text-align: left;
+}
+
+.prompt-card button:hover:not(:disabled) {
+  background: var(--selected);
+}
+
+.prompt-card button:disabled {
+  opacity: 0.5;
+}
+
+.prompt-option {
+  display: flex;
+  flex-direction: column;
+}
+
+.prompt-option small,
+.prompt-choice small {
+  display: block;
+  font-size: 0.85em;
+  color: var(--fg-dim);
+}
+
+.prompt-text {
+  display: flex;
+  gap: 6px;
+}
+
+.prompt-text input,
+.prompt-own {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font: inherit;
+  outline: none;
+}
+
+.prompt-text input:focus,
+.prompt-own:focus {
+  border-color: var(--focus);
+}
+
+.prompt-question {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.prompt-choice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.prompt-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.prompt-card .prompt-dismiss {
+  border-color: transparent;
+  background: none;
+  color: var(--fg-dim);
+}
+
 /* Why an answer, a stop or an attachment didn't go: above the box until the next message, or its ×. */
 .chat-notice {
   display: flex;

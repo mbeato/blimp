@@ -1,8 +1,8 @@
 // Shared by the specs: zmx sessions named blimpe2e-*, and the app opened against the test blimpd.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 
 // Every session a test makes starts with this, and only those are ever killed.
@@ -143,6 +143,24 @@ export function fakeClaude(name: string, dir: string, lines: object[] = []) {
 // Log entries as Claude Code writes them. The uuid is what blimpd's chat.ts makes each message's id from.
 export const said = (text: string) => ({ type: "assistant", uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), message: { content: [{ type: "text", text }] } });
 export const asked = (text: string) => ({ type: "user", uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), message: { role: "user", content: text } });
+// A session waits on what Claude asks: its status file written by blimpd's own `hook` (src/hooks.ts), from
+// the hook input Claude Code would send, so the prompt is the one promptFromHook makes of it.
+export function waiting(name: string, hook: object) {
+  const { statusDir } = e2e();
+  execFileSync("bun", [join(import.meta.dirname, "../../src/main.ts"), "hook"], {
+    input: JSON.stringify(hook),
+    env: { ...zmxEnv(), BLIMPD_SOCKET: join(dirname(statusDir), "blimpd.sock"), ZMX_SESSION: name },
+    timeout: 10_000,
+  });
+}
+// Forgets what waiting wrote.
+export const notWaiting = (name: string) => rmSync(join(e2e().statusDir, `${name}.json`), { force: true });
+// Claude Code's hook inputs: asking to use a tool, asking questions (AskUserQuestion), and an MCP server asking
+// for something (Elicitation).
+export const permissionHook = (tool: string, input: object) => ({ hook_event_name: "PermissionRequest", session_id: "e2e", tool_name: tool, tool_input: input, cwd: "/" });
+export const questionHook = (questions: object[]) => ({ hook_event_name: "PreToolUse", session_id: "e2e", tool_name: "AskUserQuestion", tool_input: { questions }, tool_use_id: "e2e-q" });
+export const elicitationHook = () => ({ hook_event_name: "Elicitation", session_id: "e2e", mcp_server_name: "e2e", message: "Pick an account" });
+
 // The front tab's chat on screen (a split's chat stays mounted, hidden, once shown).
 export const frontChat = (page: Page) => frontTab(page).locator(".chat:not([hidden])").first();
 
