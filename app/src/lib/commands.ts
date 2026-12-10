@@ -34,6 +34,7 @@ export const COMMANDS: Command[] = [
 
   { id: "toggle-files", title: "Files", menu: "View", key: { key: "b" } },
   { id: "toggle-terminal", title: "Terminal", menu: "View", key: { key: "j" } },
+  { id: "toggle-view", title: "Show Chat or Terminal", menu: "View", key: { key: "j", shift: true } },
   { id: "toggle-sessions", title: "Sessions", menu: "View", key: { key: "b", alt: true, code: "KeyB" } },
   { id: "toggle-browsers", title: "Browser Tabs", menu: "View" },
   { id: "palette", title: "Jump to Session…", menu: "View", key: { key: "k" }, pageOnly: true },

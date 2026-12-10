@@ -53,7 +53,7 @@ test("each menu holds what the plan lists", () => {
     "Close Window",
   ]);
   expect(outline(menuOf(spec, "Edit"))).toEqual(["undo", "redo", "—", "cut", "copy", "paste", "select-all"]);
-  expect(outline(menuOf(spec, "View"))).toEqual(["Files", "Terminal", "Sessions", "Browser Tabs", "—", "Jump to Session…", "—", "Bigger Text", "Smaller Text", "Default Text Size", "—", "fullscreen"]);
+  expect(outline(menuOf(spec, "View"))).toEqual(["Files", "Terminal", "Sessions", "Browser Tabs", "—", "Show Chat or Terminal", "—", "Jump to Session…", "—", "Bigger Text", "Smaller Text", "Default Text Size", "—", "fullscreen"]);
   expect(outline(menuOf(spec, "Server"))).toEqual(["claude1", "Lab", "gpu", "—", "Add Server…", "Manage Servers…", "—", "Reconnect", "Update Server…", "—", "Usage…"]);
   expect(outline(menuOf(spec, "Window"))).toEqual(["minimize", "zoom", "—", "Show Previous Tab", "Show Next Tab", "Go to Home", "—", "bring-all-to-front"]);
   expect(outline(menuOf(spec, "Help"))).toEqual(["Keyboard Shortcuts", "blimp Help", "Report a Problem…"]);
@@ -68,6 +68,7 @@ test("every command in the table is in the menu once, with its key as muda write
   expect(byId(spec, "new-window").key).toBe("Cmd+Shift+N");
   expect(byId(spec, "close-window").key).toBe("Cmd+Shift+W");
   expect(byId(spec, "toggle-sessions").key).toBe("Cmd+Alt+KeyB");
+  expect(byId(spec, "toggle-view").key).toBe("Cmd+Shift+J");
   expect(byId(spec, "prev-tab").key).toBe("Cmd+Shift+BracketLeft");
   expect(byId(spec, "next-tab").key).toBe("Cmd+Shift+BracketRight");
   expect(byId(spec, "text-bigger").key).toBe("Cmd+Equal");

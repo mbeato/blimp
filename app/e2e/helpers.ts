@@ -72,7 +72,20 @@ export async function killTestSessions() {
 // Records what the app hands the web Notification API (the browser build's notify()), and every
 // content security policy violation (window.__csp).
 // place: open on that folder (and session) instead of Home, as a reload or a new window would.
-export async function openApp(page: Page, place: { dir?: string; session?: string } = {}) {
+// view: how sessions open (Settings' Open sessions as). Terminal unless a spec asks for chat, so the specs
+// written before chat keep driving the terminal.
+export async function openApp(page: Page, place: { dir?: string; session?: string; view?: "chat" | "terminal" } = {}) {
+  // Once per page, before the app starts: a reload, or a spec's own change in Settings, isn't undone.
+  // This runs in every frame too; a sandboxed one has no storage, and throws.
+  await page.addInitScript((view) => {
+    try {
+      if (!sessionStorage.getItem("blimp.e2e.view")) {
+        sessionStorage.setItem("blimp.e2e.view", "1");
+        const saved = JSON.parse(localStorage.getItem("blimp.settings") ?? "{}");
+        localStorage.setItem("blimp.settings", JSON.stringify({ ...saved, sessionView: view }));
+      }
+    } catch {}
+  }, place.view ?? "terminal");
   await page.addInitScript(() => {
     const csp: string[] = [];
     (window as any).__csp = csp;
