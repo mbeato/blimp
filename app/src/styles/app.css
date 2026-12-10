@@ -1308,9 +1308,13 @@ button.chat-card:hover {
 }
 
 .chat-doing-line {
-  flex: 1 1 0;
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
   font-size: 0.9em;
+}
+
+/* Set off from the label before it; the time stays right after the text, not at the pane's far edge. */
+.chat-doing-line::before {
+  content: "· ";
 }
 
 .chat-doing-time {
