@@ -320,6 +320,10 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
   Do: ask Claude, without tools, for about 700 words with a heading, a list and a short code block. Watch the chat while it writes.
   Expect: the reply appears in plain text and grows as Claude writes it (a paragraph is one paragraph, not cut at the terminal's width; code keeps its lines). When it is finished, the formatted reply takes its place, and no preview text is left under it.
 
+- [ ] **Queued messages show, and Edit takes them back.**
+  Do: while Claude works on something long, send two messages from the chat. Then click Edit beside "Queued". Send the message box's text. Then type a message in the terminal view while Claude works, and switch back to the chat.
+  Expect: both messages are listed under "Queued" (once each, not also as your own dimmed bubbles). After Edit, both are in the message box, the terminal view's input box is empty and the queue is gone, and Claude keeps working. Sent again, they are listed under "Queued" again. The message queued from the terminal view shows in the chat under "Queued".
+
 - [ ] **No tool call as preview text.**
   Do: ask Claude to read a file and run a command, then answer.
   Expect: no `Bash(…)`, `Reading 1 file…` or `⎿` line ever shows as reply text; only Claude's own words do.
