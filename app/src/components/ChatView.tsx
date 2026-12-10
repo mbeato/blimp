@@ -217,6 +217,7 @@ export function ChatView(props: {
               )}
             </div>
           ))}
+          {state.draft && <div className="chat-msg assistant draft">{state.draft}</div>}
           {state.phase === "unreadable" && (
             <div className="chat-status">
               There's no conversation to show yet.

@@ -127,10 +127,10 @@ export const frontTab = (page: Page) => page.locator(".wb:not([hidden])");
 export const frontTerm = (page: Page) => frontTab(page).locator(".tpane-terms .term:not([hidden])").first();
 
 // A zmx session that looks like Claude Code to blimpd, with a conversation file the test can append to.
-// Returns the conversation's file. lines: Claude Code's own log entries.
-export function fakeClaude(name: string, dir: string, lines: object[] = []) {
+// Returns the conversation's file. lines: Claude Code's own log entries. cmd: what the session runs (cat: echoes).
+export function fakeClaude(name: string, dir: string, lines: object[] = [], cmd: string[] = ["cat"]) {
   const claude = process.env.BLIMP_E2E_CLAUDE!;
-  startSession(name, dir);
+  startSession(name, dir, cmd);
   const pid = execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8" }).match(new RegExp(`name=${name}\\tpid=(\\d+)`))![1];
   const sid = crypto.randomUUID();
   mkdirSync(join(claude, "sessions"), { recursive: true });

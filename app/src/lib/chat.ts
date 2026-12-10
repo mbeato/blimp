@@ -23,6 +23,7 @@ export type ChatState = {
   messages: ChatMessage[];
   outgoing: Outgoing[];
   notice?: string; // why an answer, a stop or a deny wasn't typed ("the question changed")
+  draft?: string; // the reply Claude is writing, as plain text off its screen, until the log has it
 };
 
 export const initial: ChatState = { phase: "connecting", messages: [], outgoing: [] };
@@ -33,7 +34,14 @@ export type Frame =
   | { type: "reset" }
   | { type: "unreadable" }
   | { type: "ack"; id: string }
-  | { type: "error"; id: string; error: string };
+  | { type: "error"; id: string; error: string }
+  | { type: "draft"; text: string };
+
+const noDraft = (s: ChatState): ChatState => {
+  if (s.draft === undefined) return s;
+  const { draft: _, ...rest } = s;
+  return rest;
+};
 
 // An entry with a known id replaces it in place; a new one goes at the end.
 function merge(list: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
@@ -53,16 +61,18 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
   switch (f.type) {
     case "history":
       // A sent message is in the log by now, or was before this history's end.
-      return { ...s, phase: "live", messages: f.messages, outgoing: s.outgoing.filter((o) => o.state !== "sent") };
+      return { ...noDraft(s), phase: "live", messages: f.messages, outgoing: s.outgoing.filter((o) => o.state !== "sent") };
     case "append": {
       // The log only shows typed prompts as user messages, so each one arriving is the oldest sent message, now
       // there. One at a time: a message sent while Claude works is queued, and logged only when its turn comes.
       let shown = f.messages.filter((m) => m.role === "user").length;
       const outgoing = shown ? s.outgoing.filter((o) => o.state !== "sent" || shown-- <= 0) : s.outgoing;
-      return { ...s, messages: merge(s.messages, f.messages), outgoing };
+      // A reply in the log takes the place of its draft.
+      const base = f.messages.some((m) => m.role === "assistant") ? noDraft(s) : s;
+      return { ...base, messages: merge(s.messages, f.messages), outgoing };
     }
     case "reset":
-      return { ...s, messages: [] };
+      return { ...noDraft(s), messages: [] };
     case "unreadable":
       return { ...s, phase: "unreadable", messages: [] };
     case "ack":
@@ -71,12 +81,14 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
     case "error":
       if (!s.outgoing.some((o) => o.id === f.id)) return { ...s, notice: f.error };
       return { ...s, outgoing: s.outgoing.map((o) => (o.id === f.id ? { ...o, state: "failed", error: f.error } : o)) };
+    case "draft":
+      return f.text ? { ...s, draft: f.text } : noDraft(s);
   }
 }
 
 // 4000: blimpd says the session ended. Anything else is a dropped link, which the client reconnects.
 export function onClosed(s: ChatState, code: number): ChatState {
-  return { ...s, phase: code === 4000 ? "ended" : "reconnecting" };
+  return { ...noDraft(s), phase: code === 4000 ? "ended" : "reconnecting" };
 }
 
 export function queued(s: ChatState, o: { id: string; text: string; files: string[] }): ChatState {
@@ -105,6 +117,7 @@ function readFrame(data: unknown): Frame | null {
   if (m?.type === "reset" || m?.type === "unreadable") return { type: m.type };
   if (m?.type === "ack" && typeof m.id === "string") return { type: "ack", id: m.id };
   if (m?.type === "error" && typeof m.id === "string" && typeof m.error === "string") return { type: "error", id: m.id, error: m.error };
+  if (m?.type === "draft" && typeof m.text === "string") return { type: "draft", text: m.text };
   return null;
 }
 

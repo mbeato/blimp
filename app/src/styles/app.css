@@ -1059,6 +1059,11 @@ h2 {
   white-space: pre-wrap;
 }
 
+/* The reply being written: plain text off Claude's screen, its lines as they are. */
+.chat-msg.assistant.draft {
+  white-space: pre-wrap;
+}
+
 .chat-msg.assistant > :first-child {
   margin-top: 0;
 }

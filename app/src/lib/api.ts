@@ -309,9 +309,10 @@ export class Api {
     return this.wsUrl("/events");
   }
 
-  // A Claude session's conversation as chat messages, and a way to type into it (lib/chat.ts).
+  // A Claude session's conversation as chat messages, and a way to type into it (lib/chat.ts). draft: with the
+  // live preview of the reply being written (an older blimpd ignores it).
   chatUrl(name: string) {
-    return this.wsUrl(`/sessions/${encodeURIComponent(name)}/chat`);
+    return this.wsUrl(`/sessions/${encodeURIComponent(name)}/chat`, { draft: 1 });
   }
 
   // A live view of a server browser tab (lib/serverview.ts).

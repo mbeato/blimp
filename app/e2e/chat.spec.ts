@@ -8,8 +8,9 @@ import { asked, e2e, elicitationHook, fakeClaude, fixtureDir, frontChat, frontTa
 const name = `blimpe2e-chat-${process.pid}`;
 const shell = `blimpe2e-chatsh-${process.pid}`;
 const steps = `blimpe2e-chatsteps-${process.pid}`;
+const drafting = `blimpe2e-chatdraft-${process.pid}`;
 
-test.afterAll(() => (killSession(name), killSession(shell), killSession(steps)));
+test.afterAll(() => (killSession(name), killSession(shell), killSession(steps), killSession(drafting)));
 test.afterEach(() => notWaiting(name));
 
 test("a Claude session opens as chat, shows its conversation, and follows new replies", async ({ page }) => {
@@ -192,4 +193,32 @@ test("a run of tool calls is one row, which opens to show each call", async ({ p
   await row.getByRole("button", { name: "3 steps" }).click();
   await expect(chat.locator(".chat-msg.tool")).toHaveCount(3);
   await expect(chat.locator(".chat-msg.tool .chat-tool-summary")).toHaveText(["Ran `bun test`", "Ran `bun run build`", "Ran `git status`"]);
+});
+
+test("the reply being written shows as plain text, and gives way to the reply once it's logged", async ({ page }) => {
+  const dir = fixtureDir("chat-draft");
+  // Claude Code's screen while it writes (blimpd's draft.ts): the reply's block, the input box between two rules,
+  // and esc to interrupt under it.
+  const rule = "─".repeat(60);
+  writeFileSync(join(dir, "screen.txt"), ["❯ How do tides work?", "", "● Tides come from the Moon's pull on the oceans.", "", rule, "❯ ", rule, "  esc to interrupt", ""].join("\n"));
+  const file = fakeClaude(drafting, dir, [asked("How do tides work?")], ["sh", "-c", "cat screen.txt; exec cat"]);
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  const status = join(statusDir, `${drafting}.json`);
+  writeFileSync(status, JSON.stringify({ state: "working", at: Date.now() }));
+  try {
+    await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+    await openApp(page, { dir, session: drafting, view: "chat" });
+    const chat = frontChat(page);
+    const draft = chat.locator(".chat-msg.assistant.draft");
+    await expect(draft).toHaveText("Tides come from the Moon's pull on the oceans.", { timeout: 10_000 });
+    appendFileSync(file, JSON.stringify(said("Tides come from the **Moon's** pull on the oceans.")) + "\n");
+    await expect(chat.locator(".chat-msg.assistant strong")).toHaveText("Moon's");
+    await expect(draft).toHaveCount(0);
+    // The screen still shows it, but blimpd sees the log has it: it doesn't come back.
+    await page.waitForTimeout(1000);
+    await expect(draft).toHaveCount(0);
+  } finally {
+    rmSync(status, { force: true });
+  }
 });

@@ -62,6 +62,32 @@ test("closing with 4000 ends the chat; anything else reconnects", () => {
   expect(onClosed(live(), 1006).phase).toBe("reconnecting");
 });
 
+test("a draft frame shows the reply being written; an empty one removes it", () => {
+  let s = onFrame(live(), { type: "draft", text: "How tides" });
+  expect(s.draft).toBe("How tides");
+  s = onFrame(s, { type: "draft", text: "How tides work" });
+  expect(s.draft).toBe("How tides work");
+  s = onFrame(s, { type: "draft", text: "" });
+  expect("draft" in s).toBe(false);
+});
+
+test("a reply in an append removes the draft; other messages leave it", () => {
+  const tool = { id: "t", at: 3, role: "tool" as const, name: "Bash", summary: "Ran ls", input: "ls" };
+  let s = onFrame(live(), { type: "draft", text: "How tides" });
+  s = onFrame(s, { type: "append", messages: [tool] });
+  expect(s.draft).toBe("How tides");
+  s = onFrame(s, { type: "append", messages: [says("b", "How tides work")] });
+  expect(s.draft).toBeUndefined();
+});
+
+test("a history, a reset and a closed socket remove the draft", () => {
+  const s = onFrame(live(), { type: "draft", text: "How tides" });
+  expect(onFrame(s, { type: "history", messages: [] }).draft).toBeUndefined();
+  expect(onFrame(s, { type: "reset" }).draft).toBeUndefined();
+  expect(onClosed(s, 1006).draft).toBeUndefined();
+  expect(onClosed(s, 4000).draft).toBeUndefined();
+});
+
 // A socket the test drives by hand.
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -99,6 +125,8 @@ test("the client sends an input with an id and marks it sent on ack", () => {
   expect(ws.sent).toEqual([{ type: "input", id: "m1", text: "hello" }]);
   ws.frame({ type: "ack", id: "m1" });
   expect(c.state.outgoing[0].state).toBe("sent");
+  ws.frame({ type: "draft", text: "Hi" });
+  expect(c.state.draft).toBe("Hi");
   c.close();
 });
 
