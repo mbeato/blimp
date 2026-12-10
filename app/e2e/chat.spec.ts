@@ -350,6 +350,10 @@ test("scrolled up, the chat stays put and Jump to latest counts what came, then 
   await jump.click();
   await expect(jump).toHaveCount(0);
   await expect.poll(fromEnd).toBeLessThanOrEqual(24);
+  // A pane too narrow for the margin still shows it (on the message box's top edge).
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await expect(jump).toBeVisible();
 });
 
 test("a code block's Copy copies its code, and a reply copies as plain text or as Markdown", async ({ page, context }) => {

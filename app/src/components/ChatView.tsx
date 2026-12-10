@@ -361,7 +361,7 @@ export function ChatView(props: {
             <div className="chat-jump-anchor">
               <div className="chat-r">
                 <button
-                  className="chat-c3 chat-jump"
+                  className="chat-jump"
                   onClick={() => {
                     stick.current = true;
                     setAway(false);

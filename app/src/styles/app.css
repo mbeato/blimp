@@ -2356,7 +2356,7 @@ button.chat-card:hover {
 }
 
 /* A narrower pane: the margin goes first (a reply's Copy buttons then float at its top right, times are left
-   out), then the rail and the gaps tighten. */
+   out, Jump to latest moves onto the box), then the rail and the gaps tighten. */
 @container chat (max-width: 760px) {
   .chat-scroll,
   .chat-notice-row,
@@ -2393,9 +2393,14 @@ button.chat-card:hover {
   .chat-acts .chat-when {
     display: none;
   }
+  /* Jump to latest sits on the message box's top edge, at its right. */
+  .chat-jump-anchor {
+    bottom: -14px;
+  }
   .chat-r > .chat-jump {
     grid-column: 2;
     justify-self: end;
+    margin-right: 12px;
   }
 }
 
