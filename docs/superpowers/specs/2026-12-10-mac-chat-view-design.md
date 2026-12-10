@@ -33,11 +33,11 @@ Base branch: a new branch `mac-chat` off `antigravity-session-list` (or off `mai
 
 ### What you see
 
-- Each split in the session pane has a switch in its header: **Chat | Terminal**. A command, **Show Chat or Terminal** (View menu, ⇧⌘J), flips the focused split.
+- Each agent session has a switch above its terminal: **Chat | Terminal**. It sits at the right end of the strip the Run bar uses, because a split's header shows only when there are two or more splits. A command, **Show Chat or Terminal** (View menu, ⇧⌘J), flips the focused split.
 - Both views are the same running session. Switching restarts nothing. The terminal view is today's `TerminalView`, unchanged; it stays mounted and hidden while chat shows, so switching is instant and its scrollback is kept.
 - A new setting, **Open sessions as**: Chat or Terminal. It ships as Chat. Set to Terminal, blimp behaves as it does today, with chat one click away.
 - blimp remembers the view last picked for each session (by session name, on this Mac), and forgets it when the session ends.
-- A session that can't be shown as chat opens as Terminal, and the Chat side of the switch is greyed out with a reason on hover ("Chat isn't available for a shell", "…for Codex yet"). In stage 1 that is every session that isn't Claude Code: a shell, a run, a custom kind such as PenHarness, Codex, Antigravity.
+- A session that can't be shown as chat opens as Terminal. In stage 1 that is every session that isn't Claude Code. Codex and Antigravity sessions get the switch with its Chat side greyed out and a reason on hover ("Chat isn't available for Codex yet"). A shell, a run and a custom kind such as PenHarness get no switch: they have no strip above the terminal, and nothing there would ever be a chat.
 - The session list, the asking and unread marks, splits, pop-out windows and the layout do not change.
 
 ### What the chat shows
@@ -76,7 +76,7 @@ When a session waits on something the chat can't answer (`prompt.kind` is `other
 
 ### Server change
 
-One field on `Session`: `chat?: true`, set when blimpd can serve the session's conversation as chat. In stage 1: a Claude kind (`isClaudeKind`) with a known `sessionId`, or one asking whether to trust its folder. The app shows chat only when it is there (an older blimpd: absent, so terminal only). Stages 2 and 3 then turn chat on for Codex and Antigravity with no app change to the switch.
+One field on `Session`: `chat?: true`, set when blimpd can serve the session's conversation as chat. In stage 1: every Claude kind (harness `claude` or `glm`). One that has no conversation yet (just started) is still a chat: the socket says so, and the view shows "There's no conversation to show yet." until Claude starts. The app shows chat only when the field is there (an older blimpd: absent, so terminal only). Stages 2 and 3 then turn chat on for Codex and Antigravity with no app change to the switch.
 
 Nothing else is needed from the server. Read in the code on 2026-12-10: the session list already carries the whole `Prompt` and the time its wait started (`Session.prompt` in `src/sessions.ts`; the app's type is narrower than what is sent), and the chat socket takes the Mac's token as it takes the phone's.
 
@@ -89,6 +89,7 @@ New files, so the session pane (1,300 lines) grows by the switch only:
 - `components/ChatView.tsx`: the list, the working line and the message box.
 - `components/ChatMessageView.tsx`: one message of each role.
 - `components/PromptCard.tsx`: permission, question, plan and trust.
+- `components/ViewSwitch.tsx`: the switch.
 
 Changed files:
 
@@ -112,7 +113,7 @@ Live preview of a reply as it is written; a button for plan and auto-accept mode
 ### Testing
 
 - `lib/chat.ts` and `lib/chatview.ts`: unit tests (`bun test src`), with made-up frames.
-- The view: the app's end-to-end tests (Playwright against the browser build and its fake server): switch and setting, each message role, each prompt kind and its answer, send and its errors, a dropped socket, a session with no chat.
+- The view: the app's end-to-end tests (Playwright against the browser build and a real test blimpd, with a session made to look like Claude Code): switch and setting, each message role, each prompt kind and its answer, send and its errors, a dropped socket, a session with no chat.
 - `blimpd`: a test for when `chat` is set.
 - On the real server, by hand, with Claude Code's version written down: send, a picture, a permission, a question dialog, deny with a reason, stop, switch views in the middle of each.
 
