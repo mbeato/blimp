@@ -17,6 +17,7 @@ const view: UsageView = {
   accounts: [
     { ...sum({ input: 1_000_000, output: 150_000, cacheRead: 1_000_000, cacheWrite: 400_000, cost: 1200 }), id: "A", email: "a@x.com" },
     { ...sum({ input: 200_000, output: 50_000, cacheRead: 500_000, cacheWrite: 100_000, cost: 34.5 }), id: "codex" },
+    { ...sum({ input: 300, output: 2, cacheRead: 700, cost: 0.5 }), id: "antigravity" },
     { ...sum({ input: 950 }), id: "" },
   ],
   models: [
@@ -94,6 +95,7 @@ const SNAPSHOT = [
   "By account                                         in      out   cached        cost",
   "a@x.com                                            1M     150K     1.4M      $1,200",
   "Codex                                            200K      50K     600K      $34.50",
+  "Antigravity                                       300        2      700       $0.50",
   "Before account tracking                           950        0        0          $0",
   "",
   "By model                                           in      out   cached        cost",

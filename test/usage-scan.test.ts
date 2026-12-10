@@ -15,7 +15,7 @@ let n = 0;
 const fresh = (): Required<ScanDirs> => {
   const d = join(root, `t${++n}`);
   mkdirSync(d, { recursive: true });
-  return { usage: join(d, "usage"), claude: join(d, "claude"), codex: join(d, "codex"), accounts: join(d, "accounts"), record: join(d, "claude.json"), prices: join(d, "prices.json") };
+  return { usage: join(d, "usage"), claude: join(d, "claude"), codex: join(d, "codex"), antigravity: join(d, "agy"), accounts: join(d, "accounts"), record: join(d, "claude.json"), prices: join(d, "prices.json") };
 };
 
 const H = 3_600_000;
@@ -246,6 +246,45 @@ test("Codex's limit: the newest rate_limits lands in meta.codexLimit; an older l
   expect(JSON.parse(meta(d, "codexLimit")!)).toMatchObject({ at: T0 + 2 * H, primary: { used_percent: 55 } });
 });
 
+const CONV = "0183519c-7164-4356-bed0-66946a0fbe32";
+const agyFile = (d: ScanDirs, name = "transcript.jsonl", conv = CONV) => join(d.antigravity!, "brain", conv, ".system_generated", "logs", name);
+const agyReply = (step: number, model: string, input: number, cached: number, output: number, at = T0) =>
+  JSON.stringify({ step_index: step, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: iso(at).replace(/\.\d{3}Z$/, "Z"), model, input_tokens: input, cache_read_tokens: cached, output_tokens: output, thinking: "…" }) + "\n";
+const agyStep = (step: number) => JSON.stringify({ step_index: step, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: iso(T0), content: "hi" }) + "\n";
+
+test("Antigravity: each reply once, under its model's family and its conversation's folder; transcript_full.jsonl isn't read", () => {
+  const d = fresh();
+  mkdirSync(d.antigravity, { recursive: true });
+  const idx = new Database(join(d.antigravity, "conversation_summaries.db"));
+  idx.run("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT, status TEXT, last_modified_time TEXT)");
+  idx.run("INSERT INTO conversation_summaries VALUES (?, '', '', ?, '', '')", [CONV, JSON.stringify(["file:///home/u/agy"])]);
+  idx.close();
+  const text = agyStep(0) + agyReply(3, "gemini-4-neon-high", 27743, 0, 560) + agyReply(8, "gemini-4-neon-high", 28353, 27744, 475, T0 + H);
+  put(agyFile(d), text);
+  put(agyFile(d, "transcript_full.jsonl"), text);
+  put(join(d.antigravity, "brain", CONV, ".system_generated", "logs", "chunks", "transcript", "0.jsonl"), text);
+  expect(scan(d, NOW)).toEqual({ files: 1, replies: 2 });
+  expect(rows(d)).toEqual([
+    { hour: Math.floor(T0 / H), account: "antigravity", model: "gemini-4-neon", project: "/home/u/agy", helper: 0, tier: "", replies: 1, input: 27743, output: 560, cache_read: 0, write_5m: 0, write_1h: 0 },
+    { hour: Math.floor(T0 / H) + 1, account: "antigravity", model: "gemini-4-neon", project: "/home/u/agy", helper: 0, tier: "", replies: 1, input: 28353, output: 475, cache_read: 27744, write_5m: 0, write_1h: 0 },
+  ]);
+  // A second scan after one more reply adds only that reply.
+  appendFileSync(agyFile(d), agyStep(9) + agyReply(14, "gemini-4-neon-high", 17313, 56095, 379, T0 + H));
+  expect(scan(d, NOW)).toEqual({ files: 1, replies: 1 });
+  expect(rows(d)[1]).toMatchObject({ replies: 2, input: 28353 + 17313, cache_read: 27744 + 56095, output: 475 + 379 });
+  expect(scan(d, NOW)).toEqual({ files: 0, replies: 0 });
+});
+
+test("Antigravity: -tiered and the thinking level come off; another name is kept as logged; no index, no folder", () => {
+  const d = fresh();
+  put(agyFile(d), agyReply(1, "gemini-4-hydrogen-tiered-xhigh", 10, 5, 1) + agyReply(2, "gemini-4-hydrogen-tiered-high", 10, 5, 1) + agyReply(3, "gemini-4-pro", 1, 0, 1));
+  scan(d, NOW);
+  expect(rows(d).map((r) => [r.model, r.project, r.replies])).toEqual([
+    ["gemini-4-hydrogen", "", 2],
+    ["gemini-4-pro", "", 1],
+  ]);
+});
+
 test("a file gone from disk leaves the files table and its totals stay; a file that shrank is left alone", () => {
   const d = fresh();
   const a = session(d, "a.jsonl");
@@ -271,7 +310,7 @@ test("scanEnded is set, and seen keys older than 40 days go", () => {
   db.close();
 });
 
-test("no Claude or Codex folder at all: nothing read, and the scan still ends", () => {
+test("no Claude, Codex or Antigravity folder at all: nothing read, and the scan still ends", () => {
   const d = fresh();
   expect(scan(d, NOW)).toEqual({ files: 0, replies: 0 });
   expect(meta(d, "scanEnded")).toBe(String(NOW));
