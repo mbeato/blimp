@@ -15,6 +15,8 @@ These screenshots come from the browser build that the end-to-end tests use. The
 - Sessions run in **zmx**, a small program that keeps terminal sessions alive. When you close the app, your sessions keep running on the server. With user systemd, this needs linger (see [Requirements](#requirements)). On a Mac server, you must stay logged in at that Mac's desktop (see [A Mac as the server](#a-mac-as-the-server)).
 - blimp is one more way to attach to those sessions. A plain terminal still works at the same time. On the server, `zmx list` shows the same sessions, and `zmx attach <name>` joins one. If you type in one place, the text shows in both places.
 
+In the Mac app, a Claude Code session can show its conversation as a chat or as its terminal. Both are the same running session. The **Chat | Terminal** switch is at the right end of the strip above the session (View > Show Chat or Terminal, ⇧⌘J). Settings > Open sessions as picks which one a session opens in. Menus, sign-in and anything the chat can't answer stay in the terminal, one click away.
+
 There is also an iPhone app. It shows your sessions and their chat, and you can answer prompts and talk to Claude by voice. It is not released yet. See [ios/README.md](ios/README.md).
 
 The server can also answer a prompt without the terminal. The phone sends the answer, and blimpd types the same keys you would. It types them only if Claude still asks the same thing. If you already answered on the Mac, nothing is typed. "No, because…" is one step: blimpd presses Esc, then types your reason as a message. A permission prompt also says what Claude wants to run or change: the whole command, the file, or the web address. A command that pushes, deploys, force-resets or deletes things is marked as risky.

@@ -272,6 +272,70 @@ The page describes the menu and Rust draws it, so none of this runs in the Linux
   Do: right-click a Claude session, pick Give a Secret…, type the name `TEST_SECRET` and paste any text as the value. Click Save and Tell Claude. Then ask Claude "is TEST_SECRET set up? don't show it".
   Expect: the dialog closes. Claude gets a note saying where the file is, and the note does not have the value. Claude reads the file without printing the value. Settings > Models lists TEST_SECRET. Remove takes it away. blimp refuses to list `~/.blimp/secrets`: in the files on the left (Home), unfolding `.blimp` then `secrets` folds it back at once, and nothing in it shows. ⌘P from a folder above it does not list `TEST_SECRET`. In Open Folder (⌘O), Browse into `.blimp` then `secrets` shows "that's one of blimp's own files".
 
+## Chat view
+
+Against a real Claude Code session on the server. Claude Code's version (`claude --version` on the server): ________
+
+- [ ] **Open as chat.**
+  Do: with Settings > Open sessions as on Chat, open a folder with a Claude session that has a conversation.
+  Expect: the split shows the conversation as chat: your messages on the right, Claude's replies formatted, tool calls as small lines that open on a click. The strip above it has Chat | Terminal at its right end, with Chat on.
+
+- [ ] **Switch to the terminal and back in the middle of a reply.**
+  Do: send something that makes Claude work for a while. While it works, click Terminal, then Chat, a few times.
+  Expect: each switch is instant. The terminal shows Claude working, with its scrollback; the chat shows "Working…" and the reply when it lands. Nothing restarts.
+
+- [ ] **Send a message with a new line.**
+  Do: type a line, press ⇧Enter, type a second line, press Enter.
+  Expect: the box empties, the message shows dimmed as yours, then as sent once Claude has it. Claude gets both lines as one message.
+
+- [ ] **Paste a screenshot and send it.**
+  Do: take a screenshot to the clipboard (⇧⌃⌘4), click in the chat's box, press ⌘V, type a question and send.
+  Expect: the picture's name shows over the box while it uploads and until you send. Claude answers about the picture. (The chat shows the picture by its name only.)
+
+- [ ] **Answer a permission with each of its options.**
+  Do: ask Claude to run a command it must ask about. Answer with the first option; next time with the second; then the last.
+  Expect: the card shows the command and the options the terminal shows. Each click is typed once (the card's buttons go off after it) and Claude goes on as it would from the terminal.
+
+- [ ] **Deny with a reason.**
+  Do: on a permission card, type a reason in "No, because…" and click Send reason.
+  Expect: the prompt closes, your reason is sent as your message, and Claude replies to it.
+
+- [ ] **Answer a question dialog with two questions.**
+  Do: ask Claude to ask you two questions with AskUserQuestion (one single choice, one multi choice). Pick answers, type one of your own, and click Submit.
+  Expect: Claude gets every answer as you gave it (the tool's result lists them), and the card goes.
+
+- [ ] **Approve a plan.**
+  Do: put Claude in plan mode in the terminal (Shift+Tab), ask for a short plan, switch to Chat.
+  Expect: the card shows the plan formatted, with the options the terminal shows. Approving it starts the work.
+
+- [ ] **Stop a running turn.**
+  Do: while Claude works, click Stop on the "Working…" line.
+  Expect: Claude stops, as with Esc in the terminal.
+
+- [ ] **⇧⌘J.**
+  Do: with a Claude split focused, press ⇧⌘J twice. Look in the View menu.
+  Expect: the split flips to the terminal and back. View has Show Chat or Terminal with ⇧⌘J.
+
+- [ ] **The setting on Terminal.**
+  Do: set Settings > Open sessions as to Terminal. Open a Claude session you never switched.
+  Expect: it opens as its terminal, with Chat one click away. A session you switched before keeps the view you picked.
+
+- [ ] **A GLM session and a Morph session.**
+  Do: start a GLM session and a Morph session from the + menu, and send each a message from the chat.
+  Expect: both open as chat and work as a Claude session does.
+
+- [ ] **A Codex session shows the switch with Chat off.**
+  Do: open a Codex session.
+  Expect: the strip has Chat | Terminal with Terminal on. Chat is greyed out; hovering it says "Chat isn't available for Codex yet".
+
+- [ ] **Send Path to Session lands in the chat's box.**
+  Do: with a Claude session's split on Chat, type a few words in the box, then right-click a file in the files pane and pick Send Path to Session.
+  Expect: the file's path is added to the box where the cursor was, not sent, with the box focused. Switch to Terminal: Claude's own input box is empty.
+
+- [ ] **Two servers keep their own picks.**
+  Do: with two servers added, switch a session on each to the view the setting doesn't give. Quit blimp and open it again.
+  Expect: each session still shows the view you picked for it, on both servers.
+
 ## Notifications and Dock
 
 - [ ] **Permission prompt and banner.**
