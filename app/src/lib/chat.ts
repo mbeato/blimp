@@ -25,6 +25,7 @@ export type ChatState = {
   outgoing: Outgoing[];
   notice?: string; // why an answer, a stop or a deny wasn't typed ("the question changed")
   draft?: string; // the reply Claude is writing, as plain text off its screen, until the log has it
+  queued?: string[]; // the messages Claude Code holds queued, off its screen
 };
 
 export const initial: ChatState = { phase: "connecting", messages: [], outgoing: [] };
@@ -36,11 +37,19 @@ export type Frame =
   | { type: "unreadable" }
   | { type: "ack"; id: string }
   | { type: "error"; id: string; error: string }
-  | { type: "draft"; text: string };
+  | { type: "draft"; text: string }
+  | { type: "queued"; messages: string[] }
+  | { type: "unqueued"; id: string; text: string };
 
 const noDraft = (s: ChatState): ChatState => {
   if (s.draft === undefined) return s;
   const { draft: _, ...rest } = s;
+  return rest;
+};
+
+const noQueue = (s: ChatState): ChatState => {
+  if (s.queued === undefined) return s;
+  const { queued: _, ...rest } = s;
   return rest;
 };
 
@@ -62,7 +71,7 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
   switch (f.type) {
     case "history":
       // A sent message is in the log by now, or was before this history's end.
-      return { ...noDraft(s), phase: "live", messages: f.messages, outgoing: s.outgoing.filter((o) => o.state !== "sent") };
+      return { ...noQueue(noDraft(s)), phase: "live", messages: f.messages, outgoing: s.outgoing.filter((o) => o.state !== "sent") };
     case "append": {
       // The log only shows typed prompts as user messages, so each one arriving is the oldest sent message, now
       // there. One at a time: a message sent while Claude works is queued, and logged only when its turn comes.
@@ -74,7 +83,7 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
       return { ...base, messages: merge(s.messages, f.messages), outgoing };
     }
     case "reset":
-      return { ...noDraft(s), messages: [] };
+      return { ...noQueue(noDraft(s)), messages: [] };
     case "unreadable":
       return { ...s, phase: "unreadable", messages: [] };
     case "ack":
@@ -85,12 +94,17 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
       return { ...s, outgoing: s.outgoing.map((o) => (o.id === f.id ? { ...o, state: "failed", error: f.error } : o)) };
     case "draft":
       return f.text ? { ...s, draft: f.text } : noDraft(s);
+    case "queued":
+      return f.messages.length ? { ...s, queued: f.messages } : noQueue(s);
+    case "unqueued":
+      // The text goes to the message box (ChatClient's onUnqueued), not into the state.
+      return s;
   }
 }
 
 // 4000: blimpd says the session ended. Anything else is a dropped link, which the client reconnects.
 export function onClosed(s: ChatState, code: number): ChatState {
-  return { ...noDraft(s), phase: code === 4000 ? "ended" : "reconnecting" };
+  return { ...noQueue(noDraft(s)), phase: code === 4000 ? "ended" : "reconnecting" };
 }
 
 export function queued(s: ChatState, o: { id: string; text: string; files: string[] }): ChatState {
@@ -120,6 +134,8 @@ function readFrame(data: unknown): Frame | null {
   if (m?.type === "ack" && typeof m.id === "string") return { type: "ack", id: m.id };
   if (m?.type === "error" && typeof m.id === "string" && typeof m.error === "string") return { type: "error", id: m.id, error: m.error };
   if (m?.type === "draft" && typeof m.text === "string") return { type: "draft", text: m.text };
+  if (m?.type === "queued" && Array.isArray(m.messages)) return { type: "queued", messages: m.messages.filter((x: unknown) => typeof x === "string") };
+  if (m?.type === "unqueued" && typeof m.id === "string" && typeof m.text === "string") return { type: "unqueued", id: m.id, text: m.text };
   return null;
 }
 
@@ -133,14 +149,17 @@ export class ChatClient {
   private closed = false;
   private Socket: typeof WebSocket;
   private newId: () => string;
+  private onUnqueued: (text: string) => void;
 
   constructor(
     private url: () => string | null,
     private onChange: (s: ChatState) => void,
-    deps: { WebSocket?: typeof WebSocket; id?: () => string } = {},
+    // onUnqueued: the text of the queued messages unqueue took back, for the message box.
+    deps: { WebSocket?: typeof WebSocket; id?: () => string; onUnqueued?: (text: string) => void } = {},
   ) {
     this.Socket = deps.WebSocket ?? WebSocket;
     this.newId = deps.id ?? (() => crypto.randomUUID());
+    this.onUnqueued = deps.onUnqueued ?? (() => {});
     this.connect();
   }
 
@@ -171,7 +190,8 @@ export class ChatClient {
     ws.onmessage = (e) => {
       if (ws !== this.ws) return;
       const f = readFrame(e.data);
-      if (f) this.set(onFrame(this.s, f));
+      if (f?.type === "unqueued") this.onUnqueued(f.text);
+      else if (f) this.set(onFrame(this.s, f));
     };
     ws.onclose = (e) => {
       if (ws !== this.ws || this.closed) return;
@@ -220,6 +240,11 @@ export class ChatClient {
 
   stop() {
     this.write({ type: "interrupt", id: this.newId() });
+  }
+
+  // Takes Claude Code's queued messages back: their text comes to onUnqueued.
+  unqueue() {
+    this.write({ type: "unqueue", id: this.newId() });
   }
 
   // Esc only while Claude still waits on the prompt that started at `at`.

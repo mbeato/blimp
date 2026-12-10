@@ -11,8 +11,9 @@ const steps = `blimpe2e-chatsteps-${process.pid}`;
 const drafting = `blimpe2e-chatdraft-${process.pid}`;
 const jobbing = `blimpe2e-chatjob-${process.pid}`;
 const agenting = `blimpe2e-chatagent-${process.pid}`;
+const queueing = `blimpe2e-chatqueue-${process.pid}`;
 
-test.afterAll(() => [name, shell, steps, drafting, jobbing, agenting].forEach(killSession));
+test.afterAll(() => [name, shell, steps, drafting, jobbing, agenting, queueing].forEach(killSession));
 test.afterEach(() => notWaiting(name));
 
 test("a Claude session opens as chat, shows its conversation, and follows new replies", async ({ page }) => {
@@ -220,6 +221,30 @@ test("the reply being written shows as plain text, and gives way to the reply on
     // The screen still shows it, but blimpd sees the log has it: it doesn't come back.
     await page.waitForTimeout(1000);
     await expect(draft).toHaveCount(0);
+  } finally {
+    rmSync(status, { force: true });
+  }
+});
+
+// Edit (which presses Up and Ctrl+U in Claude's box) isn't tried here: a cat session has no input box to take them.
+test("the messages Claude Code holds queued are listed under Queued", async ({ page }) => {
+  const dir = fixtureDir("chat-queued");
+  // Claude Code's screen with two messages queued (blimpd's draft.ts): above the input box, the Queued line under them.
+  const rule = "─".repeat(60);
+  const screen = ["❯ How do tides work?", "", "● Tides come from the Moon's pull.", "", "❯ first queued message", "", "❯ second one,", "  with two lines", "  ⎿  Queued · ctrl+x ctrl+s to send now", "", rule, "❯ Press up to edit queued messages", rule, "  esc to interrupt", ""];
+  writeFileSync(join(dir, "screen.txt"), screen.join("\n"));
+  fakeClaude(queueing, dir, [asked("How do tides work?")], ["sh", "-c", "cat screen.txt; exec cat"]);
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  const status = join(statusDir, `${queueing}.json`);
+  writeFileSync(status, JSON.stringify({ state: "working", at: Date.now() }));
+  try {
+    await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+    await openApp(page, { dir, session: queueing, view: "chat" });
+    const queued = frontChat(page).locator(".chat-queued");
+    await expect(queued.locator(".chat-queued-caption")).toContainText("Queued", { timeout: 10_000 });
+    await expect(queued.getByRole("button", { name: "Edit" })).toBeVisible();
+    await expect(queued.locator(".chat-msg.user.pending")).toHaveText(["first queued message", "second one,\nwith two lines"]);
   } finally {
     rmSync(status, { force: true });
   }

@@ -39,9 +39,11 @@ export function ChatView(props: {
   const linkRef = useRef(props.link);
   linkRef.current = props.link;
 
+  // The queued messages Edit took back (lib/chat.ts unqueue) go in the message box: set below, once the box is.
+  const unqueued = useRef<(text: string) => void>(() => {});
   useEffect(() => {
     if (!props.visible) return;
-    const c = new ChatClient(() => linkRef.current.api?.chatUrl(session.name) ?? null, setState);
+    const c = new ChatClient(() => linkRef.current.api?.chatUrl(session.name) ?? null, setState, { onUnqueued: (t) => unqueued.current(t) });
     client.current = c;
     setState(c.state);
     return () => {
@@ -139,6 +141,15 @@ export function ChatView(props: {
     props.pastes.set(name, paste);
     return () => void (props.pastes.get(name) === paste && props.pastes.delete(name));
   }, [props.visible, session.name, props.pastes]);
+  // After what's typed, on a new line, the box focused: sending it queues it again, as one message.
+  unqueued.current = (t: string) => {
+    const el = box.current!;
+    const v = el.value;
+    const next = v ? v + "\n" + t : t;
+    caret.current = next.length;
+    setText(next);
+    el.focus();
+  };
   useLayoutEffect(() => {
     if (caret.current === null) return;
     box.current!.setSelectionRange(caret.current, caret.current);
@@ -175,6 +186,9 @@ export function ChatView(props: {
   }, [props.visible, props.focused]);
 
   const notice = state.notice ?? local;
+  // A message you sent that Claude Code holds queued shows once, in the queued list.
+  const squash = (t: string) => t.replace(/\s+/g, " ").trim();
+  const queued = new Set((state.queued ?? []).map(squash));
   // What runs now (the activity block): Claude's pending tools are named there, not in the rows, and its background jobs.
   const working = session.state === "working";
   const pending = pendingTools(state.messages, working && !asked);
@@ -208,7 +222,7 @@ export function ChatView(props: {
           {rows(state.messages, pending).map((r) =>
             r.kind === "steps" ? <StepsRow key={r.id} tools={r.tools} /> : <ChatMessageView key={r.m.id} m={r.m} onOpenVisual={openVisual} fileUrl={fileUrl} />,
           )}
-          {state.outgoing.map((o) => (
+          {state.outgoing.filter((o) => !(o.state === "sent" && queued.has(squash(o.text)))).map((o) => (
             <div key={o.id} className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>
               {o.text}
               {o.state === "failed" && (
@@ -230,6 +244,21 @@ export function ChatView(props: {
             </div>
           ))}
           {state.draft && <div className="chat-msg assistant draft">{state.draft}</div>}
+          {state.queued && (
+            <div className="chat-queued">
+              <div className="chat-queued-caption">
+                Queued
+                <button onClick={() => (client.current?.clearNotice(), client.current?.unqueue())} title="Take the queued messages back into the message box">
+                  Edit
+                </button>
+              </div>
+              {state.queued.map((q, i) => (
+                <div key={i} className="chat-msg user pending">
+                  {q}
+                </div>
+              ))}
+            </div>
+          )}
           {state.phase === "unreadable" && (
             <div className="chat-status">
               There's no conversation to show yet.

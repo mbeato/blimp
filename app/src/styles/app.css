@@ -1043,6 +1043,36 @@ h2 {
   color: var(--fg-dim);
 }
 
+/* The messages Claude Code holds queued: pending bubbles under a small caption, with Edit, quiet like the activity block. */
+.chat-queued {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-queued-caption {
+  align-self: flex-end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.85em;
+  color: var(--fg-faint);
+}
+
+.chat-queued-caption button {
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: none;
+  color: var(--fg-dim);
+  font: inherit;
+  cursor: pointer;
+}
+
+.chat-queued-caption button:hover {
+  background: var(--selected);
+}
+
 .chat-msg.user.failed {
   border: 1px solid var(--danger);
 }

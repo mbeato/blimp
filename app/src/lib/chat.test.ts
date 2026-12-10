@@ -97,6 +97,16 @@ test("a history, a reset and a closed socket remove the draft", () => {
   expect(onClosed(s, 4000).draft).toBeUndefined();
 });
 
+test("a queued frame lists Claude Code's queued messages; [] removes them, as do a history, a reset and a closed socket", () => {
+  const s = onFrame(live(), { type: "queued", messages: ["first", "second"] });
+  expect(s.queued).toEqual(["first", "second"]);
+  expect("queued" in onFrame(s, { type: "queued", messages: [] })).toBe(false);
+  expect(onFrame(s, { type: "history", messages: [] }).queued).toBeUndefined();
+  expect(onFrame(s, { type: "reset" }).queued).toBeUndefined();
+  expect(onClosed(s, 1006).queued).toBeUndefined();
+  expect(onClosed(s, 4000).queued).toBeUndefined();
+});
+
 // A socket the test drives by hand.
 class FakeSocket {
   static all: FakeSocket[] = [];
@@ -170,5 +180,20 @@ test("a message still sending when the socket drops goes again with the same id"
   for (const end = Date.now() + 5000; FakeSocket.all.length < 2 && Date.now() < end; ) await new Promise((r) => setTimeout(r, 20));
   FakeSocket.all[1].open();
   expect(FakeSocket.all[1].sent).toEqual([{ type: "input", id: "m1", text: "hello" }]);
+  c.close();
+});
+
+test("unqueue goes out with an id, only on an open socket, and the text that comes back goes to onUnqueued", () => {
+  FakeSocket.all = [];
+  const back: string[] = [];
+  const c = new ChatClient(() => "ws://x/chat", () => {}, { WebSocket: FakeSocket as any, id: () => "q1", onUnqueued: (t) => back.push(t) });
+  const ws = FakeSocket.all[0];
+  c.unqueue();
+  expect(ws.sent).toEqual([]);
+  ws.open();
+  c.unqueue();
+  expect(ws.sent).toEqual([{ type: "unqueue", id: "q1" }]);
+  ws.frame({ type: "unqueued", id: "q1", text: "first\nsecond" });
+  expect(back).toEqual(["first\nsecond"]);
   c.close();
 });
