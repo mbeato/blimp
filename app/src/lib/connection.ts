@@ -342,6 +342,11 @@ export class ServerLink {
     return () => void this.visualListeners.delete(fn);
   }
 
+  // A page opened from this window (a visual's card in the chat): its folder's workbench opens it as if shown now.
+  openVisual(v: Visual) {
+    this.visualListeners.forEach((f) => f(v));
+  }
+
   private set(status: LinkStatus) {
     this.status = status;
     this.onChange(this);

@@ -1,7 +1,7 @@
 // Shared by the specs: zmx sessions named blimpe2e-*, and the app opened against the test blimpd.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 
@@ -125,6 +125,26 @@ export async function openSessionTab(page: Page, dir: string, session?: string) 
 // (or its only one).
 export const frontTab = (page: Page) => page.locator(".wb:not([hidden])");
 export const frontTerm = (page: Page) => frontTab(page).locator(".tpane-terms .term:not([hidden])").first();
+
+// A zmx session that looks like Claude Code to blimpd, with a conversation file the test can append to.
+// Returns the conversation's file. lines: Claude Code's own log entries.
+export function fakeClaude(name: string, dir: string, lines: object[] = []) {
+  const claude = process.env.BLIMP_E2E_CLAUDE!;
+  startSession(name, dir);
+  const pid = execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8" }).match(new RegExp(`name=${name}\\tpid=(\\d+)`))![1];
+  const sid = crypto.randomUUID();
+  mkdirSync(join(claude, "sessions"), { recursive: true });
+  mkdirSync(join(claude, "projects", "fake"), { recursive: true });
+  writeFileSync(join(claude, "sessions", `${pid}.json`), JSON.stringify({ sessionId: sid, status: "idle" }));
+  const file = join(claude, "projects", "fake", `${sid}.jsonl`);
+  writeFileSync(file, lines.map((l) => JSON.stringify(l) + "\n").join(""));
+  return file;
+}
+// Log entries as Claude Code writes them. The uuid is what blimpd's chat.ts makes each message's id from.
+export const said = (text: string) => ({ type: "assistant", uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), message: { content: [{ type: "text", text }] } });
+export const asked = (text: string) => ({ type: "user", uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), message: { role: "user", content: text } });
+// The front tab's chat on screen (a split's chat stays mounted, hidden, once shown).
+export const frontChat = (page: Page) => frontTab(page).locator(".chat:not([hidden])").first();
 
 // A split's terminal, by session.
 export const splitTerm = (page: Page, name: string) => frontTab(page).locator(`.tsplit[data-split="${name}"] .term`);

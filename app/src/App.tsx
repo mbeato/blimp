@@ -646,6 +646,8 @@ export function App() {
       "close-project": { run: () => setLayout((l) => l && closeTab(l, l.active)), enabled: !!layout && layout.active > 0 },
       "toggle-files": { run: () => toggle("files"), checked: show?.files },
       "toggle-terminal": { run: () => toggle("term"), checked: show?.term },
+      // On only for a focused split whose session can be shown as chat.
+      "toggle-view": { run: () => frontActions?.current.toggleView(), enabled: !!frontActions?.current.canToggleView() },
       "toggle-sessions": { run: () => toggle("sessions"), checked: show?.sessions },
       "toggle-browsers": { run: () => toggle("browsers"), enabled: frontPages, checked: show?.browsers },
       "text-bigger": { run: () => void changeSettings(textSize(getSettings(), 1)) },

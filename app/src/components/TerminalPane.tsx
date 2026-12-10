@@ -21,6 +21,10 @@ import { RunBar } from "./RunBar";
 import { runBar } from "../lib/runs";
 import { openWebLink } from "../lib/links";
 import { branchLine } from "../lib/work";
+import { hasSwitch, pick as pickView, PICKED_KEY, prune as pruneViews, readPicked, viewFor, whyNoChat, type View } from "../lib/chatview";
+import { useSettings } from "../lib/settings";
+import { ChatView } from "./ChatView";
+import { ViewSwitch } from "./ViewSwitch";
 
 // Things the window reaches into the pane for: ⌘N, a kind of session started from elsewhere
 // (Settings' Codex sign-in), and a session dropped here from another window at (x, y) in the page.
@@ -29,6 +33,7 @@ import { branchLine } from "../lib/work";
 // targets / send: a browser tab's Send to session (the folder's sessions, the focused split's
 // first; a page's file pasted into one after a line saying where it's from).
 // onScreen: the focused split's session, where the files pane's Send Path to Session types.
+// toggleView: Show Chat or Terminal, on the focused split; canToggleView: whether its session can be shown as chat.
 export type PaneActions = {
   newClaude: () => void;
   startKind: (kind: string) => void;
@@ -39,6 +44,8 @@ export type PaneActions = {
   // Pastes text into a session's prompt (a browser tab's Send to session).
   send: (name: string, text: string) => Promise<void>;
   onScreen: () => string | null;
+  toggleView: () => void;
+  canToggleView: () => boolean;
 };
 export const noActions: PaneActions = {
   newClaude: () => {},
@@ -49,6 +56,8 @@ export const noActions: PaneActions = {
   targets: () => [],
   send: async () => {},
   onScreen: () => null,
+  toggleView: () => {},
+  canToggleView: () => false,
 };
 
 const EARLIER_KEY = "blimp.earlierOpen";
@@ -74,6 +83,15 @@ const FALLBACK_KINDS: Kind[] = [
 const MIN_SPLIT_PX = 160;
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+
+// The views picked per session (lib/chatview.ts), as saved now.
+function savedViews() {
+  try {
+    return readPicked(localStorage.getItem(PICKED_KEY));
+  } catch {
+    return {};
+  }
+}
 
 function sessionPill(s: Session): Pill | null {
   if (s.pill) return s.pill;
@@ -211,12 +229,30 @@ export function TerminalPane(props: {
   const [listWidth, setListWidth] = useState(230);
   // Run bars closed with ×, by their key (lib/runs.ts): until a reply with other commands.
   const [hiddenRuns, setHiddenRuns] = useState<string[]>([]);
+  // Chat or Terminal, per split (lib/chatview.ts): the setting, unless a view was picked for the session on
+  // this Mac. Every tab and window shares the picks in localStorage, read again before each change so one
+  // tab's pick doesn't undo another's.
+  const settings = useSettings();
+  const [picked, setPicked] = useState(savedViews);
+  const changePicked = (f: (q: Record<string, View>) => Record<string, View>) => {
+    const next = f(savedViews());
+    try {
+      localStorage.setItem(PICKED_KEY, JSON.stringify(next));
+    } catch {}
+    setPicked(next);
+  };
+  const viewOf = (s: Session | undefined): View => (s ? viewFor(s, settings.sessionView, picked) : "terminal");
+  const setView = (name: string, v: View) => changePicked((q) => pickView(q, name, v));
+  // Sessions whose chat has been on screen: their ChatView stays mounted, hidden, beside the terminal.
+  const chatted = useRef(new Set<string>()).current;
   const box = useRef<HTMLDivElement>(null);
   // Moved to another window: not picked to fill an empty terminal here (the user can still
   // click or drag them back).
   const away = useRef(new Set<string>()).current;
   const seenElsewhere = useRef(new Set<string>()).current;
   const pastes = useRef(new Map<string, (text: string) => void>()).current;
+  // A split's chat on screen takes the files let go on it (ChatView), in place of its terminal.
+  const chatDrops = useRef(new Map<string, (items: Item[]) => void>()).current;
   // Divider positions, for the splits they were dragged for (another set of splits: equal again).
   const [sizes, setSizes] = useState<{ names: string; shares: number[] }>({ names: "", shares: [] });
   const terms = useRef<HTMLDivElement>(null);
@@ -272,6 +308,16 @@ export function TerminalPane(props: {
     if (!loaded) return;
     setMounted((m) => m.filter((n) => alive(n) || p.panes.includes(n)));
   }, [names]);
+  for (const n of chatted) if (!mounted.includes(n)) chatted.delete(n);
+
+  // A session that ended is forgotten, so a later one with its name starts from the setting.
+  const serverNames = (link.sessions ?? []).map((s) => s.name).join("\n");
+  useEffect(() => {
+    if (link.status !== "connected" || !link.sessions) return;
+    const live = link.sessions.map((s) => s.name);
+    const saved = savedViews();
+    if (Object.keys(pruneViews(saved, live)).length < Object.keys(saved).length) changePicked((q) => pruneViews(q, live));
+  }, [serverNames, link.status]);
 
   // Each split's share of the width. A split added, closed or moved makes them equal again.
   const shares = sizes.names === shown ? sizes.shares : equalShares(p.panes.length);
@@ -326,7 +372,8 @@ export function TerminalPane(props: {
     },
     // Uploads them to ~/.blimp/uploads under plain names, then types their paths in, as a paste:
     // Claude reads a file (a screenshot, say) from a path in the prompt.
-    dropFiles: (name, items) => void uploadInto(name, items),
+    // In chat view they're attached to the message instead.
+    dropFiles: (name, items) => (chatDrops.has(name) ? chatDrops.get(name)!(items) : void uploadInto(name, items)),
     targets: () => {
       const focused = p.panes[p.focus];
       const list = listed.filter((s) => !ended.has(s.name));
@@ -342,6 +389,14 @@ export function TerminalPane(props: {
     onScreen: () => {
       const name = p.panes[p.focus];
       return name && pastes.has(name) ? name : null;
+    },
+    toggleView: () => {
+      const s = sessionOf(p.panes[p.focus]);
+      if (s && !whyNoChat(s)) setView(s.name, viewOf(s) === "chat" ? "terminal" : "chat");
+    },
+    canToggleView: () => {
+      const s = sessionOf(p.panes[p.focus]);
+      return !!s && !whyNoChat(s);
     },
   };
 
@@ -770,6 +825,10 @@ export function TerminalPane(props: {
           const i = p.panes.indexOf(name);
           const s = i >= 0 ? sessionOf(name) : undefined;
           const bar = s ? runBar(s, running, hiddenRuns) : null;
+          const session = sessionOf(name);
+          const view = viewOf(session);
+          const chat = i >= 0 && view === "chat";
+          if (chat) chatted.add(name);
           return (
             <div
               key={name}
@@ -803,12 +862,16 @@ export function TerminalPane(props: {
                 </div>
               )}
               <div
-                // A Claude session's terminal starts below the Run bar's place, bar or not: the bar comes and
-                // goes without resizing Claude's terminal, and covers none of its rows.
-                className={"tsplit-body" + (sessionOf(name) && isClaude(sessionOf(name)!) ? " runbar-slot" : "")}
+                // An agent session's terminal starts below the Run bar's place, bar or not: the bar comes and
+                // goes without resizing the terminal, and covers none of its rows. The strip also has the
+                // Chat | Terminal switch. In chat view the terminal stays as it is, hidden under the chat
+                // (chat-on: visibility, not display, so xterm keeps its size and its screen).
+                className={"tsplit-body" + (session && hasSwitch(session) ? " runbar-slot" : "") + (chat ? " chat-on" : "")}
                 // A screenshot on the clipboard goes up like a dropped file, its path typed in. Caught
                 // before xterm's own paste, which would type nothing for an image.
                 onPasteCapture={(e) => {
+                  // In chat view the chat's message box takes it (ChatView).
+                  if (chat) return;
                   const items = pastedImages([...e.clipboardData.files], e.clipboardData.types.includes("text/plain"));
                   if (!items.length) return;
                   e.preventDefault();
@@ -826,12 +889,13 @@ export function TerminalPane(props: {
                     onHide={() => setHiddenRuns((h) => [...h.slice(-50), bar.key])}
                   />
                 )}
+                {session && hasSwitch(session) && <ViewSwitch view={view} off={whyNoChat(session)} onPick={(v) => v !== view && setView(name, v)} />}
                 <TerminalView
                   link={link}
                   name={name}
                   dir={dir}
                   visible={i >= 0}
-                  focused={props.front && i === p.focus}
+                  focused={props.front && i === p.focus && view === "terminal"}
                   onOpenPath={props.onOpenPath}
                   onOpenUrl={props.onOpenUrl}
                   pastes={pastes}
@@ -840,6 +904,18 @@ export function TerminalPane(props: {
                     closeSplit(name);
                   }}
                 />
+                {session && chatted.has(name) && (
+                  <ChatView
+                    link={link}
+                    session={session}
+                    visible={chat}
+                    focused={props.front && i === p.focus}
+                    onTerminal={() => setView(name, "terminal")}
+                    onOpenVisual={(id, title) => link.openVisual({ id, title, session: name, dir, source: id, at: Date.now() })}
+                    upload={uploadAll}
+                    drops={chatDrops}
+                  />
+                )}
               </div>
             </div>
           );
