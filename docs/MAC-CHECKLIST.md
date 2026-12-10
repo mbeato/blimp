@@ -282,7 +282,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **Open as chat.**
   Do: with Settings > Open sessions as on Chat, open a folder with a Claude session that has a conversation.
-  Expect: the split shows the conversation as chat: your messages on the right, Claude's replies formatted, tool calls as small lines that open on a click. The strip above it has Chat | Terminal at its right end, with Chat on.
+  Expect: the split shows the conversation as a quiet document anchored on the left (compare `docs/superpowers/specs/chat-quiet-document/a-full-dark.png`): your messages as tinted blocks with a left edge and their time in the margin, Claude's replies as plain formatted prose, tool calls as plain lines on a thin rail that open on a click. The strip above it has Chat | Terminal at its right end, with Chat on.
 
 - [ ] **Switch to the terminal and back in the middle of a reply.**
   Do: send something that makes Claude work for a while. While it works, click Terminal, then Chat, a few times.
@@ -313,7 +313,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
   Expect: the card shows the plan formatted, with the options the terminal shows. Approving it starts the work.
 
 - [ ] **Stop a running turn.**
-  Do: while Claude works, click Stop (the square button beside Send in the message box).
+  Do: while Claude works, click Stop (the button with a square and "Stop" beside Send in the message box).
   Expect: Claude stops, as with Esc in the terminal.
 
 - [ ] **A long reply as it is written.**
@@ -330,7 +330,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **A run of tool calls is one row; the running command is named.**
   Do: ask Claude for a task that runs several commands in a row (for example "run the tests, then git status, then list the files").
-  Expect: while a command runs, a small line at the end of the chat (on the left, with a spinning ring) says what the command is for in plain words (for example "Run the tests"), or else "Running <command>" without backticks or a leading `export …;` / `cd … &&`, cut with "…" if it is long, then fainter how long it has run counting up, and Stop is beside Send. All of it is in one font and size, no monospace. Between commands, while Claude thinks, the line says "Working… · " and the last command it ran in the same words (not one from before your message). A finished command's row in the chat shows the same plain words. The finished calls in a row show as one "N steps" line that opens to each call on a click and stays open as more are added.
+  Expect: while a command runs, a small line at the end of the chat (on the left, with a spinning ring) says what the command is for in plain words (for example "Run the tests"), or else "Running <command>" without backticks or a leading `export …;` / `cd … &&`, cut with "…" if it is long, then how long it has run counting up at the line's right end, and Stop is beside Send. All of it is in one font and size, no monospace. Between commands, while Claude thinks, the line says "Working… · " and the last command it ran in the same words (not one from before your message). A finished command's row in the chat shows the same plain words. The finished calls in a row show as one "N steps" line that opens to each call on a click and stays open as more are added.
 
 - [ ] **A foreground agent.**
   Do: ask Claude to use one agent (subagent) for a task that takes a while, for example "use an agent to find where the chat socket is opened".
@@ -342,15 +342,39 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **A background command with its last line.**
   Do: ask Claude to run a long command in the background, for example "run `for i in $(seq 60); do echo step $i; sleep 1; done` in the background".
-  Expect: a line "Command · <label> · <last output line> · in the background · <time>", all in the same font and size as the other lines (no separate "In the background" caption, no monospace); the last output line changes about every 10 s and the line is cut with "…" when long.
+  Expect: a line "Command · <label> · <last output line>", then fainter "in the background", and its time at the line's right end, all in the same font and size as the other lines (no separate "In the background" caption, no monospace); the last output line changes about every 10 s and the line is cut with "…" when long.
 
 - [ ] **Jobs still shown after the turn ends.**
   Do: with the background command above still running, let Claude finish its reply.
-  Expect: "Working…" and Stop go, but the job's line ("… · in the background · …") stays until the job ends. They show under a prompt card too.
+  Expect: "Working…" and Stop go, but the job's line ("… in the background") stays until the job ends. They show under a prompt card too.
 
-- [ ] **The chat fills the pane.**
-  Do: make the window wide (or full screen) with one split.
-  Expect: Claude's replies and the message box use the whole width of the pane, with a small margin at each side; your messages stay on the right.
+- [ ] **The chat stays a left-anchored column.**
+  Do: make the window wide (or full screen) with one split, then narrow the split step by step to its smallest.
+  Expect: wide, the text keeps to a column of about 680 px on the left with times to its right, no wide empty space on the left and nothing centred; the message box lines up with the text's left edge. Narrower, the times go first, then the rail and gaps get smaller; nothing overlaps or is cut off. Your messages, steps, the question card and the box all keep the same left edge.
+
+- [ ] **Light and dark.**
+  Do: switch Settings > Theme between Light and Dark with a conversation on screen that has steps, a code block, a table and a question card.
+  Expect: both look calm and readable; the fainter words (times, step summaries, hints) are still easy to read in Light. Tab through the chat: every button shows a focus ring.
+
+- [ ] **Code blocks and Copy.**
+  Do: ask Claude for a short code block in a language (for example "show a 5-line bash script"). Click Copy over it, then paste in a text editor. Hover the reply and click Copy, then Copy as Markdown, pasting each time.
+  Expect: the block shows its language over it; Copy says Copied and the paste is exactly the code, without "Copy" or the language. The reply's Copy pastes it as it reads (no `**` or backticks); Copy as Markdown pastes it as Claude wrote it. The two buttons show on hover and when you Tab to them, not otherwise.
+
+- [ ] **A session named in a reply opens it.**
+  Do: with two sessions in a folder, ask one to name the other in its reply by its session name (as in the session row's tooltip), once in plain text and once in backticks.
+  Expect: the plain one is a chip with the other session's mark and name; the backticked one stays code. A click on the chip opens that session as a click on its row would. A message from another session names it with the same chip.
+
+- [ ] **Jump to latest.**
+  Do: in a long conversation, scroll up while Claude works and replies.
+  Expect: the chat stays where you are while new messages come; "Jump to latest" shows at the bottom right with how many came ("2 new"). A click goes to the end, and from there the chat follows new messages again.
+
+- [ ] **The live end.**
+  Do: send something that makes Claude write a reply while it runs a command, then send two more messages while it works.
+  Expect: the reply being written ends in a blinking caret, with "Writing" to its right; the running command's line has a spinning ring on the rail and its time at the right end; the two messages show under "Queued, sends when this reply ends" with Edit, as blocks with a dashed edge. With System Settings > Accessibility > Display > Reduce motion on, the caret doesn't blink and the ring doesn't spin.
+
+- [ ] **The question card.**
+  Do: ask Claude to ask you one question with AskUserQuestion that has three options with descriptions.
+  Expect: a card with an amber left edge and an amber "?" to its left: the question as its title, "Pick one, or type your own answer", each option a row (label over description) that answers on a click, "Type something else" with Submit in the card's last line next to Dismiss. Typing an answer and pressing Enter sends it.
 
 - [ ] **⇧⌘J.**
   Do: with a Claude split focused, press ⇧⌘J twice. Look in the View menu.
