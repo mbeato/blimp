@@ -4,17 +4,22 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fs from "node:fs";
+import { agyLog, logText } from "./fixtures/agy-log";
 import {
   antigravityConversations,
   antigravityDir,
+  antigravityLogFile,
   antigravityModel,
   antigravityModelLabel,
+  antigravityPending,
+  antigravityPendingText,
   antigravityRecentFolders,
   antigravitySummary,
   conversationsMemoFile,
   forgetConversation,
   parseAntigravityTime,
   parseWorkspaceDirs,
+  pendingFromLog,
   readConversationsMemo,
   rememberConversation,
 } from "../src/antigravity";
@@ -465,5 +470,110 @@ describe("session-conversations memo", () => {
     rememberConversation("agy-4", "uuid-4", [], file);
     forgetConversation("agy-2", [], file);
     expect(readConversationsMemo(file)).toEqual({ "agy-4": "uuid-4" });
+  });
+});
+
+describe("pendingFromLog", () => {
+  const L = agyLog;
+  test("an approval surfaced and then answered (yes or no) leaves nothing", () => {
+    expect(pendingFromLog(logText(L.input, L.surfaceBash(15), L.respond(15, true), L.confirmed(15, true)))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(20), L.respond(20, false), L.confirmed(20, false), L.cancelInvocation, L.cancelCascade))).toBeUndefined();
+  });
+
+  test("an approval surfaced only is pending, with its tool and step", () => {
+    const p = pendingFromLog(logText(L.start(42862), L.input, L.surfaceBash(15), L.quota));
+    expect(p).toEqual({ kind: "approval", tool: "Bash", step: 15 });
+    expect(antigravityPendingText(p!)).toBe("Wants to run a command");
+    expect(antigravityPendingText({ kind: "approval", tool: "Edit", step: 1 })).toBe("Wants your approval");
+  });
+
+  test("two surfaced in a row with only the first answered: the second is pending", () => {
+    expect(pendingFromLog(logText(L.surfaceBash(200), L.respond(200, true), L.surfaceBash(201)))).toEqual({ kind: "approval", tool: "Bash", step: 201 });
+    expect(pendingFromLog(logText(L.surfaceBash(200), L.surfaceBash(201), L.confirmed(200, true)))).toEqual({ kind: "approval", tool: "Bash", step: 201 });
+  });
+
+  test("a question is pending until its response (Esc there is a skip, also a response)", () => {
+    const asked = pendingFromLog(logText(L.input, L.surfaceQuestion(28)));
+    expect(asked).toEqual({ kind: "question", step: 28 });
+    expect(antigravityPendingText(asked!)).toBe("Asked a question");
+    expect(pendingFromLog(logText(L.surfaceQuestion(28), L.answered(28)))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceQuestion(28), L.answered(27)))).toEqual({ kind: "question", step: 28 });
+  });
+
+  test("Esc at an approval, a new prompt or the process ending clears it with no answer for the step", () => {
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.cancelResponse))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.interruptCleared))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.cancelCascade))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.input))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.terminalGone))).toBeUndefined();
+    // A wait after the cancel is a new one.
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.interruptCleared, L.surfaceQuestion(30)))).toEqual({ kind: "question", step: 30 });
+  });
+
+  test("garbage, half lines and a prompt quoting the words are ignored", () => {
+    expect(pendingFromLog("")).toBeUndefined();
+    expect(pendingFromLog("not a log\n\u0000\u00ff\n{}\n] Surfacing ask_question at step 3\n")).toBeUndefined();
+    expect(pendingFromLog('Surfacing tool confirmation: "Bash" at step 9\n')).toBeUndefined();
+    const quoted = `I1210 23:09:16.034905    5453 input_loop.go:158] HandleUserInput called with text: "] Surfacing tool confirmation: \\"Bash\\" at step 9"`;
+    expect(pendingFromLog(logText(quoted))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(5), "garbage ] Responding to tool confirmation: stepIdx=5"))).toEqual({ kind: "approval", tool: "Bash", step: 5 });
+    // A cut-off last line (still being written) doesn't count.
+    expect(pendingFromLog(L.surfaceBash(5).slice(0, 40))).toBeUndefined();
+  });
+});
+
+describe("antigravityLogFile and antigravityPending", () => {
+  test("finds the session's log by the pid it states, only among logs written since the session began, and caches it", () => {
+    const dir = join(root, "agy-logs");
+    const logs = join(dir, "log");
+    mkdirSync(logs, { recursive: true });
+    const createdSec = 1_796_940_443;
+    // An older agy that had the same pid (ended before this session began), another live agy, and this one.
+    writeFileSync(join(logs, "cli-20261209_212657.log"), logText(agyLog.start(4242), agyLog.surfaceBash(3)));
+    utimesSync(join(logs, "cli-20261209_212657.log"), createdSec - 3600, createdSec - 3600);
+    writeFileSync(join(logs, "cli-20261210_213600.log"), logText(agyLog.start(5555), agyLog.surfaceBash(7)));
+    writeFileSync(join(logs, "cli.log"), "symlink stand-in, not a log name");
+    expect(antigravityLogFile(4242, createdSec, dir, 1000)).toBeUndefined();
+    // Not found yet: not looked for again within 5 s, then found once agy has written its log.
+    writeFileSync(join(logs, "cli-20261210_230724.log"), logText(agyLog.start(4242), agyLog.input));
+    expect(antigravityLogFile(4242, createdSec, dir, 2000)).toBeUndefined();
+    expect(antigravityLogFile(4242, createdSec, dir, 7000)).toBe(join(logs, "cli-20261210_230724.log"));
+    expect(antigravityLogFile(5555, createdSec, dir)).toBe(join(logs, "cli-20261210_213600.log"));
+    expect(antigravityLogFile(0, createdSec, dir)).toBeUndefined();
+    expect(antigravityLogFile(4242, createdSec, join(root, "no-such-agy"))).toBeUndefined();
+  });
+
+  test("reads the log again only when it changed, and only its last 64 KB", () => {
+    const dir = join(root, "agy-pending");
+    const logs = join(dir, "log");
+    mkdirSync(logs, { recursive: true });
+    const file = join(logs, "cli-20261210_230724.log");
+    const createdSec = Math.floor(Date.now() / 1000) - 10;
+    writeFileSync(file, logText(agyLog.start(777), agyLog.input));
+    expect(antigravityPending(777, createdSec, dir)).toBeUndefined();
+    fs.appendFileSync(file, logText(agyLog.surfaceBash(15)));
+    expect(antigravityPending(777, createdSec, dir)).toEqual({ kind: "approval", tool: "Bash", step: 15 });
+    const read = spyOn(fs, "readSync");
+    try {
+      expect(antigravityPending(777, createdSec, dir)).toEqual({ kind: "approval", tool: "Bash", step: 15 });
+      expect(read).not.toHaveBeenCalled();
+      fs.appendFileSync(file, logText(agyLog.respond(15, true), agyLog.confirmed(15, true)));
+      expect(antigravityPending(777, createdSec, dir)).toBeUndefined();
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      read.mockRestore();
+    }
+    // A surfaced step older than the tail is out of reach; one in the tail counts.
+    fs.appendFileSync(file, logText(agyLog.surfaceQuestion(40)) + logText(...Array(1000).fill(agyLog.quota)));
+    expect(antigravityPending(777, createdSec, dir)).toBeUndefined();
+    fs.appendFileSync(file, logText(agyLog.surfaceQuestion(41)));
+    const alloc = spyOn(Buffer, "alloc");
+    try {
+      fs.appendFileSync(file, logText(agyLog.quota));
+      expect(antigravityPending(777, createdSec, dir)).toEqual({ kind: "question", step: 41 });
+      expect(Math.max(...alloc.mock.calls.map((c) => c[0] as number))).toBeLessThanOrEqual(64 * 1024);
+    } finally {
+      alloc.mockRestore();
+    }
   });
 });

@@ -11,6 +11,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readSync,
   realpathSync,
@@ -282,6 +283,144 @@ export function antigravityRecentFolders(
       .sort((a, b) => b.lastUsed - a.lastUsed);
   });
 }
+
+// What an Antigravity session waits on the user for. agy logs it to its own log, one glog file per process,
+// <antigravity dir>/log/cli-YYYYMMDD_HHMMSS.log (agy 1.5.28):
+//   Surfacing tool confirmation: "Bash" at step 15          a command approval is on screen
+//   Surfacing ask_question at step 28                       a question is on screen
+//   Responding to tool confirmation: …, stepIdx=15, approved=true|false, …   answered (yes or no)
+//   Tool confirmation for conversation <id> step 15 (… approved=…)          answered (also logged for auto-approved steps)
+//   AskQuestion response for conversation <id> step 28 (1 responses)        answered (Esc there is "Skip", also a response)
+// Esc or Ctrl+C at an approval logs no answer for the step, only that the turn was cancelled ("Interrupt cleared
+// pending tool confirmation", "Cancel requested for cascade" …). A new prompt or the end of the process also ends a wait.
+export type AntigravityPending = { kind: "approval"; tool: string; step: number } | { kind: "question"; step: number };
+
+// glog: severity, MMDD, time, thread, file:line, "] ", then the message. Only a message there counts, so a
+// prompt that quotes these words (it is logged too) can't start or end a wait.
+const GLOG = /^[IWEF]\d{4} \d{2}:\d{2}:\d{2}\.\d+\s+\d+ [^\]\s]+\] (.*)$/;
+const ENDS_ALL = [
+  "Interrupt cleared pending tool confirmation",
+  "Cancel requested for cascade",
+  "Cancelling in-progress response",
+  "Cancelling conversation",
+  "CancelCascadeInvocation requested",
+  "HandleUserInput called",
+  "Terminal gone, shutting down",
+];
+
+// The highest step surfaced and not answered or cancelled since, from a log's text (or its tail).
+export function pendingFromLog(text: string): AntigravityPending | undefined {
+  const open = new Map<number, AntigravityPending>();
+  for (const line of text.split("\n")) {
+    const msg = GLOG.exec(line)?.[1];
+    if (!msg) continue;
+    let m: RegExpMatchArray | null;
+    if ((m = msg.match(/^Surfacing tool confirmation: "([^"]*)" at step (\d+)/))) open.set(Number(m[2]), { kind: "approval", tool: m[1], step: Number(m[2]) });
+    else if ((m = msg.match(/^Surfacing ask_question at step (\d+)/))) open.set(Number(m[1]), { kind: "question", step: Number(m[1]) });
+    else if (
+      (m =
+        msg.match(/^Responding to tool confirmation: .*\bstepIdx=(\d+)/) ??
+        msg.match(/^Tool confirmation for conversation \S+ step (\d+)/) ??
+        msg.match(/^AskQuestion response for conversation \S+ step (\d+)/))
+    )
+      open.delete(Number(m[1]));
+    else if (ENDS_ALL.some((e) => msg.startsWith(e))) open.clear();
+  }
+  let top: AntigravityPending | undefined;
+  for (const p of open.values()) if (!top || p.step > top.step) top = p;
+  return top;
+}
+
+// Which log is a session's. Its first line says "Starting language server process with pid <pid>", the agy
+// process's own pid, which is the zmx session's pid when the session runs agy itself (`exec agy`, as blimp
+// starts it). A shell someone typed agy in has the shell's pid, so it has no log here and never shows waiting.
+// pids are reused, so only a log written to since the session began counts (an older agy with the same pid
+// ended before this session's process got it). A found log is kept for the session; none is looked for again
+// after 5 s (agy writes its log a moment after it starts).
+const LOG_NAME = /^cli-\d{8}_\d{6}\.log$/;
+const LOG_HEAD = 8 * 1024;
+const LOG_RETRY_MS = 5000;
+const LOG_CACHE_MAX = 200;
+const logFiles = new Map<string, { file?: string; at: number }>();
+
+function logPid(file: string): number | undefined {
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(LOG_HEAD);
+      const n = readSync(fd, buf, 0, buf.length, 0);
+      const m = buf.toString("utf8", 0, n).match(/\] Starting language server process with pid (\d+)/);
+      return m ? Number(m[1]) : undefined;
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return;
+  }
+}
+
+export function antigravityLogFile(pid: number, createdSec: number, dir = antigravityDir(), now = Date.now()): string | undefined {
+  if (!(pid > 0)) return;
+  const key = `${dir}\0${pid}\0${createdSec}`;
+  const known = logFiles.get(key);
+  if (known && (known.file || now - known.at < LOG_RETRY_MS)) return known.file;
+  const logs = join(dir, "log");
+  let found: string | undefined;
+  try {
+    // Newest first: the names are the start time, so they sort by it.
+    for (const name of readdirSync(logs).filter((n) => LOG_NAME.test(n)).sort().reverse()) {
+      const file = join(logs, name);
+      if (statSync(file).mtimeMs < createdSec * 1000 - 2000) continue;
+      if (logPid(file) === pid) {
+        found = file;
+        break;
+      }
+    }
+  } catch {}
+  if (logFiles.size >= LOG_CACHE_MAX) logFiles.delete(logFiles.keys().next().value!);
+  logFiles.set(key, { file: found, at: now });
+  return found;
+}
+
+// The session list is rebuilt every second: a log is read again only when it changed, and then only its tail.
+const LOG_TAIL = 64 * 1024;
+const pendings = new Map<string, { size: number; mtimeMs: number; pending?: AntigravityPending }>();
+
+export function antigravityPending(pid: number, createdSec: number, dir = antigravityDir()): AntigravityPending | undefined {
+  const file = antigravityLogFile(pid, createdSec, dir);
+  if (!file) return;
+  let st;
+  try {
+    st = statSync(file);
+  } catch {
+    return;
+  }
+  const known = pendings.get(file);
+  if (known && known.size === st.size && known.mtimeMs === st.mtimeMs) return known.pending;
+  let pending: AntigravityPending | undefined;
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const start = Math.max(0, st.size - LOG_TAIL);
+      const buf = Buffer.alloc(st.size - start);
+      const n = readSync(fd, buf, 0, buf.length, start);
+      let text = buf.toString("utf8", 0, n);
+      if (start > 0) text = text.slice(text.indexOf("\n") + 1); // the first line is only part of one
+      pending = pendingFromLog(text);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return;
+  }
+  if (pendings.size >= LOG_CACHE_MAX) pendings.delete(pendings.keys().next().value!);
+  pendings.set(file, { size: st.size, mtimeMs: st.mtimeMs, pending });
+  return pending;
+}
+
+// What the session's row says while it waits: never the command itself.
+export const antigravityPendingText = (p: AntigravityPending) =>
+  p.kind === "question" ? "Asked a question" : p.tool === "Bash" ? "Wants to run a command" : "Wants your approval";
 
 // Resumed Antigravity conversation IDs keyed by zmx session name, so a resumed session knows its
 // conversationId before its first hook fires.

@@ -23,7 +23,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
-import { antigravityDir, antigravitySummary, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
+import { antigravityDir, antigravityPending, antigravityPendingText, antigravitySummary, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
 import { type Handoffs, type HandoffView, handoffLinks, readHandoffs } from "./handoff";
 import { type Jobs, readJobs } from "./jobs";
@@ -413,6 +413,11 @@ export function listSessions(
       if (agy.status === "CASCADE_RUN_STATUS_RUNNING") st = { state: "working", stateSince: agy.updatedAt || undefined };
       else if (agy.status === "CASCADE_RUN_STATUS_IDLE") st = { state: "done", stateSince: agy.updatedAt || undefined };
     }
+    // Hooks agy runs (a plugin can send it blimpd's) report no wait. Its own log says when it waits on an approval or a question (antigravity.ts),
+    // while its conversation stays RUNNING; an answer, Esc, a new prompt or the process ending ends it, and a
+    // conversation that went IDLE (denied, cancelled, finished) isn't waiting whatever the log says.
+    const agyWait = isAgy && agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
+    if (agyWait) st = { state: "waiting", stateSince: agy!.updatedAt || undefined };
 
     // Only the hook knows what's asked. Claude's own status file may be the newer of the two, so
     // don't require the hook to be what set the state, only that both say waiting.
@@ -465,6 +470,7 @@ export function listSessions(
       ...(prompt && { prompt }),
       unread: isUnread(seen, !isAgy ? sessionId : undefined, scan?.replied),
       ...(sessionId && !isAgy && notes[sessionId] && { note: shownNote(notes[sessionId]) }),
+      ...(agyWait && { note: { status: "question" as const, text: antigravityPendingText(agyWait), at: st.stateSince ?? Date.now() } }),
       ...act,
       ...(isAgy && agyModel && { model: agyModel }),
       ...handoffLinks(handoffs, z.name, z.created),

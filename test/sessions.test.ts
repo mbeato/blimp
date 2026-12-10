@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { appendFileSync, chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { agyLog, logText } from "./fixtures/agy-log";
 import {
   chatable,
   checkZmxDir,
@@ -688,6 +689,81 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
       makeAgyFixture(agyDir, [{ id: conv2, title: "Refactor queue", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: t2, model: "gemini-3-pro" }]);
       const [doneSession] = listSessions(home, dbDoneOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, true, false, {}, {}, agyDir, convMemoFile, markersPath, kindsPath);
       expect(doneSession.state).toBe("done");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("an Antigravity session waiting on an approval or a question, by its own log, shows as waiting with a plain note", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-wait-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const agyDir = join(home, "antigravity");
+      const conv = "44444444-4444-4444-4444-444444444444";
+      const running = "2026-12-10 22:09:25.147483979+00:00";
+      const idle = "2026-12-10 22:09:42.761705701+00:00";
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(memoFile, JSON.stringify({ "agy-wait": "antigravity", "agy-other": "antigravity" }));
+      const convMemoFile = join(home, "session-conversations.json");
+      const createdSec = Math.floor(Date.now() / 1000) - 60;
+      // agy's hooks say working (UserPromptSubmit, PostToolUse); they never say waiting.
+      const hookAt = createdSec * 1000 + 5000;
+      writeFileSync(join(home, "status", "agy-wait.json"), JSON.stringify({ state: "working", at: hookAt, since: hookAt, sessionId: conv, event: "UserPromptSubmit" }));
+      mkdirSync(join(agyDir, "log"), { recursive: true });
+      const log = join(agyDir, "log", "cli-20261210_230724.log");
+      writeFileSync(log, logText(agyLog.start(4100), agyLog.input));
+      const zmxOut = `  name=agy-wait\tpid=4100\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=/bin/zsh -l -i -c 'exec agy "$@"' agy`;
+      const list = async () => {
+        const { listSessions } = await import("../src/sessions");
+        return listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, agyDir, convMemoFile, join(home, "markers.json"), join(home, "kinds.json"))[0];
+      };
+      const db = (status: string, at: string) => makeAgyFixture(agyDir, [{ id: conv, title: "Probe", status, updatedAt: at }]);
+
+      db("CASCADE_RUN_STATUS_RUNNING", running);
+      expect(await list()).toMatchObject({ state: "working", stateSince: hookAt });
+      expect((await list()).note).toBeUndefined();
+
+      // The approval is on screen: waiting, since the conversation's last change, and a note without the command.
+      appendFileSync(log, logText(agyLog.surfaceBash(15)));
+      expect(await list()).toMatchObject({
+        state: "waiting",
+        stateSince: Date.parse("2026-12-10T22:09:25.147Z"),
+        note: { status: "question", text: "Wants to run a command", at: Date.parse("2026-12-10T22:09:25.147Z") },
+      });
+      expect((await list()).prompt).toBeUndefined();
+
+      // Approved: working again (the hook), then done once the conversation is IDLE.
+      appendFileSync(log, logText(agyLog.respond(15, true), agyLog.confirmed(15, true)));
+      expect(await list()).toMatchObject({ state: "working" });
+      expect((await list()).note).toBeUndefined();
+      db("CASCADE_RUN_STATUS_IDLE", idle);
+      writeFileSync(join(home, "status", "agy-wait.json"), JSON.stringify({ state: "done", at: hookAt + 1000, since: hookAt + 1000, sessionId: conv, event: "Stop" }));
+      expect(await list()).toMatchObject({ state: "done" });
+
+      // A question, then Esc at an approval: the cancel lines end the wait with no answer for the step.
+      db("CASCADE_RUN_STATUS_RUNNING", running);
+      appendFileSync(log, logText(agyLog.input, agyLog.surfaceQuestion(28)));
+      expect(await list()).toMatchObject({ state: "waiting", note: { status: "question", text: "Asked a question" } });
+      appendFileSync(log, logText(agyLog.answered(28), agyLog.surfaceBash(30)));
+      expect(await list()).toMatchObject({ state: "waiting", note: { text: "Wants to run a command" } });
+      appendFileSync(log, logText(agyLog.cancelResponse, agyLog.cancelCascade, agyLog.interruptCleared));
+      expect((await list()).state).not.toBe("waiting");
+
+      // Stale guard: a surfaced step the log never closes (agy killed mid-write, an unknown way to end it) doesn't
+      // keep the "?" once the conversation is IDLE.
+      appendFileSync(log, logText(agyLog.surfaceBash(31)));
+      expect((await list()).state).toBe("waiting");
+      db("CASCADE_RUN_STATUS_IDLE", idle);
+      expect(await list()).toMatchObject({ state: "done" });
+      expect((await list()).note).toBeUndefined();
+
+      // Another session's pid (a shell someone typed agy in, or no log yet) finds no log: never waiting from it.
+      db("CASCADE_RUN_STATUS_RUNNING", running);
+      const { listSessions } = await import("../src/sessions");
+      writeFileSync(join(convMemoFile), JSON.stringify({ "agy-other": conv }));
+      const [other] = listSessions(home, `  name=agy-other\tpid=4999\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=agy`, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, agyDir, convMemoFile, join(home, "markers.json"), join(home, "kinds.json"));
+      expect(other).toMatchObject({ sessionId: conv, state: "working" });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
