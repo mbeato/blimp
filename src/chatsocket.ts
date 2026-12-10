@@ -7,10 +7,11 @@
 import type { ServerWebSocket } from "bun";
 import { type ChatMessage, type ChatScan, newScan, readAppended, readLast } from "./chat";
 import { answer } from "./answer";
+import { draftFrom, sameStart } from "./draft";
 import { cleanText } from "./prompt";
 import { existsSync } from "node:fs";
 import { isClaudeKind, readKindsFile } from "./kinds";
-import { chatable, claudeDir, type Session, transcriptPath } from "./sessions";
+import { chatable, claudeDir, type Session, transcriptPath, zmxOutput } from "./sessions";
 import { Asking, findSession, forget, release, typed, type Typist, typist, wasTyped } from "./typing";
 import { isUpload, MAX_FILES } from "./uploads";
 
@@ -28,11 +29,47 @@ export type ChatData = {
   busy?: boolean;
   opened?: Promise<void>;
   handling?: Set<Promise<void>>; // messages being handled: closeChat waits for them
+  // The live preview of a reply (draft.ts), for a socket that asked for it (?draft=1): the Mac's, not the phone's.
+  drafts?: boolean;
+  draft?: string; // the text last sent, "" or undefined for none
+  logged?: string; // the text of the current turn's latest assistant message
+  hot?: number; // read the screen until this time, though the status doesn't say working yet
+  screen?: (name: string) => Promise<string>; // the session's screen as text; a test's stand-in
 };
 
-export const chatData = (name: string): ChatData => ({ kind: "chat", name, ticks: 0, typist: typist(name) });
+export const chatData = (name: string, drafts = false): ChatData => ({ kind: "chat", name, ticks: 0, typist: typist(name), ...(drafts && { drafts }) });
 
 const HISTORY = 200;
+
+// The screen's last lines read for the preview: a reply longer than this loses its preview.
+const SCREEN_LINES = 400;
+// How long after a message is typed the screen is read, before the status says Claude is working.
+const HOT_MS = 3000;
+
+const readScreen = async (name: string) => (await zmxOutput("history", name)).split("\n").slice(-SCREEN_LINES).join("\n");
+
+// The messages sent, in order: what the current turn's latest reply says, for telling a draft that's already logged.
+function noteLogged(d: ChatData, messages: ChatMessage[]) {
+  for (const m of messages) {
+    if (m.role === "user") d.logged = undefined;
+    else if (m.role === "assistant") d.logged = m.text;
+  }
+}
+
+// The live preview: while Claude may be writing a reply, its screen is read, and the draft on it sent when it
+// changed. Not one the transcript already has: that one the client shows formatted. text "" clears the draft.
+async function sendDraft(ws: ServerWebSocket<ChatData>) {
+  const d = ws.data;
+  if (!d.drafts) return;
+  let text = "";
+  if (d.scan && (d.session?.state === "working" || Date.now() < (d.hot ?? 0) || d.draft)) {
+    const draft = draftFrom(await (d.screen ?? readScreen)(d.name));
+    if (draft && !(d.logged && sameStart(draft, d.logged))) text = draft;
+  }
+  if (d.closed || text === (d.draft ?? "")) return;
+  d.draft = text;
+  send(ws, { type: "draft", text });
+}
 
 // The files Claude Code attaches as pictures when it is pasted their path.
 const PICTURE = /\.(png|jpe?g|gif|webp)$/i;
@@ -63,6 +100,9 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
   d.file = undefined;
   d.scan = undefined;
   d.fresh = false;
+  // The client clears its draft on a reset or a history.
+  d.draft = undefined;
+  d.logged = undefined;
   if (!isClaudeChat(s) || !s.sessionId) return send(ws, { type: "unreadable" });
   d.file = transcriptPath(claudeDir(), s.sessionId);
   if (!d.file) {
@@ -72,7 +112,9 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
   }
   d.scan = newScan(s.cwd ?? s.dir);
   try {
-    send(ws, { type: "history", messages: await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed) });
+    const messages = await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed);
+    noteLogged(d, messages);
+    send(ws, { type: "history", messages });
   } catch {
     d.scan = undefined;
     send(ws, { type: "unreadable" });
@@ -109,8 +151,10 @@ async function tick(ws: ServerWebSocket<ChatData>) {
     }
     if (d.file && d.scan) {
       const add: ChatMessage[] = readAppended(d.file, d.scan);
+      noteLogged(d, add);
       if (add.length) send(ws, { type: "append", messages: add });
     }
+    await sendDraft(ws);
   } catch {
   } finally {
     d.busy = false;
@@ -205,6 +249,8 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
           if ((await find(d.name))?.state === "waiting") throw new Asking();
         },
       );
+      // The reply can start before the status says working: the preview looks now.
+      d.hot = Date.now() + HOT_MS;
       return send(ws, { type: "ack", id });
     }
     // answer, interrupt and deny (answer.ts); anything else is "unknown message".

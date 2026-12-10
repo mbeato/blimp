@@ -1,0 +1,60 @@
+    over 15 meters in the Bay of Fundy.
+
+  A simple model
+
+  Real tides are predicted by adding up many cyclic components, each with its own period. A very simplified version
+  looks like this:
+
+  import math
+
+  def tide_height(hours, lunar=12.42, solar=12.0):
+      moon = 1.0 * math.cos(2 * math.pi * hours / lunar)
+      sun = 0.46 * math.cos(2 * math.pi * hours / solar)
+      return moon + sun
+
+  for h in range(0, 25, 6):
+      print(h, round(tide_height(h), 2))
+
+  The two periods drift in and out of step, which reproduces the spring and neap pattern. Professional predictions use
+  dozens of such components, tuned to each harbor from years of measurements.
+
+  Why local tides differ
+
+  If tides were just two tidy bulges, every coast would behave the same. They do not. Continents block the water, ocean
+  basins slosh like water in a bathtub, and the shape of the seabed and coastline can amplify or damp the wave. Narrow,
+  funnel-shaped bays squeeze the incoming water upward, which is how the Bay of Fundy gets its enormous range. Some
+  places, such as parts of the Gulf of Mexico, have only one high tide a day.
+
+  Several factors decide what a particular coast experiences:
+
+  1. Basin shape and size set how the water naturally sloshes, and whether the tidal rhythm is reinforced.
+  2. Coastline geometry can funnel and amplify the tide in bays and estuaries.
+  3. Seabed depth changes how fast the tidal wave travels and how tall it grows.
+  4. Earth's rotation bends the moving water, producing rotating patterns around points in the ocean where the tide
+     barely changes.
+  5. Weather such as strong winds and low pressure can push water higher or lower than predicted.
+
+  Why tides matter
+
+  Tides shape the coast and the life on it. The intertidal zone, wet at high tide and exposed at low tide, hosts crabs,
+  mussels and seaweed adapted to both conditions. Ports schedule ship movements around deep water. Tidal power plants
+  capture the flow of water for electricity, and because tides are predictable, that energy is far more reliable than
+  wind or sunshine.
+
+  In short, tides are the ocean's response to a gravitational tug-of-war, filtered through the shape of our planet's
+  coasts. The physics is simple at heart, and the local details are what make every shoreline unique.
+
+✻ Cogitated for 13s · done 7:07 PM
+
+❯ Read the file README.md, then tell me in about 150 words what this project is.
+  ⎿  6 skills available
+
+● Reading 1 file… (ctrl+o to expand)
+
+✶ Deciphering…
+  ⎿  Tip: Run /install-slack-app to use Claude in Slack
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 2 agents

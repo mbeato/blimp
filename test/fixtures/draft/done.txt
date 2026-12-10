@@ -1,0 +1,60 @@
+  The two periods drift in and out of step, which reproduces the spring and neap pattern. Professional predictions use
+  dozens of such components, tuned to each harbor from years of measurements.
+
+  Why local tides differ
+
+  If tides were just two tidy bulges, every coast would behave the same. They do not. Continents block the water, ocean
+  basins slosh like water in a bathtub, and the shape of the seabed and coastline can amplify or damp the wave. Narrow,
+  funnel-shaped bays squeeze the incoming water upward, which is how the Bay of Fundy gets its enormous range. Some
+  places, such as parts of the Gulf of Mexico, have only one high tide a day.
+
+  Several factors decide what a particular coast experiences:
+
+  1. Basin shape and size set how the water naturally sloshes, and whether the tidal rhythm is reinforced.
+  2. Coastline geometry can funnel and amplify the tide in bays and estuaries.
+  3. Seabed depth changes how fast the tidal wave travels and how tall it grows.
+  4. Earth's rotation bends the moving water, producing rotating patterns around points in the ocean where the tide
+     barely changes.
+  5. Weather such as strong winds and low pressure can push water higher or lower than predicted.
+
+  Why tides matter
+
+  Tides shape the coast and the life on it. The intertidal zone, wet at high tide and exposed at low tide, hosts crabs,
+  mussels and seaweed adapted to both conditions. Ports schedule ship movements around deep water. Tidal power plants
+  capture the flow of water for electricity, and because tides are predictable, that energy is far more reliable than
+  wind or sunshine.
+
+  In short, tides are the ocean's response to a gravitational tug-of-war, filtered through the shape of our planet's
+  coasts. The physics is simple at heart, and the local details are what make every shoreline unique.
+
+✻ Cogitated for 13s · done 7:07 PM
+
+❯ Read the file README.md, then tell me in about 150 words what this project is.
+  ⎿  6 skills available
+
+  Read 1 file (ctrl+o to expand)
+
+● blimp is a Mac app for working with Claude Code sessions that run on your own server. The server can be a Linux
+  machine or an Apple-chip Mac. It is laid out like VS Code. You open a project folder on the server and see its files
+  on the left, your open files in tabs, and a terminal at the bottom. Next to the terminal is a list of that folder's
+  Claude sessions and what each is doing. You click one to use it, as if you had connected over SSH.
+
+  It works through your normal ssh setup. A small service on the server, blimpd, keeps the sessions alive in a program
+  called zmx, so they keep running when you close the app. A plain terminal can attach to the same sessions.
+
+  It also includes:
+  - an iPhone app, not yet released
+  - usage and cost tracking
+  - switching between multiple Claude accounts
+  - a browser tab running on the server
+  - a general-purpose "assistant" chat you can text
+
+  I read lines 1–483 of the 595-line README. The rest was cut off, so I haven't seen it, but the overview above is all
+  from the opening sections.
+
+✻ Cooked for 5s · done 7:08 PM
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents

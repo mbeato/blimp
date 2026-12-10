@@ -1,0 +1,50 @@
+❯ Read the file README.md, then explain in about 400 words what this project is and who
+  it is for. Use two short headings and a bullet list.
+
+  Read 1 file (ctrl+o to expand)
+
+● What blimp is
+
+  blimp is a Mac app for running Claude Code sessions on a server you own. The server is a
+  Linux machine or a Mac with an Apple chip. The app is laid out like VS Code: files on
+  the left, open files in tabs, and a terminal at the bottom. Next to the terminal is a
+  list of the Claude sessions in that folder, with a mark showing whether each one is
+  working, waiting for you, or idle.
+
+  The app connects with your normal SSH setup. A small service on the server, called
+  blimpd, starts and tracks the sessions. It opens no network port, so only your own SSH
+  connection can reach it. Sessions run inside zmx, a program that keeps terminals alive,
+  so they keep going after you close the app. A plain terminal can attach to the same
+  sessions at the same time.
+
+  Around that core, the README describes a lot more:
+
+  - Editor and files: a Monaco editor with autosave, previews for Markdown, HTML, images
+    and PDFs, and upload and download between the Mac and the server.
+  - Session tools: side-by-side splits, search across all sessions and servers, handing a
+    full session off to a fresh one, and a bar that runs commands Claude suggests.
+  - Browser tabs: a Chrome on the server, shown live in the app, that Claude sessions can
+    also use.
+  - Notifications: Mac alerts and a Dock badge when a session needs you or a background
+    job ends.
+  - Usage and accounts: token and cost tracking, limit meters, and optional switching
+    between Claude accounts when one runs out (Linux only).
+  - Other session kinds: Codex, Claude Code on GLM models, plain shells, and your own
+    custom kinds.
+  - The assistant: an optional Claude chat not tied to any project, which can watch your
+    projects and be reached by text message.
+  - iPhone app: shows sessions, answers prompts and takes voice input. It is not released
+    yet, and does not work with a Mac server.
+
+  Who it is for
+
+  blimp is for developers who already use Claude Code heavily and run it on a remote
+  machine, not on their laptop. The typical user has several sessions going across several
+  projects and wants one window to see which ones need attention. Today that person
+  juggles SSH terminals, a separate editor, and a way to keep sessions alive.
+
+
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 2 agents

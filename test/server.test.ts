@@ -458,6 +458,14 @@ describe("chat", () => {
     c.ws.close();
   });
 
+  test("?draft=1 (the Mac's live preview) is accepted", async () => {
+    const { name } = await fakeClaude("chat-draft", "d7d7d7d7-7777-4777-8777-d7d7d7d7d7d7", [user("u1", "hello")]);
+    const c = await socket(`/sessions/${name}/chat?draft=1`);
+    await until(() => c.messages.find((m) => m.type === "history"), "history");
+    expect(c.messages[0].messages.map((m: any) => m.text)).toEqual(["hello"]);
+    c.ws.close();
+  });
+
   test("a reply after blimpd started is unread until an app says it was on screen", async () => {
     const sid = "5eee5eee-5eee-4eee-8eee-5eee5eee5eee";
     // after blimpd's start, unlike T

@@ -346,7 +346,8 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   if (chat && get) {
     const name = decodeURIComponent(chat[1]);
     if (!isSafeName(name) || !(await sessionExists(name))) throw new HttpError(404, `no session named ${name}`);
-    if (upgrade(chatData(name))) return;
+    // ?draft=1: the Mac's chat, which shows the reply as it's written (chatsocket.ts).
+    if (upgrade(chatData(name, q.get("draft") === "1"))) return;
     throw new HttpError(400, "expected a WebSocket");
   }
 

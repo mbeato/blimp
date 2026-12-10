@@ -1,0 +1,11 @@
+❯ Do not use any tools. Write about 700 words explaining how ocean tides work. Use a heading, a few paragraphs, one
+  bullet list with bold terms, one numbered list, and one short Python code block in the middle.
+
+● How Ocean Tides Work
+
+  Anyone who has spent a day at the beach has seen the sea creep up the sand, then slowly retreat. These rises and falls
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 2 agents                              ◐ medium · /effort

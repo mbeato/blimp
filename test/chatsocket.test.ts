@@ -1,7 +1,7 @@
 // The chat socket against a fake WebSocket, for what the server tests can't make happen.
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chatData, chatMessage, closeChat, openChat } from "../src/chatsocket";
@@ -111,4 +111,81 @@ test("an Antigravity session with a sessionId is unreadable and never scans Clau
     rmSync(zDir, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// A zmx session that looks like Claude to blimpd (its pid's file names a conversation), in folders of its own; the
+// chat socket's live preview reads a stand-in screen. Gets the socket's data, what it sent, and the transcript.
+async function previewSession(suffix: string, drafts: boolean, screen: () => string, run: (ws: any, sent: any[], transcript: string) => Promise<void>) {
+  const zDir = mkdtempSync("/tmp/bz-draft-");
+  chmodSync(zDir, 0o700);
+  const root = mkdtempSync(join(tmpdir(), "blimp-chat-draft-"));
+  const blimp = join(root, "blimp");
+  const claude = join(root, "claude");
+  mkdirSync(blimp, { recursive: true });
+  mkdirSync(join(claude, "sessions"), { recursive: true });
+  mkdirSync(join(claude, "projects", "p"), { recursive: true });
+  const name = `blimpunit-${suffix}-${process.pid}`;
+  const sid = crypto.randomUUID();
+  const transcript = join(claude, "projects", "p", `${sid}.jsonl`);
+  writeFileSync(transcript, JSON.stringify({ type: "user", uuid: "u1", timestamp: new Date().toISOString(), message: { role: "user", content: "How do tides work?" } }) + "\n");
+  const prev = { ZMX_DIR: process.env.ZMX_DIR, BLIMPD_SOCKET: process.env.BLIMPD_SOCKET, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR };
+  process.env.ZMX_DIR = zDir;
+  process.env.BLIMPD_SOCKET = join(blimp, "blimpd.sock");
+  process.env.CLAUDE_CONFIG_DIR = claude;
+  const sent: any[] = [];
+  const ws: any = { data: chatData(name, drafts), send: (raw: string) => sent.push(JSON.parse(raw)), close() {} };
+  ws.data.screen = async () => screen();
+  // As if a message was just typed: the screen is read without waiting for the status to say working.
+  ws.data.hot = Date.now() + 60_000;
+  try {
+    Bun.spawnSync([zmxPath(), "attach", name, "cat"], { cwd: root, env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    const pid = /name=\S+\tpid=(\d+)/.exec(Bun.spawnSync([zmxPath(), "list"], { env: zmxEnv() }).stdout.toString())![1];
+    writeFileSync(join(claude, "sessions", `${pid}.json`), JSON.stringify({ sessionId: sid, cwd: root, status: "idle" }));
+    await openChat(ws);
+    expect(sent[0]?.type).toBe("history");
+    await run(ws, sent, transcript);
+  } finally {
+    await closeChat(ws);
+    Bun.spawnSync([zmxPath(), "kill", name, "--force"], { env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(zDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const until = async (ok: () => boolean, what: string, ms = 3000) => {
+  for (const end = Date.now() + ms; !ok(); await Bun.sleep(25)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+};
+const drafts = (sent: any[]) => sent.filter((m) => m.type === "draft");
+
+test("with drafts on, the reply on the screen is sent once, and cleared once the transcript has it", async () => {
+  const screen = readFileSync(join(import.meta.dir, "fixtures/draft/stream-start.txt"), "utf8");
+  await previewSession("draft", true, () => screen, async (_ws, sent, transcript) => {
+    await until(() => drafts(sent).length > 0, "a draft");
+    expect(drafts(sent)).toEqual([
+      { type: "draft", text: "How Ocean Tides Work\n\nAnyone who has spent a day at the beach has seen the sea creep up the sand, then slowly retreat. These rises and falls" },
+    ]);
+    // The same screen on the next ticks: nothing new.
+    await Bun.sleep(600);
+    expect(drafts(sent).length).toBe(1);
+    // The reply lands, as Markdown: the screen still shows it, but it's logged now.
+    const text = "# How Ocean Tides Work\n\nAnyone who has spent a day at the beach has seen the sea creep up the sand, then slowly retreat. These rises and falls are tides.";
+    appendFileSync(transcript, JSON.stringify({ type: "assistant", uuid: "a1", timestamp: new Date().toISOString(), message: { content: [{ type: "text", text }] } }) + "\n");
+    await until(() => drafts(sent).length === 2, "the draft to clear");
+    expect(drafts(sent)[1]).toEqual({ type: "draft", text: "" });
+    // Sent after the reply itself.
+    expect(sent.findIndex((m) => m.type === "append")).toBeLessThan(sent.lastIndexOf(drafts(sent)[1]));
+  });
+});
+
+test("with drafts off, the screen is never read and no draft is sent", async () => {
+  let reads = 0;
+  await previewSession("nodraft", false, () => (reads++, readFileSync(join(import.meta.dir, "fixtures/draft/stream-start.txt"), "utf8")), async (_ws, sent) => {
+    await Bun.sleep(1100);
+    expect(reads).toBe(0);
+    expect(drafts(sent)).toEqual([]);
+  });
 });
