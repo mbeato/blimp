@@ -65,10 +65,11 @@ export function resetsIn(resetsAt: number, now: number): string {
 export const high = (used: number) => used > 80;
 
 // Account ids in the data: a saved Claude account's id, "" (a reply from before blimp logged accounts),
-// "other" (a model that isn't Claude's) and "codex".
+// "other" (a model that isn't Claude's), "codex" and "antigravity".
 export function accountName(a: { id: string; email?: string }, short?: boolean): string {
   if (a.email) return short ? a.email.split("@")[0] : a.email;
   if (a.id === "codex") return "Codex";
+  if (a.id === "antigravity") return "Antigravity";
   if (a.id === "other") return "Other models";
   if (a.id === "") return "Before account tracking";
   return a.id.slice(0, 8);

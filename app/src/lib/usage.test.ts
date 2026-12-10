@@ -55,6 +55,7 @@ test("accountName: the email, or what the id stands for", () => {
   expect(accountName({ id: "3f2a9c1e-0000-4000-8000-000000000000", email: "max@example.com" })).toBe("max@example.com");
   expect(accountName({ id: "3f2a9c1e-0000-4000-8000-000000000000", email: "max@example.com" }, true)).toBe("max");
   expect(accountName({ id: "codex" })).toBe("Codex");
+  expect(accountName({ id: "antigravity" })).toBe("Antigravity");
   expect(accountName({ id: "other" })).toBe("Other models");
   expect(accountName({ id: "" })).toBe("Before account tracking");
   // A saved account with no email.
