@@ -5,7 +5,7 @@
 
 import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CLAUDE_KINDS } from "./kinds";
+import { type Custom, isClaudeKind, readKindsFile } from "./kinds";
 import { askClaude, clip, follow, namesOn, newSummary, type Summary } from "./names";
 import { blimpDir, claudeDir, listSessionsLite, type Session, transcriptPath, zmxListAsync } from "./sessions";
 
@@ -59,8 +59,9 @@ export function wantsNote(
   had: Note | undefined,
   now: number,
   failedAt?: number,
+  custom: Custom[] = [],
 ): boolean {
-  if (!CLAUDE_KINDS.includes(s.kind) || (s.state !== "done" && s.state !== "waiting")) return false;
+  if (!isClaudeKind(s.kind, custom) || (s.state !== "done" && s.state !== "waiting")) return false;
   if (sum.prompts < 1 || sum.replies < 1) return false;
   if (failedAt !== undefined && now - failedAt < 10 * MIN) return false;
   return had?.turn !== turnOf(sum);
@@ -120,9 +121,10 @@ export async function noteTick(ask = askClaude, now = Date.now, deps: Deps = liv
   busy = true;
   try {
     const notes = readNotes(deps.file);
+    const custom = readKindsFile().kinds;
     const seen = new Set<string>();
     for (const s of await deps.sessions()) {
-      if (!s.sessionId || !CLAUDE_KINDS.includes(s.kind)) continue;
+      if (!s.sessionId || !isClaudeKind(s.kind, custom)) continue;
       const file = deps.transcript(s.sessionId);
       if (!file) continue;
       seen.add(file);
@@ -133,7 +135,7 @@ export async function noteTick(ask = askClaude, now = Date.now, deps: Deps = liv
       } catch {
         continue;
       }
-      if (!wantsNote(s, sum, notes[s.sessionId], now(), failed.get(s.sessionId))) continue;
+      if (!wantsNote(s, sum, notes[s.sessionId], now(), failed.get(s.sessionId), custom)) continue;
       const t = now();
       while (calls.length && t - calls[0] >= 60 * MIN) calls.shift();
       if (calls.length >= 120) return;

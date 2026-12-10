@@ -4,7 +4,7 @@
 // token, hook status files, CLAUDE_CONFIG_DIR and the test blimpd's home all live in the temp folder.
 
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,6 +27,24 @@ const freePort = () =>
     });
     s.on("error", reject);
   });
+
+function pathWithout(pathEnv: string | undefined, binDir: string, exclude: string): string {
+  return (pathEnv ?? "")
+    .split(":")
+    .filter(Boolean)
+    .map((d, i) => {
+      if (!existsSync(join(d, exclude))) return d;
+      const shadow = join(binDir, `shadow-${i}`);
+      if (!existsSync(shadow)) {
+        mkdirSync(shadow, { recursive: true });
+        for (const entry of readdirSync(d)) {
+          if (entry !== exclude) symlinkSync(join(d, entry), join(shadow, entry));
+        }
+      }
+      return shadow;
+    })
+    .join(":");
+}
 
 export default async function setup() {
   process.env.PATH = `${join(homedir(), ".local/bin")}:${join(homedir(), ".bun/bin")}:${process.env.PATH}`;
@@ -51,8 +69,9 @@ export default async function setup() {
   const bin = join(tmp, "bin");
   mkdirSync(bin);
   for (const cmd of ["claude", "codex"]) writeFileSync(join(bin, cmd), `#!/bin/sh\necho "fake ${cmd} [$*]"\nexec cat\n`, { mode: 0o755 });
+  const cleanPath = `${bin}:${pathWithout(process.env.PATH, join(tmp, "path"), "agy")}`;
   // The login shell's profile puts it on PATH, as nvm does for the real one (/etc/profile resets PATH).
-  writeFileSync(join(fixtures, ".profile"), `PATH="${bin}:$PATH"\n`);
+  writeFileSync(join(fixtures, ".profile"), `PATH="${cleanPath}"\n`);
 
   // Two sleeping browser tabs in ~/sleepy, for browser.spec.ts: blimpd reads its tabs.json only as
   // it starts, and a tab goes to sleep by itself only after an hour. The spec serves their pages on
@@ -73,7 +92,17 @@ export default async function setup() {
     // SHELL: New shell starts a login shell in the empty home, where zsh would open its
     // first-run menu (and take the test's typing) for want of a .zshrc.
     // The server browser's Chromium is Playwright's, in the real home (blimpd's is the fixtures).
-    env: { ...process.env, HOME: fixtures, PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), ".cache", "ms-playwright"), SHELL: "/bin/bash", BLIMPD_SOCKET: sock, CLAUDE_CONFIG_DIR: join(tmp, "claude"), PATH: `${bin}:${process.env.PATH}`, CODEX_HOME: "" },
+    env: {
+      ...process.env,
+      HOME: fixtures,
+      PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), ".cache", "ms-playwright"),
+      SHELL: "/bin/bash",
+      BLIMPD_SOCKET: sock,
+      CLAUDE_CONFIG_DIR: join(tmp, "claude"),
+      ANTIGRAVITY_APP_DATA_DIR: join(tmp, "antigravity"),
+      PATH: cleanPath,
+      CODEX_HOME: "",
+    },
     stdio: ["ignore", log, log],
   });
   children.push(blimpd);

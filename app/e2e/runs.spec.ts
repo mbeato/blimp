@@ -57,14 +57,15 @@ test("Run opens a command from Claude's reply in a split to its right; Send resu
   // Ended: its exit code, and the result can go to Claude. Not while Claude asks something.
   await expect(bar.locator(".runbar-status").first()).toHaveText("exit 0", { timeout: 5000 });
   // In a half-width split, the commands that don't fit go to +N: none is cut off or hidden. The one that
-  // ran stays, with its exit code and Send.
-  for (const width of [1400, 1100]) {
+  // ran stays, with its exit code and Send. The Chat | Terminal switch takes 130px of the strip, so the
+  // window is 260px wider (two splits) than the bar's widths being checked.
+  for (const width of [1660, 1360]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => bar.locator(".runbar-items").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     const fit = await bar.locator(".runbar-run").count();
     await expect(bar.locator(".runbar-more")).toHaveText(`+${4 - fit}`);
     await expect(bar.locator(".runbar-run").first()).toContainText("echo e2e");
-    if (width === 1100) expect(fit).toBe(1);
+    if (width === 1360) expect(fit).toBe(1);
   }
   await page.setViewportSize({ width: 1400, height: 900 });
   const status = join(e2e().statusDir, `${name}.json`);

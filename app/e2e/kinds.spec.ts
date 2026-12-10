@@ -36,7 +36,7 @@ test("the chevron lists the server's kinds; Codex starts a session labelled Code
   const name = zmxNames().find((n) => !before.includes(n))!;
   expect(name.startsWith(`${seed}-`)).toBe(true);
   const row = frontTab(page).locator(`.srow[data-session="${name}"]`);
-  await expect(row.locator(".kind-label")).toHaveText("Codex");
+  await expect(row.locator(".harness-pill")).toHaveText("Codex");
   await expect(row.locator(".srow-title")).toHaveText(name);
   // blimpd always starts Codex with blimp's tool settings: the blimp MCP (the show tool) as -c overrides.
   await expect.poll(() => screenText(splitTerm(page, name))).toContain("fake codex [");
@@ -88,6 +88,6 @@ test("Settings > Models: a pasted key makes GLM available, Remove takes it away;
   await expect(page.locator(".dialog.settings")).toHaveCount(0);
   await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length).toBe(1);
   const name = zmxNames().find((n) => !before.includes(n))!;
-  await expect(frontTab(page).locator(`.srow[data-session="${name}"] .kind-label`)).toHaveText("Codex sign-in");
+  await expect(frontTab(page).locator(`.srow[data-session="${name}"] .harness-pill`)).toHaveText("Codex sign-in");
   await expect.poll(() => screenText(splitTerm(page, name))).toContain("fake codex [login --device-auth]");
 });

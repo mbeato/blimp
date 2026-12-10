@@ -50,6 +50,12 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models"; link
         </section>
         <section>
           <h3>Terminal</h3>
+          <Row label="Open sessions as">
+            <select aria-label="Open sessions as" value={s.sessionView} onChange={(e) => set({ sessionView: e.target.value as Settings["sessionView"] })}>
+              <option value="chat">Chat</option>
+              <option value="terminal">Terminal</option>
+            </select>
+          </Row>
           <Row label="Cursor">
             <select aria-label="Cursor" value={s.cursorStyle} onChange={(e) => set({ cursorStyle: e.target.value as Settings["cursorStyle"] })}>
               <option value="block">Block</option>

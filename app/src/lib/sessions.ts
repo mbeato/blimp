@@ -6,14 +6,28 @@ import type { Conversation, Session } from "./api";
 export const tildify = (dir: string, home: string) =>
   home && (dir === home || dir.startsWith(home + "/")) ? "~" + dir.slice(home.length) : dir;
 
-// Claude Code, on Claude or on GLM: titled by its conversation, ends at once when idle.
-export const isClaude = (s: Pick<Session, "kind">) => s.kind === "claude" || s.kind === "claude-glm";
+// Claude Code, on Claude, on GLM, or on Morph (the custom kinds): titled by its conversation,
+// ends at once when idle. Uses server-provided `harness` with legacy `kind` fallback for older blimpd.
+export const isClaude = (s: Pick<Session, "kind" | "harness">) =>
+  s.harness !== undefined
+    ? s.harness === "claude" || s.harness === "glm"
+    : s.kind === "claude" || s.kind === "claude-glm" || s.kind === "claude-morph" || s.kind === "claude-glm-morph";
 
-// Kinds whose hooks report working / waiting / idle. Anything else shows a plain mark, like a shell.
-export const hasState = (s: Pick<Session, "kind">) => isClaude(s) || s.kind === "codex";
+export const isAntigravity = (s: Pick<Session, "kind" | "harness">) =>
+  s.harness !== undefined ? s.harness === "antigravity" : s.kind === "antigravity";
 
-// What a row shows: Claude's conversation title, a run's command, or the zmx name for anything else.
-export const sessionTitle = (s: Session) => (isClaude(s) || s.run ? s.title : s.name);
+// Kinds whose hooks or storage report working / waiting / idle. Anything else shows a plain mark, like a shell.
+export const hasState = (s: Pick<Session, "kind" | "harness">) => isClaude(s) || isAntigravity(s) || s.kind === "codex";
+
+// What a row shows: Claude's or Antigravity's conversation title, a run's command, or the zmx name for anything else.
+export const sessionTitle = (s: Session) => {
+  if (isClaude(s) || s.run) return s.title;
+  if (isAntigravity(s)) {
+    const title = s.title?.trim();
+    return title && title !== "(new session)" ? s.title : s.name;
+  }
+  return s.name;
+};
 
 // What Copy Reference puts on the clipboard: pasted into another session, enough for its Claude
 // to read this one's conversation and, for Claude Code, send it a message (blimpd send).

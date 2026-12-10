@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>blimp chat A: Quiet document</title>
+<style>
+/* Shared by all three mockups: blimp's real colour tokens (app/src/styles/theme.css), its font stacks, and the
+   window chrome around the chat (topbar, session list, the strip with Chat | Terminal). Inter stands in for SF on
+   machines that don't have it. */
+:root {
+  color-scheme: dark;
+  --bg: #1e1f22;
+  --bg-side: #26272b;
+  --bg-raised: #2e2f34;
+  --bg-input: #1a1b1e;
+  --fg: #e4e4e7;
+  --fg-dim: #a0a1a8;
+  --fg-faint: #707179;
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.12);
+  --hover: rgba(255, 255, 255, 0.05);
+  --selected: rgba(255, 255, 255, 0.1);
+  --focus: rgba(255, 255, 255, 0.4);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  --danger: #f07878;
+  --danger-bg: rgba(240, 120, 120, 0.1);
+  --waiting: #f2b84b;
+  --waiting-bg: rgba(242, 184, 75, 0.08);
+  --waiting-glow: rgba(242, 184, 75, 0.5);
+  --unread: #3b8cff;
+  --ok: #72d69b;
+  --group: #7aa7e0;
+  --pill-claude-bg: rgba(224, 118, 75, 0.16);
+  --pill-claude-fg: #f09572;
+  --pill-glm-bg: rgba(56, 189, 194, 0.15);
+  --pill-glm-fg: #67d4d8;
+  --pill-codex-bg: rgba(62, 189, 120, 0.15);
+  --pill-codex-fg: #72d69b;
+  --pill-agy-bg: rgba(139, 130, 240, 0.18);
+  --pill-agy-fg: #b2aaff;
+  --marker-purple: #b18ef2;
+  --marker-green: #4ec47d;
+  --marker-blue: #5ca4f6;
+  --marker-orange: #f08e45;
+  --t-key: #c792ea;
+  --t-str: #8cc77a;
+  --t-num: #e5c07b;
+  --t-fn: #6fa8e8;
+  --t-type: #5fc4c4;
+  --add-bg: rgba(140, 199, 122, 0.12);
+  --add-fg: #a6dd93;
+  --del-bg: rgba(224, 108, 108, 0.12);
+  --del-fg: #ff8a8a;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Inter, system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, "JetBrains Mono", monospace;
+  --chat-size: 14px; /* the terminal's 13px, one bigger */
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --bg-side: #f1f1f3;
+  --bg-raised: #ffffff;
+  --bg-input: #ffffff;
+  --fg: #1d1d1f;
+  --fg-dim: #5d5e66;
+  --fg-faint: #6b6c74; /* darker than the app's #8e8f96 so faint text passes 4.5:1 on white and on the sidebar */
+  --line: rgba(0, 0, 0, 0.09);
+  --line-strong: rgba(0, 0, 0, 0.16);
+  --hover: rgba(0, 0, 0, 0.04);
+  --selected: rgba(0, 0, 0, 0.075);
+  --focus: rgba(0, 0, 0, 0.45);
+  --shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+  --danger: #c63636;
+  --danger-bg: rgba(198, 54, 54, 0.07);
+  --waiting: #a86b00;
+  --waiting-bg: rgba(194, 124, 0, 0.07);
+  --waiting-glow: rgba(194, 124, 0, 0.35);
+  --unread: #0a6cff;
+  --ok: #146c3e;
+  --group: #2f6fc4;
+  --pill-claude-bg: rgba(204, 82, 43, 0.11);
+  --pill-claude-fg: #a83c1b;
+  --pill-glm-bg: rgba(13, 132, 138, 0.11);
+  --pill-glm-fg: #0b6b70;
+  --pill-codex-bg: rgba(22, 138, 79, 0.11);
+  --pill-codex-fg: #146c3e;
+  --pill-agy-bg: rgba(92, 76, 214, 0.11);
+  --pill-agy-fg: #4b3bb8;
+  --marker-purple: #7d52d4;
+  --marker-green: #248f50;
+  --marker-blue: #2374d8;
+  --marker-orange: #d46b1e;
+  --t-key: #9a3fb8;
+  --t-str: #3b8a2a;
+  --t-num: #9a6a00;
+  --t-fn: #2a63c4;
+  --t-type: #1c8584;
+  --add-bg: rgba(59, 138, 42, 0.09);
+  --add-fg: #2f7a22;
+  --del-bg: rgba(196, 50, 47, 0.08);
+  --del-fg: #b8302d;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font: 13px/1.4 var(--font);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  font-feature-settings: "cv11", "ss01";
+}
+button, input, textarea { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 5px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* icons: 1.5px strokes, currentColor */
+.i { width: 14px; height: 14px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; vertical-align: -2px; }
+.i.sm { width: 12px; height: 12px; }
+
+/* ---- window chrome ---- */
+.app { display: flex; flex-direction: column; height: 100vh; }
+.topbar { flex: none; display: flex; align-items: stretch; height: 34px; background: var(--bg-side); border-bottom: 1px solid var(--line); }
+.ptab { display: flex; align-items: center; gap: 7px; padding: 0 14px 0 12px; border-right: 1px solid var(--line); color: var(--fg-dim); }
+.ptab.active { background: var(--bg); color: var(--fg); margin-bottom: -1px; box-shadow: inset 0 1px 0 var(--fg-faint); }
+.ptab .unread-dot { width: 6px; height: 6px; }
+.topbar .spacer { flex: 1; }
+.topbar .tb-btn { display: grid; place-items: center; width: 30px; color: var(--fg-faint); }
+
+.main { flex: 1; min-height: 0; display: flex; }
+.side { flex: none; width: 232px; display: flex; flex-direction: column; background: var(--bg-side); border-right: 1px solid var(--line); }
+.side-head { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; font-size: 12px; font-weight: 600; color: var(--fg-dim); }
+.side-head .count { font-weight: 400; color: var(--fg-faint); }
+.srow { position: relative; display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 10px 0 12px; }
+.srow.selected { background: var(--selected); }
+.srow:not(.selected):hover { background: var(--hover); }
+.srow-mark { flex: none; width: 14px; display: grid; place-items: center; }
+.srow-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srow-sub { display: block; font-size: 11px; color: var(--fg-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.srow-side { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.srow-time { font-size: 11px; color: var(--fg-faint); }
+.srow-doing.waiting { font-size: 11px; color: var(--waiting); }
+.marker-bar { position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 2px 2px 0; }
+.side-foot { margin-top: auto; padding: 10px 12px; font-size: 11px; color: var(--fg-faint); border-top: 1px solid var(--line); }
+
+.state-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--fg-faint); }
+.working .state-dot, .state-dot.working { border-color: var(--fg); border-right-color: transparent; animation: spin 1s linear infinite; }
+.ask { font: 800 12px/1 var(--font); color: var(--waiting); text-shadow: 0 0 6px var(--waiting-glow); }
+.unread-dot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--unread); }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.harness-pill { display: inline-block; padding: 0 5px; border-radius: 4px; font-size: 10px; font-weight: 500; line-height: 15px; white-space: nowrap; background: rgba(127,127,127,.12); color: var(--fg-dim); }
+.harness-claude { background: var(--pill-claude-bg); color: var(--pill-claude-fg); }
+.harness-glm { background: var(--pill-glm-bg); color: var(--pill-glm-fg); }
+.harness-codex { background: var(--pill-codex-bg); color: var(--pill-codex-fg); }
+.harness-agy { background: var(--pill-agy-bg); color: var(--pill-agy-fg); }
+
+.pane { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+.strip { flex: none; position: relative; display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 136px 0 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--fg-faint); }
+.strip .run { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-dim); }
+.strip .run .i { color: var(--ok); }
+.view-switch { position: absolute; top: 4px; right: 6px; display: flex; height: 20px; border: 1px solid var(--line); border-radius: 5px; overflow: hidden; font-size: 11px; }
+.view-switch button { width: 58px; color: var(--fg-dim); }
+.view-switch button + button { border-left: 1px solid var(--line); }
+.view-switch button.on { background: var(--selected); color: var(--fg); }
+
+.chat { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; font-size: var(--chat-size); line-height: 1.55; }
+.chat-list { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+
+/* ---- pieces every direction uses ---- */
+/* A session named in text: its state mark, then its name. Opens that session. */
+.sess { display: inline-flex; align-items: center; gap: 5px; padding: 0 7px 0 6px; margin: 0 1px; height: 20px; vertical-align: 1px; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--hover); font-size: 0.93em; font-weight: 500; line-height: 1; text-decoration: none; color: var(--fg); }
+.sess:hover { background: var(--selected); border-color: var(--focus); }
+.sess .unread-dot { width: 6px; height: 6px; }
+.sess .state-dot { width: 7px; height: 7px; }
+/* A file named in text: quieter, no fill, opens in the files pane. */
+.file { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-dim); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.file:hover { color: var(--fg); text-decoration-color: var(--fg-faint); }
+.file .i { width: 12px; height: 12px; color: var(--fg-faint); vertical-align: -1px; }
+
+/* Markdown */
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 10px; }
+.md h3 { font-size: 1.07em; font-weight: 600; letter-spacing: -0.005em; margin: 18px 0 6px; }
+.md ul { margin: 0 0 10px; padding-left: 20px; }
+.md li { margin: 2px 0; padding-left: 2px; }
+.md li::marker { color: var(--fg-faint); }
+.md code { font-family: var(--mono); font-size: 0.88em; padding: 1px 4px; border-radius: 4px; background: var(--hover); color: var(--fg); }
+.md pre code { padding: 0; background: none; font-size: inherit; color: inherit; }
+.md table { border-collapse: collapse; margin: 4px 0 12px; font-size: 0.95em; font-variant-numeric: tabular-nums; }
+.md th { text-align: left; font-weight: 600; color: var(--fg-dim); padding: 4px 18px 4px 0; border-bottom: 1px solid var(--line-strong); }
+.md td { padding: 5px 18px 5px 0; border-bottom: 1px solid var(--line); }
+.md td.num, .md th.num { text-align: right; }
+
+.code { margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-side); overflow: hidden; }
+.code-head { display: flex; align-items: center; justify-content: space-between; height: 30px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--fg-faint); }
+.copy { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 5px; font-size: 12px; color: var(--fg-dim); }
+.copy:hover { background: var(--hover); color: var(--fg); }
+.code pre { margin: 0; padding: 10px 12px; overflow-x: auto; font: 12.5px/1.6 var(--mono); color: var(--fg); }
+.tk { color: var(--t-key); } .ts { color: var(--t-str); } .tn { color: var(--t-num); } .tf { color: var(--t-fn); } .tt { color: var(--t-type); } .tc { color: var(--fg-faint); }
+
+.diff { font: 12px/1.55 var(--mono); border-radius: 6px; overflow: hidden; border: 1px solid var(--line); }
+.diff div { display: flex; white-space: pre; padding-right: 10px; }
+.diff span.g { flex: none; width: 22px; text-align: center; color: var(--fg-faint); user-select: none; }
+.diff .add { background: var(--add-bg); }
+.diff .add span.g { color: var(--add-fg); }
+.diff .del { background: var(--del-bg); }
+.diff .del span.g { color: var(--del-fg); }
+.diff .ctx { color: var(--fg-dim); }
+.diff .more { color: var(--fg-faint); font-family: var(--font); font-size: 12px; padding: 3px 0 3px 22px; }
+.plus { color: var(--add-fg); } .minus { color: var(--del-fg); }
+
+kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--line-strong); border-bottom-width: 2px; font: 500 11px/1 var(--font); color: var(--fg-dim); }
+
+.caret::after { content: ""; display: inline-block; width: 2px; height: 1.05em; margin-left: 2px; vertical-align: -0.15em; background: var(--fg); animation: blink 1.05s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .working .state-dot, .state-dot.working { animation: none; background: var(--fg); }
+  .caret::after { animation: none; }
+}
+
+details > summary { list-style: none; cursor: pointer; }
+details > summary::-webkit-details-marker { display: none; }
+.chev { transition: transform 0.12s ease; }
+details[open] > summary .chev { transform: rotate(90deg); }
+
+/* The @ menu and the connection banner are toggled by html classes so one page shows each state. */
+.mention, .offline { display: none; }
+html.show-mention .mention { display: block; }
+html.show-offline .offline { display: flex; }
+
+.btn { white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--line-strong); background: var(--hover); color: var(--fg); font-size: 13px; }
+.btn:hover { background: var(--selected); }
+.btn.primary { background: var(--fg); border-color: var(--fg); color: var(--bg); font-weight: 500; }
+.btn.primary:hover { opacity: 0.9; }
+.btn.ghost { border-color: transparent; background: none; color: var(--fg-dim); }
+.btn.ghost:hover { background: var(--hover); color: var(--fg); }
+.btn kbd { height: 16px; min-width: 16px; font-size: 10px; border-color: currentColor; opacity: 0.6; color: inherit; }
+
+@media (max-width: 1000px) {
+  .side { width: 200px; }
+}
+
+/* A · Quiet document. One left-anchored grid for every row: a 24px rail (tool steps, live work, marks), a reading
+   column of at most 680px, and a 152px margin for times and hover actions. No bubbles; your words are tinted blocks. */
+.a { --rail: 24px; --col: 680px; --margin: 152px; --gap: 16px; }
+.a .doc { padding: 20px 20px 24px 24px; }
+.a .r { display: grid; grid-template-columns: var(--rail) minmax(0, var(--col)) var(--margin); column-gap: var(--gap); align-items: start; }
+.a .r > .c2 { grid-column: 2; min-width: 0; }
+.a .r > .c3 { grid-column: 3; }
+.a .r > .span { grid-column: 2 / 4; min-width: 0; }
+
+.a .turn { margin-top: 32px; }
+.a .turn > * + * { margin-top: 12px; }
+.a .turn > .tl + *, .a .turn > * + .tl, .a .turn > .fold + .fold { margin-top: 6px; }
+
+/* Day and divider lines */
+.a .sep { display: flex; align-items: center; gap: 12px; font-size: 12px; font-weight: 600; color: var(--fg-dim); }
+.a .sep::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.a .sep.new { color: var(--unread); font-weight: 500; }
+.a .sep.new::after { background: var(--unread); opacity: 0.45; }
+.a .divider { margin-top: 32px; }
+
+/* Your words */
+.a .you { padding: 8px 12px; border-left: 2px solid var(--fg-faint); border-radius: 0 6px 6px 0; background: var(--hover); white-space: pre-wrap; }
+.a .when { padding-top: 9px; font-size: 12px; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+
+/* Claude's words: the document */
+.a .md { font-size: 14px; line-height: 1.6; }
+.a .md h3:first-child { margin-top: 0; }
+
+.a .foot { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+.a .swatch { width: 7px; height: 7px; border-radius: 2px; }
+.a .swatch.glm { background: var(--pill-glm-fg); }
+.a .swatch.claude { background: var(--pill-claude-fg); }
+
+/* Hover actions, in the margin beside the message */
+.a .acts { display: flex; align-items: center; gap: 2px; font-size: 12px; color: var(--fg-faint); visibility: hidden; position: relative; }
+.a .hov .acts { visibility: visible; }
+.a .acts button { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 6px; color: var(--fg-dim); }
+.a .acts button:hover, .a .acts button.hl { background: var(--selected); color: var(--fg); }
+.a .acts time { margin-left: 6px; }
+.a .tip { position: absolute; left: 0; top: 30px; padding: 3px 8px; border-radius: 5px; background: var(--fg); color: var(--bg); font-size: 11.5px; white-space: nowrap; }
+.a .hov > .md { background: var(--hover); border-radius: 6px; box-shadow: 0 0 0 10px var(--hover); }
+
+/* The rail: tool steps, thinking, live work */
+.a .node { width: var(--rail); height: 24px; display: grid; place-items: center; color: var(--fg-faint); position: relative; z-index: 1; }
+.a .node .i { width: 13px; height: 13px; }
+.a .tl { list-style: none; margin: 0; padding: 0; position: relative; }
+.a .tl::before { content: ""; position: absolute; left: calc(var(--rail) / 2 - 0.5px); top: 14px; bottom: 14px; width: 1px; background: var(--line-strong); }
+.a .tl > li + li { margin-top: 2px; }
+.a .tl .node { background: radial-gradient(circle, var(--bg) 8.5px, transparent 9px); }
+.a .step { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding-top: 2px; font-size: 13px; color: var(--fg-dim); }
+.a .step .what { color: var(--fg); flex: none; }
+.a .step .detail { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-faint); }
+.a .step .dur { margin-left: auto; flex: none; font-size: 12px; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+.a .step.failed .what, .a .step.failed .detail { color: var(--danger); }
+.a li.failed .node { color: var(--danger); }
+.a .step-body { margin: 6px 0 4px; }
+
+.a summary.r { border-radius: 6px; }
+.a summary.r:hover .sumtext { color: var(--fg); }
+.a .sumtext { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding-top: 2px; font-size: 13px; color: var(--fg-dim); }
+.a .sumtext .faint { color: var(--fg-faint); }
+.a .sumtext .bad { color: var(--danger); }
+.a .fold-body { margin: 6px 0 2px; }
+.a .peer-body { padding: 8px 12px; border-left: 2px solid var(--line-strong); color: var(--fg-dim); font-size: 13.5px; }
+
+/* Agent card */
+.a .agent { display: flex; align-items: center; gap: 16px; max-width: 600px; padding: 8px 8px 8px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.a .agent .t { font-weight: 500; }
+.a .agent .s { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--fg-faint); }
+.a .agent .s .i { color: var(--ok); width: 12px; height: 12px; }
+.a .agent .btn { margin-left: auto; height: 26px; font-size: 12.5px; }
+
+/* Model change */
+.a .model { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg-dim); }
+.a .model .was { color: var(--fg-faint); }
+
+/* Question and approval: the app's amber means waiting for you */
+.a .card { border: 1px solid var(--line-strong); border-left: 3px solid var(--waiting); border-radius: 4px 8px 8px 4px; background: var(--bg-side); padding: 14px 16px 12px; }
+.a .card-q { font-size: 15px; font-weight: 600; line-height: 1.4; letter-spacing: -0.005em; }
+.a .card-sub { margin-top: 2px; font-size: 12px; color: var(--fg-faint); }
+.a .opts { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
+.a .opt { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border: 1px solid transparent; border-radius: 7px; cursor: pointer; }
+.a .opt:hover { background: var(--hover); }
+.a .opt.sel { background: var(--selected); border-color: var(--line-strong); }
+.a .opt kbd { margin-top: 1px; }
+.a .opt b { display: block; font-weight: 500; }
+.a .opt small { display: block; font-size: 12.5px; color: var(--fg-dim); }
+.a .radio { flex: none; width: 14px; height: 14px; margin: 3px 0 0 auto; border-radius: 50%; border: 1.5px solid var(--fg-faint); }
+.a .opt.sel .radio { border: 4px solid var(--fg); }
+.a .opt.other { align-items: center; }
+.a .opt.other input { flex: 1; min-width: 0; height: 28px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--bg-input); outline: none; }
+.a .opt.other input::placeholder { color: var(--fg-faint); }
+.a .opt.other input:focus { border-color: var(--focus); }
+.a .card-foot { display: flex; align-items: center; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.a .card-foot .hint { margin-right: auto; font-size: 12px; color: var(--fg-faint); }
+.a .card .label { font-size: 12px; color: var(--fg-faint); }
+.a .card .why { margin-top: 4px; color: var(--fg-dim); font-size: 13.5px; }
+.a .cmd { margin-top: 8px; font-size: 12.5px; color: var(--fg-dim); }
+.a .cmd summary { display: inline-flex; align-items: center; gap: 4px; }
+.a .cmd summary:hover { color: var(--fg); }
+
+/* The live end */
+.a .draft { white-space: pre-wrap; color: var(--fg); }
+.a .live .step .what { color: var(--fg-dim); }
+.a .live .node .state-dot { width: 8px; height: 8px; }
+.a .writing { padding-top: 2px; font-size: 12px; color: var(--fg-faint); }
+.a .queued-cap { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-faint); }
+.a .queued-cap .btn { height: 22px; padding: 0 8px; font-size: 12px; }
+.a .you.q { margin-top: 4px; border-left-style: dashed; border-left-color: var(--line-strong); background: none; box-shadow: inset 0 0 0 1px var(--line); color: var(--fg-dim); }
+
+.a .jump-anchor { position: absolute; z-index: 4; left: 24px; right: 20px; bottom: 136px; pointer-events: none; }
+.a .jump { white-space: nowrap; grid-column: 3; justify-self: start; pointer-events: auto; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 10px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--bg-raised); box-shadow: var(--shadow); font-size: 12.5px; color: var(--fg); }
+.a .jump .n { color: var(--unread); font-weight: 500; }
+
+/* Composer */
+.a .composer { flex: none; position: relative; padding: 8px 20px 12px 24px; }
+.a .box { border: 1px solid var(--line-strong); border-radius: 10px; background: var(--bg-input); }
+.a .box:focus-within, .a .box.focus { border-color: var(--focus); }
+.a .input { min-height: 46px; padding: 10px 12px 2px; font-size: 14px; color: var(--fg); }
+.a .input .ph { color: var(--fg-faint); }
+.a .input .typed { display: none; }
+html.show-mention .a .input .ph { display: none; }
+html.show-mention .a .input .typed { display: inline; }
+.a .input .at { color: var(--fg); background: var(--selected); border-radius: 4px; padding: 0 2px; }
+.a .tools { display: flex; align-items: center; gap: 4px; padding: 4px 6px 6px; }
+.a .ibtn { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--fg-dim); }
+.a .ibtn:hover { background: var(--hover); color: var(--fg); }
+.a .ctx { display: flex; align-items: center; gap: 12px; margin-left: 4px; font-size: 12px; color: var(--fg-faint); font-variant-numeric: tabular-nums; }
+.a .ctx .m { color: var(--fg-dim); }
+.a .meter { display: inline-flex; align-items: center; gap: 6px; }
+.a .meter i { position: relative; width: 28px; height: 4px; border-radius: 2px; background: var(--line-strong); overflow: hidden; }
+.a .meter i::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 62%; background: var(--fg-dim); border-radius: 2px; }
+.a .stop { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px 0 6px; margin-left: auto; border: 1px solid var(--line-strong); border-radius: 7px; font-size: 12.5px; color: var(--fg-dim); }
+.a .stop:hover { background: var(--hover); color: var(--fg); }
+.a .send { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--fg); color: var(--bg); }
+.a .hints { display: flex; gap: 14px; margin-top: 6px; padding-left: 2px; font-size: 11.5px; color: var(--fg-faint); }
+.a .composer-grid > .span { grid-column: 2 / 4; }
+
+/* @ menu */
+.a .mention { position: absolute; left: calc(24px + var(--rail) + var(--gap) + 116px); bottom: 128px; width: 320px; padding: 6px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--bg-raised); box-shadow: var(--shadow); z-index: 5; }
+.a .mention h4 { margin: 4px 8px 2px; font-size: 11.5px; font-weight: 500; color: var(--fg-faint); }
+.a .mi { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
+.a .mi.on { background: var(--selected); }
+.a .mi .sub { color: var(--fg-faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a .mi .mk { width: 14px; display: grid; place-items: center; }
+.a .mi kbd { margin-left: auto; }
+.a .mi .i { color: var(--fg-faint); }
+
+/* Connection lost */
+.a .offline { align-items: center; gap: 10px; margin: 0 20px 0 24px; padding: 6px 4px 6px 10px; border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--danger); }
+.a .offline .i { width: 13px; height: 13px; }
+.a .offline .faint { color: var(--fg-faint); }
+.a .offline .btn { margin-left: auto; height: 24px; font-size: 12px; }
+
+@media (max-width: 1000px) {
+  .a .r { grid-template-columns: var(--rail) minmax(0, 1fr); column-gap: 12px; }
+  .a .r > .c3, .a .acts, .a .writing { display: none; }
+  .a .r > .span { grid-column: 2; }
+  .a .composer-grid > .span { grid-column: 2; }
+  .a .doc { padding-left: 16px; padding-right: 16px; }
+  .a .jump-anchor { left: 16px; right: 16px; }
+  .a .jump-anchor { bottom: 110px; }
+  .a .jump { grid-column: 2; justify-self: end; margin-right: 12px; }
+  .a .composer { padding-left: 16px; padding-right: 16px; }
+  .a .mention { left: 168px; }
+}
+
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-read" viewBox="0 0 16 16"><path d="M4 1.75h5.5L12.5 4.75v9.5H4z"/><path d="M9.25 1.75v3.25h3.25M6 8h4.5M6 10.75h4.5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 16 16"><path d="M10.5 2.5l3 3L6 13H3v-3z"/><path d="M9 4l3 3"/></symbol>
+  <symbol id="i-run" viewBox="0 0 16 16"><path d="M5 3.25v9.5L12.5 8z"/></symbol>
+  <symbol id="i-web" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><path d="M1.75 8h12.5M8 1.75c2 2 2.75 4 2.75 6.25S10 12.25 8 14.25C6 12.25 5.25 10.25 5.25 8S6 3.75 8 1.75z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5l3.5 3.5"/></symbol>
+  <symbol id="i-fail" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3 8.5l3.25 3.25L13 4.75"/></symbol>
+  <symbol id="i-think" viewBox="0 0 16 16"><path d="M8 1.75a4.5 4.5 0 0 0-2.75 8.1V11.5h5.5V9.85A4.5 4.5 0 0 0 8 1.75zM6 14h4"/></symbol>
+  <symbol id="i-agent" viewBox="0 0 16 16"><circle cx="4" cy="4" r="1.75"/><circle cx="12" cy="4" r="1.75"/><circle cx="8" cy="12.25" r="1.75"/><path d="M4 5.75c0 3 4 3 4 4.75M12 5.75c0 3-4 3-4 4.75"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 16 16"><path d="M2.25 3.25h11.5v8H7L4 13.75v-2.5H2.25z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.5"/><path d="M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5"/></symbol>
+  <symbol id="i-md" viewBox="0 0 16 16"><rect x="1.75" y="3.5" width="12.5" height="9" rx="1.5"/><path d="M4.25 10.25v-4.5l1.75 2 1.75-2v4.5M10.75 5.75v4.5M9.25 8.75l1.5 1.5 1.5-1.5"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 16 16"><path d="M13 7.5l-5.25 5.25a3.18 3.18 0 0 1-4.5-4.5L8.75 2.75a2.12 2.12 0 0 1 3 3L6.5 11a1.06 1.06 0 0 1-1.5-1.5l4.75-4.75"/></symbol>
+  <symbol id="i-up" viewBox="0 0 16 16"><path d="M8 13V3.5M4 7.5l4-4 4 4"/></symbol>
+  <symbol id="i-down" viewBox="0 0 16 16"><path d="M8 3v9.5M4 8.5l4 4 4-4"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 16 16"><rect x="4.5" y="4.5" width="7" height="7" rx="1.25" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><path d="M8 4.75V8l2.25 1.5"/></symbol>
+  <symbol id="i-bg" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M4.75 6.5l2 1.5-2 1.5M8.5 10h3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4.25 4.25l.6 9h6.3l.6-9"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 16 16"><path d="M2 14l3-3M14 2l-3 3M5.5 6.5L9.5 10.5M6.5 4.5l5 5-2 2a3.54 3.54 0 0 1-5-5zM4.25 9.75l2-2M6.25 11.75l2-2"/></symbol>
+  <symbol id="i-open" viewBox="0 0 16 16"><path d="M9 2.75h4.25V7M13.25 2.75L7.5 8.5M11.5 9.5v3.75H2.75V4.5H6.5"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 16 16"><path d="M2.5 4.5h7M12.5 4.5h1M2.5 11.5h1M6.5 11.5h7"/><circle cx="11" cy="4.5" r="1.5"/><circle cx="5" cy="11.5" r="1.5"/></symbol>
+  <symbol id="i-branch" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5.5" r="1.5"/><path d="M4.5 5v6M11.5 7c0 3-7 2-7 4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+</svg>
+<div class="app">
+  <div class="topbar">
+    <div class="ptab"><span>Home</span></div>
+    <div class="ptab active"><span>atlas</span></div>
+    <div class="ptab"><span class="unread-dot" title="New reply"></span><span>docs</span></div>
+    <div class="spacer"></div>
+    <button class="tb-btn" aria-label="Show files"><svg class="i"><use href="#i-read"/></svg></button>
+  </div>
+  <div class="main">
+    <nav class="side" aria-label="Sessions">
+      <div class="side-head">atlas <span class="count">4 running</span></div>
+      <div class="srow selected">
+        <span class="marker-bar" style="background:var(--marker-blue)"></span>
+        <span class="srow-mark working"><span class="state-dot"></span></span>
+        <span class="srow-title">atlas-api<span class="srow-sub">Fix rate limiter retries</span></span>
+        <span class="srow-side"><span class="srow-time">14m</span><span class="harness-pill harness-claude">Fable 5.2</span></span>
+      </div>
+      <div class="srow">
+        <span class="marker-bar" style="background:var(--marker-purple)"></span>
+        <span class="srow-mark"><span class="unread-dot" title="New reply"></span></span>
+        <span class="srow-title">atlas-web<span class="srow-sub">Checkout page polish</span></span>
+        <span class="srow-side"><span class="srow-time">2m</span><span class="harness-pill harness-glm">GLM-5.4</span></span>
+      </div>
+      <div class="srow">
+        <span class="srow-mark"><span class="ask" title="Needs you">?</span></span>
+        <span class="srow-title">atlas-worker<span class="srow-sub">Queue backoff</span></span>
+        <span class="srow-side"><span class="srow-doing waiting">needs you</span><span class="harness-pill harness-codex">Codex</span></span>
+      </div>
+      <div class="srow">
+        <span class="marker-bar" style="background:var(--marker-green)"></span>
+        <span class="srow-mark"><span class="state-dot"></span></span>
+        <span class="srow-title">docs-site<span class="srow-sub">Changelog for 2.4</span></span>
+        <span class="srow-side"><span class="srow-time">1h</span><span class="harness-pill harness-agy">Gemini 4</span></span>
+      </div>
+    </nav>
+    <section class="pane" aria-label="atlas-api">
+      <div class="strip">
+        <span class="run"><svg class="i sm"><use href="#i-run"/></svg>dev server</span><span>running on port 4100</span>
+        <div class="view-switch" role="group" aria-label="View"><button class="on" aria-pressed="true">Chat</button><button aria-pressed="false">Terminal</button></div>
+      </div>
+      <div class="chat a">
+        <div class="offline" role="alert"><svg class="i"><use href="#i-plug"/></svg><span>Connection lost. What you type stays here until it's back.</span><span class="faint">Trying again in 4s</span><button class="btn">Try now</button></div>
+        <div class="chat-list" data-up="40">
+          <div class="doc">
+
+            <div class="r"><div class="span sep">Tuesday 9 December</div></div>
+
+            <!-- Turn 1: finished, GLM-5.4 -->
+            <section class="turn">
+              <div class="r"><div class="c2 you">The /v2/orders endpoint returns 429 even when a client is well under its limit. Can you find out why and fix it?</div><div class="c3 when">16:20</div></div>
+              <details class="fold">
+                <summary class="r"><span class="node"><svg class="i chev"><use href="#i-chev"/></svg></span><span class="c2 sumtext">12 steps <span class="faint">Read 5 files, edited 3, ran 4 commands</span></span></summary>
+              </details>
+              <div class="r hov">
+                <div class="c2 md">
+                  <h3>What was wrong</h3>
+                  <p>The rate limiter counted every gateway retry as a new request, so one slow call could use up a client's whole minute.</p>
+                  <ul>
+                    <li>The gateway retries a timed-out request up to 3 times.</li>
+                    <li>Each retry carried a fresh <code>x-request-id</code>, so the limiter couldn't tell them apart.</li>
+                    <li>Clients with long uploads hit the limit after about 20 calls instead of 100.</li>
+                  </ul>
+                  <h3>The fix</h3>
+                  <p>Retries now keep the first request's id, and the limiter skips ids it has seen in the last 60 seconds.</p>
+                  <figure class="code"><div class="code-head"><span>TypeScript</span><button class="copy"><svg class="i sm"><use href="#i-copy"/></svg>Copy</button></div><pre><code><span class="tk">const</span> seen = <span class="tk">new</span> <span class="tt">LRU</span>&lt;<span class="tt">string</span>, <span class="tk">true</span>&gt;({ max: <span class="tn">50_000</span>, ttl: <span class="tn">60_000</span> });
+
+<span class="tk">export function</span> <span class="tf">countRequest</span>(req: <span class="tt">Request</span>): <span class="tt">boolean</span> {
+  <span class="tk">const</span> id = req.headers.<span class="tf">get</span>(<span class="ts">"x-origin-id"</span>) ?? req.headers.<span class="tf">get</span>(<span class="ts">"x-request-id"</span>);
+  <span class="tk">if</span> (!id || seen.<span class="tf">has</span>(id)) <span class="tk">return false</span>;
+  seen.<span class="tf">set</span>(id, <span class="tk">true</span>);
+  <span class="tk">return true</span>;
+}</code></pre></figure>
+                  <p>Calls each client got through in one minute, before and after:</p>
+                  <table>
+                    <thead><tr><th>Client</th><th class="num">Before</th><th class="num">After</th></tr></thead>
+                    <tbody>
+                      <tr><td>upload-svc</td><td class="num">21</td><td class="num">100</td></tr>
+                      <tr><td>mobile</td><td class="num">88</td><td class="num">100</td></tr>
+                      <tr><td>partner-sync</td><td class="num">64</td><td class="num">100</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="c3 acts"><button aria-label="Copy"><svg class="i"><use href="#i-copy"/></svg></button><button class="hl" aria-label="Copy as Markdown"><svg class="i"><use href="#i-md"/></svg></button><time>16:22</time><span class="tip">Copy as Markdown</span></div>
+              </div>
+              <div class="r"><div class="c2 foot"><span class="swatch glm"></span>GLM-5.4 · Worked 2m 14s · 12 steps</div></div>
+            </section>
+
+            <div class="r divider"><div class="span sep">Today</div></div>
+
+            <!-- Turn 2: finished, GLM-5.4, steps opened -->
+            <section class="turn">
+              <div class="r"><div class="c2 you">Nice. Now add a test for the retry case and run the server suite.</div><div class="c3 when">10:31</div></div>
+              <details class="fold" open>
+                <summary class="r"><span class="node"><svg class="i chev"><use href="#i-chev"/></svg></span><span class="c2 sumtext">5 steps <span class="faint">2m 51s</span> <span class="bad">· 1 failed</span></span></summary>
+                <ol class="tl fold-body">
+                  <li class="r"><span class="node"><svg class="i"><use href="#i-read"/></svg></span><div class="c2 step"><span class="what">Read 3 files</span><span class="detail">limiter.ts, routes.ts, limiter.test.ts</span><span class="dur">0.4s</span></div></li>
+                  <li class="r"><span class="node"><svg class="i"><use href="#i-edit"/></svg></span><div class="c2">
+                    <div class="step"><span class="what">Edited <a class="file" href="#">routes.ts</a></span><span class="detail"><span class="plus">+18</span> <span class="minus">−4</span></span><span class="dur">0.1s</span></div>
+                    <div class="diff step-body">
+<div class="ctx"><span class="g"> </span>  router.post("/v2/orders", async (req) =&gt; {</div>
+<div class="del"><span class="g">−</span>    if (!limiter.allow(req.headers.get("x-request-id"))) {</div>
+<div class="add"><span class="g">+</span>    if (countRequest(req) &amp;&amp; !limiter.allow(clientKey(req))) {</div>
+<div class="add"><span class="g">+</span>      return tooMany(req, limiter.retryAfter(clientKey(req)));</div>
+<div class="more">18 more lines</div>
+                    </div>
+                  </div></li>
+                  <li class="r"><span class="node"><svg class="i"><use href="#i-run"/></svg></span><div class="c2 step"><span class="what">Ran the server tests</span><span class="detail">186 passed</span><span class="dur">41s</span></div></li>
+                  <li class="r failed"><span class="node"><svg class="i"><use href="#i-fail"/></svg></span><div class="c2 step failed"><span class="what">Ran the end-to-end tests</span><span class="detail">Failed: 2 checkout tests timed out</span><span class="dur">1m 02s</span></div></li>
+                  <li class="r"><span class="node"><svg class="i"><use href="#i-web"/></svg></span><div class="c2 step"><span class="what">Searched the web</span><span class="detail">How LRU caches expire entries in Node</span><span class="dur">2s</span></div></li>
+                </ol>
+              </details>
+              <details class="fold">
+                <summary class="r"><span class="node"><svg class="i"><use href="#i-think"/></svg></span><span class="c2 sumtext">Thought for 8s <svg class="i sm chev" style="align-self:center"><use href="#i-chev"/></svg></span></summary>
+              </details>
+              <div class="r">
+                <div class="c2 md">
+                  <p>I added a test that sends one request three times with the same origin id and checks it counts once. The server suite passes.</p>
+                  <p>The end-to-end run failed in two checkout tests that time out. That's the checkout page, not this change: <a class="sess" href="#" title="Open atlas-web · new reply"><span class="unread-dot"></span>atlas-web</a> is working on it. The new test is in <a class="file" href="#"><svg class="i"><use href="#i-read"/></svg>tests/limiter.test.ts</a>.</p>
+                </div>
+              </div>
+              <div class="r"><div class="c2 foot"><span class="swatch glm"></span>GLM-5.4 · Worked 3m 05s · 5 steps, 1 failed</div></div>
+            </section>
+
+            <div class="r divider"><div class="span sep new">New since you left</div></div>
+
+            <section class="turn">
+              <details class="fold">
+                <summary class="r"><span class="node"><svg class="i"><use href="#i-msg"/></svg></span><span class="c2 sumtext"><span style="color:var(--fg)">Message from</span> <a class="sess" href="#" title="Open atlas-web"><span class="unread-dot"></span>atlas-web</a> <span class="faint">3 lines</span> <svg class="i sm chev" style="align-self:center"><use href="#i-chev"/></svg></span><span class="c3 when" style="padding-top:4px">10:44</span></summary>
+                <div class="r fold-body"><div class="c2 peer-body">The checkout timeouts were mine. The new address form waited on a request that never answers in the test setup. The fix is in; rerun when you can.</div></div>
+              </details>
+              <div class="r"><span class="node" style="color:var(--ok)"><svg class="i"><use href="#i-agent"/></svg></span>
+                <div class="c2 agent"><div><div class="t">Find the flaky test</div><div class="s"><svg class="i"><use href="#i-check"/></svg>Agent done in 3m · checkout.spec waits on a fixed 2s timer</div></div><button class="btn"><svg class="i sm"><use href="#i-open"/></svg>Open transcript</button></div>
+                <span class="c3 when" style="padding-top:12px">10:47</span>
+              </div>
+            </section>
+
+            <!-- Model change -->
+            <div class="r divider"><div class="c2 model"><span class="harness-pill harness-claude">Fable 5.2</span>answers from here <span class="was">· GLM-5.4 before</span></div></div>
+
+            <!-- Turn 3: waiting on you -->
+            <section class="turn">
+              <div class="r"><div class="c2 you">Rerun the end-to-end suite. Also, should we keep the 60 second window or make it configurable?</div><div class="c3 when">10:52</div></div>
+              <div class="r"><span class="node"><span class="ask">?</span></span>
+                <form class="c2 card" onsubmit="return false">
+                  <div class="card-q">How should the duplicate window be set?</div>
+                  <div class="card-sub">Pick one, or type your own answer</div>
+                  <div class="opts" role="radiogroup" aria-label="Duplicate window">
+                    <label class="opt"><kbd>1</kbd><span><b>Keep 60 seconds</b><small>Simplest. Matches the gateway's retry timeout.</small></span><span class="radio"></span></label>
+                    <label class="opt sel"><kbd>2</kbd><span><b>Read it from an environment variable</b><small>Each deploy can set its own window. Defaults to 60 seconds.</small></span><span class="radio"></span></label>
+                    <label class="opt"><kbd>3</kbd><span><b>Follow the gateway's retry setting</b><small>Reads the gateway config at start, so the two can't drift.</small></span><span class="radio"></span></label>
+                    <div class="opt other"><kbd>4</kbd><input placeholder="Type something else" aria-label="Type something else"></div>
+                  </div>
+                  <div class="card-foot"><span class="hint">Press 1 to 4 to pick, Enter to submit</span><button class="btn ghost" type="button">Dismiss</button><button class="btn primary">Submit</button></div>
+                </form>
+              </div>
+              <div class="r"><span class="node"><span class="ask">?</span></span>
+                <div class="c2 card">
+                  <div class="label">Wants to run</div>
+                  <div class="card-q">Delete the build folder</div>
+                  <div class="why">So the next build starts clean after the version change.</div>
+                  <details class="cmd"><summary><svg class="i sm chev"><use href="#i-chev"/></svg>Show the command</summary></details>
+                  <div class="card-foot"><span class="hint">Asked 10:53</span><button class="btn ghost">Deny with a reason</button><button class="btn">Deny <kbd>Esc</kbd></button><button class="btn primary">Allow <kbd>⏎</kbd></button></div>
+                </div>
+              </div>
+            </section>
+
+            <!-- Turn 4: live -->
+            <section class="turn">
+              <div class="r"><div class="c2 you">Kept 60 seconds for now. Go ahead and rerun the end-to-end tests, then open a PR.</div><div class="c3 when">11:04</div></div>
+              <div class="r"><div class="c2 md draft caret">The end-to-end suite is running again with atlas-web's fix pulled in. While it runs I'm writing the PR description: what the retry double count was, why the origin id fixes it, and the new test</div><div class="c3 writing">Writing</div></div>
+              <ol class="tl live" role="status">
+                <li class="r"><span class="node"><span class="state-dot working"></span></span><div class="c2 step"><span class="what">Running the end-to-end tests</span><span class="dur">1m 12s</span></div></li>
+                <li class="r"><span class="node"><span class="state-dot working"></span></span><div class="c2 step"><span class="what">Agent</span><span class="detail" style="color:var(--fg-dim)">Check the other endpoints for the same bug</span><span class="dur">48s</span></div></li>
+                <li class="r"><span class="node"><span class="state-dot working"></span></span><div class="c2 step"><span class="what">Watching the dev server logs</span><span class="detail">in the background</span><span class="dur">6m</span></div></li>
+              </ol>
+              <div class="r" style="margin-top:20px">
+                <div class="c2">
+                  <div class="queued-cap"><svg class="i sm"><use href="#i-clock"/></svg>Queued, sends when this reply ends <button class="btn">Edit</button></div>
+                  <div class="you q">Also bump the version to 2.4.1</div>
+                  <div class="you q">And tell atlas-web when the PR is up</div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+
+        <div class="jump-anchor"><div class="r"><button class="jump"><svg class="i sm"><use href="#i-down"/></svg>Jump to latest <span class="n">3 new</span></button></div></div>
+
+        <div class="composer">
+          <div class="mention" role="listbox" aria-label="Mention">
+            <h4>Sessions</h4>
+            <div class="mi on" role="option" aria-selected="true"><span class="mk"><span class="unread-dot"></span></span>atlas-web <span class="sub">Checkout page polish</span><kbd>⏎</kbd></div>
+            <div class="mi" role="option"><span class="mk"><span class="ask">?</span></span>atlas-worker <span class="sub">Queue backoff</span></div>
+            <h4>Files</h4>
+            <div class="mi" role="option"><span class="mk"><svg class="i sm"><use href="#i-read"/></svg></span>src/atlas/limiter.ts</div>
+            <div class="mi" role="option"><span class="mk"><svg class="i sm"><use href="#i-read"/></svg></span>tests/atlas/limiter.test.ts</div>
+          </div>
+          <div class="r composer-grid">
+            <div class="span">
+              <div class="box focus">
+                <div class="input" role="textbox" aria-multiline="true" aria-label="Message atlas-api" tabindex="0"><span class="ph">Message atlas-api</span><span class="typed">Once it passes, ask <span class="at">@atl</span><span class="caret"></span></span></div>
+                <div class="tools">
+                  <button class="ibtn" aria-label="Attach files"><svg class="i"><use href="#i-clip"/></svg></button>
+                  <div class="ctx"><span class="m">Fable 5.2</span><span>High effort</span><span class="meter"><i></i>62% context</span><span>$1.84 this session</span></div>
+                  <button class="stop"><svg class="i"><use href="#i-stop"/></svg>Stop</button>
+                  <button class="send" aria-label="Send"><svg class="i"><use href="#i-up"/></svg></button>
+                </div>
+              </div>
+              <div class="hints"><span>Enter to send</span><span>Shift+Enter for a new line</span><span>@ to mention a session or file</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </section>
+  </div>
+</div>
+
+<script>(() => {
+  const p = new URLSearchParams(location.search), h = document.documentElement;
+  if (p.get("theme")) h.dataset.theme = p.get("theme");
+  if (p.has("mention")) h.classList.add("show-mention");
+  if (p.has("offline")) h.classList.add("show-offline");
+  const list = document.querySelector(".chat-list");
+  const up = Number(p.get("up") ?? list.dataset.up ?? 0);
+  const go = () => { list.scrollTop = list.scrollHeight - list.clientHeight - up; };
+  go(); requestAnimationFrame(go); window.addEventListener("load", go);
+  window.__scrollUp = (n) => { list.scrollTop = list.scrollHeight - list.clientHeight - n; };
+})();</script>
+</body>
+</html>

@@ -1,0 +1,579 @@
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import * as fs from "node:fs";
+import { agyLog, logText } from "./fixtures/agy-log";
+import {
+  antigravityConversations,
+  antigravityDir,
+  antigravityLogFile,
+  antigravityModel,
+  antigravityModelLabel,
+  antigravityPending,
+  antigravityPendingText,
+  antigravityRecentFolders,
+  antigravitySummary,
+  conversationsMemoFile,
+  forgetConversation,
+  parseAntigravityTime,
+  parseWorkspaceDirs,
+  pendingFromLog,
+  readConversationsMemo,
+  rememberConversation,
+} from "../src/antigravity";
+
+const root = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-")));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+type SummaryRow = {
+  conversation_id: string;
+  title?: string;
+  preview?: string;
+  workspace_uris?: string;
+  status?: string;
+  last_modified_time?: string;
+  parent_conversation_id?: string;
+  nesting_depth?: number;
+  killed?: number;
+};
+
+function makeDb(dir: string, rows: SummaryRow[]) {
+  mkdirSync(dir, { recursive: true });
+  const db = new Database(join(dir, "conversation_summaries.db"));
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      preview TEXT NOT NULL DEFAULT '',
+      workspace_uris TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT '',
+      last_modified_time TEXT NOT NULL DEFAULT '',
+      parent_conversation_id TEXT NOT NULL DEFAULT '',
+      nesting_depth INTEGER NOT NULL DEFAULT 0,
+      killed INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  const stmt = db.prepare(`
+    INSERT INTO conversation_summaries (
+      conversation_id, title, preview, workspace_uris, status, last_modified_time, parent_conversation_id, nesting_depth, killed
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const r of rows) {
+    stmt.run(
+      r.conversation_id,
+      r.title ?? "",
+      r.preview ?? "",
+      r.workspace_uris ?? "[]",
+      r.status ?? "",
+      r.last_modified_time ?? "",
+      r.parent_conversation_id ?? "",
+      r.nesting_depth ?? 0,
+      r.killed ?? 0,
+    );
+  }
+  db.close();
+}
+
+function writeTranscript(dir: string, id: string, lines: object[]) {
+  const logs = join(dir, "brain", id, ".system_generated", "logs");
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, "transcript.jsonl"), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+}
+
+describe("antigravityDir", () => {
+  test("defaults under ~/.gemini/antigravity-cli and respects ANTIGRAVITY_APP_DATA_DIR", () => {
+    const prev = process.env.ANTIGRAVITY_APP_DATA_DIR;
+    try {
+      delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+      expect(antigravityDir()).toBe(join(homedir(), ".gemini", "antigravity-cli"));
+      process.env.ANTIGRAVITY_APP_DATA_DIR = "/tmp/custom-agy";
+      expect(antigravityDir()).toBe("/tmp/custom-agy");
+    } finally {
+      if (prev === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+      else process.env.ANTIGRAVITY_APP_DATA_DIR = prev;
+    }
+  });
+});
+
+describe("parseAntigravityTime", () => {
+  test("parses SQLite nanosecond timestamps, ISO timestamps, and returns 0 for invalid input", () => {
+    expect(parseAntigravityTime("2026-12-09 20:48:24.064191914+00:00")).toBe(Date.parse("2026-12-09T20:48:24.064Z"));
+    expect(parseAntigravityTime("2026-12-09T20:48:24.123Z")).toBe(Date.parse("2026-12-09T20:48:24.123Z"));
+    expect(parseAntigravityTime("2026-12-09 20:48:24+00:00")).toBe(Date.parse("2026-12-09T20:48:24.000Z"));
+    expect(parseAntigravityTime("2026-12-09 20:48:24.5-05:00")).toBe(Date.parse("2026-12-09T20:48:24.500-05:00"));
+    expect(parseAntigravityTime("")).toBe(0);
+    expect(parseAntigravityTime("12345")).toBe(0);
+    expect(parseAntigravityTime("not-a-timestamp")).toBe(0);
+    expect(parseAntigravityTime("2026-99-99 99:99:99")).toBe(0);
+  });
+});
+
+describe("parseWorkspaceDirs", () => {
+  test("converts file:// URIs with encoded characters and resolves symlinks", () => {
+    expect(parseWorkspaceDirs(JSON.stringify(["file:///path/with%20space"]))).toEqual(["/path/with space"]);
+
+    const target = join(root, "ws-real");
+    const link = join(root, "ws-link");
+    mkdirSync(target, { recursive: true });
+    symlinkSync(target, link);
+    expect(parseWorkspaceDirs(JSON.stringify([`file://${link}`, `file://${target}`]))).toEqual([target]);
+
+    expect(parseWorkspaceDirs("")).toEqual([]);
+    expect(parseWorkspaceDirs("not json")).toEqual([]);
+    expect(parseWorkspaceDirs("{}")).toEqual([]);
+    expect(parseWorkspaceDirs(JSON.stringify(["https://example.com", "file:///bad/%ZZ", 42, ""]))).toEqual([]);
+  });
+});
+
+describe("antigravityModelLabel", () => {
+  test("maps known Gemini models, cuts unknown IDs to 18 chars, and returns undefined for missing", () => {
+    expect(antigravityModelLabel("gemini-4-neon-high")).toBe("Neon");
+    expect(antigravityModelLabel("gemini-3-flash-lite")).toBe("Flash Lite");
+    expect(antigravityModelLabel("gemini-3-flash_lite-preview")).toBe("Flash Lite");
+    expect(antigravityModelLabel("gemini-3-flash")).toBe("Flash");
+    expect(antigravityModelLabel("gemini-3-pro")).toBe("Pro");
+    expect(antigravityModelLabel("custom-unknown-model-identifier")).toBe("custom-unknown-mod");
+    expect(antigravityModelLabel("my-provider-model-extra")).toBe("my-provider-model-");
+    expect(antigravityModelLabel(undefined)).toBeUndefined();
+    expect(antigravityModelLabel("")).toBeUndefined();
+  });
+});
+
+describe("antigravityModel", () => {
+  test("prefers PLANNER_RESPONSE model, falls back to any line with model, caches by mtime/size, and stops at 64 KB", () => {
+    const dir = join(root, "agy-model");
+    writeTranscript(dir, "c-planner", [
+      { type: "USER_INPUT", model: "default-hint", content: "hi" },
+      { type: "PLANNER_RESPONSE", model: "gemini-4-neon-high" },
+    ]);
+    expect(antigravityModel("c-planner", dir)).toBe("gemini-4-neon-high");
+
+    writeTranscript(dir, "c-fallback", [{ type: "METADATA", model: "gemini-3-flash" }]);
+    expect(antigravityModel("c-fallback", dir)).toBe("gemini-3-flash");
+
+    // Beyond 64 KB is ignored
+    const bigPad = "x".repeat(66 * 1024);
+    writeTranscript(dir, "c-far", [
+      { type: "USER_INPUT", text: bigPad },
+      { type: "PLANNER_RESPONSE", model: "gemini-3-pro" },
+    ]);
+    expect(antigravityModel("c-far", dir)).toBeUndefined();
+
+    // Cache hit avoids re-reading when stat is unchanged; invalidated when file changes
+    const openSpy = spyOn(fs, "openSync");
+    try {
+      expect(antigravityModel("c-planner", dir)).toBe("gemini-4-neon-high");
+      expect(openSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    const logFile = join(dir, "brain", "c-planner", ".system_generated", "logs", "transcript.jsonl");
+    writeFileSync(logFile, JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-3-pro" }) + "\n");
+    utimesSync(logFile, 2000, 2000);
+    expect(antigravityModel("c-planner", dir)).toBe("gemini-3-pro");
+
+    // Missing or unsafe id
+    expect(antigravityModel("missing-id", dir)).toBeUndefined();
+    expect(antigravityModel("../etc/passwd", dir)).toBeUndefined();
+
+    // Negative cache invalidated when transcript later gets a PLANNER_RESPONSE
+    writeTranscript(dir, "c-growing", [{ type: "USER_INPUT", content: "hello" }]);
+    expect(antigravityModel("c-growing", dir)).toBeUndefined();
+    const growFile = join(dir, "brain", "c-growing", ".system_generated", "logs", "transcript.jsonl");
+    writeFileSync(growFile, JSON.stringify({ type: "USER_INPUT", content: "hello" }) + "\n" + JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-3-flash" }) + "\n");
+    expect(antigravityModel("c-growing", dir)).toBe("gemini-3-flash");
+
+    // Cache eviction (> 500 entries) stays healthy
+    for (let i = 0; i < 505; i++) {
+      writeTranscript(dir, `evict-${i}`, [{ type: "PLANNER_RESPONSE", model: "gemini-3-flash" }]);
+      expect(antigravityModel(`evict-${i}`, dir)).toBe("gemini-3-flash");
+    }
+    expect(antigravityModel("evict-0", dir)).toBe("gemini-3-flash");
+  });
+});
+
+describe("SQLite conversation queries", () => {
+  const dir = join(root, "agy-db");
+  const projA = join(root, "projects", "alpha");
+  const projALink = join(root, "projects", "alpha-link");
+  const projB = join(root, "projects", "beta");
+  const projGone = join(root, "projects", "gone");
+  const projHidden = join(root, "projects", "secret");
+  const projTemp = join(root, "scratch", "tmp-proj");
+  const projAp = join(root, "projects", "al");
+  mkdirSync(projA, { recursive: true });
+  mkdirSync(projB, { recursive: true });
+  mkdirSync(projHidden, { recursive: true });
+  mkdirSync(projTemp, { recursive: true });
+  mkdirSync(projAp, { recursive: true });
+  symlinkSync(projA, projALink);
+
+  const longPreview = "  " + "word ".repeat(20) + "\nmore  ";
+  const expectedCutPreview = ("word ".repeat(20) + "more").slice(0, 70);
+
+  makeDb(dir, [
+    {
+      conversation_id: "11111111-1111-1111-1111-111111111111",
+      title: "Fix SQLite query",
+      preview: "ignored preview",
+      workspace_uris: JSON.stringify([`file://${projA}`]),
+      status: "CASCADE_RUN_STATUS_IDLE",
+      last_modified_time: "2026-12-09 10:00:00.000000000+00:00",
+    },
+    {
+      conversation_id: "22222222-2222-2222-2222-222222222222",
+      title: "   ",
+      preview: longPreview,
+      workspace_uris: JSON.stringify([`file://${projALink}`, `file://${projB}`]),
+      status: "CASCADE_RUN_STATUS_RUNNING",
+      last_modified_time: "2026-12-09 12:00:00.123456789+00:00",
+    },
+    {
+      conversation_id: "33333333-3333-3333-3333-333333333333",
+      title: "",
+      preview: "   ",
+      workspace_uris: JSON.stringify([`file://${projA}`]),
+      status: "CASCADE_RUN_STATUS_IDLE",
+      last_modified_time: "2026-12-09 11:00:00+00:00",
+    },
+    // Subagent: excluded
+    {
+      conversation_id: "44444444-4444-4444-4444-444444444444",
+      title: "Subagent run",
+      workspace_uris: JSON.stringify([`file://${projA}`]),
+      status: "CASCADE_RUN_STATUS_IDLE",
+      last_modified_time: "2026-12-09 15:00:00+00:00",
+      parent_conversation_id: "22222222-2222-2222-2222-222222222222",
+      nesting_depth: 1,
+      killed: 0,
+    },
+    // Killed: excluded
+    {
+      conversation_id: "55555555-5555-5555-5555-555555555555",
+      title: "Killed run",
+      workspace_uris: JSON.stringify([`file://${projA}`]),
+      status: "CASCADE_RUN_STATUS_IDLE",
+      last_modified_time: "2026-12-09 16:00:00+00:00",
+      parent_conversation_id: "",
+      nesting_depth: 0,
+      killed: 1,
+    },
+    // Nonexistent, hidden, temp, and prefix-neighbor folders for recentFolders test
+    {
+      conversation_id: "66666666-6666-6666-6666-666666666666",
+      title: "Gone",
+      workspace_uris: JSON.stringify([`file://${projGone}`]),
+      last_modified_time: "2026-12-09 18:00:00+00:00",
+    },
+    {
+      conversation_id: "77777777-7777-7777-7777-777777777777",
+      title: "Hidden",
+      workspace_uris: JSON.stringify([`file://${projHidden}`]),
+      last_modified_time: "2026-12-09 18:00:00+00:00",
+    },
+    {
+      conversation_id: "88888888-8888-8888-8888-888888888888",
+      title: "Scratch",
+      workspace_uris: JSON.stringify([`file://${projTemp}`]),
+      last_modified_time: "2026-12-09 18:00:00+00:00",
+    },
+    {
+      conversation_id: "99999999-9999-9999-9999-999999999999",
+      title: "Sub-only folder",
+      workspace_uris: JSON.stringify([`file://${projAp}`]),
+      last_modified_time: "2026-12-09 18:00:00+00:00",
+      parent_conversation_id: "parent",
+      nesting_depth: 1,
+    },
+  ]);
+
+  writeTranscript(dir, "22222222-2222-2222-2222-222222222222", [{ type: "PLANNER_RESPONSE", model: "gemini-4-neon-high" }]);
+  writeTranscript(dir, "11111111-1111-1111-1111-111111111111", [{ type: "PLANNER_RESPONSE", model: "gemini-3-flash" }]);
+
+  test("antigravityConversations filters by realDir(cwd), top-level non-killed, sorts newest first, and falls back title", () => {
+    expect(antigravityConversations(projALink, dir)).toEqual([
+      {
+        sessionId: "22222222-2222-2222-2222-222222222222",
+        title: expectedCutPreview,
+        updatedAt: Date.parse("2026-12-09T12:00:00.123Z"),
+        model: "gemini-4-neon-high",
+      },
+      {
+        sessionId: "33333333-3333-3333-3333-333333333333",
+        title: "(new session)",
+        updatedAt: Date.parse("2026-12-09T11:00:00.000Z"),
+      },
+      {
+        sessionId: "11111111-1111-1111-1111-111111111111",
+        title: "Fix SQLite query",
+        updatedAt: Date.parse("2026-12-09T10:00:00.000Z"),
+        model: "gemini-3-flash",
+      },
+    ]);
+    expect(antigravityConversations(join(root, "never-used"), dir)).toEqual([]);
+  });
+
+  test("antigravitySummary returns single conversation with status, dirs, and model", () => {
+    expect(antigravitySummary("22222222-2222-2222-2222-222222222222", dir)).toEqual({
+      sessionId: "22222222-2222-2222-2222-222222222222",
+      title: expectedCutPreview,
+      updatedAt: Date.parse("2026-12-09T12:00:00.123Z"),
+      status: "CASCADE_RUN_STATUS_RUNNING",
+      dirs: [projA, projB],
+      model: "gemini-4-neon-high",
+    });
+    expect(antigravitySummary("does-not-exist", dir)).toBeUndefined();
+  });
+
+  test("antigravityRecentFolders returns existing non-temp, non-hidden folders with newest timestamp", () => {
+    const t2 = Date.parse("2026-12-09T12:00:00.123Z");
+    expect(antigravityRecentFolders(dir, [join(root, "scratch")], new Set([projHidden]))).toEqual([
+      { dir: projA, lastUsed: t2 },
+      { dir: projB, lastUsed: t2 },
+    ]);
+    // Prefix neighbor check: temp = [join(root, "projects", "al")] must not exclude alpha
+    expect(antigravityRecentFolders(dir, [join(root, "scratch"), projAp], new Set([projHidden])).map((f) => f.dir)).toEqual([projA, projB]);
+    // Default tempRoots excludes folders under tmpdir()
+    expect(antigravityRecentFolders(dir)).toEqual([]);
+  });
+
+  test("antigravityConversations caps at 50 newest for cwd without being crowded out by other workspaces", () => {
+    const capDir = join(root, "agy-cap");
+    const target = join(root, "cap-target");
+    const other = join(root, "cap-other");
+    mkdirSync(target, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    const rows: SummaryRow[] = [];
+    for (let i = 0; i < 55; i++) {
+      rows.push({
+        conversation_id: `t-${i}`,
+        title: `Target ${i}`,
+        workspace_uris: JSON.stringify([`file://${target}`]),
+        last_modified_time: `2026-12-09 00:${String(i).padStart(2, "0")}:00+00:00`,
+      });
+    }
+    for (let i = 0; i < 60; i++) {
+      rows.push({
+        conversation_id: `o-${i}`,
+        title: `Other ${i}`,
+        workspace_uris: JSON.stringify([`file://${other}`]),
+        last_modified_time: `2026-12-09 12:${String(i).padStart(2, "0")}:00+00:00`,
+      });
+    }
+    makeDb(capDir, rows);
+    const list = antigravityConversations(target, capDir);
+    expect(list).toHaveLength(50);
+    expect(list[0].sessionId).toBe("t-54");
+    expect(list[49].sessionId).toBe("t-5");
+  });
+});
+
+describe("graceful fallback on missing or corrupt DB", () => {
+  test("missing dir, missing DB, empty DB, and corrupt DB never throw", () => {
+    const missingDir = join(root, "no-such-dir");
+    expect(antigravityConversations("/tmp", missingDir)).toEqual([]);
+    expect(antigravitySummary("id", missingDir)).toBeUndefined();
+    expect(antigravityRecentFolders(missingDir, [])).toEqual([]);
+
+    const emptyDir = join(root, "no-db");
+    mkdirSync(emptyDir, { recursive: true });
+    expect(antigravityConversations("/tmp", emptyDir)).toEqual([]);
+    expect(antigravitySummary("id", emptyDir)).toBeUndefined();
+    expect(antigravityRecentFolders(emptyDir, [])).toEqual([]);
+
+    const corruptDir = join(root, "corrupt-db");
+    mkdirSync(corruptDir, { recursive: true });
+    writeFileSync(join(corruptDir, "conversation_summaries.db"), "not a sqlite database");
+    expect(antigravityConversations("/tmp", corruptDir)).toEqual([]);
+    expect(antigravitySummary("id", corruptDir)).toBeUndefined();
+    expect(antigravityRecentFolders(corruptDir, [])).toEqual([]);
+
+    const wrongSchemaDir = join(root, "wrong-schema");
+    mkdirSync(wrongSchemaDir, { recursive: true });
+    const db = new Database(join(wrongSchemaDir, "conversation_summaries.db"));
+    db.exec("CREATE TABLE other (x TEXT)");
+    db.close();
+    expect(antigravityConversations("/tmp", wrongSchemaDir)).toEqual([]);
+    expect(antigravitySummary("id", wrongSchemaDir)).toBeUndefined();
+    expect(antigravityRecentFolders(wrongSchemaDir, [])).toEqual([]);
+  });
+});
+
+describe("session-conversations memo", () => {
+  test("conversationsMemoFile lives under blimpDir()", () => {
+    const prev = process.env.BLIMPD_SOCKET;
+    try {
+      process.env.BLIMPD_SOCKET = "/tmp/test-blimp/blimpd.sock";
+      expect(conversationsMemoFile()).toBe("/tmp/test-blimp/session-conversations.json");
+    } finally {
+      if (prev === undefined) delete process.env.BLIMPD_SOCKET;
+      else process.env.BLIMPD_SOCKET = prev;
+    }
+  });
+
+  test("readConversationsMemo and rememberConversation persist atomically and prune ended sessions unless live is empty", () => {
+    const memoDir = join(root, "memo-nested");
+    const file = join(memoDir, "session-conversations.json");
+
+    expect(readConversationsMemo(file)).toEqual({});
+
+    rememberConversation("agy-1", "uuid-1", [], file);
+    expect(readConversationsMemo(file)).toEqual({ "agy-1": "uuid-1" });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+
+    // Empty live list keeps all existing entries
+    rememberConversation("agy-2", "uuid-2", [], file);
+    expect(readConversationsMemo(file)).toEqual({ "agy-1": "uuid-1", "agy-2": "uuid-2" });
+
+    // Non-empty live list prunes entries not in live and updates existing entry
+    rememberConversation("agy-1", "uuid-1b", ["agy-1", "agy-3"], file);
+    expect(readConversationsMemo(file)).toEqual({ "agy-1": "uuid-1b" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ "agy-1": "uuid-1b" });
+
+    // Corrupt memo file degrades to {}
+    writeFileSync(file, "{bad json");
+    expect(readConversationsMemo(file)).toEqual({});
+    rememberConversation("agy-4", "uuid-4", ["agy-4"], file);
+    expect(readConversationsMemo(file)).toEqual({ "agy-4": "uuid-4" });
+  });
+
+  test("forgetConversation removes target name, prunes dead sessions when live is non-empty, and no-ops when missing or unchanged", () => {
+    const missingFile = join(root, "memo-missing", "session-conversations.json");
+    forgetConversation("agy-1", ["agy-1"], missingFile);
+    expect(fs.existsSync(missingFile)).toBe(false);
+    expect(fs.existsSync(join(root, "memo-missing"))).toBe(false);
+
+    const file = join(root, "memo-forget", "session-conversations.json");
+    rememberConversation("agy-1", "uuid-1", [], file);
+    rememberConversation("agy-2", "uuid-2", [], file);
+    rememberConversation("agy-3", "uuid-3", [], file);
+
+    // Unchanged when name is absent and all existing entries are live (or live is empty)
+    const spy = spyOn(fs, "renameSync");
+    try {
+      forgetConversation("other", [], file);
+      forgetConversation("other", ["agy-1", "agy-2", "agy-3"], file);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Removes name even when name is in live, while preserving other live entries and pruning dead ones
+    forgetConversation("agy-1", ["agy-1", "agy-2"], file);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readConversationsMemo(file)).toEqual({ "agy-2": "uuid-2" });
+
+    // Empty live list removes only the target name and keeps remaining entries
+    rememberConversation("agy-4", "uuid-4", [], file);
+    forgetConversation("agy-2", [], file);
+    expect(readConversationsMemo(file)).toEqual({ "agy-4": "uuid-4" });
+  });
+});
+
+describe("pendingFromLog", () => {
+  const L = agyLog;
+  test("an approval surfaced and then answered (yes or no) leaves nothing", () => {
+    expect(pendingFromLog(logText(L.input, L.surfaceBash(15), L.respond(15, true), L.confirmed(15, true)))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(20), L.respond(20, false), L.confirmed(20, false), L.cancelInvocation, L.cancelCascade))).toBeUndefined();
+  });
+
+  test("an approval surfaced only is pending, with its tool and step", () => {
+    const p = pendingFromLog(logText(L.start(42862), L.input, L.surfaceBash(15), L.quota));
+    expect(p).toEqual({ kind: "approval", tool: "Bash", step: 15 });
+    expect(antigravityPendingText(p!)).toBe("Wants to run a command");
+    expect(antigravityPendingText({ kind: "approval", tool: "Edit", step: 1 })).toBe("Wants your approval");
+  });
+
+  test("two surfaced in a row with only the first answered: the second is pending", () => {
+    expect(pendingFromLog(logText(L.surfaceBash(200), L.respond(200, true), L.surfaceBash(201)))).toEqual({ kind: "approval", tool: "Bash", step: 201 });
+    expect(pendingFromLog(logText(L.surfaceBash(200), L.surfaceBash(201), L.confirmed(200, true)))).toEqual({ kind: "approval", tool: "Bash", step: 201 });
+  });
+
+  test("a question is pending until its response (Esc there is a skip, also a response)", () => {
+    const asked = pendingFromLog(logText(L.input, L.surfaceQuestion(28)));
+    expect(asked).toEqual({ kind: "question", step: 28 });
+    expect(antigravityPendingText(asked!)).toBe("Asked a question");
+    expect(pendingFromLog(logText(L.surfaceQuestion(28), L.answered(28)))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceQuestion(28), L.answered(27)))).toEqual({ kind: "question", step: 28 });
+  });
+
+  test("Esc at an approval, a new prompt or the process ending clears it with no answer for the step", () => {
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.cancelResponse))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.interruptCleared))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.cancelCascade))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.input))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.terminalGone))).toBeUndefined();
+    // A wait after the cancel is a new one.
+    expect(pendingFromLog(logText(L.surfaceBash(24), L.interruptCleared, L.surfaceQuestion(30)))).toEqual({ kind: "question", step: 30 });
+  });
+
+  test("garbage, half lines and a prompt quoting the words are ignored", () => {
+    expect(pendingFromLog("")).toBeUndefined();
+    expect(pendingFromLog("not a log\n\u0000\u00ff\n{}\n] Surfacing ask_question at step 3\n")).toBeUndefined();
+    expect(pendingFromLog('Surfacing tool confirmation: "Bash" at step 9\n')).toBeUndefined();
+    const quoted = `I1210 23:09:16.034905    5453 input_loop.go:158] HandleUserInput called with text: "] Surfacing tool confirmation: \\"Bash\\" at step 9"`;
+    expect(pendingFromLog(logText(quoted))).toBeUndefined();
+    expect(pendingFromLog(logText(L.surfaceBash(5), "garbage ] Responding to tool confirmation: stepIdx=5"))).toEqual({ kind: "approval", tool: "Bash", step: 5 });
+    // A cut-off last line (still being written) doesn't count.
+    expect(pendingFromLog(L.surfaceBash(5).slice(0, 40))).toBeUndefined();
+  });
+});
+
+describe("antigravityLogFile and antigravityPending", () => {
+  test("finds the session's log by the pid it states, only among logs written since the session began, and caches it", () => {
+    const dir = join(root, "agy-logs");
+    const logs = join(dir, "log");
+    mkdirSync(logs, { recursive: true });
+    const createdSec = 1_796_940_443;
+    // An older agy that had the same pid (ended before this session began), another live agy, and this one.
+    writeFileSync(join(logs, "cli-20261209_212657.log"), logText(agyLog.start(4242), agyLog.surfaceBash(3)));
+    utimesSync(join(logs, "cli-20261209_212657.log"), createdSec - 3600, createdSec - 3600);
+    writeFileSync(join(logs, "cli-20261210_213600.log"), logText(agyLog.start(5555), agyLog.surfaceBash(7)));
+    writeFileSync(join(logs, "cli.log"), "symlink stand-in, not a log name");
+    expect(antigravityLogFile(4242, createdSec, dir, 1000)).toBeUndefined();
+    // Not found yet: not looked for again within 5 s, then found once agy has written its log.
+    writeFileSync(join(logs, "cli-20261210_230724.log"), logText(agyLog.start(4242), agyLog.input));
+    expect(antigravityLogFile(4242, createdSec, dir, 2000)).toBeUndefined();
+    expect(antigravityLogFile(4242, createdSec, dir, 7000)).toBe(join(logs, "cli-20261210_230724.log"));
+    expect(antigravityLogFile(5555, createdSec, dir)).toBe(join(logs, "cli-20261210_213600.log"));
+    expect(antigravityLogFile(0, createdSec, dir)).toBeUndefined();
+    expect(antigravityLogFile(4242, createdSec, join(root, "no-such-agy"))).toBeUndefined();
+  });
+
+  test("reads the log again only when it changed, and only its last 64 KB", () => {
+    const dir = join(root, "agy-pending");
+    const logs = join(dir, "log");
+    mkdirSync(logs, { recursive: true });
+    const file = join(logs, "cli-20261210_230724.log");
+    const createdSec = Math.floor(Date.now() / 1000) - 10;
+    writeFileSync(file, logText(agyLog.start(777), agyLog.input));
+    expect(antigravityPending(777, createdSec, dir)).toBeUndefined();
+    fs.appendFileSync(file, logText(agyLog.surfaceBash(15)));
+    expect(antigravityPending(777, createdSec, dir)).toEqual({ kind: "approval", tool: "Bash", step: 15 });
+    const read = spyOn(fs, "readSync");
+    try {
+      expect(antigravityPending(777, createdSec, dir)).toEqual({ kind: "approval", tool: "Bash", step: 15 });
+      expect(read).not.toHaveBeenCalled();
+      fs.appendFileSync(file, logText(agyLog.respond(15, true), agyLog.confirmed(15, true)));
+      expect(antigravityPending(777, createdSec, dir)).toBeUndefined();
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      read.mockRestore();
+    }
+    // A surfaced step older than the tail is out of reach; one in the tail counts.
+    fs.appendFileSync(file, logText(agyLog.surfaceQuestion(40)) + logText(...Array(1000).fill(agyLog.quota)));
+    expect(antigravityPending(777, createdSec, dir)).toBeUndefined();
+    fs.appendFileSync(file, logText(agyLog.surfaceQuestion(41)));
+    const alloc = spyOn(Buffer, "alloc");
+    try {
+      fs.appendFileSync(file, logText(agyLog.quota));
+      expect(antigravityPending(777, createdSec, dir)).toEqual({ kind: "question", step: 41 });
+      expect(Math.max(...alloc.mock.calls.map((c) => c[0] as number))).toBeLessThanOrEqual(64 * 1024);
+    } finally {
+      alloc.mockRestore();
+    }
+  });
+});

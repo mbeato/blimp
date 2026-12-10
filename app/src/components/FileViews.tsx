@@ -68,8 +68,9 @@ export function PdfView(props: { bytes: Uint8Array }) {
 
 // marked passes raw HTML through, and DOMPurify's defaults keep forms, image maps, <style> and
 // inline styles. The preview isn't isolated from the app, so those could restyle or cover the
-// window, or navigate it (a form submit, an <area> click), and they go too.
-const PURIFY = { FORBID_TAGS: ["style", "form", "map", "area"], FORBID_ATTR: ["style", "form", "formaction"] };
+// window, or navigate it (a form submit, an <area> click), and they go too. The chat's Markdown
+// (ChatMessageView) is sanitized with the same options.
+export const PURIFY = { FORBID_TAGS: ["style", "form", "map", "area"], FORBID_ATTR: ["style", "form", "formaction"] };
 
 // A relative link or image in a Markdown file, as a server path. null for anything else
 // (another scheme, an anchor, an absolute path).

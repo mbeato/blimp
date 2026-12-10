@@ -7,9 +7,11 @@
 import type { ServerWebSocket } from "bun";
 import { type ChatMessage, type ChatScan, newScan, readAppended, readLast } from "./chat";
 import { answer } from "./answer";
+import { boxText, draftFrom, queuedFrom, sameStart } from "./draft";
 import { cleanText } from "./prompt";
 import { existsSync } from "node:fs";
-import { claudeDir, type Session, transcriptPath } from "./sessions";
+import { isClaudeKind, readKindsFile } from "./kinds";
+import { chatable, claudeDir, type Session, transcriptPath, zmxOutput } from "./sessions";
 import { Asking, findSession, forget, release, typed, type Typist, typist, wasTyped } from "./typing";
 import { isUpload, MAX_FILES } from "./uploads";
 
@@ -27,11 +29,116 @@ export type ChatData = {
   busy?: boolean;
   opened?: Promise<void>;
   handling?: Set<Promise<void>>; // messages being handled: closeChat waits for them
+  // The live preview of a reply (draft.ts), for a socket that asked for it (?draft=1): the Mac's, not the phone's.
+  drafts?: boolean;
+  draft?: string; // the text last sent, "" or undefined for none
+  logged?: string; // the text of the current turn's latest assistant message
+  queued?: string[]; // the queued messages last sent (draft.ts queuedFrom)
+  hot?: number; // read the screen until this time, though the status doesn't say working yet
+  screen?: (name: string) => Promise<string>; // the session's screen as text; a test's stand-in
 };
 
-export const chatData = (name: string): ChatData => ({ kind: "chat", name, ticks: 0, typist: typist(name) });
+export const chatData = (name: string, drafts = false): ChatData => ({ kind: "chat", name, ticks: 0, typist: typist(name), ...(drafts && { drafts }) });
 
 const HISTORY = 200;
+
+// The screen's last lines read for the preview: a reply longer than this loses its preview.
+const SCREEN_LINES = 400;
+// How long after a message is typed the screen is read, before the status says Claude is working.
+const HOT_MS = 3000;
+
+const readScreen = async (name: string) => (await zmxOutput("history", name)).split("\n").slice(-SCREEN_LINES).join("\n");
+
+// The messages sent, in order: what the current turn's latest reply says, for telling a draft that's already logged.
+function noteLogged(d: ChatData, messages: ChatMessage[]) {
+  for (const m of messages) {
+    if (m.role === "user") d.logged = undefined;
+    else if (m.role === "assistant") d.logged = m.text;
+  }
+}
+
+// The live preview: while Claude may be writing a reply, its screen is read, and the draft on it sent when it
+// changed. Not one the transcript already has: that one the client shows formatted. text "" clears the draft.
+// The same read gives the messages Claude Code holds queued, sent when they changed; [] clears them.
+async function sendScreen(ws: ServerWebSocket<ChatData>) {
+  const d = ws.data;
+  if (!d.drafts) return;
+  let text = "";
+  let queued: string[] = [];
+  if (d.scan && (d.session?.state === "working" || Date.now() < (d.hot ?? 0) || d.draft || d.queued?.length)) {
+    const screen = await (d.screen ?? readScreen)(d.name);
+    const draft = draftFrom(screen);
+    if (draft && !(d.logged && sameStart(draft, d.logged))) text = draft;
+    queued = queuedFrom(screen);
+  }
+  if (d.closed) return;
+  if (text !== (d.draft ?? "")) {
+    d.draft = text;
+    send(ws, { type: "draft", text });
+  }
+  if (JSON.stringify(queued) !== JSON.stringify(d.queued ?? [])) {
+    d.queued = queued;
+    send(ws, { type: "queued", messages: queued });
+  }
+}
+
+// How long Up has to bring the queue into Claude's input box, and the time between Ctrl+U presses.
+const UP_MS = 2000;
+const CLEAR_MS = 150;
+// Ends an unqueue's presses early: the box is empty (Cleared) or still holds text after all it may take (Stuck).
+class Cleared extends Error {}
+class Stuck extends Error {
+  constructor(readonly text: string) {
+    super("Claude's input box still holds the text. Open the terminal.");
+  }
+}
+
+// The messages Claude Code holds queued, taken back: Up pulls them all into its input box (only while its queue shows:
+// with none, Up recalls an old prompt), their text is read off the screen, and Ctrl+U empties the box, a line per one
+// or two presses. One write in the typing queue, so nothing else is typed in between. Resolves with the text; throws
+// why not, or Stuck (with the text) when the box couldn't be emptied.
+async function unqueue(d: ChatData, id: string): Promise<string> {
+  const screen = () => (d.screen ?? readScreen)(d.name);
+  let text = "";
+  let presses = 0; // the most Ctrl+U the box's lines allow
+  try {
+    await typed(
+      d.typist,
+      id,
+      async () => {
+        if ((await find(d.name))?.state === "waiting") throw new Asking();
+        const s = await screen();
+        if (!queuedFrom(s).length) throw new Error("nothing is queued any more");
+        // As many Ctrl+U as could be needed for a box as tall as the screen: the presses stop once it is empty.
+        return ["\x1b[A", ...Array(2 * s.split("\n").length + 4).fill("\x15")];
+      },
+      async (i) => {
+        if (i === 1) {
+          for (const end = Date.now() + UP_MS; ; await Bun.sleep(100)) {
+            const s = await screen();
+            text = queuedFrom(s).length ? "" : boxText(s);
+            if (text) {
+              const box = s.split("\n").map((l) => l.trimEnd()).flatMap((l, j) => (l.startsWith("─") ? [j] : [])).slice(-2);
+              presses = 2 * (box[1] - box[0] - 1) + 4;
+              return;
+            }
+            if (Date.now() > end) throw new Error("Claude's screen didn't show the queued messages in its box. Open the terminal.");
+          }
+        }
+        await Bun.sleep(CLEAR_MS - 50); // write waits 50 ms before each part
+        if (!boxText(await screen())) throw new Cleared();
+        if (i > presses) throw new Stuck(text);
+      },
+    );
+  } catch (e) {
+    if (e instanceof Cleared) return text;
+    throw e;
+  }
+  // Every press typed (a box taller than the screen read): one last look.
+  await Bun.sleep(CLEAR_MS);
+  if (boxText(await screen())) throw new Stuck(text);
+  return text;
+}
 
 // The files Claude Code attaches as pictures when it is pasted their path.
 const PICTURE = /\.(png|jpe?g|gif|webp)$/i;
@@ -52,22 +159,32 @@ const send = (ws: ServerWebSocket<ChatData>, m: object) => ws.data.closed || ws.
 
 const find = findSession;
 
+const isClaudeChat = (s: Session) =>
+  s.harness !== undefined ? chatable(s.harness) : isClaudeKind(s.kind, readKindsFile().kinds);
+
 // The current conversation from the start: the last 200 messages.
 async function loadHistory(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
   const s = d.session!;
-  d.file = s.sessionId ? transcriptPath(claudeDir(), s.sessionId) : undefined;
+  d.file = undefined;
   d.scan = undefined;
   d.fresh = false;
+  // The client clears its draft on a reset or a history.
+  d.draft = undefined;
+  d.queued = undefined;
+  d.logged = undefined;
+  if (!isClaudeChat(s) || !s.sessionId) return send(ws, { type: "unreadable" });
+  d.file = transcriptPath(claudeDir(), s.sessionId);
   if (!d.file) {
-    if (!s.sessionId) return send(ws, { type: "unreadable" });
     // A new session has no transcript until its first message: an empty chat, then tick appends.
     d.fresh = true;
     return send(ws, { type: "history", messages: [] });
   }
   d.scan = newScan(s.cwd ?? s.dir);
   try {
-    send(ws, { type: "history", messages: await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed) });
+    const messages = await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed);
+    noteLogged(d, messages);
+    send(ws, { type: "history", messages });
   } catch {
     d.scan = undefined;
     send(ws, { type: "unreadable" });
@@ -93,7 +210,7 @@ async function tick(ws: ServerWebSocket<ChatData>) {
       if (changed) {
         send(ws, { type: "reset" });
         await loadHistory(ws);
-      } else if (s.sessionId && !d.scan) {
+      } else if (isClaudeChat(s) && s.sessionId && !d.scan) {
         const file = transcriptPath(claudeDir(), s.sessionId);
         if (file && d.fresh) {
           d.file = file; // the first message was written: all of it is new
@@ -104,8 +221,10 @@ async function tick(ws: ServerWebSocket<ChatData>) {
     }
     if (d.file && d.scan) {
       const add: ChatMessage[] = readAppended(d.file, d.scan);
+      noteLogged(d, add);
       if (add.length) send(ws, { type: "append", messages: add });
     }
+    await sendScreen(ws);
   } catch {
   } finally {
     d.busy = false;
@@ -126,9 +245,9 @@ async function start(ws: ServerWebSocket<ChatData>) {
       d.closed = true;
       return ws.close(4000, "ended");
     }
-    if (d.session.sessionId) await loadHistory(ws);
+    if (isClaudeChat(d.session) && d.session.sessionId) await loadHistory(ws);
     // Claude asks whether to trust its folder before it has a conversation: an empty one, like a new session's.
-    else send(ws, d.session.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
+    else send(ws, isClaudeChat(d.session) && d.session.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
     if (d.closed) return; // closed while the history was read
     d.timer = setInterval(() => tick(ws), 250);
   } catch {
@@ -162,9 +281,10 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
   const d = ws.data;
   try {
     await d.opened;
-    if (!d.session?.sessionId) {
+    if (!d.session || !isClaudeChat(d.session) || !d.session.sessionId) {
       // Before Claude has a conversation, the one thing to answer is its folder trust question.
-      const trust = m.type !== "interrupt" && (await find(d.name))?.prompt?.kind === "trust";
+      const current = m.type !== "interrupt" ? await find(d.name) : undefined;
+      const trust = !!current && isClaudeChat(current) && current.prompt?.kind === "trust";
       if (trust && m.type === "input") return fail("Claude is asking something. Answer it first.");
       if (!trust || m.type !== "answer") return fail("open this session on the Mac");
     }
@@ -199,6 +319,20 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
           if ((await find(d.name))?.state === "waiting") throw new Asking();
         },
       );
+      // The reply can start before the status says working: the preview looks now.
+      d.hot = Date.now() + HOT_MS;
+      return send(ws, { type: "ack", id });
+    }
+    if (m.type === "unqueue") {
+      let text: string;
+      try {
+        text = await unqueue(d, id);
+      } catch (e) {
+        if (!(e instanceof Stuck)) throw e;
+        send(ws, { type: "unqueued", id, text: e.text });
+        return fail(e.message);
+      }
+      send(ws, { type: "unqueued", id, text });
       return send(ws, { type: "ack", id });
     }
     // answer, interrupt and deny (answer.ts); anything else is "unknown message".

@@ -25,7 +25,7 @@ const tokens = (n: number) => {
 };
 const money = (n: number) => (n === 0 ? "$0" : n < 0.01 ? "<$0.01" : n < 1000 ? `$${n.toFixed(2)}` : `$${Math.round(n).toLocaleString("en-US")}`);
 const accountName = (a: { id: string; email?: string }) =>
-  a.email || (a.id === "codex" ? "Codex" : a.id === "other" ? "Other models" : a.id === "" ? "Before account tracking" : a.id);
+  a.email || (a.id === "codex" ? "Codex" : a.id === "antigravity" ? "Antigravity" : a.id === "other" ? "Other models" : a.id === "" ? "Before account tracking" : a.id);
 
 function ago(t: number, at: number): string {
   const m = Math.floor((at - t) / 60_000);

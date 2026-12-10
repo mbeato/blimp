@@ -41,7 +41,7 @@ fn main() {
             windows::focus_project,
             windows::drop_session,
             windows::drag_hover,
-            windows::set_shown,
+            windows::set_ownership,
             windows::focus_session,
             windows::take_session,
             windows::save_window_layout,

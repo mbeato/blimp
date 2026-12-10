@@ -15,6 +15,9 @@ describe("wantsNote", () => {
   test("a Claude session once its turn is over, with a prompt or a reply the last note didn't have", () => {
     expect(wantsNote(claude, sum, undefined, now)).toBe(true);
     expect(wantsNote({ kind: "claude-glm", state: "waiting" }, sum, undefined, now)).toBe(true);
+    expect(wantsNote({ kind: "claude-custom", state: "done" }, sum, undefined, now, undefined, [{ id: "claude-custom", label: "Custom", command: ["my-claude"], env: {}, kind: "claude" }])).toBe(true);
+    expect(wantsNote({ kind: "antigravity", state: "done" }, sum, undefined, now)).toBe(false);
+    expect(wantsNote({ kind: "gemini-neon", state: "done" }, sum, undefined, now, undefined, [{ id: "gemini-neon", label: "Neon", command: ["agy"], env: {} }])).toBe(false);
     expect(wantsNote({ kind: "claude", state: "working" }, sum, undefined, now)).toBe(false);
     expect(wantsNote({ kind: "claude", state: "unknown" }, sum, undefined, now)).toBe(false);
     expect(wantsNote({ kind: "shell", state: "done" }, sum, undefined, now)).toBe(false);

@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { answerKeys, answerSteps, choiceLabel, parseDialog, parseScreenOptions, parseTrust, promptFromHook, riskyCommand, screenMeets, trustPrompt, trustSteps, withScreenOptions } from "../src/prompt";
 
 // What Claude Code 2.1.300 drew for a Bash permission prompt (from the probe, 2026-10-19).
@@ -330,6 +332,63 @@ test("a question with previews: its digit moves the cursor there, then Enter tak
   // Without previews, a question still needs its "Type something" row on screen.
   const plain = promptFromHook({ hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [{ ...(inbox as any).questions[0], preview: undefined, options: (inbox as any).questions[0].options.map((o: any) => ({ label: o.label })) }] } })!;
   expect(screenMeets(plain, parseDialog(PREVIEW), { q: 0 })).toBe(false);
+});
+
+// What Claude Code 2.1.341 draws (the probe, 2026-12-10, 120 columns; test/fixtures/ask-2.1.341): a header line
+// (`Ask · Color`, or `Ask  Color ✔   Size   Submit` for more questions) in place of the tab bar, "Type something
+// else", no "Chat about this", the footer `↑/↓ to navigate · …`, and a review screen without its heading.
+const v341 = (name: string) => readFileSync(join(import.meta.dir, "fixtures", "ask-2.1.341", `${name}.txt`), "utf8");
+const color341 = ask(q("Which color for the probe?", ["Red", "Blue"]));
+const toppings341 = ask(q("Which toppings for the probe?", ["Cheese", "Ham", "Olives"], true));
+const round2 = ask(q("Which color for round two?", ["Red", "Green", "Blue"]), q("Which size for round two?", ["Small", "Large"]));
+const round3 = ask(q("Which toppings for round three?", ["Cheese", "Ham", "Olives"], true), q("Which drink for round three?", ["Tea", "Coffee"]));
+
+test("parseDialog reads Claude Code 2.1.341's dialog", () => {
+  expect(parseDialog(v341("single"))).toEqual({ question: "Which color for the probe?", review: false, cursor: 1, ask: true, rows: [
+    { n: 1, label: "Red" }, { n: 2, label: "Blue" }, { n: 3, label: "Type something else" }] });
+  expect(parseDialog(v341("single-typed"))).toMatchObject({ cursor: 3, rows: [{ label: "Red" }, { label: "Blue" }, { label: "green please" }] });
+  expect(parseDialog(v341("long"))).toMatchObject({ review: false, cursor: 1, question:
+    "This is a deliberately long question for the probe, written so that it has to wrap onto a second line on a terminal one hundred and twenty columns wide, and maybe a third one too: which shape should we use?" });
+  expect(parseDialog(v341("multi-submit"))).toMatchObject({ question: "Which toppings for the probe?", cursor: "next", rows: [
+    { n: 1, label: "Cheese", ticked: true }, { n: 2, label: "Ham", ticked: false }, { n: 3, label: "Olives", ticked: true }, { n: 4, label: "pineapple", ticked: true }] });
+  expect(parseDialog(v341("two-q2"))).toMatchObject({ question: "Which size for round two?", review: false, cursor: 1 });
+  expect(parseDialog(v341("two-review"))).toEqual({ question: "", review: true, cursor: 1, ask: true, rows: [{ n: 1, label: "Submit answers" }, { n: 2, label: "Cancel" }] });
+  // The old layout is not marked.
+  expect(parseDialog(COLOR)?.ask).toBeUndefined();
+});
+
+test("screenMeets checks each step's screen on Claude Code 2.1.341", () => {
+  const d = (name: string) => parseDialog(v341(name));
+  expect(screenMeets(color341, d("single"), { q: 0, cursor: 1 })).toBe(true);
+  expect(screenMeets(color341, d("single-text-row"), { q: 0, cursor: 3 })).toBe(true);
+  expect(screenMeets(color341, d("single-text-row"), { q: 0, cursor: 3, typed: true })).toBe(false); // "Type something else" is no text yet
+  expect(screenMeets(color341, d("single-typed"), { q: 0, cursor: 3, typed: true })).toBe(true);
+  expect(screenMeets(toppings341, d("multi"), { q: 0, cursor: 1, ticked: [] })).toBe(true);
+  expect(screenMeets(toppings341, d("multi-ticked"), { q: 0, cursor: 1, ticked: [1, 3] })).toBe(true);
+  expect(screenMeets(toppings341, d("multi-ticked"), { q: 0, cursor: 1, ticked: [1] })).toBe(false);
+  expect(screenMeets(toppings341, d("multi-typed"), { q: 0, cursor: 4, ticked: [1, 3, 4], typed: true })).toBe(true);
+  expect(screenMeets(toppings341, d("multi-submit"), { q: 0, cursor: "next", ticked: [1, 3, 4] })).toBe(true);
+  expect(screenMeets(round2, d("two-q1"), { q: 0, cursor: 1 })).toBe(true);
+  expect(screenMeets(round2, d("two-q1"), { q: 1, cursor: 1 })).toBe(false);
+  expect(screenMeets(round2, d("two-q2"), { q: 1, cursor: 1 })).toBe(true);
+  expect(screenMeets(round2, d("two-q2"), { review: true })).toBe(false);
+  expect(screenMeets(round2, d("two-review"), { review: true })).toBe(true);
+  expect(screenMeets(round2, d("two-review"), { q: 1, cursor: 1 })).toBe(false);
+  expect(screenMeets(round3, d("two-multi-next"), { q: 0, cursor: "next", ticked: [1, 3, 4] })).toBe(true);
+});
+
+test("answerSteps on 2.1.341: one multi-choice question submits at its Submit row, with no review screen", () => {
+  const old = answerSteps(toppings341, [{ picks: [1] }], [["Ham"]]);
+  const steps = answerSteps(toppings341, [{ picks: [1] }], [["Ham"]], true);
+  expect("steps" in old && old.steps.at(-1)).toEqual({ expect: { review: true }, keys: "1" });
+  expect(steps).toEqual({ steps: [
+    { expect: { q: 0, cursor: 1, ticked: [] }, keys: "2" },
+    { expect: { q: 0, cursor: 1, ticked: [2] }, keys: "\x1b[B\x1b[B\x1b[B\x1b[B" },
+    { expect: { q: 0, cursor: "next", ticked: [2] }, keys: "\r" },
+  ] });
+  // Every other dialog takes the same keys in both layouts.
+  for (const [p, a, l] of [[round2, [{ picks: [1] }, { picks: [0] }], [["Green"], ["Small"]]], [round3, [{ picks: [0, 2], text: "pineapple" }, { text: "milk" }], [["Cheese", "Olives"], []]], [color341, [{ text: "x" }], [[]]]] as const)
+    expect(answerSteps(p, a, l, true)).toEqual(answerSteps(p, a, l));
 });
 
 // Plan approval (ExitPlanMode's permission), as the probe saw it: "Would you like to proceed?", and a

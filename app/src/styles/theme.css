@@ -11,7 +11,11 @@
   --fg: #e4e4e7;
   --fg-dim: #a0a1a8;
   --fg-faint: #707179;
+  /* The chat's faint text (app.css .chat): the same in dark; in light a step darker than --fg-faint, so it passes
+     4.5:1 on white and on the sidebar's grey. Only in the chat: elsewhere it would change screens already set. */
+  --chat-faint: #707179;
   --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.12); /* the chat's card edges, timeline and message box */
   --hover: rgba(255, 255, 255, 0.05);
   --selected: rgba(255, 255, 255, 0.1);
   --focus: rgba(255, 255, 255, 0.4);
@@ -36,6 +40,26 @@
   --series-4: #9085e9;
   --series-5: #d55181;
   --series-rest: #b4b5bb;
+
+  /* Harness/model pills: Claude stays terracotta/coral-warm so amber remains exclusively "waiting for you". */
+  --pill-claude-bg: rgba(224, 118, 75, 0.16);
+  --pill-claude-fg: #f09572;
+  --pill-glm-bg: rgba(56, 189, 194, 0.15);
+  --pill-glm-fg: #67d4d8;
+  --pill-codex-bg: rgba(62, 189, 120, 0.15);
+  --pill-codex-fg: #72d69b;
+  --pill-agy-bg: rgba(139, 130, 240, 0.18);
+  --pill-agy-fg: #b2aaff;
+  --pill-neutral-bg: rgba(255, 255, 255, 0.07);
+  --pill-neutral-fg: var(--fg-dim);
+
+  /* Manual row markers (dots). */
+  --marker-red: #f06a6a;
+  --marker-orange: #f08e45;
+  --marker-yellow: #e5c453;
+  --marker-green: #4ec47d;
+  --marker-blue: #5ca4f6;
+  --marker-purple: #b18ef2;
 
   /* xterm.js reads these when a terminal opens and when the system theme changes. */
   --term-bg: #1e1f22;
@@ -72,7 +96,9 @@
     --fg: #1d1d1f;
     --fg-dim: #5d5e66;
     --fg-faint: #8e8f96;
+    --chat-faint: #6b6c74;
     --line: rgba(0, 0, 0, 0.09);
+    --line-strong: rgba(0, 0, 0, 0.16);
     --hover: rgba(0, 0, 0, 0.04);
     --selected: rgba(0, 0, 0, 0.075);
     --focus: rgba(0, 0, 0, 0.4);
@@ -90,6 +116,24 @@
     --series-4: #6250d6;
     --series-5: #e87ba4;
     --series-rest: #6e6f76;
+
+    --pill-claude-bg: rgba(204, 82, 43, 0.11);
+    --pill-claude-fg: #a83c1b;
+    --pill-glm-bg: rgba(13, 132, 138, 0.11);
+    --pill-glm-fg: #0b6b70;
+    --pill-codex-bg: rgba(22, 138, 79, 0.11);
+    --pill-codex-fg: #146c3e;
+    --pill-agy-bg: rgba(92, 76, 214, 0.11);
+    --pill-agy-fg: #4b3bb8;
+    --pill-neutral-bg: rgba(0, 0, 0, 0.06);
+    --pill-neutral-fg: var(--fg-dim);
+
+    --marker-red: #d43d3d;
+    --marker-orange: #d46b1e;
+    --marker-yellow: #b88b00;
+    --marker-green: #248f50;
+    --marker-blue: #2374d8;
+    --marker-purple: #7d52d4;
 
     --term-bg: #ffffff;
     --term-fg: #1d1d1f;
@@ -123,7 +167,9 @@
   --fg: #1d1d1f;
   --fg-dim: #5d5e66;
   --fg-faint: #8e8f96;
+  --chat-faint: #6b6c74;
   --line: rgba(0, 0, 0, 0.09);
+  --line-strong: rgba(0, 0, 0, 0.16);
   --hover: rgba(0, 0, 0, 0.04);
   --selected: rgba(0, 0, 0, 0.075);
   --focus: rgba(0, 0, 0, 0.4);
@@ -141,6 +187,24 @@
   --series-4: #6250d6;
   --series-5: #e87ba4;
   --series-rest: #6e6f76;
+
+  --pill-claude-bg: rgba(204, 82, 43, 0.11);
+  --pill-claude-fg: #a83c1b;
+  --pill-glm-bg: rgba(13, 132, 138, 0.11);
+  --pill-glm-fg: #0b6b70;
+  --pill-codex-bg: rgba(22, 138, 79, 0.11);
+  --pill-codex-fg: #146c3e;
+  --pill-agy-bg: rgba(92, 76, 214, 0.11);
+  --pill-agy-fg: #4b3bb8;
+  --pill-neutral-bg: rgba(0, 0, 0, 0.06);
+  --pill-neutral-fg: var(--fg-dim);
+
+  --marker-red: #d43d3d;
+  --marker-orange: #d46b1e;
+  --marker-yellow: #b88b00;
+  --marker-green: #248f50;
+  --marker-blue: #2374d8;
+  --marker-purple: #7d52d4;
 
   --term-bg: #ffffff;
   --term-fg: #1d1d1f;

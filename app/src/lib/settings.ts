@@ -18,6 +18,7 @@ export type Settings = {
   notifications: boolean;
   dockBadge: boolean;
   autoUpdate: boolean;
+  sessionView: "chat" | "terminal"; // how a session that can be shown as chat opens (lib/chatview.ts)
 };
 
 export const DEFAULTS: Settings = {
@@ -34,6 +35,7 @@ export const DEFAULTS: Settings = {
   notifications: true,
   dockBadge: true,
   autoUpdate: true,
+  sessionView: "chat",
 };
 
 // The text sizes Settings allows, in points.
@@ -62,6 +64,7 @@ export function readSettings(v: any): Settings {
     notifications: bool(v.notifications, d.notifications),
     dockBadge: bool(v.dockBadge, d.dockBadge),
     autoUpdate: bool(v.autoUpdate, d.autoUpdate),
+    sessionView: pick(v.sessionView, ["chat", "terminal"] as const, d.sessionView),
   };
 }
 

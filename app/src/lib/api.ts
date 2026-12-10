@@ -15,9 +15,20 @@ export type BrowserTab = { id: string; folder: string; url: string; title: strin
 // server's ~/.blimp/kinds.json. note: why it can't start, or Codex's sign-in.
 export type Kind = { id: string; label: string; available: boolean; note?: string };
 
+export type Harness = "claude" | "glm" | "codex" | "antigravity" | "shell" | "run" | "custom";
+export type Pill = { harness: Harness; text: string };
+export type MarkerColor = "red" | "orange" | "yellow" | "green" | "blue" | "purple";
+export type MarkerIcon = "star" | "bolt" | "bug" | "lock" | "flask" | "palette" | "rocket" | "pin";
+export type Marker = { kind: "color"; value: MarkerColor } | { kind: "icon"; value: MarkerIcon };
+
 export type Session = {
   name: string;
   kind: string; // a Kind's id ("codex-login" for Settings' Codex sign-in)
+  harness?: Harness; // older blimpd: absent
+  chat?: true; // its conversation can be shown as chat, on chatUrl's socket (older blimpd: absent)
+  pill?: Pill; // older blimpd: absent
+  marker?: Marker; // older blimpd, or unset: absent
+  model?: string; // older blimpd, or none: absent
   label?: string; // the small label rows show for kinds other than Claude Code and a shell
   pid: number;
   clients: number;
@@ -55,6 +66,7 @@ export type Session = {
 // "trust" (the folder trust question) or "other". An older blimpd sends less, so everything but kind may be absent.
 // A permission's options are the stand-ins ["Yes", "No"] until blimpd has read the real ones off Claude's screen,
 // about 2 s after at. answerable: blimpd can type the answer (POST /sessions/<name>/answer).
+export type Question = { question: string; header?: string; multiSelect: boolean; preview?: true; options: { label: string; description?: string }[] };
 export type Prompt = {
   kind: string;
   at?: number;
@@ -116,7 +128,17 @@ export type RecentFolder = { dir: string; lastUsed: number };
 export type Secret = { name: string; mtime: number };
 // Haiku's note on a Claude session's last turn: done, still going, or asking you something.
 export type Note = { status: "done" | "progress" | "question"; text: string; at: number };
-export type Conversation = { sessionId: string; title: string; updatedAt: number; unread?: boolean; note?: Note };
+export type Conversation = {
+  sessionId: string;
+  title: string;
+  updatedAt: number;
+  unread?: boolean;
+  note?: Note;
+  harness?: Harness;
+  model?: string;
+  pill?: Pill;
+  marker?: Marker;
+};
 export type DirEntry = { name: string; kind: "file" | "dir"; size: number; mtime: number };
 export type DirListing = { path: string; entries: DirEntry[] };
 export type FileBody = { bytes: Uint8Array<ArrayBuffer>; mtime: number; contentType: string };
@@ -260,6 +282,18 @@ export class Api {
     return this.json<Conversation[]>("/conversations", { query: { dir } });
   }
 
+  async setMarker(key: string, marker: Marker) {
+    await this.req(`/markers/${encodeURIComponent(key)}`, {
+      method: "PUT",
+      body: JSON.stringify(marker),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  async removeMarker(key: string) {
+    await this.req(`/markers/${encodeURIComponent(key)}`, { method: "DELETE" });
+  }
+
   // WebSockets can't carry an Authorization header, so the token rides in the query.
   wsUrl(path: string, query: Record<string, string | number> = {}) {
     const u = new URL(this.url(path, { ...query, token: this.conn.token }));
@@ -273,6 +307,12 @@ export class Api {
 
   eventsUrl() {
     return this.wsUrl("/events");
+  }
+
+  // A Claude session's conversation as chat messages, and a way to type into it (lib/chat.ts). draft: with the
+  // live preview of the reply being written (an older blimpd ignores it).
+  chatUrl(name: string) {
+    return this.wsUrl(`/sessions/${encodeURIComponent(name)}/chat`, { draft: 1 });
   }
 
   // A live view of a server browser tab (lib/serverview.ts).

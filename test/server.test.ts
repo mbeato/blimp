@@ -2,6 +2,7 @@
 // Every zmx session made here is named blimptest-* and killed at the end; nothing else is touched.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -16,8 +17,14 @@ import { widgetKey } from "../src/widget";
 
 const tmp = mkdtempSync(join(tmpdir(), "blimp-server-"));
 const sock = join(tmp, "blimpd.sock");
-// CODEX_HOME too: the usage scan that blimpd starts reads Codex's sessions, and must not read the real ones.
-const env: Record<string, string | undefined> = { ...process.env, BLIMPD_SOCKET: sock, CLAUDE_CONFIG_DIR: join(tmp, "claude"), CODEX_HOME: join(tmp, "codex") };
+// CODEX_HOME and ANTIGRAVITY_APP_DATA_DIR too: blimpd must not read the host's real Codex or Antigravity sessions.
+const env: Record<string, string | undefined> = {
+  ...process.env,
+  BLIMPD_SOCKET: sock,
+  CLAUDE_CONFIG_DIR: join(tmp, "claude"),
+  CODEX_HOME: join(tmp, "codex"),
+  ANTIGRAVITY_APP_DATA_DIR: join(tmp, "antigravity"),
+};
 delete env.ZMX_SESSION; // inside zmx, `zmx attach` would switch sessions instead of creating one
 const tag = `blimptest-${process.pid}`;
 const made: string[] = [];
@@ -448,6 +455,14 @@ describe("chat", () => {
     await until(() => c.messages.some((m) => m.type === "reset"), "reset", 4000);
     await until(() => c.messages.filter((m) => m.type === "history").length === 2, "second history");
     expect(c.messages.at(-1).messages.map((m: any) => m.text)).toEqual(["fresh"]);
+    c.ws.close();
+  });
+
+  test("?draft=1 (the Mac's live preview) is accepted", async () => {
+    const { name } = await fakeClaude("chat-draft", "d7d7d7d7-7777-4777-8777-d7d7d7d7d7d7", [user("u1", "hello")]);
+    const c = await socket(`/sessions/${name}/chat?draft=1`);
+    await until(() => c.messages.find((m) => m.type === "history"), "history");
+    expect(c.messages[0].messages.map((m: any) => m.text)).toEqual(["hello"]);
     c.ws.close();
   });
 
@@ -1332,13 +1347,13 @@ describe("starting sessions", () => {
     const badModel = [400, "model must be 1 to 60 letters, digits and . _ - [ ], not starting with -"];
     for (const model of ["claude opus", "x".repeat(61), "opus;", "", 5, "--dangerously-skip-permissions"]) expect(await refused({ model })).toEqual(badModel);
     // 60 characters is not too long: what's refused is the kind, and no session starts.
-    expect(await refused({ kind: "shell", model: "m".repeat(60) })).toEqual([400, "only Claude Code takes a model"]);
+    expect(await refused({ kind: "shell", model: "m".repeat(60) })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
     for (const effort of ["extreme", "HIGH", "", 3]) expect(await refused({ effort })).toEqual([400, "effort must be low, medium, high, xhigh or max"]);
     for (const kind of ["claude-glm", "codex", "shell"]) {
-      expect(await refused({ kind, model: "opus" })).toEqual([400, "only Claude Code takes a model"]);
+      expect(await refused({ kind, model: "opus" })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
       expect(await refused({ kind, effort: "low" })).toEqual([400, "only Claude Code takes an effort"]);
     }
-    expect(await refused({ shell: true, model: "opus" })).toEqual([400, "only Claude Code takes a model"]);
+    expect(await refused({ shell: true, model: "opus" })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
     const resume = "0123abcd-0123-0123-0123-0123456789ab";
     expect(await refused({ kind: "claude", resume, model: "opus" })).toEqual([400, "a resumed conversation keeps its model"]);
     expect(await refused({ kind: "claude", resume, effort: "max" })).toEqual([400, "a resumed conversation keeps its model"]);
@@ -2002,8 +2017,26 @@ describe("files over HTTP", () => {
   });
 });
 
+function pathWithout(pathEnv: string | undefined, binDir: string, exclude: string): string {
+  return (pathEnv ?? "")
+    .split(":")
+    .filter(Boolean)
+    .map((d, i) => {
+      if (!existsSync(join(d, exclude))) return d;
+      const shadow = join(binDir, `shadow-${i}`);
+      if (!existsSync(shadow)) {
+        mkdirSync(shadow, { recursive: true });
+        for (const entry of readdirSync(d)) {
+          if (entry !== exclude) symlinkSync(join(d, entry), join(shadow, entry));
+        }
+      }
+      return shadow;
+    })
+    .join(":");
+}
+
 // A second blimpd, with a temp home: the Z.ai key, ~/.codex and kinds.json it reads and writes
-// are all in there, never in the real home. The fake launchers are first on its PATH.
+// are all in there, never in the real home. The fake launchers are first on its PATH, and host `agy` is excluded.
 describe("kinds and keys", () => {
   const kTmp = mkdtempSync(join(tmpdir(), "blimp-kinds-"));
   const kHome = realpathSync(mkdtempSync(join(tmpdir(), "blimp-kinds-home-")));
@@ -2018,7 +2051,7 @@ describe("kinds and keys", () => {
   const kinds = async () => (await (await kApi("/kinds")).json()) as { id: string; label: string; available: boolean; note?: string }[];
   const dir = join(kHome, tag);
   const blimpdLog = join(kTmp, "blimpd.log");
-  const kPath = `${fakeBin}:${env.PATH}`;
+  const kPath = `${fakeBin}:${pathWithout(env.PATH, kTmp, "agy")}`;
   const browserOn = !!findChrome(kHome, (n) => Bun.which(n, { PATH: kPath })) && !!Bun.which("npx", { PATH: kPath });
   // Claude and Codex always get blimp's MCP (the show tool), and the browser's too when this blimpd finds a Chrome
   // (in kHome or on PATH) and npx (browser/mcp.ts): what's added to their arguments (Claude: the file with both then).
@@ -2059,7 +2092,7 @@ describe("kinds and keys", () => {
       HOME: kHome,
       BLIMPD_SOCKET: kSock,
       SHELL: fakeShell,
-      PATH: `${fakeBin}:${env.PATH}`,
+      PATH: kPath,
       BLIMP_TEST_PROFILE: join(kHome, "profile"),
     };
     delete kEnv.CODEX_HOME;
@@ -2095,6 +2128,7 @@ describe("kinds and keys", () => {
     expect((await post({ dir, kind: 3 })).status).toBe(400);
     expect((await post({ dir, kind: "codex", shell: true })).status).toBe(400);
     expect((await post({ dir, kind: "codex", resume: "0123abcd-0123-0123-0123-0123456789ab" })).status).toBe(400);
+    expect((await post({ dir, kind: "shell", resume: "0123abcd-0123-0123-0123-0123456789ab" })).status).toBe(400);
   });
 
   test("PUT /keys/zai: 600 in a 700 folder, 400 for a bad key, never returned; DELETE takes it out", async () => {
@@ -2236,7 +2270,31 @@ describe("kinds and keys", () => {
     rmSync(file);
   }, 30000);
 
-  test("a custom kind can say it runs Claude Code as a built-in kind: it starts by its own command and is that kind everywhere", async () => {
+  test("custom Claude kind (claude-glm-morph) keeps its kind id and supports --resume", async () => {
+    const morphCmd = join(kTmp, "claude-glm-morph");
+    writeFileSync(morphCmd, "#!/bin/sh\necho \"fake-morph args:[$*]\"\nexec cat\n");
+    chmodSync(morphCmd, 0o755);
+    const file = join(kTmp, "kinds.json");
+    writeFileSync(
+      file,
+      JSON.stringify({
+        kinds: [{ id: "claude-glm-morph", label: "GLM + Morph", command: [morphCmd], kind: "claude-glm" }],
+      }),
+    );
+    const conv = "0123abcd-0123-0123-0123-0123456789ad";
+    const res = await startKind("claude-glm-morph", "k-gmorph", "fake-morph args:", { resume: conv });
+    expect(res.text).toContain(`fake-morph args:[--resume ${conv}]`);
+    const sessions: any[] = await (await kApi("/sessions")).json();
+    expect(sessions.find((x) => x.name === res.name)).toMatchObject({
+      kind: "claude-glm-morph",
+      label: "GLM + Morph",
+      harness: "glm",
+      pill: { harness: "glm", text: "GLM + Morph" },
+    });
+    rmSync(file);
+  }, 15000);
+
+  test("a custom kind can say it runs Claude Code as a built-in kind: it starts by its own command and is gated and shown as that kind", async () => {
     const file = join(kTmp, "kinds.json");
     const mine = { id: "my-glm", label: "My GLM", command: [join(fakeBin, "claude"), "--flag"] };
     const conv = "0123abcd-0123-0123-0123-0123456789ad";
@@ -2247,7 +2305,7 @@ describe("kinds and keys", () => {
     // A plain custom kind isn't Claude Code to blimpd: no first message and no resume.
     writeFileSync(file, JSON.stringify({ kinds: [mine] }));
     expect(await refused({ kind: "my-glm", prompt: "hi" })).toEqual([400, "only Claude Code takes a first message"]);
-    expect(await refused({ kind: "my-glm", resume: conv })).toEqual([400, "only Claude Code can resume a conversation"]);
+    expect(await refused({ kind: "my-glm", resume: conv })).toEqual([400, "only Claude Code or Antigravity can resume a conversation"]);
     // Saying which built-in kind it runs changes what it's allowed and how it's listed, not how it starts.
     writeFileSync(file, JSON.stringify({ kinds: [{ ...mine, kind: "claude-glm" }] }));
     expect((await kinds()).find((k) => k.id === "my-glm")).toEqual({ id: "my-glm", label: "My GLM", available: true });
@@ -2255,13 +2313,14 @@ describe("kinds and keys", () => {
     expect(r.text).toContain(`args:[--flag --resume ${conv} -- hi]`);
     expect(r.text).not.toContain("mcp-config"); // its command brings what Claude Code needs, as before
     const sessions: any[] = await (await kApi("/sessions")).json();
-    expect(sessions.find((x) => x.name === r.name)).toMatchObject({ kind: "claude-glm", label: "GLM" });
-    expect(JSON.parse(readFileSync(join(kTmp, "session-kinds.json"), "utf8"))[r.name]).toBe("claude-glm");
+    // It keeps its own id as its kind; harness and pill say which built-in kind it runs as.
+    expect(sessions.find((x) => x.name === r.name)).toMatchObject({ kind: "my-glm", label: "My GLM", harness: "glm", pill: { harness: "glm", text: "My GLM" } });
+    expect(JSON.parse(readFileSync(join(kTmp, "session-kinds.json"), "utf8"))[r.name]).toBe("my-glm");
     // A model and an effort are still for the built-in Claude Code alone: they wouldn't reach this command.
-    expect(await refused({ kind: "my-glm", model: "opus" })).toEqual([400, "only Claude Code takes a model"]);
+    expect(await refused({ kind: "my-glm", model: "opus" })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
     // A kind that isn't Claude Code makes the file wrong, as a whole.
     writeFileSync(file, JSON.stringify({ kinds: [{ ...mine, kind: "shell" }] }));
-    expect((await kinds()).find((k) => k.id === "kinds.json")?.note).toContain('can run Claude Code only as "claude" or "claude-glm"');
+    expect((await kinds()).find((k) => k.id === "kinds.json")?.note).toContain('can run as only "claude", "claude-glm", or "antigravity"');
     rmSync(file);
   }, 30000);
 });
@@ -3375,4 +3434,325 @@ describe("texting the assistant", () => {
     for (const r of [await call("/messages/out?wait=0", relayKey), await textIn("g3", "hi"), await sent("x")])
       expect([r.status, await r.json()]).toEqual([403, { error: "messages is off" }]);
   });
+});
+
+describe("markers", () => {
+  const markersFile = join(tmp, "markers.json");
+  const putMarker = (key: string, body: unknown) =>
+    api(`/markers/${key}`, { method: "PUT", body: JSON.stringify(body) });
+
+  test("PUT and DELETE /markers/:key validate key and body, persist atomically at mode 0600, and trigger events tick", async () => {
+    const uuid = "0505a17a-ca61-499f-92c7-2b0bbef7682e";
+    const nameKey = "name:blimp-123456";
+
+    // Unauthorized
+    expect((await api(`/markers/${uuid}`, { method: "PUT", body: JSON.stringify({ kind: "color", value: "red" }) }, false)).status).toBe(401);
+    expect((await api(`/markers/${uuid}`, { method: "DELETE" }, false)).status).toBe(401);
+
+    // Bad keys
+    for (const badKey of ["random-string", "..%2Fetc", "name%3A..%2Fbad", "name%3A"]) {
+      expect((await putMarker(badKey, { kind: "color", value: "red" })).status).toBe(400);
+      expect((await api(`/markers/${badKey}`, { method: "DELETE" })).status).toBe(400);
+    }
+
+    // Bad bodies
+    expect((await api(`/markers/${uuid}`, { method: "PUT", body: "not json" })).status).toBe(400);
+    for (const badBody of [null, [], {}, { kind: "color", value: "pink" }, { kind: "icon", value: "skull" }, { kind: "color", value: "star" }, { kind: "icon", value: "red" }, { kind: "other", value: "red" }]) {
+      expect((await putMarker(uuid, badBody)).status).toBe(400);
+    }
+    expect(existsSync(markersFile)).toBe(false);
+
+    // Connect an events listener to exercise publishSessionsNow(server) on PUT/DELETE
+    const e = await socket("/events");
+    await until(() => e.messages.some((m) => m.type === "sessions"), "initial sessions on events");
+
+    try {
+      const r1 = await putMarker(uuid, { kind: "color", value: "blue" });
+      expect(r1.status).toBe(204);
+      expect(await r1.text()).toBe("");
+      expect(statSync(markersFile).mode & 0o777).toBe(0o600);
+      expect(existsSync(`${markersFile}.tmp`)).toBe(false);
+
+      const r2 = await putMarker(nameKey, { kind: "icon", value: "rocket" });
+      expect(r2.status).toBe(204);
+
+      const stored = JSON.parse(readFileSync(markersFile, "utf8"));
+      expect(stored[uuid]).toMatchObject({ kind: "color", value: "blue" });
+      expect(typeof stored[uuid].at).toBe("number");
+      expect(stored[nameKey]).toMatchObject({ kind: "icon", value: "rocket" });
+      expect(typeof stored[nameKey].at).toBe("number");
+
+      // Update existing key
+      expect((await putMarker(nameKey, { kind: "color", value: "green" })).status).toBe(204);
+      expect(JSON.parse(readFileSync(markersFile, "utf8"))[nameKey]).toMatchObject({ kind: "color", value: "green" });
+
+      // Delete one, then the other, then deleting absent valid key still returns 204
+      expect((await api(`/markers/${nameKey}`, { method: "DELETE" })).status).toBe(204);
+      const afterDel = JSON.parse(readFileSync(markersFile, "utf8"));
+      expect(afterDel[nameKey]).toBeUndefined();
+      expect(afterDel[uuid]).toMatchObject({ kind: "color", value: "blue" });
+
+      expect((await api(`/markers/${uuid}`, { method: "DELETE" })).status).toBe(204);
+      expect(JSON.parse(readFileSync(markersFile, "utf8"))).toEqual({});
+      expect((await api(`/markers/${uuid}`, { method: "DELETE" })).status).toBe(204);
+    } finally {
+      e.ws.close();
+    }
+  });
+});
+
+describe("antigravity", () => {
+  const aTmp = mkdtempSync(join(tmpdir(), "blimp-agy-srv-"));
+  const aHome = realpathSync(mkdtempSync(join(homedir(), ".blimptest-agy-")));
+  const aSock = join(aTmp, "blimpd.sock");
+  const aAgyDir = join(aTmp, "antigravity");
+  const aClaudeDir = join(aTmp, "claude");
+  const aBin = join(aTmp, "bin");
+  mkdirSync(aBin, { recursive: true });
+  writeFileSync(join(aBin, "agy"), "#!/bin/sh\necho \"fake-agy args:[$*]\"\nexec cat\n");
+  chmodSync(join(aBin, "agy"), 0o755);
+
+  let aServer: ReturnType<typeof Bun.spawn>;
+  let aToken = "";
+  const aApi = (path: string, init: RequestInit = {}) =>
+    fetch(`http://blimpd${path}`, { ...init, unix: aSock, headers: { Authorization: `Bearer ${aToken}`, ...(init.headers as any) } } as any);
+  const projDir = join(aHome, `${tag}-proj`);
+  mkdirSync(projDir, { recursive: true });
+
+  const agyConv1 = "aaaa1111-1111-1111-1111-111111111111";
+  const agyConv2 = "bbbb2222-2222-2222-2222-222222222222";
+  const claudeConv = "cccc3333-3333-3333-3333-333333333333";
+
+  beforeAll(async () => {
+    mkdirSync(aAgyDir, { recursive: true });
+    const db = new Database(join(aAgyDir, "conversation_summaries.db"));
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        preview TEXT NOT NULL DEFAULT '',
+        workspace_uris TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT '',
+        last_modified_time TEXT NOT NULL DEFAULT '',
+        parent_conversation_id TEXT NOT NULL DEFAULT '',
+        nesting_depth INTEGER NOT NULL DEFAULT 0,
+        killed INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+    db.prepare(
+      `INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, status, last_modified_time) VALUES (?, ?, ?, ?, ?)`,
+    ).run(agyConv1, "Neon task", JSON.stringify([`file://${projDir}`]), "CASCADE_RUN_STATUS_IDLE", "2026-12-09 21:00:00.000+00:00");
+    db.prepare(
+      `INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, status, last_modified_time) VALUES (?, ?, ?, ?, ?)`,
+    ).run(agyConv2, "Plain agy task", JSON.stringify([`file://${projDir}`]), "CASCADE_RUN_STATUS_RUNNING", "2026-12-09 20:00:00.000+00:00");
+    db.close();
+
+    const logs1 = join(aAgyDir, "brain", agyConv1, ".system_generated", "logs");
+    mkdirSync(logs1, { recursive: true });
+    writeFileSync(join(logs1, "transcript.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon-high" }) + "\n");
+
+    const cFolder = join(aClaudeDir, "projects", projectFolderName(projDir));
+    mkdirSync(cFolder, { recursive: true });
+    writeFileSync(
+      join(cFolder, `${claudeConv}.jsonl`),
+      JSON.stringify({ type: "user", cwd: projDir, message: { content: "Claude task" } }) +
+        "\n" +
+        JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "hi" }] } }) +
+        "\n",
+    );
+
+    writeFileSync(join(aTmp, "config.json"), JSON.stringify({ names: false }));
+    const aPath = `${aBin}:${fakeBin}:${pathWithout(env.PATH, aTmp, "agy")}`;
+    aServer = Bun.spawn([process.execPath, join(import.meta.dir, "..", "src", "main.ts"), "serve"], {
+      env: {
+        ...env,
+        HOME: aHome,
+        BLIMPD_SOCKET: aSock,
+        CLAUDE_CONFIG_DIR: aClaudeDir,
+        ANTIGRAVITY_APP_DATA_DIR: aAgyDir,
+        SHELL: fakeShell,
+        PATH: aPath,
+      },
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    await until(() => {
+      try {
+        return statSync(aSock).isSocket() && (aToken = readFileSync(join(aTmp, "token"), "utf8").trim());
+      } catch {
+        return false;
+      }
+    }, "antigravity blimpd to start");
+  });
+
+  afterAll(() => {
+    aServer?.kill();
+    rmSync(aTmp, { recursive: true, force: true });
+    rmSync(aHome, { recursive: true, force: true });
+  });
+
+  async function attachAndRead(name: string, waitFor: string) {
+    const s = await new Promise<{ ws: WebSocket; text: string }>((res, rej) => {
+      const ws = new WebSocket(`ws+unix://${aSock}:/sessions/${name}/attach?token=${aToken}`);
+      ws.binaryType = "arraybuffer";
+      const x = { ws, text: "" };
+      ws.onmessage = (e) => (x.text += typeof e.data === "string" ? "" : new TextDecoder().decode(e.data));
+      ws.onopen = () => res(x);
+      ws.onerror = () => rej(new Error("attach failed"));
+    });
+    await until(() => s.text.replace(/\r\n/g, "").includes(waitFor), `output ${waitFor}`);
+    s.ws.close();
+    return s.text.replace(/\r\n/g, "");
+  }
+
+  test("GET /kinds includes antigravity right after codex when agy is installed", async () => {
+    const list = (await (await aApi("/kinds")).json()) as { id: string; label: string; available: boolean }[];
+    expect(list.map((k) => k.id)).toEqual(["claude", "claude-glm", "codex", "antigravity", "shell"]);
+    expect(list.find((k) => k.id === "antigravity")).toEqual({ id: "antigravity", label: "Antigravity", available: true });
+  });
+
+  test("POST /sessions supports built-in antigravity, auto-detected resume, custom gemini-neon resume, session-conversations.json, markers, conversations, and recent folders", async () => {
+    const post = (body: object) => aApi("/sessions", { method: "POST", body: JSON.stringify(body) });
+
+    // Validation for antigravity options & disallowed resume kinds
+    expect((await post({ dir: projDir, kind: "antigravity", prompt: "hi" })).status).toBe(400);
+    expect((await post({ dir: projDir, kind: "antigravity", effort: "high" })).status).toBe(400);
+    expect((await post({ dir: projDir, kind: "antigravity", resume: agyConv2, model: "gemini-4-neon-high" })).status).toBe(400);
+    expect((await post({ dir: projDir, kind: "codex", resume: agyConv2 })).status).toBe(400);
+    expect((await post({ dir: projDir, kind: "shell", resume: agyConv2 })).status).toBe(400);
+
+    // Built-in antigravity with --model
+    const rNew = await post({ dir: projDir, name: "agy-new", kind: "antigravity", model: "gemini-4-neon-high" });
+    expect(rNew.status).toBe(201);
+    const { name: newName } = await rNew.json();
+    made.push(newName);
+    expect(await attachAndRead(newName, "fake-agy args:[--model gemini-4-neon-high]")).toContain("fake-agy args:[--model gemini-4-neon-high]");
+
+    // Marker placed by name:<zmx> on new session before it has a sessionId
+    expect((await aApi(`/markers/name:${newName}`, { method: "PUT", body: JSON.stringify({ kind: "color", value: "orange" }) })).status).toBe(204);
+
+    // Auto-detected Antigravity resume without kind (no custom kind yet -> built-in antigravity)
+    const rResume = await post({ dir: projDir, name: "agy-res", resume: agyConv2 });
+    expect(rResume.status).toBe(201);
+    const { name: resName } = await rResume.json();
+    made.push(resName);
+    expect(await attachAndRead(resName, `fake-agy args:[--resume ${agyConv2}]`)).toContain(`fake-agy args:[--resume ${agyConv2}]`);
+
+    const memo = JSON.parse(readFileSync(join(aTmp, "session-conversations.json"), "utf8"));
+    expect(memo[resName]).toBe(agyConv2);
+
+    // Custom gemini-neon in kinds.json matching agyConv1's model
+    const fullAgy = join(aBin, "agy");
+    writeFileSync(
+      join(aTmp, "kinds.json"),
+      JSON.stringify({
+        kinds: [{ id: "gemini-neon", label: "Gemini Neon", command: [fullAgy, "--model", "gemini-4-neon-high"] }],
+      }),
+    );
+    const rCustom = await post({ dir: projDir, name: "agy-neon", resume: agyConv1 });
+    expect(rCustom.status).toBe(201);
+    const { name: customName } = await rCustom.json();
+    made.push(customName);
+    expect(await attachAndRead(customName, `fake-agy args:[--model gemini-4-neon-high --resume ${agyConv1}]`)).toContain(
+      `fake-agy args:[--model gemini-4-neon-high --resume ${agyConv1}]`,
+    );
+
+    // Marker on agyConv1 attaches to both running session and Earlier conversation
+    expect((await aApi(`/markers/${agyConv1}`, { method: "PUT", body: JSON.stringify({ kind: "icon", value: "star" }) })).status).toBe(204);
+
+    const sessions: any[] = await (await aApi("/sessions")).json();
+    expect(sessions.find((s) => s.name === newName)).toMatchObject({
+      kind: "antigravity",
+      harness: "antigravity",
+      pill: { harness: "antigravity", text: "AGY" },
+      marker: { kind: "color", value: "orange" },
+    });
+    expect(sessions.find((s) => s.name === resName)).toMatchObject({
+      kind: "antigravity",
+      sessionId: agyConv2,
+      title: "Plain agy task",
+      harness: "antigravity",
+      state: "working",
+      pill: { harness: "antigravity", text: "AGY" },
+    });
+    expect(sessions.find((s) => s.name === customName)).toMatchObject({
+      kind: "gemini-neon",
+      sessionId: agyConv1,
+      title: "Neon task",
+      model: "gemini-4-neon-high",
+      harness: "antigravity",
+      state: "done",
+      pill: { harness: "antigravity", text: "AGY · Neon" },
+      marker: { kind: "icon", value: "star" },
+    });
+
+    // Unified GET /conversations merges Claude + Antigravity with pills and markers
+    const convs: any[] = await (await aApi(`/conversations?dir=${encodeURIComponent(projDir)}`)).json();
+    expect(convs.find((c) => c.sessionId === agyConv1)).toMatchObject({
+      title: "Neon task",
+      harness: "antigravity",
+      model: "gemini-4-neon-high",
+      pill: { harness: "antigravity", text: "AGY · Neon" },
+      marker: { kind: "icon", value: "star" },
+    });
+    expect(convs.find((c) => c.sessionId === claudeConv)).toMatchObject({
+      title: "Claude task",
+      harness: "claude",
+      model: "claude-opus-5-5",
+      pill: { harness: "claude", text: "Claude · Opus" },
+    });
+
+    // GET /folders/recent includes Antigravity workspace folder
+    const recent: any[] = await (await aApi("/folders/recent")).json();
+    expect(recent.map((r) => r.dir)).toContain(projDir);
+
+    // When a fresh hook gives agy-new a sessionId, its name:<zmx> marker promotes to that sessionId
+    const promotedId = "dddd4444-4444-4444-4444-444444444444";
+    mkdirSync(join(aTmp, "status"), { recursive: true });
+    writeFileSync(join(aTmp, "status", `${newName}.json`), JSON.stringify({ state: "working", at: Date.now() + 5000, sessionId: promotedId }));
+    const afterHook: any[] = await (await aApi("/sessions")).json();
+    expect(afterHook.find((s) => s.name === newName)).toMatchObject({
+      sessionId: promotedId,
+      state: "working",
+      marker: { kind: "color", value: "orange" },
+    });
+    const markersOnDisk = JSON.parse(readFileSync(join(aTmp, "markers.json"), "utf8"));
+    expect(markersOnDisk[`name:${newName}`]).toBeUndefined();
+    expect(markersOnDisk[promotedId]).toMatchObject({ kind: "color", value: "orange" });
+
+    // Reusing the same custom session name without `resume` clears its prior session-conversations.json entry
+    const rReuse1 = await post({ dir: projDir, name: "reused", resume: agyConv2 });
+    expect(rReuse1.status).toBe(201);
+    const { name: reusedName } = await rReuse1.json();
+    expect(JSON.parse(readFileSync(join(aTmp, "session-conversations.json"), "utf8"))[reusedName]).toBe(agyConv2);
+    expect((await aApi(`/sessions/${reusedName}`, { method: "DELETE" })).status).toBe(204);
+
+    const rReuse2 = await post({ dir: projDir, name: "reused", kind: "antigravity" });
+    expect(rReuse2.status).toBe(201);
+    const { name: reusedName2 } = await rReuse2.json();
+    expect(reusedName2).toBe(reusedName);
+    made.push(reusedName2);
+    const memoAfterReuse = JSON.parse(readFileSync(join(aTmp, "session-conversations.json"), "utf8"));
+    expect(memoAfterReuse[reusedName2]).toBeUndefined();
+    const sessionsAfterReuse: any[] = await (await aApi("/sessions")).json();
+    const freshReused = sessionsAfterReuse.find((s) => s.name === reusedName2);
+    expect(freshReused).toMatchObject({ kind: "antigravity", title: reusedName2, state: "unknown" });
+    expect(freshReused.sessionId).toBeUndefined();
+
+    // Custom kind with explicit kind: "claude" still rejects effort (only built-in "claude" forwards --effort in launchFor)
+    const customClaudeCmd = join(aBin, "custom-claude");
+    writeFileSync(customClaudeCmd, "#!/bin/sh\nexec cat\n");
+    chmodSync(customClaudeCmd, 0o755);
+    writeFileSync(
+      join(aTmp, "kinds.json"),
+      JSON.stringify({
+        kinds: [
+          { id: "gemini-neon", label: "Gemini Neon", command: [fullAgy, "--model", "gemini-4-neon-high"] },
+          { id: "claude-custom", label: "Custom Claude", command: [customClaudeCmd], kind: "claude" },
+        ],
+      }),
+    );
+    expect((await post({ dir: projDir, kind: "claude-custom", effort: "high" })).status).toBe(400);
+    expect((await post({ dir: projDir, kind: "claude-custom", model: "opus" })).status).toBe(400);
+  }, 30000);
 });

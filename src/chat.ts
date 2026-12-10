@@ -8,7 +8,8 @@ import { basename, dirname } from "node:path";
 import { uploadsDir } from "./uploads";
 import { isKept, isVisualId } from "./visuals/store";
 
-export type ToolMessage = { id: string; at: number; role: "tool"; name: string; summary: string; input: string; output?: string; error?: boolean };
+// title: what a command is for, in Claude's words (a Bash call's description), when it gave one.
+export type ToolMessage = { id: string; at: number; role: "tool"; name: string; summary: string; title?: string; input: string; output?: string; error?: boolean };
 export type ShellMessage = { id: string; at: number; role: "shell"; input: string; output?: string };
 // A page Claude showed with blimp's show tool (visuals/mcp.ts): a card on the phone. gone: its copy is no longer kept.
 export type VisualMessage = { id: string; at: number; role: "visual"; title: string; visual: string; summary: string; gone?: true };
@@ -100,6 +101,8 @@ export function toolSummary(name: string, input: any, dir: string): string {
   }
 }
 
+const toolTitle = (name: string, input: any) => (name === "Bash" ? cut(str(input?.description).trim(), 80) : "");
+
 const toolInput = (name: string, input: any) => cap(name === "Bash" ? str(input?.command) : JSON.stringify(input ?? {}, null, 2));
 
 const SHOW = "mcp__blimp__show";
@@ -189,7 +192,16 @@ export function messagesFromLine(line: string, s: ChatScan): ChatMessage[] {
       const id = `${r.uuid}#${i}`;
       if (b?.type === "text" && str(b.text).trim()) out.push({ id, at, role: "assistant", text: b.text });
       if (b?.type === "tool_use") {
-        const t: ToolMessage = { id, at, role: "tool", name: str(b.name), summary: toolSummary(str(b.name), b.input, s.dir), input: toolInput(b.name, b.input) };
+        const title = toolTitle(b.name, b.input);
+        const t: ToolMessage = {
+          id,
+          at,
+          role: "tool",
+          name: str(b.name),
+          summary: toolSummary(str(b.name), b.input, s.dir),
+          ...(title && { title }),
+          input: toolInput(b.name, b.input),
+        };
         s.tools.set(b.id, t);
         out.push({ ...t });
       }

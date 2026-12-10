@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
-import { layoutFor, placeFromQuery, placeQuery } from "./place";
+import { layoutFor, placeFromQuery, placeQuery, setOwnership } from "./place";
 import { addRecent, dropRecent } from "./recent";
 
 test("a place round-trips through a query and keeps the browser build's own keys", () => {
   const p = { server: "max@box:2222", dir: "/home/max/a b&c", session: "a-1" };
   expect(placeFromQuery(placeQuery(p))).toEqual(p);
-  const q = placeQuery({ server: "s" }, "blimpd=http%3A%2F%2F127.0.0.1%3A9&token=t&dir=/old");
+  const scoped = { ...p, scoped: true };
+  expect(placeQuery(scoped)).toContain("scoped=1");
+  expect(placeFromQuery(placeQuery(scoped))).toEqual(scoped);
+  const q = placeQuery({ server: "s" }, "blimpd=http%3A%2F%2F127.0.0.1%3A9&token=t&dir=/old&scoped=1");
   expect(placeFromQuery(q)).toEqual({ server: "s" });
   expect(new URLSearchParams(q).get("token")).toBe("t");
   expect(new URLSearchParams(q).get("blimpd")).toBe("http://127.0.0.1:9");
@@ -16,7 +19,16 @@ test("a place opens as Home plus the folder's tab, with the session shown", () =
   const l = layoutFor({ server: "s", dir: "/h/a", session: "x" });
   expect(l.tabs.map((t) => t.dir)).toEqual([null, "/h/a"]);
   expect(l.tabs[1].panes).toEqual(["x"]);
+  expect(l.tabs[1].owned).toBeUndefined();
   expect(l.active).toBe(1);
+
+  const s = layoutFor({ server: "s", dir: "/h/a", session: "x", scoped: true });
+  expect(s.tabs[1].panes).toEqual(["x"]);
+  expect(s.tabs[1].owned).toEqual(["x"]);
+});
+
+test("setOwnership in browser mode returns empty ownership", async () => {
+  expect(await setOwnership(["s/a"], ["s\n/h/a"])).toEqual({ claimed: {}, primary: {} });
 });
 
 test("recent projects: newest first, no repeats, at most 20", () => {

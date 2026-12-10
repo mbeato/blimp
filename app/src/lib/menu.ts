@@ -114,6 +114,8 @@ export function menuSpec(s: MenuState): MenuItem[] {
       cmd("toggle-sessions"),
       cmd("toggle-browsers"),
       sep,
+      cmd("toggle-view"),
+      sep,
       cmd("palette"),
       sep,
       cmd("text-bigger"),

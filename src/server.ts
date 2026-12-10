@@ -8,18 +8,20 @@ import { dirname, join, resolve } from "node:path";
 import type { Server, ServerWebSocket } from "bun";
 import pkg from "../package.json";
 import { answerOnce } from "./answer";
+import { antigravitySummary } from "./antigravity";
 import { ASSISTANT, assistantDir, assistantOn, setAssistantOn, startAssistant } from "./assistant";
 import { newScan, readLast } from "./chat";
 import { writeMcpConfig } from "./browser/mcp";
 import { browserTabs, closeTab, hasTab, onBrowserChange, openTab, startBrowserGate, viewTab, wakeTab } from "./browser/service";
 import { type ChatData, chatData, chatMessage, closeChat, openChat } from "./chatsocket";
-import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents } from "./events";
+import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishSessionsNow } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDir, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
-import { conversations, projectFolderName, recentFolders, resumedKind, tempRoots } from "./folders";
-import { CLAUDE_KINDS, installed, launchFor, listKinds, readKindsFile, removeZaiKey, sessionKind, setZaiKey, zaiKey } from "./kinds";
+import { conversations, projectFolderName, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
+import { installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
 import { saveJob } from "./jobs";
+import { isValidMarkerKey, parseMarker, removeMarker, setMarker } from "./markers";
 import { markSent, messagesOn, readRelayKey } from "./messages/store";
 import { startMessages, theTexter } from "./messages/texter";
 import { addOpened, readOpened } from "./opened";
@@ -173,15 +175,26 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (worker !== undefined && typeof worker !== "boolean") throw new HttpError(400, "worker must be true or false");
     const real = guard(dir);
     if (!isDir(real)) throw new HttpError(400, `not a folder: ${dir}`);
-    // shell: true is what the app sent before kinds. A resume without a kind goes on in the one it ran in.
-    const k = shell ? "shell" : (kind ?? (resume ? resumedKind(real, resume, claudeDir(), readKindsFile().glm) : "claude"));
-    // A custom kind may say it runs Claude Code as a built-in one (kinds.json "kind"): it still starts by its
-    // own command (launchFor gets k) and is that built-in kind in the checks here and in what the session reports.
-    const as = sessionKind(k);
-    if (resume && !CLAUDE_KINDS.includes(as)) throw new HttpError(400, "only Claude Code can resume a conversation");
-    if (prompt !== undefined && !CLAUDE_KINDS.includes(as)) throw new HttpError(400, "only Claude Code takes a first message");
-    // GLM sets its own model; Codex and a shell have none.
-    if (model !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes a model");
+    const kindsData = readKindsFile();
+    const custom = kindsData.kinds;
+    // shell: true is what the app sent before kinds. A resume without a kind checks Claude transcripts first, then Antigravity.
+    let k: string;
+    if (shell) k = "shell";
+    else if (kind !== undefined) k = kind;
+    else if (resume) {
+      const transcript = join(claudeDir(), "projects", projectFolderName(realDir(real)), `${resume}.jsonl`);
+      if (existsSync(transcript)) k = resumedKind(real, resume, claudeDir(), kindsData.glm);
+      else if (antigravitySummary(resume)) k = resumedAntigravityKind(resume, custom);
+      else k = "claude";
+    } else {
+      k = "claude";
+    }
+    const claude = isClaudeKind(k, custom);
+    const agy = isAntigravityKind(k, custom);
+    if (resume && !claude && !agy) throw new HttpError(400, "only Claude Code or Antigravity can resume a conversation");
+    if (prompt !== undefined && !claude) throw new HttpError(400, "only Claude Code takes a first message");
+    // Built-in Claude Code and Antigravity take --model; GLM/Codex/Shell/custom kinds set their own or have none.
+    if (model !== undefined && k !== "claude" && k !== "antigravity") throw new HttpError(400, "only Claude Code or Antigravity takes a model");
     if (effort !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes an effort");
     if (resume && (model !== undefined || effort !== undefined)) throw new HttpError(400, "a resumed conversation keeps its model");
     await checkWorker(real, k, resume, prompt, worktree, worker);
@@ -189,7 +202,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     const run = await launchFor(k, resume, undefined, undefined, undefined, { model, effort, worktree, worker });
     // Claude's first message, as an argument after "--", so one that starts with "-" isn't taken for an option.
     if (typeof prompt === "string") run.args.push("--", cleanText(prompt));
-    const started = await startSession(real, { name: name || undefined, kind: as, run, ...(worker && { worker: true as const }) });
+    const started = await startSession(real, { name: name || undefined, kind: k, run, ...(resume && { resume }), ...(worker && { worker: true as const }) });
     if (typeof worktree === "string") await awaitWorktree(join(real, ".claude", "worktrees", worktree), started);
     // A session started in a hidden project shows it again: you went back to it. The session runs either way,
     // so a failed write mustn't answer 500 and get the start retried.
@@ -281,6 +294,20 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     return new Response(null, { status: 204 });
   }
 
+  // Manual color dots and icons on sessions and past conversations (markers.ts).
+  const marker = path.match(/^\/markers\/([^/]+)$/);
+  if (marker && (req.method === "PUT" || req.method === "DELETE")) {
+    const key = decodeURIComponent(marker[1]);
+    if (!isValidMarkerKey(key)) throw new HttpError(400, "invalid marker key");
+    if (req.method === "PUT") {
+      setMarker(key, parseMarker(await req.json()));
+    } else {
+      removeMarker(key);
+    }
+    publishSessionsNow(server);
+    return new Response(null, { status: 204 });
+  }
+
   const one = path.match(/^\/sessions\/([^/]+)$/);
   if (one && req.method === "DELETE") {
     const name = decodeURIComponent(one[1]);
@@ -319,7 +346,8 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   if (chat && get) {
     const name = decodeURIComponent(chat[1]);
     if (!isSafeName(name) || !(await sessionExists(name))) throw new HttpError(404, `no session named ${name}`);
-    if (upgrade(chatData(name))) return;
+    // ?draft=1: the Mac's chat, which shows the reply as it's written (chatsocket.ts).
+    if (upgrade(chatData(name, q.get("draft") === "1"))) return;
     throw new HttpError(400, "expected a WebSocket");
   }
 

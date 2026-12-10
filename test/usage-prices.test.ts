@@ -37,16 +37,26 @@ test("costOf: the plain price, fast doubles it, Haiku 5.5's long prompt uses the
 });
 
 test("a model with no price gives undefined", () => {
-  expect(costOf(million, "GLM-5.3", "")).toBeUndefined();
+  expect(costOf(million, "some-new-model", "")).toBeUndefined();
   expect(entryFor("morph-kimik31")).toBeUndefined();
+});
+
+test("the GLM, Morph, Gemini and newer Codex models have a price", () => {
+  for (const id of ["GLM-5.4", "GLM-5.3", "GLM-5.3-Flash", "gpt-6.2-astra", "gpt-6-luna", "morph-dsv41flash-abliterated", "morph-dsv41flash", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"])
+    expect(entryFor(id)).toBeDefined();
+  // As logged: no write tokens, input without the cached part.
+  const reply = { replies: 1, input: 2e6, output: 1e6, cacheRead: 10e6, write5m: 0, write1h: 0 };
+  expect(costOf(reply, "GLM-5.4", "")).toBeCloseTo(2 * 1.4 + 4.4 + 10 * 0.26, 9);
+  expect(costOf(reply, "morph-dsv41flash-abliterated", "")).toBeCloseTo(2 * 0.3 + 1.2 + 10 * 0.006, 9);
+  expect(costOf(reply, "gemini-4-neon", "")).toBeCloseTo(2 * 3 + 15 + 10 * 0.15, 9);
 });
 
 test("prices.json adds a model and replaces one; missing write prices are the input price", () => {
   expect(readPrices(join(root, "missing.json"))).toEqual({ extra: {} });
-  const p = readPrices(file(JSON.stringify({ "GLM-5.3": { input: 1.4, output: 4.4, cacheRead: 0.26 }, "claude-opus-5-5": { input: 1, output: 2 } })));
+  const p = readPrices(file(JSON.stringify({ "some-new-model": { input: 1.4, output: 4.4, cacheRead: 0.26 }, "claude-opus-5-5": { input: 1, output: 2 } })));
   expect(p.note).toBeUndefined();
-  expect(p.extra["GLM-5.3"]).toEqual({ input: 1.4, output: 4.4, cacheRead: 0.26, write5m: 1.4, write1h: 1.4 });
-  expect(costOf(million, "GLM-5.3", "", p.extra)).toBeCloseTo(1.4 + 4.4 + 0.26 + 1.4 + 1.4, 9);
+  expect(p.extra["some-new-model"]).toEqual({ input: 1.4, output: 4.4, cacheRead: 0.26, write5m: 1.4, write1h: 1.4 });
+  expect(costOf(million, "some-new-model", "", p.extra)).toBeCloseTo(1.4 + 4.4 + 0.26 + 1.4 + 1.4, 9);
   expect(costOf(million, "claude-opus-5-5", "", p.extra)).toBeCloseTo(1 + 2 + 1 + 1 + 1, 9);
 });
 

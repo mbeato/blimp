@@ -1,8 +1,11 @@
 import { afterAll, describe, expect, setSystemTime, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { appendFileSync, chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { agyLog, logText } from "./fixtures/agy-log";
 import {
+  chatable,
   checkZmxDir,
   deriveState,
   formatList,
@@ -19,6 +22,7 @@ import {
   zmxDir,
   zmxEnv,
 } from "../src/sessions";
+import { readMarkers, setMarker } from "../src/markers";
 
 describe("zmx's socket folder", () => {
   test("found the way zmx finds it", () => {
@@ -193,9 +197,13 @@ test("listSessions joins zmx with Claude's session file, transcript and blimp's 
   writeFileSync(join(home, "status", "sh-2.json"), JSON.stringify({ state: "waiting", at: 7000, event: "Notification" }));
   const { listSessions } = await import("../src/sessions");
   const zmxOut = "  name=web-1\tpid=42\tclients=1\tcreated=5\tcwd=/home/u/web\tcmd=claude\n  name=sh-2\tpid=43\tclients=0\tcreated=6\tcwd=/tmp\tcmd=";
-  expect(listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} })).toEqual([
-    { name: "web-1", pid: 42, clients: 1, created: 5, kind: "claude", dir: "/home/u/web/src", cmd: "claude", sessionId: "s1", transcript: join(home, "projects", "-home-u-web", "s1.jsonl"), title: "Web work", status: "busy", waitingFor: undefined, updatedAt: 123, state: "working", stateSince: 123, unread: false },
-    { name: "sh-2", pid: 43, clients: 0, created: 6, kind: "shell", dir: realpathSync("/tmp"), cmd: "", sessionId: undefined, title: "(new session)", status: "", waitingFor: undefined, updatedAt: undefined, state: "waiting", stateSince: 7000, unread: false },
+  const noAgy = join(home, "no-agy");
+  const noConv = join(home, "no-conv.json");
+  const noMarkers = join(home, "no-markers.json");
+  const noKinds = join(home, "no-kinds.json");
+  expect(listSessions(home, zmxOut, join(home, "status"), join(home, "no-kind-memo.json"), {}, { since: 0, seen: {} }, {}, true, true, {}, {}, noAgy, noConv, noMarkers, noKinds)).toEqual([
+    { name: "web-1", pid: 42, clients: 1, created: 5, kind: "claude", harness: "claude", chat: true, pill: { harness: "claude", text: "Claude" }, dir: "/home/u/web/src", cmd: "claude", sessionId: "s1", transcript: join(home, "projects", "-home-u-web", "s1.jsonl"), title: "Web work", status: "busy", waitingFor: undefined, updatedAt: 123, state: "working", stateSince: 123, unread: false },
+    { name: "sh-2", pid: 43, clients: 0, created: 6, kind: "shell", harness: "shell", pill: { harness: "shell", text: "Shell" }, dir: realpathSync("/tmp"), cmd: "", sessionId: undefined, title: "(new session)", status: "", waitingFor: undefined, updatedAt: undefined, state: "waiting", stateSince: 7000, unread: false },
   ]);
   // No reply yet: no model, so no label.
   const [fresh] = listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} });
@@ -257,6 +265,12 @@ test("listSessions adds a Claude session's background jobs, context and git fold
   expect(r.jobs).toMatchObject([{ id: "b5bbkbpfm", status: "stopped" }]);
   expect(r.jobs![0].endedAt).toBeGreaterThan(started);
   rmSync(home, { recursive: true, force: true });
+});
+
+test("chat is set for Claude-harness sessions only", () => {
+  expect(chatable("claude")).toBe(true);
+  expect(chatable("glm")).toBe(true);
+  for (const h of ["codex", "antigravity", "shell", "run", "custom"] as const) expect(chatable(h)).toBe(false);
 });
 
 test("a session remembered as a shell that Claude now runs in is Claude Code", async () => {
@@ -329,7 +343,7 @@ test("a worker's row says so; a later session given an ended worker's name doesn
   const { listSessions, listSessionsLite } = await import("../src/sessions");
   const zmxOut = "  name=w-1\tpid=60\tclients=0\tcreated=100\tcwd=/tmp\tcmd=claude\n  name=w-2\tpid=61\tclients=0\tcreated=200\tcwd=/tmp\tcmd=claude";
   const workers = { "w-1": { at: 100_200 }, "w-2": { at: 150_000 } }; // w-2's entry is an earlier w-2's
-  const rows = listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, workers);
+  const rows = listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, join(home, "no-agy"), join(home, "no-conv.json"), join(home, "no-markers.json"), join(home, "no-kinds.json"), workers);
   expect(rows.map((r) => r.worker)).toEqual([true, undefined]);
   expect(rows[1]).not.toHaveProperty("worker");
   // The lite list too, from <socket dir>/workers.json.
@@ -535,6 +549,339 @@ describe("transcriptTitle (incremental)", () => {
       expect(Math.max(...alloc.mock.calls.map((c) => c[0] as number))).toBeLessThanOrEqual(16 << 20);
     } finally {
       alloc.mockRestore();
+    }
+  });
+});
+
+function makeAgyFixture(agyDir: string, rows: { id: string; title?: string; status?: string; updatedAt?: string; model?: string; dir?: string }[]) {
+  mkdirSync(agyDir, { recursive: true });
+  const dbPath = join(agyDir, "conversation_summaries.db");
+  rmSync(dbPath, { force: true });
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      preview TEXT NOT NULL DEFAULT '',
+      workspace_uris TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT '',
+      last_modified_time TEXT NOT NULL DEFAULT '',
+      parent_conversation_id TEXT NOT NULL DEFAULT '',
+      nesting_depth INTEGER NOT NULL DEFAULT 0,
+      killed INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  const stmt = db.prepare(`
+    INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, status, last_modified_time)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  for (const r of rows) {
+    stmt.run(r.id, r.title ?? "", JSON.stringify(r.dir ? [`file://${r.dir}`] : []), r.status ?? "", r.updatedAt ?? "");
+    if (r.model) {
+      const logs = join(agyDir, "brain", r.id, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      writeFileSync(join(logs, "transcript.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", model: r.model }) + "\n");
+    }
+  }
+  db.close();
+}
+
+describe("live Antigravity sessions, harness/pill, and markers", () => {
+  test("Antigravity sessions populate sessionId from fresh hook or session-conversations.json, title, model, updatedAt, pill, and DB state fallback", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-sess-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const agyDir = join(home, "antigravity");
+      const conv1 = "11111111-1111-1111-1111-111111111111";
+      const conv2 = "22222222-2222-2222-2222-222222222222";
+      const conv3 = "33333333-3333-3333-3333-333333333333";
+      const t1 = "2026-12-09 20:00:00.000+00:00";
+      const t2 = "2026-12-09 21:00:00.000+00:00";
+      makeAgyFixture(agyDir, [
+        { id: conv1, title: "Fix login", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: t1, model: "gemini-4-neon-high" },
+        { id: conv2, title: "Refactor queue", status: "CASCADE_RUN_STATUS_RUNNING", updatedAt: t2, model: "gemini-3-pro" },
+        { id: conv3, title: "CLI direct", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: t1, model: "gemini-3-flash" },
+      ]);
+
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(memoFile, JSON.stringify({ "agy-hook": "gemini-neon", "agy-memo": "antigravity", "agy-new": "gemini-neon" }));
+      const convMemoFile = join(home, "session-conversations.json");
+      writeFileSync(convMemoFile, JSON.stringify({ "agy-hook": "99999999-9999-9999-9999-999999999999", "agy-memo": conv2 }));
+      const kindsPath = join(home, "kinds.json");
+      writeFileSync(
+        kindsPath,
+        JSON.stringify({
+          kinds: [{ id: "gemini-neon", label: "Gemini Neon", command: ["/usr/local/bin/agy", "--model", "gemini-4-neon-high"] }],
+        }),
+      );
+      const markersPath = join(home, "markers.json");
+
+      const hookAt = Date.parse("2026-12-09T20:05:00.000Z");
+      // Fresh hook for agy-hook overrides convMemo and DB status
+      writeFileSync(join(home, "status", "agy-hook.json"), JSON.stringify({ state: "working", at: hookAt, since: hookAt - 2000, sessionId: conv1 }));
+      // Stale hook for agy-memo (before created * 1000) is ignored; falls back to convMemo and DB status
+      writeFileSync(join(home, "status", "agy-memo.json"), JSON.stringify({ state: "done", at: 1000, sessionId: "88888888-8888-8888-8888-888888888888" }));
+      // Fresh hook for shell cmd=agy
+      writeFileSync(join(home, "status", "agy-cmd.json"), JSON.stringify({ state: "waiting", at: 20_000, sessionId: conv3 }));
+
+      const createdSec = 10;
+      const zmxOut = [
+        `  name=agy-hook\tpid=41\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=/usr/local/bin/agy`,
+        `  name=agy-memo\tpid=42\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=agy --resume ${conv2}`,
+        `  name=agy-new\tpid=43\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=/usr/local/bin/agy`,
+        `  name=agy-cmd\tpid=44\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=agy`,
+      ].join("\n");
+
+      const { listSessions } = await import("../src/sessions");
+      const list = listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, true, false, {}, {}, agyDir, convMemoFile, markersPath, kindsPath);
+      const byName = Object.fromEntries(list.map((s) => [s.name, s]));
+
+      expect(byName["agy-hook"]).toMatchObject({
+        kind: "gemini-neon",
+        label: "Gemini Neon",
+        harness: "antigravity",
+        pill: { harness: "antigravity", text: "AGY · Neon" },
+        sessionId: conv1,
+        title: "Fix login",
+        model: "gemini-4-neon-high",
+        updatedAt: hookAt,
+        state: "working",
+        stateSince: hookAt - 2000,
+      });
+
+      expect(byName["agy-memo"]).toMatchObject({
+        kind: "antigravity",
+        label: "Antigravity",
+        harness: "antigravity",
+        pill: { harness: "antigravity", text: "AGY · Pro" },
+        sessionId: conv2,
+        title: "Refactor queue",
+        model: "gemini-3-pro",
+        updatedAt: Date.parse("2026-12-09T21:00:00.000Z"),
+        state: "working",
+        stateSince: Date.parse("2026-12-09T21:00:00.000Z"),
+      });
+
+      // Brand-new custom Antigravity session before first hook or DB row: keeps custom kind's --model for pill & model
+      expect(byName["agy-new"]).toMatchObject({
+        kind: "gemini-neon",
+        label: "Gemini Neon",
+        harness: "antigravity",
+        pill: { harness: "antigravity", text: "AGY · Neon" },
+        title: "agy-new",
+        model: "gemini-4-neon-high",
+        state: "unknown",
+      });
+      expect(byName["agy-new"].sessionId).toBeUndefined();
+
+      expect(byName["agy-cmd"]).toMatchObject({
+        kind: "antigravity",
+        harness: "antigravity",
+        pill: { harness: "antigravity", text: "AGY · Flash" },
+        sessionId: conv3,
+        title: "CLI direct",
+        state: "waiting",
+      });
+
+      // DB fallback to done when no hook exists
+      const dbDoneOut = `  name=agy-memo\tpid=42\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=agy`;
+      makeAgyFixture(agyDir, [{ id: conv2, title: "Refactor queue", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: t2, model: "gemini-3-pro" }]);
+      const [doneSession] = listSessions(home, dbDoneOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, true, false, {}, {}, agyDir, convMemoFile, markersPath, kindsPath);
+      expect(doneSession.state).toBe("done");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("an Antigravity session waiting on an approval or a question, by its own log, shows as waiting with a plain note", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-wait-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const agyDir = join(home, "antigravity");
+      const conv = "44444444-4444-4444-4444-444444444444";
+      const running = "2026-12-10 22:09:25.147483979+00:00";
+      const idle = "2026-12-10 22:09:42.761705701+00:00";
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(memoFile, JSON.stringify({ "agy-wait": "antigravity", "agy-other": "antigravity" }));
+      const convMemoFile = join(home, "session-conversations.json");
+      const createdSec = Math.floor(Date.now() / 1000) - 60;
+      // agy's hooks say working (UserPromptSubmit, PostToolUse); they never say waiting.
+      const hookAt = createdSec * 1000 + 5000;
+      writeFileSync(join(home, "status", "agy-wait.json"), JSON.stringify({ state: "working", at: hookAt, since: hookAt, sessionId: conv, event: "UserPromptSubmit" }));
+      mkdirSync(join(agyDir, "log"), { recursive: true });
+      const log = join(agyDir, "log", "cli-20261210_230724.log");
+      writeFileSync(log, logText(agyLog.start(4100), agyLog.input));
+      const zmxOut = `  name=agy-wait\tpid=4100\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=/bin/zsh -l -i -c 'exec agy "$@"' agy`;
+      const list = async () => {
+        const { listSessions } = await import("../src/sessions");
+        return listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, agyDir, convMemoFile, join(home, "markers.json"), join(home, "kinds.json"))[0];
+      };
+      const db = (status: string, at: string) => makeAgyFixture(agyDir, [{ id: conv, title: "Probe", status, updatedAt: at }]);
+
+      db("CASCADE_RUN_STATUS_RUNNING", running);
+      expect(await list()).toMatchObject({ state: "working", stateSince: hookAt });
+      expect((await list()).note).toBeUndefined();
+
+      // The approval is on screen: waiting, since the conversation's last change, and a note without the command.
+      appendFileSync(log, logText(agyLog.surfaceBash(15)));
+      expect(await list()).toMatchObject({
+        state: "waiting",
+        stateSince: Date.parse("2026-12-10T22:09:25.147Z"),
+        note: { status: "question", text: "Wants to run a command", at: Date.parse("2026-12-10T22:09:25.147Z") },
+      });
+      expect((await list()).prompt).toBeUndefined();
+
+      // Approved: working again (the hook), then done once the conversation is IDLE.
+      appendFileSync(log, logText(agyLog.respond(15, true), agyLog.confirmed(15, true)));
+      expect(await list()).toMatchObject({ state: "working" });
+      expect((await list()).note).toBeUndefined();
+      db("CASCADE_RUN_STATUS_IDLE", idle);
+      writeFileSync(join(home, "status", "agy-wait.json"), JSON.stringify({ state: "done", at: hookAt + 1000, since: hookAt + 1000, sessionId: conv, event: "Stop" }));
+      expect(await list()).toMatchObject({ state: "done" });
+
+      // A question, then Esc at an approval: the cancel lines end the wait with no answer for the step.
+      db("CASCADE_RUN_STATUS_RUNNING", running);
+      appendFileSync(log, logText(agyLog.input, agyLog.surfaceQuestion(28)));
+      expect(await list()).toMatchObject({ state: "waiting", note: { status: "question", text: "Asked a question" } });
+      appendFileSync(log, logText(agyLog.answered(28), agyLog.surfaceBash(30)));
+      expect(await list()).toMatchObject({ state: "waiting", note: { text: "Wants to run a command" } });
+      appendFileSync(log, logText(agyLog.cancelResponse, agyLog.cancelCascade, agyLog.interruptCleared));
+      expect((await list()).state).not.toBe("waiting");
+
+      // Stale guard: a surfaced step the log never closes (agy killed mid-write, an unknown way to end it) doesn't
+      // keep the "?" once the conversation is IDLE.
+      appendFileSync(log, logText(agyLog.surfaceBash(31)));
+      expect((await list()).state).toBe("waiting");
+      db("CASCADE_RUN_STATUS_IDLE", idle);
+      expect(await list()).toMatchObject({ state: "done" });
+      expect((await list()).note).toBeUndefined();
+
+      // Another session's pid (a shell someone typed agy in, or no log yet) finds no log: never waiting from it.
+      db("CASCADE_RUN_STATUS_RUNNING", running);
+      const { listSessions } = await import("../src/sessions");
+      writeFileSync(join(convMemoFile), JSON.stringify({ "agy-other": conv }));
+      const [other] = listSessions(home, `  name=agy-other\tpid=4999\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=agy`, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, agyDir, convMemoFile, join(home, "markers.json"), join(home, "kinds.json"));
+      expect(other).toMatchObject({ sessionId: conv, state: "working" });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("running Claude, GLM, Codex, Shell, Run, and custom kinds all receive accurate harness and pill", async () => {
+    const real = (await import("./fixtures/activity-lines.json")).default as Record<string, string>;
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-pills-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      mkdirSync(join(home, "projects", "-home-u-web"), { recursive: true });
+      writeFileSync(join(home, "sessions", "10.json"), JSON.stringify({ sessionId: "c1", cwd: "/home/u/web", status: "idle" }));
+      writeFileSync(join(home, "projects", "-home-u-web", "c1.jsonl"), real.bashCall + "\n");
+      writeFileSync(join(home, "sessions", "11.json"), JSON.stringify({ sessionId: "c2", cwd: "/home/u/web", status: "idle" }));
+      writeFileSync(join(home, "projects", "-home-u-web", "c2.jsonl"), real.workflowCall + "\n");
+      writeFileSync(join(home, "sessions", "12.json"), JSON.stringify({ sessionId: "c3", cwd: "/home/u/web", status: "idle" }));
+      writeFileSync(join(home, "projects", "-home-u-web", "c3.jsonl"), real.bashCall + "\n");
+
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(
+        memoFile,
+        JSON.stringify({
+          "k-claude": "claude",
+          "k-glm": "claude-glm",
+          "k-cmorph": "claude-morph",
+          "k-gmorph": "claude-glm-morph",
+          "k-codex": "codex",
+          "k-sh": "shell",
+          "k-pen": "penharness",
+        }),
+      );
+      const kindsPath = join(home, "kinds.json");
+      writeFileSync(
+        kindsPath,
+        JSON.stringify({
+          kinds: [
+            { id: "claude-morph", label: "Claude on Morph", command: ["claude-morph"], kind: "claude" },
+            { id: "claude-glm-morph", label: "GLM + Morph", command: ["claude-glm-morph"], kind: "claude-glm" },
+            { id: "penharness", label: "PenHarness", command: ["penharness"] },
+          ],
+          glm: { model: "GLM-9" },
+        }),
+      );
+
+      const zmxOut = [
+        "  name=k-claude\tpid=10\tclients=0\tcreated=5\tcwd=/home/u/web\tcmd=claude",
+        "  name=k-glm\tpid=11\tclients=0\tcreated=5\tcwd=/home/u/web\tcmd=claude",
+        "  name=k-cmorph\tpid=12\tclients=0\tcreated=5\tcwd=/home/u/web\tcmd=claude-morph",
+        "  name=k-gmorph\tpid=13\tclients=0\tcreated=5\tcwd=/home/u/web\tcmd=claude-glm-morph",
+        "  name=k-codex\tpid=14\tclients=0\tcreated=5\tcwd=/home/u/web\tcmd=codex",
+        "  name=k-sh\tpid=15\tclients=0\tcreated=5\tcwd=/home/u/web\tcmd=",
+        "  name=k-pen\tpid=16\tclients=0\tcreated=5\tcwd=/home/u/web\tcmd=penharness",
+      ].join("\n");
+
+      const { listSessions } = await import("../src/sessions");
+      const list = listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, true, false, {}, {}, join(home, "no-agy"), join(home, "no-conv.json"), join(home, "no-markers.json"), kindsPath);
+      const byName = Object.fromEntries(list.map((s) => [s.name, s]));
+
+      expect(byName["k-claude"]).toMatchObject({ harness: "claude", pill: { harness: "claude", text: "Claude · Opus" }, label: "Opus" });
+      expect(byName["k-glm"]).toMatchObject({ harness: "glm", pill: { harness: "glm", text: "GLM 5.3" }, label: "GLM" });
+      expect(byName["k-cmorph"]).toMatchObject({ harness: "claude", pill: { harness: "claude", text: "Claude on Morph · Opus" }, label: "Claude on Morph" });
+      expect(byName["k-gmorph"]).toMatchObject({ harness: "glm", pill: { harness: "glm", text: "GLM + Morph" }, label: "GLM + Morph" });
+      expect(byName["k-codex"]).toMatchObject({ harness: "codex", pill: { harness: "codex", text: "Codex" }, label: "Codex" });
+      expect(byName["k-sh"]).toMatchObject({ harness: "shell", pill: { harness: "shell", text: "Shell" } });
+      expect(byName["k-pen"]).toMatchObject({ harness: "custom", pill: { harness: "custom", text: "PenHarness" }, label: "PenHarness" });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("markers attach by sessionId or name:<zmx>, prefer sessionId, and auto-promote name:<zmx> once sessionId appears", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-sess-markers-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const markersPath = join(home, "markers.json");
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(memoFile, JSON.stringify({ "s-no-id": "shell", "s-promote": "claude", "s-both": "claude" }));
+
+      const sidPromote = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+      const sidBoth = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+
+      setMarker("name:s-no-id", { kind: "icon", value: "pin" }, markersPath, 100);
+      setMarker("name:s-promote", { kind: "color", value: "purple" }, markersPath, 200);
+      setMarker(sidBoth, { kind: "color", value: "green" }, markersPath, 300);
+      setMarker("name:s-both", { kind: "color", value: "red" }, markersPath, 400);
+
+      // s-promote initially has no sessionId -> gets name:s-promote marker without promoting
+      const zmxOut = [
+        "  name=s-no-id\tpid=20\tclients=0\tcreated=5\tcwd=/tmp\tcmd=",
+        "  name=s-promote\tpid=21\tclients=0\tcreated=5\tcwd=/tmp\tcmd=claude",
+        "  name=s-both\tpid=22\tclients=0\tcreated=5\tcwd=/tmp\tcmd=claude",
+      ].join("\n");
+      writeFileSync(join(home, "sessions", "22.json"), JSON.stringify({ sessionId: sidBoth, cwd: "/tmp", status: "idle" }));
+
+      const { listSessions } = await import("../src/sessions");
+      const first = Object.fromEntries(
+        listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, join(home, "no-agy"), join(home, "no-conv.json"), markersPath, join(home, "no-kinds.json")).map((s) => [s.name, s]),
+      );
+      expect(first["s-no-id"].marker).toEqual({ kind: "icon", value: "pin" });
+      expect(first["s-promote"].marker).toEqual({ kind: "color", value: "purple" });
+      expect(first["s-both"].marker).toEqual({ kind: "color", value: "green" });
+      expect(readMarkers(markersPath)["name:s-promote"]).toMatchObject({ kind: "color", value: "purple" });
+
+      // Once s-promote gets its sessionId, name:s-promote is promoted to sidPromote
+      writeFileSync(join(home, "sessions", "21.json"), JSON.stringify({ sessionId: sidPromote, cwd: "/tmp", status: "idle" }));
+      const second = Object.fromEntries(
+        listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, join(home, "no-agy"), join(home, "no-conv.json"), markersPath, join(home, "no-kinds.json")).map((s) => [s.name, s]),
+      );
+      expect(second["s-promote"].marker).toEqual({ kind: "color", value: "purple" });
+      const stored = readMarkers(markersPath);
+      expect(stored["name:s-promote"]).toBeUndefined();
+      expect(stored[sidPromote]).toMatchObject({ kind: "color", value: "purple" });
+      // Existing sidBoth marker was NOT overwritten by name:s-both
+      expect(stored[sidBoth]).toMatchObject({ kind: "color", value: "green" });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

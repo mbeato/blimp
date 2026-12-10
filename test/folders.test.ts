@@ -1,12 +1,16 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { conversations, firstCwd, projectFolderName, recentFolders, resumedKind, tempRoots } from "../src/folders";
+import { conversations, firstCwd, firstModel, projectFolderName, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "../src/folders";
+import type { Custom } from "../src/kinds";
 
 // A temp CLAUDE_CONFIG_DIR with three project folders, plus the work folders they point at.
 const root = realpathSync(mkdtempSync(join(tmpdir(), "blimp-folders-")));
 const claude = join(root, "claude");
+const noAgy = join(root, "no-agy");
 const web = join(root, "work", "my.web");
 const api = join(root, "work", "api");
 mkdirSync(web, { recursive: true });
@@ -33,23 +37,23 @@ test("projectFolderName turns every non-alphanumeric char into -", () => {
 
 test("recentFolders: newest first, only folders that still exist", () => {
   // These folders are in the system's temporary folder, which recentFolders leaves out by default.
-  expect(recentFolders(claude, [])).toEqual([
+  expect(recentFolders(claude, [], new Set(), [], noAgy)).toEqual([
     { dir: web, lastUsed: 3_000_000 },
     { dir: api, lastUsed: 2_000_000 },
   ]);
 });
 
 test("recentFolders: none in or under a temporary folder", () => {
-  expect(recentFolders(claude, [api])).toEqual([{ dir: web, lastUsed: 3_000_000 }]);
-  expect(recentFolders(claude, [join(root, "work")])).toEqual([]);
+  expect(recentFolders(claude, [api], new Set(), [], noAgy)).toEqual([{ dir: web, lastUsed: 3_000_000 }]);
+  expect(recentFolders(claude, [join(root, "work")], new Set(), [], noAgy)).toEqual([]);
   // A folder whose name only starts the same isn't under it.
-  expect(recentFolders(claude, [join(root, "work", "ap")]).map((f) => f.dir)).toEqual([web, api]);
-  expect(recentFolders(claude).map((f) => f.dir)).toEqual([]);
+  expect(recentFolders(claude, [join(root, "work", "ap")], new Set(), [], noAgy).map((f) => f.dir)).toEqual([web, api]);
+  expect(recentFolders(claude, undefined, undefined, undefined, noAgy).map((f) => f.dir)).toEqual([]);
   expect(tempRoots()).toContain("/tmp");
 });
 
 test("recentFolders: none you hid, left out before the list is cut to 30", () => {
-  expect(recentFolders(claude, [], new Set([web]))).toEqual([{ dir: api, lastUsed: 2_000_000 }]);
+  expect(recentFolders(claude, [], new Set([web]), [], noAgy)).toEqual([{ dir: api, lastUsed: 2_000_000 }]);
 });
 
 test("recentFolders: none that only a script ran Claude in; a script's run doesn't move a folder up", () => {
@@ -66,9 +70,9 @@ test("recentFolders: none that only a script ran Claude in; a script's run doesn
   t(scripted, "a", 5000, "sdk-cli"); // claude -p
   t(both, "b", 1000, "cli");
   t(both, "c", 4000, "sdk-cli");
-  expect(recentFolders(c, [])).toEqual([{ dir: both, lastUsed: 1_000_000 }]);
+  expect(recentFolders(c, [], new Set(), [], noAgy)).toEqual([{ dir: both, lastUsed: 1_000_000 }]);
   // You opened it: it's listed, from when you opened it.
-  expect(recentFolders(c, [], new Set(), [{ dir: scripted, at: 500 }])).toEqual([
+  expect(recentFolders(c, [], new Set(), [{ dir: scripted, at: 500 }], noAgy)).toEqual([
     { dir: both, lastUsed: 1_000_000 },
     { dir: scripted, lastUsed: 500 },
   ]);
@@ -84,14 +88,14 @@ test("recentFolders: a folder you opened counts from when you opened it, unless 
     { dir: web, at: 1_000 },
     { dir: join(root, "gone"), at: 5_000_000 },
   ];
-  expect(recentFolders(claude, [], new Set(), opened)).toEqual([
+  expect(recentFolders(claude, [], new Set(), opened, noAgy)).toEqual([
     { dir: web, lastUsed: 3_000_000 },
     { dir: api, lastUsed: 2_600_000 },
     { dir: fresh, lastUsed: 2_500_000 },
   ]);
-  expect(recentFolders(claude, [], new Set([fresh]), opened).map((f) => f.dir)).toEqual([web, api]);
+  expect(recentFolders(claude, [], new Set([fresh]), opened, noAgy).map((f) => f.dir)).toEqual([web, api]);
   // You picked them: a temporary folder leaves out only their transcripts.
-  expect(recentFolders(claude, [root], new Set(), opened)).toEqual([
+  expect(recentFolders(claude, [root], new Set(), opened, noAgy)).toEqual([
     { dir: api, lastUsed: 2_600_000 },
     { dir: fresh, lastUsed: 2_500_000 },
     { dir: web, lastUsed: 1_000 },
@@ -104,7 +108,7 @@ test("recentFolders: the list is cut to 30 after the opened folders join it", ()
     mkdirSync(d, { recursive: true });
     return { dir: d, at: 10_000_000 + i };
   });
-  const list = recentFolders(claude, [], new Set(), many);
+  const list = recentFolders(claude, [], new Set(), many, noAgy);
   expect(list).toHaveLength(30);
   expect(list[0]).toEqual({ dir: join(root, "many", "f34"), lastUsed: 10_000_034 });
   expect(list.map((f) => f.dir)).not.toContain(web);
@@ -124,23 +128,23 @@ test("recentFolders: a folder in a worktree Claude made counts as the folder it'
   t(repo, "a1a1a1a1-1111-1111-1111-111111111111", 1000);
   t(wt, "b2b2b2b2-2222-2222-2222-222222222222", 3000);
   t(join(wt, "src"), "c3c3c3c3-3333-3333-3333-333333333333", 2000);
-  expect(recentFolders(c, [])).toEqual([{ dir: repo, lastUsed: 3_000_000 }]);
-  expect(recentFolders(c, [], new Set([repo]))).toEqual([]);
+  expect(recentFolders(c, [], new Set(), [], noAgy)).toEqual([{ dir: repo, lastUsed: 3_000_000 }]);
+  expect(recentFolders(c, [], new Set([repo]), [], noAgy)).toEqual([]);
 });
 
 test("conversations: the folder's transcripts, newest first, with titles", () => {
-  expect(conversations(web, claude)).toEqual([
-    { sessionId: "22222222-2222-2222-2222-222222222222", title: "Web v2", updatedAt: 3_000_000, unread: false },
-    { sessionId: "11111111-1111-1111-1111-111111111111", title: "old web", updatedAt: 1_000_000, unread: false },
+  expect(conversations(web, claude, {}, { since: 0, seen: {} }, {}, noAgy, {})).toEqual([
+    { sessionId: "22222222-2222-2222-2222-222222222222", title: "Web v2", updatedAt: 3_000_000, unread: false, harness: "claude", pill: { harness: "claude", text: "Claude" } },
+    { sessionId: "11111111-1111-1111-1111-111111111111", title: "old web", updatedAt: 1_000_000, unread: false, harness: "claude", pill: { harness: "claude", text: "Claude" } },
   ]);
-  expect(conversations(join(root, "nothing-here"), claude)).toEqual([]);
+  expect(conversations(join(root, "nothing-here"), claude, {}, { since: 0, seen: {} }, {}, noAgy, {})).toEqual([]);
 });
 
 test("conversations: a path through a symlink finds the real folder's transcripts", () => {
   // Like /home/u -> /Users/u: the app may hold the symlinked path, Claude names folders after the real one.
   symlinkSync(join(root, "work"), join(root, "link"));
-  expect(conversations(join(root, "link", "my.web"), claude)).toEqual(conversations(web, claude));
-  expect(conversations(join(root, "link", "my.web"), claude)).toHaveLength(2);
+  expect(conversations(join(root, "link", "my.web"), claude, {}, { since: 0, seen: {} }, {}, noAgy, {})).toEqual(conversations(web, claude, {}, { since: 0, seen: {} }, {}, noAgy, {}));
+  expect(conversations(join(root, "link", "my.web"), claude, {}, { since: 0, seen: {} }, {}, noAgy, {})).toHaveLength(2);
 });
 
 test("firstCwd looks only at the first lines, and copes with huge ones", () => {
@@ -174,4 +178,148 @@ test("resumedKind: a conversation resumes in the kind it started on", () => {
   expect(resumedKind(api, opus, claude)).toBe("claude");
   expect(resumedKind(api, "33333333-3333-3333-3333-333333333333", claude)).toBe("claude");
   expect(resumedKind(api, "88888888-8888-8888-8888-888888888888", claude)).toBe("claude");
+});
+
+function makeAgyDb(agyDir: string, rows: { id: string; title?: string; preview?: string; dirs: string[]; updatedAt: string; model?: string; killed?: number; depth?: number }[]) {
+  mkdirSync(agyDir, { recursive: true });
+  const db = new Database(join(agyDir, "conversation_summaries.db"));
+  db.exec(`
+    CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      preview TEXT NOT NULL DEFAULT '',
+      workspace_uris TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL DEFAULT '',
+      last_modified_time TEXT NOT NULL DEFAULT '',
+      parent_conversation_id TEXT NOT NULL DEFAULT '',
+      nesting_depth INTEGER NOT NULL DEFAULT 0,
+      killed INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  const stmt = db.prepare(`
+    INSERT INTO conversation_summaries (conversation_id, title, preview, workspace_uris, last_modified_time, nesting_depth, killed)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const r of rows) {
+    stmt.run(r.id, r.title ?? "", r.preview ?? "", JSON.stringify(r.dirs.map((d) => `file://${d}`)), r.updatedAt, r.depth ?? 0, r.killed ?? 0);
+    if (r.model) {
+      const logs = join(agyDir, "brain", r.id, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      writeFileSync(join(logs, "transcript.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", model: r.model }) + "\n");
+    }
+  }
+  db.close();
+}
+
+test("conversations merges Claude and Antigravity sorted newest first with harness, model, pill, marker, and max 50", () => {
+  const projDir = join(root, "work", "unified");
+  mkdirSync(projDir, { recursive: true });
+  const cDir = join(root, "claude-unified");
+  const agyDir = join(root, "agy-unified");
+
+  const cOpus = "10000000-0000-0000-0000-000000000001";
+  const cGlm = "10000000-0000-0000-0000-000000000002";
+  const agyNeon = "20000000-0000-0000-0000-000000000001";
+  const agyPlain = "20000000-0000-0000-0000-000000000002";
+
+  const writeC = (id: string, sec: number, title: string, model: string) => {
+    const folder = join(cDir, "projects", projectFolderName(projDir));
+    mkdirSync(folder, { recursive: true });
+    const f = join(folder, `${id}.jsonl`);
+    writeFileSync(f, line({ type: "user", cwd: projDir, message: { content: title } }) + line({ type: "assistant", message: { role: "assistant", model, content: [{ type: "text", text: "ok" }] } }));
+    utimesSync(f, sec, sec);
+  };
+
+  // Create 30 Claude + 30 Antigravity conversations to verify merge + cap at 50
+  const agyRows = [];
+  const baseSec = 2_000_000;
+  for (let i = 0; i < 29; i++) {
+    writeC(`10000000-0000-0000-0001-${String(i).padStart(12, "0")}`, baseSec + i * 2, `C ${i}`, "claude-sonnet-4-5");
+    agyRows.push({
+      id: `20000000-0000-0000-0001-${String(i).padStart(12, "0")}`,
+      title: `A ${i}`,
+      dirs: [projDir],
+      updatedAt: new Date((baseSec + i * 2 + 1) * 1000).toISOString(),
+      model: "gemini-3-flash",
+    });
+  }
+  writeC(cOpus, baseSec + 100, "Claude Opus work", "claude-opus-5-5");
+  writeC(cGlm, baseSec + 300, "GLM work", "GLM-5.3");
+  agyRows.push(
+    { id: agyNeon, title: "Agy Neon work", dirs: [projDir], updatedAt: new Date((baseSec + 200) * 1000).toISOString(), model: "gemini-4-neon-high" },
+    { id: agyPlain, title: "Agy Plain work", dirs: [projDir], updatedAt: new Date((baseSec + 400) * 1000).toISOString() },
+  );
+  makeAgyDb(agyDir, agyRows);
+
+  const markers = {
+    [cGlm]: { kind: "color" as const, value: "blue" as const, at: 1 },
+    [agyNeon]: { kind: "icon" as const, value: "rocket" as const, at: 2 },
+  };
+
+  const merged = conversations(projDir, cDir, {}, { since: 0, seen: {} }, {}, agyDir, markers);
+  expect(merged).toHaveLength(50);
+  expect(merged.slice(0, 4)).toEqual([
+    { sessionId: agyPlain, title: "Agy Plain work", updatedAt: (baseSec + 400) * 1000, unread: false, harness: "antigravity", pill: { harness: "antigravity", text: "AGY" } },
+    { sessionId: cGlm, title: "GLM work", updatedAt: (baseSec + 300) * 1000, unread: false, harness: "glm", model: "GLM-5.3", pill: { harness: "glm", text: "GLM 5.3" }, marker: { kind: "color", value: "blue" } },
+    { sessionId: agyNeon, title: "Agy Neon work", updatedAt: (baseSec + 200) * 1000, unread: false, harness: "antigravity", model: "gemini-4-neon-high", pill: { harness: "antigravity", text: "AGY · Neon" }, marker: { kind: "icon", value: "rocket" } },
+    { sessionId: cOpus, title: "Claude Opus work", updatedAt: (baseSec + 100) * 1000, unread: false, harness: "claude", model: "claude-opus-5-5", pill: { harness: "claude", text: "Claude · Opus" } },
+  ]);
+});
+
+test("firstModel caches by (file, mtimeMs, size) and invalidates when modified", () => {
+  const f = join(root, "cached-model.jsonl");
+  writeFileSync(f, line({ type: "assistant", message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "hi" }] } }));
+  const spy = spyOn(fs, "openSync");
+  try {
+    expect(firstModel(f)).toBe("claude-opus-5-5");
+    const callsAfterFirst = spy.mock.calls.length;
+    expect(firstModel(f)).toBe("claude-opus-5-5");
+    expect(spy.mock.calls.length).toBe(callsAfterFirst);
+
+    writeFileSync(f, line({ type: "assistant", message: { role: "assistant", model: "GLM-5.3", content: [{ type: "text", text: "changed" }] } }));
+    expect(firstModel(f)).toBe("GLM-5.3");
+    expect(spy.mock.calls.length).toBeGreaterThan(callsAfterFirst);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("recentFolders includes Antigravity-only workspace folders and excludes temp and hidden folders", () => {
+  const agyOnly = join(root, "work", "agy-only");
+  const agyHidden = join(root, "work", "agy-hidden");
+  const agyTemp = join(root, "scratch", "tmp-agy");
+  for (const d of [agyOnly, agyHidden, agyTemp]) mkdirSync(d, { recursive: true });
+  const agyDir = join(root, "agy-recent");
+  makeAgyDb(agyDir, [
+    { id: "a1", title: "Only agy", dirs: [agyOnly], updatedAt: new Date(10_000_000).toISOString() },
+    { id: "a2", title: "Hidden agy", dirs: [agyHidden], updatedAt: new Date(11_000_000).toISOString() },
+    { id: "a3", title: "Temp agy", dirs: [agyTemp], updatedAt: new Date(12_000_000).toISOString() },
+    { id: "a4", title: "Newer api via agy", dirs: [api], updatedAt: new Date(9_000_000).toISOString() },
+  ]);
+
+  expect(recentFolders(claude, [join(root, "scratch")], new Set([agyHidden]), [], agyDir)).toEqual([
+    { dir: agyOnly, lastUsed: 10_000_000 },
+    { dir: api, lastUsed: 9_000_000 },
+    { dir: web, lastUsed: 3_000_000 },
+  ]);
+});
+
+test("resumedAntigravityKind matches custom Antigravity kind by --model and falls back to antigravity", () => {
+  const agyDir = join(root, "agy-resume");
+  const neonId = "30000000-0000-0000-0000-000000000001";
+  const proId = "30000000-0000-0000-0000-000000000002";
+  const noneId = "30000000-0000-0000-0000-000000000003";
+  makeAgyDb(agyDir, [
+    { id: neonId, title: "Neon", dirs: [web], updatedAt: new Date(1000).toISOString(), model: "gemini-4-neon-high" },
+    { id: proId, title: "Pro", dirs: [web], updatedAt: new Date(1000).toISOString(), model: "gemini-4-pro" },
+    { id: noneId, title: "No model", dirs: [web], updatedAt: new Date(1000).toISOString() },
+  ]);
+  const custom: Custom[] = [
+    { id: "other-tool", label: "Other", command: ["other", "--model", "gemini-4-neon-high"], env: {} },
+    { id: "gemini-neon", label: "Gemini Neon", command: ["/Users/mbeato/.local/bin/agy", "--model", "gemini-4-neon-high"], env: {} },
+  ];
+  expect(resumedAntigravityKind(neonId, custom, agyDir)).toBe("gemini-neon");
+  expect(resumedAntigravityKind(proId, custom, agyDir)).toBe("antigravity");
+  expect(resumedAntigravityKind(noneId, custom, agyDir)).toBe("antigravity");
+  expect(resumedAntigravityKind("40000000-0000-0000-0000-000000000000", custom, agyDir)).toBe("antigravity");
 });

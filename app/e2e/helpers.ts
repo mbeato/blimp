@@ -1,8 +1,8 @@
 // Shared by the specs: zmx sessions named blimpe2e-*, and the app opened against the test blimpd.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 
 // Every session a test makes starts with this, and only those are ever killed.
@@ -72,7 +72,20 @@ export async function killTestSessions() {
 // Records what the app hands the web Notification API (the browser build's notify()), and every
 // content security policy violation (window.__csp).
 // place: open on that folder (and session) instead of Home, as a reload or a new window would.
-export async function openApp(page: Page, place: { dir?: string; session?: string } = {}) {
+// view: how sessions open (Settings' Open sessions as). Terminal unless a spec asks for chat, so the specs
+// written before chat keep driving the terminal.
+export async function openApp(page: Page, place: { dir?: string; session?: string; view?: "chat" | "terminal" } = {}) {
+  // Once per page, before the app starts: a reload, or a spec's own change in Settings, isn't undone.
+  // This runs in every frame too; a sandboxed one has no storage, and throws.
+  await page.addInitScript((view) => {
+    try {
+      if (!sessionStorage.getItem("blimp.e2e.view")) {
+        sessionStorage.setItem("blimp.e2e.view", "1");
+        const saved = JSON.parse(localStorage.getItem("blimp.settings") ?? "{}");
+        localStorage.setItem("blimp.settings", JSON.stringify({ ...saved, sessionView: view }));
+      }
+    } catch {}
+  }, place.view ?? "terminal");
   await page.addInitScript(() => {
     const csp: string[] = [];
     (window as any).__csp = csp;
@@ -112,6 +125,53 @@ export async function openSessionTab(page: Page, dir: string, session?: string) 
 // (or its only one).
 export const frontTab = (page: Page) => page.locator(".wb:not([hidden])");
 export const frontTerm = (page: Page) => frontTab(page).locator(".tpane-terms .term:not([hidden])").first();
+
+// A zmx session that looks like Claude Code to blimpd, with a conversation file the test can append to.
+// Returns the conversation's file. lines: Claude Code's own log entries. cmd: what the session runs (cat: echoes).
+export function fakeClaude(name: string, dir: string, lines: object[] = [], cmd: string[] = ["cat"]) {
+  const claude = process.env.BLIMP_E2E_CLAUDE!;
+  startSession(name, dir, cmd);
+  const pid = execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8" }).match(new RegExp(`name=${name}\\tpid=(\\d+)`))![1];
+  const sid = crypto.randomUUID();
+  mkdirSync(join(claude, "sessions"), { recursive: true });
+  mkdirSync(join(claude, "projects", "fake"), { recursive: true });
+  writeFileSync(join(claude, "sessions", `${pid}.json`), JSON.stringify({ sessionId: sid, status: "idle" }));
+  const file = join(claude, "projects", "fake", `${sid}.jsonl`);
+  writeFileSync(file, lines.map((l) => JSON.stringify(l) + "\n").join(""));
+  return file;
+}
+// Log entries as Claude Code writes them. The uuid is what blimpd's chat.ts makes each message's id from.
+export const said = (text: string) => ({ type: "assistant", uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), message: { content: [{ type: "text", text }] } });
+export const asked = (text: string) => ({ type: "user", uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), message: { role: "user", content: text } });
+// A Bash call and its result: two entries, the call in Claude's and the result in the next user entry.
+export const ran = (command: string, output = "") => {
+  const id = `toolu_${crypto.randomUUID()}`;
+  const timestamp = new Date().toISOString();
+  return [
+    { type: "assistant", uuid: crypto.randomUUID(), timestamp, message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } },
+    { type: "user", uuid: crypto.randomUUID(), timestamp, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: output }] } },
+  ];
+};
+// A session waits on what Claude asks: its status file written by blimpd's own `hook` (src/hooks.ts), from
+// the hook input Claude Code would send, so the prompt is the one promptFromHook makes of it.
+export function waiting(name: string, hook: object) {
+  const { statusDir } = e2e();
+  execFileSync("bun", [join(import.meta.dirname, "../../src/main.ts"), "hook"], {
+    input: JSON.stringify(hook),
+    env: { ...zmxEnv(), BLIMPD_SOCKET: join(dirname(statusDir), "blimpd.sock"), ZMX_SESSION: name },
+    timeout: 10_000,
+  });
+}
+// Forgets what waiting wrote.
+export const notWaiting = (name: string) => rmSync(join(e2e().statusDir, `${name}.json`), { force: true });
+// Claude Code's hook inputs: asking to use a tool, asking questions (AskUserQuestion), and an MCP server asking
+// for something (Elicitation).
+export const permissionHook = (tool: string, input: object) => ({ hook_event_name: "PermissionRequest", session_id: "e2e", tool_name: tool, tool_input: input, cwd: "/" });
+export const questionHook = (questions: object[]) => ({ hook_event_name: "PreToolUse", session_id: "e2e", tool_name: "AskUserQuestion", tool_input: { questions }, tool_use_id: "e2e-q" });
+export const elicitationHook = () => ({ hook_event_name: "Elicitation", session_id: "e2e", mcp_server_name: "e2e", message: "Pick an account" });
+
+// The front tab's chat on screen (a split's chat stays mounted, hidden, once shown).
+export const frontChat = (page: Page) => frontTab(page).locator(".chat:not([hidden])").first();
 
 // A split's terminal, by session.
 export const splitTerm = (page: Page, name: string) => frontTab(page).locator(`.tsplit[data-split="${name}"] .term`);

@@ -1,0 +1,11 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Which color for the probe?
+    1. Red
+       A warm color
+    2. Blue
+       A cool color
+  ❯ 3. green please
+
+  ↑/↓ to navigate · enter to submit · ctrl+g to edit in Vim · esc to cancel

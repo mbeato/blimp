@@ -1,0 +1,11 @@
+❯ Do not use any tools. Write about 700 words explaining how ocean tides work. Use a heading, a few paragraphs, one
+  bullet list with bold terms, one numbered list, and one short Python code block in the middle.
+
+●
+
+✽ Leavening… (1s · ↓ 2 tokens)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 2 agents                              ◐ medium · /effort

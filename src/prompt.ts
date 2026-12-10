@@ -147,8 +147,9 @@ export function cleanText(text: string): string {
 const oneLine = (text: string) => cleanText(text).replace(/\s+/g, " ").trim();
 
 // The keys for `answers` (one per question), or why not. `labels` is, per question, the labels of the
-// options picked as the phone showed them: a question whose options changed is refused.
-export function answerSteps(p: Prompt, answers: unknown, labels: unknown): { steps: Step[] } | { error: string } {
+// options picked as the phone showed them: a question whose options changed is refused. ask: the dialog is
+// drawn as Claude Code 2.1.341 draws it (Dialog.ask), where one multi-choice question has no review screen.
+export function answerSteps(p: Prompt, answers: unknown, labels: unknown, ask = false): { steps: Step[] } | { error: string } {
   if (p.kind !== "question" || !p.answerable) return { error: "the question changed" };
   const qs = p.questions;
   if (!Array.isArray(answers) || answers.length !== qs.length || !Array.isArray(labels) || labels.length !== qs.length)
@@ -193,7 +194,8 @@ export function answerSteps(p: Prompt, answers: unknown, labels: unknown): { ste
     }
   }
   // One single-choice question submits with its answer; otherwise a review screen comes, where 1 submits.
-  if (qs.length > 1 || qs[0].multiSelect) steps.push({ expect: { review: true }, keys: "1" });
+  // On 2.1.341 one multi-choice question submits at its Submit row too.
+  if (qs.length > 1 || (qs[0].multiSelect && !ask)) steps.push({ expect: { review: true }, keys: "1" });
   // Only these keys, whatever the status file said: digits, ↓, Enter, and a paste of cleaned text.
   const safe = (k: string) => /^[1-9]$|^(\x1b\[B)+$|^\r$/.test(k) || /^\x1b\[200~[^\x00-\x1f\x7f-\x9f]+\x1b\[201~$/.test(k);
   return steps.every((s) => safe(s.keys)) ? { steps } : { error: "that answer doesn't fit the question" };
@@ -201,21 +203,27 @@ export function answerSteps(p: Prompt, answers: unknown, labels: unknown): { ste
 
 // The dialog as the screen shows it: the last tab bar (` ☐ Color  ☒ Size  ✔ Submit` or ` ☐ Drink`), the
 // question under it, its numbered rows up to the line before "Chat about this", where the cursor ❯ is.
+// Claude Code 2.1.341 draws a header line instead of the tab bar (`Ask · Color` for one question,
+// `Ask  Color ✔   Size   Submit` for more), no "Chat about this", and the footer `↑/↓ to navigate · …`;
+// its review screen has no "Review your answers" heading, only the answers and the two rows. ask: that layout.
 export type Row = { n: number; label: string; ticked?: boolean };
-export type Dialog = { question: string; review: boolean; rows: Row[]; cursor?: number | "next" };
+export type Dialog = { question: string; review: boolean; rows: Row[]; cursor?: number | "next"; ask?: true };
 
 const squash = (s: string) => s.replace(/\s+/g, "");
 
 export function parseDialog(screen: string): Dialog | undefined {
   const lines = screen.split("\n");
-  const bar = lines.findLastIndex((l) => /^\s*(←\s+)?[☐☒] \S/.test(l));
+  const tabs = lines.findLastIndex((l) => /^\s*(←\s+)?[☐☒] \S/.test(l));
+  const header = lines.findLastIndex((l) => /^\s*Ask(?: · | {2})\S/.test(l));
+  const bar = Math.max(tabs, header);
   if (bar < 0) return;
+  const ask = header > tabs;
   const head: string[] = [];
   const rows: Row[] = [];
   let cursor: Dialog["cursor"];
   let next = false;
   for (const l of lines.slice(bar + 1)) {
-    if (/^\s*─{3,}\s*$/.test(l) || /^\s*Enter to select/.test(l)) break;
+    if (/^\s*─{3,}\s*$/.test(l) || /^\s*Enter to select/.test(l) || /^\s*↑\/↓ to navigate/.test(l)) break;
     const row = l.match(/^\s*(❯)?\s*(\d)\.\s+(?:\[(✔| )\]\s+)?(.*?)\s*$/);
     if (row && Number(row[2]) === rows.length + 1) {
       // A question with previews has the preview's box on the same line, after the label.
@@ -237,8 +245,9 @@ export function parseDialog(screen: string): Dialog | undefined {
       if (nx[1]) cursor = "next";
     } else if (next && l.trim()) next = false;
   }
-  const review = head[0] === "Review your answers";
-  return { question: review ? "" : head.join(" "), review, rows, ...(cursor !== undefined && { cursor }) };
+  // 2.1.341's review screen: just its two rows (a question has a "Type something else" row after its options).
+  const review = head[0] === "Review your answers" || (ask && rows.length === 2 && rows[0].label === "Submit answers" && rows[1].label === "Cancel");
+  return { question: review ? "" : head.join(" "), review, rows, ...(cursor !== undefined && { cursor }), ...(ask && { ask: true as const }) };
 }
 
 export function screenMeets(p: Prompt, d: Dialog | undefined, e: Expect): boolean {
@@ -247,11 +256,11 @@ export function screenMeets(p: Prompt, d: Dialog | undefined, e: Expect): boolea
   const q = p.questions[e.q];
   if (!q || d.review || squash(d.question) !== squash(q.question) || (e.cursor !== undefined && d.cursor !== e.cursor)) return false;
   const n = q.options.length;
-  // Row n + 1 is "Type something." (or "[ ] Type something") until text is typed into it.
+  // Row n + 1 is "Type something." (or "[ ] Type something"; on 2.1.341 "Type something else") until text is typed into it.
   // A long label wraps: its row shows the start of it.
   const same = (shown: string, label: string) => !!squash(shown) && squash(label).startsWith(squash(shown));
   if (d.rows.length < (q.preview ? n : n + 1) || d.rows.slice(0, n).some((r, i) => !same(r.label, q.options[i].label))) return false;
-  if (e.typed !== undefined && /^Type something\.?$/.test(d.rows[n].label) === e.typed) return false;
+  if (e.typed !== undefined && /^Type something(\.| else)?$/.test(d.rows[n].label) === e.typed) return false;
   if (e.ticked) {
     const on = d.rows.slice(0, n + 1).filter((r) => r.ticked).map((r) => r.n);
     if (d.rows.slice(0, n + 1).some((r) => r.ticked === undefined) || on.join() !== [...e.ticked].sort((a, b) => a - b).join()) return false;

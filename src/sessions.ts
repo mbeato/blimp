@@ -23,10 +23,26 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
+import { antigravityDir, antigravityPending, antigravityPendingText, antigravitySummary, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
 import { type Handoffs, type HandoffView, handoffLinks, readHandoffs } from "./handoff";
 import { type Jobs, readJobs } from "./jobs";
-import { CLAUDE_KINDS, kindLabel, modelLabel, readKindsFile, type Launch } from "./kinds";
+import {
+  customKindModel,
+  effectiveKind,
+  harnessOf,
+  isAntigravityKind,
+  isClaudeKind,
+  kindLabel,
+  kindsFile,
+  modelLabel,
+  pillFor,
+  readKindsFile,
+  type Harness,
+  type Launch,
+  type Pill,
+} from "./kinds";
+import { type Marker, markersFile, promoteMarker, readMarkers, shownMarker } from "./markers";
 import { type Names, shownNames } from "./names";
 import { type Notes, type ShownNote, shownNote, shownNotes } from "./notes";
 import { type Prompt, trustPrompt, withScreenOptions } from "./prompt";
@@ -39,8 +55,12 @@ export type ZmxSession = { name: string; pid: number; clients: number; created: 
 
 export type Session = ZmxSession & {
   // The kind it was started with (kinds.ts). Sessions from before kinds, or from outside blimp:
-  // "claude" if Claude runs in it, else "shell".
+  // "claude" if Claude runs in it, "antigravity" if agy runs in it, else "shell".
   kind: string;
+  harness: Harness;
+  chat?: true; // its conversation can be shown as chat (chatsocket.ts); absent for kinds without a reader
+  pill: Pill;
+  marker?: Marker;
   label?: string; // the small label: Claude Code's model (Opus…), or the kind's for others but a shell: GLM, Codex…
   sessionId?: string;
   transcript?: string; // its conversation's file, for another session to read
@@ -82,6 +102,9 @@ export type Session = ZmxSession & {
 };
 
 export type State = "working" | "waiting" | "done" | "unknown";
+
+// Whether blimpd can serve this session's conversation as chat (chatsocket.ts). Stage 1: Claude Code only.
+export const chatable = (harness: Harness) => harness === "claude" || harness === "glm";
 
 export const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
@@ -348,50 +371,108 @@ export function listSessions(
   work = activity, // which session is on what (work.ts): `blimpd sessions --json` adds it itself, with withWorkNow
   handoffs: Handoffs = readHandoffs(),
   jobs: Jobs = readJobs(),
+  agyDir = antigravityDir(),
+  convMemoFile = conversationsMemoFile(),
+  markersPath = markersFile(),
+  kindsPath = kindsFile(),
   workers: Workers = readWorkers(),
 ): Session[] {
   const memo = readJson(memoFile);
-  const custom = readKindsFile().kinds; // for the labels, once per list
+  const convMemo = readConversationsMemo(convMemoFile);
+  const { kinds: custom, glm } = readKindsFile(kindsPath); // for the labels and pills, once per list
+  const markers = readMarkers(markersPath);
   const rows: Session[] = parseZmxList(zmxOut).map((z) => {
     const info = readJson(join(dir, "sessions", `${z.pid}.json`));
     const hook = isSafeName(z.name) ? readJson(join(statusDir, `${z.name}.json`)) : {};
-    const file = info.sessionId ? transcriptPath(dir, info.sessionId) : undefined;
-    const scan = file ? transcriptTitles(file) : undefined;
-    // A shell someone then typed `claude` in is Claude Code now.
-    let kind = typeof memo[z.name] === "string" ? memo[z.name] : info.sessionId || /\bclaude\b/.test(z.cmd) ? "claude" : "shell";
+    // A shell someone then typed `claude` or `agy` in becomes that kind now.
+    let kind =
+      typeof memo[z.name] === "string"
+        ? memo[z.name]
+        : info.sessionId || /\bclaude\b/.test(z.cmd)
+          ? "claude"
+          : /\bagy\b/.test(z.cmd)
+            ? "antigravity"
+            : "shell";
     if (kind === "shell" && info.sessionId) kind = "claude";
+    else if (kind === "shell" && /\bagy\b/.test(z.cmd)) kind = "antigravity";
+
+    const isClaude = isClaudeKind(kind, custom);
+    const isAgy = isAntigravityKind(kind, custom);
+    const hookFresh = typeof hook.at === "number" && hook.at >= z.created * 1000;
+    const hookSessionId = hookFresh && typeof hook.sessionId === "string" && hook.sessionId ? (hook.sessionId as string) : undefined;
+    const sessionId: string | undefined = isAgy ? (hookSessionId ?? convMemo[z.name]) : info.sessionId;
+
+    const file = !isAgy && info.sessionId ? transcriptPath(dir, info.sessionId) : undefined;
+    const scan = file ? transcriptTitles(file) : undefined;
+    const agy = isAgy && sessionId ? antigravitySummary(sessionId, agyDir) : undefined;
+
     // A trust question waits from the session's start: it's the first thing Claude shows.
-    const trust = !info.sessionId && z.pid > 0 && (CLAUDE_KINDS.includes(kind) || /\bclaude\b/.test(z.cmd)) ? trustFor(z.name) : undefined;
-    const st = trust ? { state: "waiting" as const, stateSince: z.created * 1000 } : deriveState(info, hook, z.created);
+    const trust = !info.sessionId && z.pid > 0 && (isClaude || /\bclaude\b/.test(z.cmd)) ? trustFor(z.name) : undefined;
+    let st = trust ? { state: "waiting" as const, stateSince: z.created * 1000 } : deriveState(info, hook, z.created);
+    if (isAgy && st.state === "unknown" && agy?.status) {
+      if (agy.status === "CASCADE_RUN_STATUS_RUNNING") st = { state: "working", stateSince: agy.updatedAt || undefined };
+      else if (agy.status === "CASCADE_RUN_STATUS_IDLE") st = { state: "done", stateSince: agy.updatedAt || undefined };
+    }
+    // Hooks agy runs (a plugin can send it blimpd's) report no wait. Its own log says when it waits on an approval or a question (antigravity.ts),
+    // while its conversation stays RUNNING; an answer, Esc, a new prompt or the process ending ends it, and a
+    // conversation that went IDLE (denied, cancelled, finished) isn't waiting whatever the log says.
+    const agyWait = isAgy && agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
+    if (agyWait) st = { state: "waiting", stateSince: agy!.updatedAt || undefined };
+
     // Only the hook knows what's asked. Claude's own status file may be the newer of the two, so
     // don't require the hook to be what set the state, only that both say waiting.
-    const asked = !trust && st.state === "waiting" && hook.state === "waiting" && hook.at >= z.created * 1000 ? promptFor(z.name, hook) : undefined;
+    const asked = !trust && st.state === "waiting" && hook.state === "waiting" && hookFresh ? promptFor(z.name, hook) : undefined;
     const prompt = trust ? { ...trust, at: z.created * 1000 } : asked && { ...asked, at: hook.at as number };
     // A run is listed with its Claude session's folder (it may run in a worktree of it), titled by its command.
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
-    const act = file && activity ? sessionActivity(file, kind, Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;
+    const act = file && activity ? sessionActivity(file, effectiveKind(kind, custom), Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;
+    const customEntry = custom.find((c) => c.id === kind);
+    const agyModel = isAgy ? (agy?.model ?? (customEntry ? customKindModel(customEntry.command) : undefined)) : undefined;
+    const harness = harnessOf(kind, custom);
+    const pill = pillFor(kind, isAgy ? agyModel : act?.model, custom, glm.model);
+
+    // Markers attach by sessionId when present (auto-promoting name:<zmx>), else name:<zmx>.
+    const nameKey = `name:${z.name}`;
+    let storedMarker = sessionId ? (Object.hasOwn(markers, sessionId) ? markers[sessionId] : undefined) : Object.hasOwn(markers, nameKey) ? markers[nameKey] : undefined;
+    if (sessionId && !storedMarker && Object.hasOwn(markers, nameKey)) {
+      storedMarker = markers[nameKey];
+      if (promoteMarker(z.name, sessionId, markersPath)) {
+        markers[sessionId] = markers[nameKey];
+        delete markers[nameKey];
+      }
+    }
+    const marker = shownMarker(storedMarker);
+
+    const updatedAt = isAgy ? Math.max(agy?.updatedAt || 0, hookFresh ? (hook.at as number) : 0) || undefined : info.updatedAt;
     const limit = limitStop(hook, z.created);
-    const listed = sessionDir(info.cwd, z.dir);
+    const listed = sessionDir(info.cwd, z.dir || agy?.dirs[0] || "");
     const cwd = info.cwd ? realDir(info.cwd) : undefined;
+
     return {
       ...z,
       kind,
+      harness,
+      ...(chatable(harness) && { chat: true as const }),
+      pill,
+      ...(marker && { marker }),
       // Claude Code's row shows its model once it has replied; other kinds keep their kind's label.
       label: kind === "claude" && act?.model ? modelLabel(act.model) : kindLabel(kind, custom),
       dir: listed,
       // The folder Claude is really in, when that isn't dir: its own worktree (handoff, show tool, chat).
       ...(cwd && cwd !== listed && { cwd }),
-      sessionId: info.sessionId,
+      sessionId,
       ...(file && { transcript: file }),
-      title: pickTitle(scan, names[info.sessionId]?.name),
+      title: isAgy ? agy?.title || z.name : pickTitle(scan, sessionId ? names[sessionId]?.name : undefined),
       status: info.status ?? "",
       waitingFor: info.waitingFor,
-      updatedAt: info.updatedAt,
+      updatedAt,
       ...st,
       ...(prompt && { prompt }),
-      unread: isUnread(seen, info.sessionId, scan?.replied),
-      ...(info.sessionId && notes[info.sessionId] && { note: shownNote(notes[info.sessionId]) }),
+      unread: isUnread(seen, !isAgy ? sessionId : undefined, scan?.replied),
+      ...(sessionId && !isAgy && notes[sessionId] && { note: shownNote(notes[sessionId]) }),
+      ...(agyWait && { note: { status: "question" as const, text: antigravityPendingText(agyWait), at: st.stateSince ?? Date.now() } }),
       ...act,
+      ...(isAgy && agyModel && { model: agyModel }),
       ...handoffLinks(handoffs, z.name, z.created),
       ...(z.name === ASSISTANT && { assistant: true as const }),
       ...(isWorker(workers, z.name, z.created) && { worker: true as const }),
@@ -516,7 +597,7 @@ export function newSessionName(dir: string, at: Date, taken: string[], custom?: 
 let starting: Promise<unknown> = Promise.resolve();
 // exact: name as given (the assistant's), not <folder>-<name>; it must be a plain name no session has.
 // worker: remembered as a worker (worker.ts) before it's listed, as its kind is.
-export type StartOptions = { name?: string; exact?: boolean; kind?: string; run?: Launch; worker?: true };
+export type StartOptions = { name?: string; exact?: boolean; kind?: string; run?: Launch; resume?: string; worker?: true };
 export function startSession(dir: string, opts: StartOptions = {}): Promise<string> {
   const p = starting.then(() => start(dir, opts));
   starting = p.catch(() => {});
@@ -525,7 +606,7 @@ export function startSession(dir: string, opts: StartOptions = {}): Promise<stri
 
 const CLAUDE: Launch = { script: 'exec claude "$@"', args: ["claude"] };
 
-async function start(dir: string, { name: custom, exact, kind = "claude", run = CLAUDE, worker }: StartOptions): Promise<string> {
+async function start(dir: string, { name: custom, exact, kind = "claude", run = CLAUDE, resume, worker }: StartOptions): Promise<string> {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) throw new Error(`not a folder: ${dir}`);
   const taken = parseZmxList(await zmxListAsync()).map((s) => s.name);
   if (exact && (!custom || !isSafeName(custom))) throw new Error(`not a session name: ${custom}`);
@@ -533,8 +614,10 @@ async function start(dir: string, { name: custom, exact, kind = "claude", run = 
   const name = exact ? custom! : newSessionName(dir, new Date(), taken, custom, maxNameLength());
   const shell = loginShell();
   const cmd = run.script ? [shell, "-l", "-i", "-c", run.script, ...run.args] : [shell, "-l", "-i"];
-  // Before it's listed, so it never shows up as the wrong kind.
+  // Before it's listed, so it never shows up as the wrong kind or a stale resumed conversation.
   rememberKind(name, kind, taken);
+  if (resume) rememberConversation(name, resume, taken);
+  else forgetConversation(name, taken);
   if (worker) rememberWorker(name, taken);
   let connected = false;
   const proc = Bun.spawn([zmxPath(), "attach", name, ...cmd], {

@@ -15,6 +15,9 @@ describe("wantsName", () => {
   test("a Claude session with a prompt and a reply and no name yet, once its turn is over", () => {
     expect(wantsName(claude, sum, undefined, now)).toBe(true);
     expect(wantsName({ kind: "claude-glm", state: "waiting" }, sum, undefined, now)).toBe(true);
+    expect(wantsName({ kind: "claude-custom", state: "done" }, sum, undefined, now, { kinds: [{ id: "claude-custom", label: "Custom", command: ["my-claude"], env: {}, kind: "claude" }] })).toBe(true);
+    expect(wantsName({ kind: "antigravity", state: "done" }, sum, undefined, now)).toBe(false);
+    expect(wantsName({ kind: "gemini-neon", state: "done" }, sum, undefined, now, { kinds: [{ id: "gemini-neon", label: "Neon", command: ["agy"], env: {} }] })).toBe(false);
     expect(wantsName({ kind: "claude", state: "working" }, sum, undefined, now)).toBe(false);
     expect(wantsName({ kind: "claude", state: "unknown" }, sum, undefined, now)).toBe(false);
     expect(wantsName({ kind: "codex", state: "done" }, sum, undefined, now)).toBe(false);

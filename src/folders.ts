@@ -6,11 +6,26 @@ import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, s
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { antigravityConversations, antigravityDir, antigravityModel, antigravityRecentFolders } from "./antigravity";
+import { type Custom, customKindModel, type Harness, harnessOf, isAntigravityKind, type Pill, pillFor, readKindsFile } from "./kinds";
+import { type Marker, type Markers, readMarkers, shownMarker } from "./markers";
 import { shownNames } from "./names";
-import { shownNote, shownNotes } from "./notes";
+import { shownNote, shownNotes, type ShownNote } from "./notes";
 import type { Opened } from "./opened";
 import { isUnread, readSeen } from "./seen";
 import { claudeDir, pickTitle, realDir, transcriptTitles, worktreeOwner } from "./sessions";
+
+export type Conversation = {
+  sessionId: string;
+  title: string;
+  updatedAt: number;
+  unread?: boolean;
+  note?: ShownNote;
+  harness: Harness;
+  model?: string;
+  pill: Pill;
+  marker?: Marker;
+};
 
 function transcripts(folder: string): { file: string; mtime: number }[] {
   let names: string[];
@@ -92,6 +107,7 @@ export function recentFolders(
   temp = tempRoots(),
   hidden = new Set<string>(),
   opened: Opened[] = [],
+  agyDir = antigravityDir(),
 ): { dir: string; lastUsed: number }[] {
   const projects = join(dir, "projects");
   let folders: string[];
@@ -119,6 +135,9 @@ export function recentFolders(
     if (!mine) continue;
     seen.set(cwd, Math.max(seen.get(cwd) ?? 0, mine.mtime));
   }
+  for (const f of antigravityRecentFolders(agyDir, temp, hidden)) {
+    seen.set(f.dir, Math.max(seen.get(f.dir) ?? 0, f.lastUsed));
+  }
   for (const o of opened) {
     if (hidden.has(o.dir) || !existsSync(o.dir)) continue;
     seen.set(o.dir, Math.max(seen.get(o.dir) ?? 0, o.at));
@@ -132,24 +151,80 @@ export function recentFolders(
 // Claude names a folder's transcript folder after its path, every non-alphanumeric char turned into "-".
 export const projectFolderName = (dir: string) => dir.replace(/[^A-Za-z0-9]/g, "-");
 
+function claudeKindForModel(model: string | undefined, glm: { model?: string; fast?: string } = {}): "claude" | "claude-glm" {
+  if (!model) return "claude";
+  return /^glm/i.test(model) || model === glm.model || model === glm.fast ? "claude-glm" : "claude";
+}
+
 // Claude names the folder after the real path, so /home/u/x (with /home/u a symlink) has to be resolved first.
 // blimp's name for one (names.ts) comes after your /rename, as in the session list.
-export function conversations(cwd: string, dir = claudeDir(), names = shownNames(), seen = readSeen(), notes = shownNotes()) {
-  return transcripts(join(dir, "projects", projectFolderName(realDir(cwd))))
+export function conversations(
+  cwd: string,
+  dir = claudeDir(),
+  names = shownNames(),
+  seen = readSeen(),
+  notes = shownNotes(),
+  agyDir = antigravityDir(),
+  markers: Markers = readMarkers(),
+  kinds = readKindsFile(),
+): Conversation[] {
+  const claudeRows: Conversation[] = transcripts(join(dir, "projects", projectFolderName(realDir(cwd))))
     .slice(0, 50)
     .map(({ file, mtime }) => {
       const sessionId = basename(file, ".jsonl");
       const scan = transcriptTitles(file);
-      return { sessionId, title: pickTitle(scan, names[sessionId]?.name), updatedAt: mtime, unread: isUnread(seen, sessionId, scan?.replied), note: shownNote(notes[sessionId]) };
+      const model = firstModel(file);
+      const kind = claudeKindForModel(model, kinds.glm);
+      const note = shownNote(notes[sessionId]);
+      const marker = Object.hasOwn(markers, sessionId) ? shownMarker(markers[sessionId]) : undefined;
+      return {
+        sessionId,
+        title: pickTitle(scan, names[sessionId]?.name),
+        updatedAt: mtime,
+        unread: isUnread(seen, sessionId, scan?.replied),
+        ...(note && { note }),
+        harness: harnessOf(kind, kinds.kinds),
+        ...(model && { model }),
+        pill: pillFor(kind, model, kinds.kinds, kinds.glm.model),
+        ...(marker && { marker }),
+      };
     });
+  const agyRows: Conversation[] = antigravityConversations(cwd, agyDir).map((c) => {
+    const marker = Object.hasOwn(markers, c.sessionId) ? shownMarker(markers[c.sessionId]) : undefined;
+    return {
+      sessionId: c.sessionId,
+      title: c.title,
+      updatedAt: c.updatedAt,
+      unread: false,
+      harness: "antigravity",
+      ...(c.model && { model: c.model }),
+      pill: pillFor("antigravity", c.model, kinds.kinds, kinds.glm.model),
+      ...(marker && { marker }),
+    };
+  });
+  return [...claudeRows, ...agyRows].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 50);
 }
+
+const FIRST_MODEL_CACHE_MAX = 500;
+const firstModelCache = new Map<string, string | undefined>();
 
 // The model a conversation started on: its first main-thread request or reply (side tasks run on other
 // models). The first, not the last: a GLM conversation resumed in Claude Code by mistake goes on in Claude's
 // models after that. undefined when there's no transcript or no model in its first 8 MB.
 export function firstModel(file: string): string | undefined {
+  let st;
   try {
-    return scanLines(file, (line) => {
+    st = statSync(file);
+  } catch {
+    return;
+  }
+  if (!st.isFile() || st.size === 0) return;
+  const key = `${file}\0${st.mtimeMs}\0${st.size}`;
+  if (firstModelCache.has(key)) return firstModelCache.get(key);
+
+  let found: string | undefined;
+  try {
+    found = scanLines(file, (line) => {
       if (!line.includes('"model"')) return;
       try {
         const o = JSON.parse(line);
@@ -158,13 +233,28 @@ export function firstModel(file: string): string | undefined {
         if (typeof model === "string" && model && model !== "<synthetic>") return model;
       } catch {}
     });
-  } catch {}
+  } catch {
+    return;
+  }
+
+  if (firstModelCache.size >= FIRST_MODEL_CACHE_MAX) firstModelCache.delete(firstModelCache.keys().next().value!);
+  firstModelCache.set(key, found);
+  return found;
 }
 
 // Which kind resumes a conversation: Claude Code on GLM if it started on a GLM model (or the model blimp's
 // GLM kind is set to), else Claude Code. Without this, Resume on a GLM conversation went on in Claude's models.
 export function resumedKind(cwd: string, sessionId: string, dir = claudeDir(), glm: { model?: string; fast?: string } = {}): string {
   const model = firstModel(join(dir, "projects", projectFolderName(realDir(cwd)), `${sessionId}.jsonl`));
-  if (!model) return "claude";
-  return /^glm/i.test(model) || model === glm.model || model === glm.fast ? "claude-glm" : "claude";
+  return claudeKindForModel(model, glm);
+}
+
+// Which kind resumes an Antigravity conversation: a custom Antigravity kind whose --model matches, else "antigravity".
+export function resumedAntigravityKind(conversationId: string, custom: Custom[] = [], agyDir = antigravityDir()): string {
+  const model = antigravityModel(conversationId, agyDir);
+  if (model) {
+    const match = custom.find((k) => isAntigravityKind(k.id, custom) && customKindModel(k.command) === model);
+    if (match) return match.id;
+  }
+  return "antigravity";
 }

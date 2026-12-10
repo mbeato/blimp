@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import type { Conversation, Kind, Port, Session } from "../lib/api";
+import { ApiError, type Conversation, type Harness, type Kind, type Marker, type Pill, type Port, type Session } from "../lib/api";
 import { errorText, type ServerLink } from "../lib/connection";
 import { dropAt, dropTarget, equalShares, forget, moveDivider, prune, removePane, show, unsplit, type Panes, type Side } from "../lib/panes";
 import { freeName, pastedImages, plainName, upload, type Item } from "../lib/transfers";
-import { earlier, folderSessions, hasState, isClaude, lastActivity, listItems, moveItem, pickSession, sessionReference, sessionTitle } from "../lib/sessions";
+import { earlier, folderSessions, hasState, isAntigravity, isClaude, lastActivity, listItems, moveItem, pickSession, sessionReference, sessionTitle } from "../lib/sessions";
+import { ICON_GLYPH, ICON_LABEL, MARKER_COLORS, MARKER_ICONS, filterConvsByMarker, filterItemsByMarker, groupItemsByMarker, markerId, markerKey, usedMarkers } from "../lib/markers";
 import { dragHover } from "../lib/place";
 import { relTime } from "../lib/time";
 import { Splitter } from "./Splitter";
@@ -20,6 +21,10 @@ import { RunBar } from "./RunBar";
 import { runBar } from "../lib/runs";
 import { openWebLink } from "../lib/links";
 import { branchLine } from "../lib/work";
+import { hasSwitch, pick as pickView, pickedKey, prune as pruneViews, readPicked, viewFor, whyNoChat, type View } from "../lib/chatview";
+import { useSettings } from "../lib/settings";
+import { ChatView } from "./ChatView";
+import { ViewSwitch } from "./ViewSwitch";
 
 // Things the window reaches into the pane for: ⌘N, a kind of session started from elsewhere
 // (Settings' Codex sign-in), and a session dropped here from another window at (x, y) in the page.
@@ -28,6 +33,7 @@ import { branchLine } from "../lib/work";
 // targets / send: a browser tab's Send to session (the folder's sessions, the focused split's
 // first; a page's file pasted into one after a line saying where it's from).
 // onScreen: the focused split's session, where the files pane's Send Path to Session types.
+// toggleView: Show Chat or Terminal, on the focused split; canToggleView: whether its session can be shown as chat.
 export type PaneActions = {
   newClaude: () => void;
   startKind: (kind: string) => void;
@@ -38,6 +44,8 @@ export type PaneActions = {
   // Pastes text into a session's prompt (a browser tab's Send to session).
   send: (name: string, text: string) => Promise<void>;
   onScreen: () => string | null;
+  toggleView: () => void;
+  canToggleView: () => boolean;
 };
 export const noActions: PaneActions = {
   newClaude: () => {},
@@ -48,9 +56,12 @@ export const noActions: PaneActions = {
   targets: () => [],
   send: async () => {},
   onScreen: () => null,
+  toggleView: () => {},
+  canToggleView: () => false,
 };
 
 const EARLIER_KEY = "blimp.earlierOpen";
+const MARKER_GROUP_KEY = "blimp.markerGroup";
 
 // Where files dropped on a terminal go on the server.
 const UPLOADS = ".blimp/uploads";
@@ -73,9 +84,38 @@ const MIN_SPLIT_PX = 160;
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
+// The views picked per session on a server (lib/chatview.ts), as saved now.
+function savedViews(server: string) {
+  try {
+    return readPicked(localStorage.getItem(pickedKey(server)));
+  } catch {
+    return {};
+  }
+}
+
+function sessionPill(s: Session): Pill | null {
+  if (s.pill) return s.pill;
+  if (!s.label) return null;
+  const harness: Harness = isClaude(s)
+    ? s.kind === "claude-glm" || s.kind === "claude-glm-morph"
+      ? "glm"
+      : "claude"
+    : isAntigravity(s)
+      ? "antigravity"
+      : s.kind === "codex" || s.kind === "codex-login"
+        ? "codex"
+        : s.kind === "shell"
+          ? "shell"
+          : s.kind === "run"
+            ? "run"
+            : "custom";
+  return { harness, text: s.label };
+}
+
 // A running session's row says what it's doing under its title: its state, else its kind; and
-// the kind's label (GLM, Codex, or one of the user's own) beside it.
-const doing = (s: Session) => STATE_LABEL[s.state] || (s.kind === "shell" ? "Shell" : isClaude(s) ? "Claude Code" : "");
+// the pill beside it (omitting redundant "Shell" / "Claude Code" when a pill is shown).
+const doing = (s: Session, hasPill: boolean) =>
+  STATE_LABEL[s.state] || (hasPill ? "" : s.kind === "shell" ? "Shell" : isClaude(s) ? "Claude Code" : "");
 
 // A session being dragged from the list, and where it would land.
 // The row (or split header) being dragged is drawn at the pointer, as grabbed: (dx, dy) from
@@ -122,13 +162,16 @@ export function TerminalPane(props: {
   dir: string;
   panes: Panes;
   onPanes: (f: (p: Panes) => Panes) => void;
+  owned?: string[];
+  onAddOwned: (names: string[]) => void;
+  isPrimary: boolean;
   front: boolean;
   showList: boolean;
   onOpenPath: (path: string, line?: number, col?: number) => void;
   onOpenUrl: (url: string) => void;
   onNotice: (msg: string) => void;
   onMoveOut: (names: string[], at?: { x: number; y: number }) => void;
-  elsewhere: (name: string) => boolean;
+  claimedElsewhere: (name: string) => boolean;
   onTake: (name: string) => void;
   // A session dragged in another window is over this pane's window, here (page pixels): show
   // where it would land.
@@ -157,8 +200,28 @@ export function TerminalPane(props: {
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
-  // Right-click menu on a session (its row or its split's header), at the pointer.
-  const [ctx, setCtx] = useState<{ name: string; x: number; y: number } | null>(null);
+  // Right-click menu on a session (its row or split header) or an Earlier conversation, at the pointer.
+  const [ctx, setCtx] = useState<
+    | { kind: "session"; name: string; x: number; y: number }
+    | { kind: "past"; conv: Conversation; x: number; y: number }
+    | null
+  >(null);
+  const [markerFilter, setMarkerFilter] = useState<string | null>(null);
+  const [markerGroup, setMarkerGroup] = useState(() => {
+    try {
+      return localStorage.getItem(MARKER_GROUP_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleMarkerGroup = () =>
+    setMarkerGroup((g) => {
+      const next = !g;
+      try {
+        localStorage.setItem(MARKER_GROUP_KEY, next ? "1" : "0");
+      } catch {}
+      return next;
+    });
   // A session's jobs popover, under (or over) its row's "2 jobs".
   const [jobsAt, setJobsAt] = useState<{ name: string; at: DOMRect } | null>(null);
   // Give a Secret's dialog, for this session.
@@ -166,14 +229,36 @@ export function TerminalPane(props: {
   const [listWidth, setListWidth] = useState(230);
   // Run bars closed with ×, by their key (lib/runs.ts): until a reply with other commands.
   const [hiddenRuns, setHiddenRuns] = useState<string[]>([]);
+  // Chat or Terminal, per split (lib/chatview.ts): the setting, unless a view was picked for the session on
+  // this Mac. Every tab and window shares the picks in localStorage, read again before each change so one
+  // tab's pick doesn't undo another's. Each server's are kept apart: this pane reads, writes and prunes only its own.
+  const settings = useSettings();
+  const [picked, setPicked] = useState(() => savedViews(link.key));
+  const changePicked = (f: (q: Record<string, View>) => Record<string, View>) => {
+    const next = f(savedViews(link.key));
+    try {
+      localStorage.setItem(pickedKey(link.key), JSON.stringify(next));
+    } catch {}
+    setPicked(next);
+  };
+  const viewOf = (s: Session | undefined): View => (s ? viewFor(s, settings.sessionView, picked) : "terminal");
+  const setView = (name: string, v: View) => changePicked((q) => pickView(q, name, v));
+  // Sessions whose chat has been on screen: their ChatView stays mounted, hidden, beside the terminal.
+  const chatted = useRef(new Set<string>()).current;
   const box = useRef<HTMLDivElement>(null);
   // Moved to another window: not picked to fill an empty terminal here (the user can still
   // click or drag them back).
   const away = useRef(new Set<string>()).current;
+  const seenElsewhere = useRef(new Set<string>()).current;
   const pastes = useRef(new Map<string, (text: string) => void>()).current;
+  // A split's chat on screen takes the files let go on it (ChatView), in place of its terminal.
+  const chatDrops = useRef(new Map<string, (items: Item[]) => void>()).current;
+  // And the text pasted into its session from elsewhere (send), into its message box.
+  const chatPastes = useRef(new Map<string, (text: string) => void>()).current;
   // Divider positions, for the splits they were dragged for (another set of splits: equal again).
   const [sizes, setSizes] = useState<{ names: string; shares: number[] }>({ names: "", shares: [] });
   const terms = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   // Ended from here: still listed until the server's next update, but not to be shown again.
   const ended = useRef(new Set<string>()).current;
@@ -188,13 +273,24 @@ export function TerminalPane(props: {
   const isRunning = (name: string) => running.some((s) => s.name === name);
   for (const name of pending.keys()) if (isRunning(name) || Date.now() - pending.get(name)! > 15_000) pending.delete(name);
   for (const name of ended) if (loaded && !isRunning(name)) ended.delete(name);
+  for (const name of away) {
+    if (props.claimedElsewhere(name)) seenElsewhere.add(name);
+    else if (seenElsewhere.has(name)) {
+      away.delete(name);
+      seenElsewhere.delete(name);
+    }
+  }
+  for (const name of seenElsewhere) if (!away.has(name)) seenElsewhere.delete(name);
   const alive = (name: string) => !ended.has(name) && (isRunning(name) || pending.has(name));
   const live = running.filter((s) => !ended.has(s.name));
 
   // Splits whose session ended close; with none left, show another one of this folder's.
   const fill = (q: Panes) => {
     const next = prune(q, alive);
-    const pick = next.panes.length ? null : pickSession(live.filter((s) => !away.has(s.name) && !props.elsewhere(s.name)));
+    const allowed = props.isPrimary ? null : new Set([...(next.owned ?? []), ...next.panes, ...next.groups.flat()]);
+    const pick = next.panes.length
+      ? null
+      : pickSession(live.filter((s) => (!allowed || allowed.has(s.name)) && !away.has(s.name) && !props.claimedElsewhere(s.name)));
     return pick ? show(next, pick.name) : next;
   };
   const stale = loaded && fill(p) !== p;
@@ -214,6 +310,16 @@ export function TerminalPane(props: {
     if (!loaded) return;
     setMounted((m) => m.filter((n) => alive(n) || p.panes.includes(n)));
   }, [names]);
+  for (const n of chatted) if (!mounted.includes(n)) chatted.delete(n);
+
+  // A session that ended is forgotten, so a later one with its name starts from the setting.
+  const serverNames = (link.sessions ?? []).map((s) => s.name).join("\n");
+  useEffect(() => {
+    if (link.status !== "connected" || !link.sessions) return;
+    const live = link.sessions.map((s) => s.name);
+    const saved = savedViews(link.key);
+    if (Object.keys(pruneViews(saved, live)).length < Object.keys(saved).length) changePicked((q) => pruneViews(q, live));
+  }, [serverNames, link.status]);
 
   // Each split's share of the width. A split added, closed or moved makes them equal again.
   const shares = sizes.names === shown ? sizes.shares : equalShares(p.panes.length);
@@ -251,12 +357,16 @@ export function TerminalPane(props: {
   props.actions.current = {
     newClaude: () => void start({}),
     startKind: (kind) => void start({ kind }),
-    // At the drop point, or on the right when it's not over the terminal (or the tab just came forward).
+    // At the drop point, over the list (add without splitting), or fallback when a tab came forward.
     dropIn: (name, x, y) => {
       away.delete(name);
+      seenElsewhere.delete(name);
+      props.onAddOwned([name]);
       props.onTake(name);
       const t = targetAt(x, y);
-      onPanes((q) => (t ? dropAt(q, name, t.at, t.side) : q.panes.length ? dropAt(q, name, q.panes.length - 1, "right") : show(q, name)));
+      if (t) return onPanes((q) => dropAt(q, name, t.at, t.side));
+      if (overListAt(x, y)) return onPanes((q) => (q.panes.length ? q : show(q, name)));
+      onPanes((q) => (q.panes.length ? (props.owned !== undefined || !props.isPrimary ? q : dropAt(q, name, q.panes.length - 1, "right")) : show(q, name)));
     },
     release: (name) => {
       away.add(name);
@@ -264,22 +374,33 @@ export function TerminalPane(props: {
     },
     // Uploads them to ~/.blimp/uploads under plain names, then types their paths in, as a paste:
     // Claude reads a file (a screenshot, say) from a path in the prompt.
-    dropFiles: (name, items) => void uploadInto(name, items),
+    // In chat view they're attached to the message instead.
+    dropFiles: (name, items) => (chatDrops.has(name) ? chatDrops.get(name)!(items) : void uploadInto(name, items)),
     targets: () => {
       const focused = p.panes[p.focus];
       const list = listed.filter((s) => !ended.has(s.name));
       return [...list.filter((s) => s.name === focused), ...list.filter((s) => s.name !== focused)].map((s) => ({ name: s.name, title: sessionTitle(s) }));
     },
     // On one line, so a shell doesn't run it. A session not on screen is shown first (its
-    // terminal takes the paste once it's up).
+    // terminal takes the paste once it's up). In chat view its message box takes it, unsent, as Claude's
+    // input box would: typed into the terminal under the chat, it would land there unseen.
     send: async (name, text) => {
-      if (!pastes.has(name)) showHere(name);
-      for (let i = 0; i < 50 && !pastes.has(name); i++) await new Promise((r) => setTimeout(r, 100));
-      pastes.get(name)?.(text);
+      const into = viewOf(sessionOf(name)) === "chat" ? chatPastes : pastes;
+      if (!into.has(name)) showHere(name);
+      for (let i = 0; i < 50 && !into.has(name); i++) await new Promise((r) => setTimeout(r, 100));
+      into.get(name)?.(text);
     },
     onScreen: () => {
       const name = p.panes[p.focus];
       return name && pastes.has(name) ? name : null;
+    },
+    toggleView: () => {
+      const s = sessionOf(p.panes[p.focus]);
+      if (s && !whyNoChat(s)) setView(s.name, viewOf(s) === "chat" ? "terminal" : "chat");
+    },
+    canToggleView: () => {
+      const s = sessionOf(p.panes[p.focus]);
+      return !!s && !whyNoChat(s);
     },
   };
 
@@ -329,6 +450,8 @@ export function TerminalPane(props: {
       }
       pending.set(child, Date.now());
       away.delete(child);
+      seenElsewhere.delete(child);
+      props.onAddOwned([child]);
       props.onTake(child);
       onPanes((q) => {
         const i = q.panes.indexOf(n.parent);
@@ -349,6 +472,8 @@ export function TerminalPane(props: {
   };
   const showBeside = (claude: string, name: string) => {
     away.delete(name);
+    seenElsewhere.delete(name);
+    props.onAddOwned([name]);
     props.onTake(name);
     onPanes((q) => (q.panes.includes(claude) ? dropAt(q, name, q.panes.indexOf(claude), "right") : show(q, name)));
   };
@@ -357,6 +482,8 @@ export function TerminalPane(props: {
 
   const showHere = (name: string) => {
     away.delete(name);
+    seenElsewhere.delete(name);
+    props.onAddOwned([name]);
     props.onTake(name);
     onPanes((q) => show(q, name));
   };
@@ -440,6 +567,13 @@ export function TerminalPane(props: {
     return dropTarget(sharesRef.current, (x - r.left) / r.width);
   };
 
+  const overListAt = (x: number, y: number) => {
+    const el = list.current;
+    if (!props.showList || !el) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  };
+
   // The list's row (a session, or a split group) that has this session.
   const itemOf = (name: string) => itemsRef.current.findIndex((it) => (Array.isArray(it) ? it.some((x) => x.name === name) : it.name === name));
 
@@ -447,6 +581,7 @@ export function TerminalPane(props: {
   // the row count: below the last), as long as that moves the row. Never inside a group: a group's
   // rows are one row here.
   const gapAt = (name: string, x: number, y: number): number | null => {
+    if (!canReorderRef.current) return null;
     const el = scroll.current;
     const r = el?.getBoundingClientRect();
     if (!el || !r || !r.width || x < r.left || x > r.right || y < r.top || y > r.bottom) return null;
@@ -509,6 +644,8 @@ export function TerminalPane(props: {
       const t = targetAt(ev.clientX, ev.clientY);
       if (t) {
         away.delete(s.name);
+        seenElsewhere.delete(s.name);
+        props.onAddOwned([s.name]);
         onPanes((q) => dropAt(q, s.name, t.at, t.side));
         props.onTake(s.name);
       }
@@ -552,7 +689,38 @@ export function TerminalPane(props: {
   const openMenu = (e: ReactMouseEvent, name: string) => {
     e.preventDefault();
     e.stopPropagation();
-    setCtx({ name, x: e.clientX, y: e.clientY });
+    setCtx({ kind: "session", name, x: e.clientX, y: e.clientY });
+  };
+  const applyMarker = (target: { key: string; pastSessionId?: string; prev?: Marker }, next: Marker | null) => {
+    setCtx(null);
+    if (!api) return props.onNotice("Not connected.");
+    if (!target.key) return;
+    if (target.pastSessionId) {
+      setConvs((list) =>
+        list?.map((c) => {
+          if (c.sessionId !== target.pastSessionId) return c;
+          const { marker: _, ...rest } = c;
+          return next ? { ...rest, marker: next } : rest;
+        }) ?? null,
+      );
+    }
+    const req = next ? api.setMarker(target.key, next) : api.removeMarker(target.key);
+    req.catch((e) => {
+      if (target.pastSessionId) {
+        setConvs((list) =>
+          list?.map((c) => {
+            if (c.sessionId !== target.pastSessionId) return c;
+            const { marker: _, ...rest } = c;
+            return target.prev ? { ...rest, marker: target.prev } : rest;
+          }) ?? null,
+        );
+      }
+      props.onNotice(
+        e instanceof ApiError && e.status === 404
+          ? "This server's blimpd is too old for markers. Update it first."
+          : `Couldn't save marker: ${errorText(e)}`,
+      );
+    });
   };
   const titleOf = (name: string) => {
     const s = running.find((x) => x.name === name);
@@ -560,25 +728,39 @@ export function TerminalPane(props: {
   };
   // A drag of this pane's own, or one from another window over this one (props.hoverAt).
   const t = drag ? drag.target : props.hoverAt ? targetAt(props.hoverAt.x, props.hoverAt.y) : null;
+  const hoverList = !!props.hoverAt && !t && overListAt(props.hoverAt.x, props.hoverAt.y);
   const half = t && p.panes.length ? shares[t.at] / 2 : 1;
   const overlay = t && { left: (p.panes.length ? lefts[t.at] + (t.side === "right" ? half : 0) : 0) * 100, width: half * 100 };
 
   // Newest first. The splits on screen are joined as a group, in their left-to-right order and
   // numbered as their headers are; kept split groups the same way but dimmer (a click on one
   // brings its group back). Each group sits where its newest session would be.
-  // A session another window shows is listed only there (unless it's in a split here too).
-  const listed = running.filter((s) => p.panes.includes(s.name) || !props.elsewhere(s.name));
+  // Each running session appears in at most one open window's list at a time.
+  const mine = props.isPrimary ? null : new Set([...(props.owned ?? []), ...p.panes, ...p.groups.flat()]);
+  const listed = running.filter((s) => (!mine || mine.has(s.name)) && !props.claimedElsewhere(s.name));
+  // The chips count running sessions; one ended here drops at once, before the server's list catches up.
+  const markers = usedMarkers(listed.filter((s) => !ended.has(s.name)), past);
+  const markersKey = markers.map((m) => `${m.id}:${m.count}`).join(",");
+  const activeMarkerFilter = markerFilter && markers.some((m) => m.id === markerFilter) ? markerFilter : null;
+  useEffect(() => {
+    if (markerFilter && !markers.some((m) => m.id === markerFilter)) setMarkerFilter(null);
+  }, [markerFilter, markersKey]);
   const toSessions = (g: string[]) => g.map((n) => listed.find((x) => x.name === n)).filter((x): x is Session => !!x);
   const group = split ? toSessions(p.panes) : [];
   const kept = p.groups.map(toSessions).filter((g) => g.length > 1);
-  const items = listItems(listed, group.length > 1 ? [group, ...kept] : kept, p.order);
+  const rawItems = listItems(listed, group.length > 1 ? [group, ...kept] : kept, p.order);
+  const items = filterItemsByMarker(markerGroup ? groupItemsByMarker(rawItems) : rawItems, activeMarkerFilter);
   const itemsRef = useRef(items);
   itemsRef.current = items;
+  const canReorderRef = useRef(true);
+  canReorderRef.current = !markerGroup && !activeMarkerFilter;
+  const visiblePast = filterConvsByMarker(past, activeMarkerFilter);
   // The row being dragged within the list (with its whole group).
   const moving = drag && drag.gap !== null ? itemOf(drag.s.name) : -1;
   const row = (s: Session, num?: number, item?: number) => {
     const meter = contextMeter(s.context);
     const parent = s.parent ? link.sessions?.find((x) => x.name === s.parent) : undefined;
+    const pill = sessionPill(s);
     return (
       <div
         key={s.name}
@@ -590,7 +772,7 @@ export function TerminalPane(props: {
           (link.status !== "connected" ? " stale" : "") +
           (drag?.s.name === s.name ? " dragging" : "")
         }
-        title={`${s.kind === "shell" ? "Shell" : sessionTitle(s)}${s.label ? ` · ${s.label}` : ""}\n${s.name}${STATE_LABEL[s.state] ? ` · ${STATE_LABEL[s.state]}` : ""}${branchLine(s) ? `\n${branchLine(s)}` : ""}${meter ? `\n${meter.label}` : ""}\nDrag onto the terminal to split, or out of the window; right-click for more`}
+        title={`${s.kind === "shell" ? "Shell" : sessionTitle(s)}${pill && s.kind !== "shell" ? ` · ${pill.text}` : ""}\n${s.name}${STATE_LABEL[s.state] ? ` · ${STATE_LABEL[s.state]}` : ""}${branchLine(s) ? `\n${branchLine(s)}` : ""}${meter ? `\n${meter.label}` : ""}\nDrag onto the terminal to split, or out of the window; right-click for more`}
         onContextMenu={(e) => openMenu(e, s.name)}
       >
         {confirm === s.name ? (
@@ -612,6 +794,7 @@ export function TerminalPane(props: {
               }}
             >
               <Mark s={s} />
+              {s.marker && <MarkerBadge marker={s.marker} bar />}
               {num && <span className="split-num">{num}</span>}
               <span className="srow-title">
                 {s.parent && (
@@ -647,6 +830,10 @@ export function TerminalPane(props: {
           const i = p.panes.indexOf(name);
           const s = i >= 0 ? sessionOf(name) : undefined;
           const bar = s ? runBar(s, running, hiddenRuns) : null;
+          const session = sessionOf(name);
+          const view = viewOf(session);
+          const chat = i >= 0 && view === "chat";
+          if (chat) chatted.add(name);
           return (
             <div
               key={name}
@@ -669,19 +856,27 @@ export function TerminalPane(props: {
                 >
                   <span className="split-num">{i + 1}</span>
                   <span className="tsplit-title">{titleOf(name)}</span>
-                  {sessionOf(name)?.label && <span className="kind-label">{sessionOf(name)!.label}</span>}
+                  {(() => {
+                    const splitSession = sessionOf(name);
+                    const splitPill = splitSession ? sessionPill(splitSession) : null;
+                    return splitPill && <HarnessPill pill={splitPill} />;
+                  })()}
                   <button className="tab-close" title="Close split (the session keeps running)" aria-label={`Close split: ${titleOf(name)}`} onClick={() => closeSplit(name)}>
                     ×
                   </button>
                 </div>
               )}
               <div
-                // A Claude session's terminal starts below the Run bar's place, bar or not: the bar comes and
-                // goes without resizing Claude's terminal, and covers none of its rows.
-                className={"tsplit-body" + (sessionOf(name) && isClaude(sessionOf(name)!) ? " runbar-slot" : "")}
+                // An agent session's terminal starts below the Run bar's place, bar or not: the bar comes and
+                // goes without resizing the terminal, and covers none of its rows. The strip also has the
+                // Chat | Terminal switch. In chat view the terminal stays as it is, hidden under the chat
+                // (chat-on: visibility, not display, so xterm keeps its size and its screen).
+                className={"tsplit-body" + (session && hasSwitch(session) ? " runbar-slot" : "") + (chat ? " chat-on" : "")}
                 // A screenshot on the clipboard goes up like a dropped file, its path typed in. Caught
                 // before xterm's own paste, which would type nothing for an image.
                 onPasteCapture={(e) => {
+                  // In chat view the chat's message box takes it (ChatView).
+                  if (chat) return;
                   const items = pastedImages([...e.clipboardData.files], e.clipboardData.types.includes("text/plain"));
                   if (!items.length) return;
                   e.preventDefault();
@@ -699,12 +894,13 @@ export function TerminalPane(props: {
                     onHide={() => setHiddenRuns((h) => [...h.slice(-50), bar.key])}
                   />
                 )}
+                {session && hasSwitch(session) && <ViewSwitch view={view} off={whyNoChat(session)} onPick={(v) => v !== view && setView(name, v)} />}
                 <TerminalView
                   link={link}
                   name={name}
                   dir={dir}
                   visible={i >= 0}
-                  focused={props.front && i === p.focus}
+                  focused={props.front && i === p.focus && view === "terminal"}
                   onOpenPath={props.onOpenPath}
                   onOpenUrl={props.onOpenUrl}
                   pastes={pastes}
@@ -713,6 +909,21 @@ export function TerminalPane(props: {
                     closeSplit(name);
                   }}
                 />
+                {session && chatted.has(name) && (
+                  <ChatView
+                    link={link}
+                    session={session}
+                    visible={chat}
+                    focused={props.front && i === p.focus}
+                    onTerminal={() => setView(name, "terminal")}
+                    onOpenVisual={(id, title) => link.openVisual({ id, title, session: name, dir, source: id, at: Date.now() })}
+                    upload={uploadAll}
+                    drops={chatDrops}
+                    pastes={chatPastes}
+                    sessions={listed}
+                    onOpenSession={showHere}
+                  />
+                )}
               </div>
             </div>
           );
@@ -749,7 +960,7 @@ export function TerminalPane(props: {
         )}
         {loaded && !p.panes.length && (
           <div className="empty-center">
-            <p>{live.length ? "Pick a session on the right, or start one." : "No session in this folder."}</p>
+            <p>{listed.some((s) => !ended.has(s.name)) ? "Pick a session on the right, or start one." : "No session in this folder."}</p>
             <div className="empty-actions">
               <button className="primary" disabled={!api || busy} onClick={() => void start({})}>
                 New Claude session
@@ -765,7 +976,7 @@ export function TerminalPane(props: {
       {props.showList && (
         <Splitter label="Resize sessions" onDrag={(x) => setListWidth(clamp(box.current!.getBoundingClientRect().right - x, 160, 520))} />
       )}
-      <nav className="slist" aria-label="Sessions" hidden={!props.showList} style={{ width: listWidth }}>
+      <nav className={"slist" + (hoverList ? " drop-list" : "")} ref={list} aria-label="Sessions" hidden={!props.showList} style={{ width: listWidth }}>
         <div className="pane-head">
           <span className="pane-title">Sessions</span>
           <div className="menu-anchor">
@@ -814,6 +1025,38 @@ export function TerminalPane(props: {
           </div>
         </div>
         <div className="slist-scroll" ref={scroll}>
+          {markers.length > 0 && (
+            <div className="slist-markers" role="toolbar" aria-label="Filter and group by marker">
+              <div className="slist-marker-chips">
+                {markers.map((u) => {
+                  const active = activeMarkerFilter === u.id;
+                  const label = u.marker.kind === "color" ? u.marker.value[0].toUpperCase() + u.marker.value.slice(1) : ICON_LABEL[u.marker.value];
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      className={"marker-chip" + (active ? " active" : "")}
+                      aria-pressed={active}
+                      title={u.count ? `${label} (${u.count})` : label}
+                      onClick={() => setMarkerFilter((f) => (f === u.id ? null : u.id))}
+                    >
+                      <MarkerBadge marker={u.marker} />
+                      {u.count > 0 && <span className="marker-chip-count">{u.count}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                className={"marker-group-btn" + (markerGroup ? " active" : "")}
+                aria-pressed={markerGroup}
+                title="Group sessions by marker"
+                onClick={toggleMarkerGroup}
+              >
+                Group
+              </button>
+            </div>
+          )}
           <AssistantGroup sessions={link.sessions ?? []} onOpen={props.onPick} />
           <InboxSummary inbox={inbox(listed, past)} disabled={busy || !api} onSession={(s) => showHere(s.name)} onPast={(c) => void start({ resume: c.sessionId })} />
           {/* Each row (a session, or a split group) is one data-item: a drag drops between them. */}
@@ -853,79 +1096,149 @@ export function TerminalPane(props: {
               <span className="srow-time">{x.command}</span>
             </button>
           ))}
-          {past.length > 0 && (
-            <button className="slist-label slist-fold" aria-expanded={showEarlier} onClick={() => toggleEarlier()}>
-              <span className={"tree-twisty" + (showEarlier ? " open" : "")}>›</span>
-              Earlier <span className="slist-count">{past.length}</span>
+          {visiblePast.length > 0 && (
+            <button className="slist-label slist-fold" aria-expanded={showEarlier || !!activeMarkerFilter} onClick={() => toggleEarlier()}>
+              <span className={"tree-twisty" + (showEarlier || activeMarkerFilter ? " open" : "")}>›</span>
+              Earlier <span className="slist-count">{visiblePast.length}</span>
             </button>
           )}
-          {showEarlier && past.map((c) => (
-            <button key={c.sessionId} className="srow-main earlier" disabled={busy || !api} title={`Resume: ${c.title}`} onClick={() => void start({ resume: c.sessionId })}>
-              <span className="srow-mark" aria-label={c.unread ? "New reply" : undefined}>{c.unread && <span className="unread-dot" />}</span>
-              <span className="srow-title">{c.title}</span>
-              <span className="srow-time">{relTime(c.updatedAt, now)}</span>
-            </button>
-          ))}
+          {(showEarlier || activeMarkerFilter) &&
+            visiblePast.map((c) => (
+              <button
+                key={c.sessionId}
+                className="srow-main earlier"
+                disabled={busy || !api}
+                title={`Resume: ${c.title}${c.pill ? ` · ${c.pill.text}` : ""}`}
+                onClick={() => void start({ resume: c.sessionId })}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCtx({ kind: "past", conv: c, x: e.clientX, y: e.clientY });
+                }}
+              >
+                <span className="srow-mark" aria-label={c.unread ? "New reply" : undefined}>
+                  {c.unread && <span className="unread-dot" />}
+                </span>
+                {c.marker && <MarkerBadge marker={c.marker} bar />}
+                <span className="srow-title">{c.title}</span>
+                {c.pill && <HarnessPill pill={c.pill} />}
+                <span className="srow-time">{relTime(c.updatedAt, now)}</span>
+              </button>
+            ))}
         </div>
       </nav>
       {drag && !drag.out && <DragGhost s={drag.s} label={drag.label} x={drag.x - drag.dx} y={drag.y - drag.dy} w={drag.w} h={drag.h} tall={drag.row} />}
       {jobsAt && jobsKey && <JobsPopover jobs={popJobs!} at={jobsAt.at} now={now} onClose={() => setJobsAt(null)} />}
-      {ctx && (
-        <>
-          <div
-            className="menu-scrim"
-            onClick={() => setCtx(null)}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setCtx(null);
-            }}
-          />
-          {/* Kept in the window by its real height: how many items it has depends on the session (a PR each). */}
-          <div className="menu context-menu" role="menu" ref={(el) => void (el && (el.style.top = `${Math.max(4, Math.min(ctx.y, innerHeight - el.offsetHeight - 4))}px`))} style={{ left: Math.min(ctx.x, innerWidth - 240) }} onKeyDown={(e) => e.key === "Escape" && setCtx(null)}>
-            <button role="menuitem" autoFocus onClick={() => moveOut([ctx.name])}>
-              Open in New Window
-            </button>
-            {split && p.panes.includes(ctx.name) && (
-              <button role="menuitem" onClick={() => moveOut(p.panes)}>
-                Open All Splits in New Window
-              </button>
-            )}
-            {((split && p.panes.includes(ctx.name)) || p.groups.some((g) => g.includes(ctx.name))) && (
-              <button role="menuitem" onClick={() => (setCtx(null), onPanes((q) => unsplit(q, ctx.name)))}>
-                Unsplit
-              </button>
-            )}
-            {sessionOf(ctx.name) && (
-              <button role="menuitem" title="For another session: its Claude can read this one's conversation and send it a message" onClick={() => (setCtx(null), void navigator.clipboard.writeText(sessionReference(sessionOf(ctx.name)!)).catch(() => {}))}>
-                Copy Reference
-              </button>
-            )}
-            {sessionOf(ctx.name) && isClaude(sessionOf(ctx.name)!) && (
-              <button role="menuitem" disabled={sessionOf(ctx.name)!.handoff?.state === "writing"} title="Claude writes down where the work stands, then a new session picks it up from there"
-                onClick={() => void handOff(sessionOf(ctx.name)!)}
+      {ctx &&
+        (() => {
+          const ctxSession = ctx.kind === "session" ? sessionOf(ctx.name) : undefined;
+          const ctxConv = ctx.kind === "past" ? (convs?.find((x) => x.sessionId === ctx.conv.sessionId) ?? ctx.conv) : undefined;
+          const ctxMarkerTarget = ctxSession
+            ? { key: markerKey(ctxSession), prev: ctxSession.marker }
+            : ctxConv
+              ? { key: markerKey(ctxConv), pastSessionId: ctxConv.sessionId, prev: ctxConv.marker }
+              : null;
+          return (
+            <>
+              <div
+                className="menu-scrim"
+                onClick={() => setCtx(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setCtx(null);
+                }}
+              />
+              {/* Kept in the window by its real height: how many items it has depends on the session (a PR each). */}
+              <div
+                className="menu context-menu"
+                role="menu"
+                ref={(el) => {
+                  if (!el) return;
+                  el.style.top = `${Math.max(4, Math.min(ctx.y, innerHeight - el.offsetHeight - 4))}px`;
+                  el.style.left = `${Math.max(4, Math.min(ctx.x, innerWidth - el.offsetWidth - 4))}px`;
+                }}
+                style={{ left: Math.min(ctx.x, innerWidth - 268) }}
+                onKeyDown={(e) => e.key === "Escape" && setCtx(null)}
               >
-                Continue in New Session
-              </button>
-            )}
-            {api && sessionOf(ctx.name)?.sessionId && (
-              <button role="menuitem" title="A key or password for Claude, without pasting it into the chat" onClick={() => (setCtx(null), setSecretFor(ctx.name))}>
-                Give a Secret…
-              </button>
-            )}
-            {/* The bar's Send goes with the reply (at your next prompt); a run's own menu keeps it. */}
-            {sessionOf(ctx.name)?.run?.exit !== undefined && (
-              <button role="menuitem" title="Type its exit code and the last lines of its output into Claude" onClick={() => (setCtx(null), sendRunResult(sessionOf(ctx.name)!))}>
-                Send Result to Claude
-              </button>
-            )}
-            {sessionOf(ctx.name)?.work?.prs?.map((pr) => (
-              <button key={pr.number} role="menuitem" title={`${pr.title} (${pr.state.toLowerCase()})`} onClick={() => (setCtx(null), openWebLink(pr.url))}>
-                Open PR #{pr.number}
-              </button>
-            ))}
-          </div>
-        </>
-      )}
+                {ctxMarkerTarget && (
+                  <>
+                    <MarkerPicker
+                      current={ctxMarkerTarget.prev}
+                      disabled={!api}
+                      onPick={(next) => applyMarker(ctxMarkerTarget, next)}
+                    />
+                    <div className="menu-sep" role="separator" />
+                  </>
+                )}
+                {ctx.kind === "session" ? (
+                  <>
+                    <button role="menuitem" autoFocus onClick={() => moveOut([ctx.name])}>
+                      Open in New Window
+                    </button>
+                    {split && p.panes.includes(ctx.name) && (
+                      <button role="menuitem" onClick={() => moveOut(p.panes)}>
+                        Open All Splits in New Window
+                      </button>
+                    )}
+                    {((split && p.panes.includes(ctx.name)) || p.groups.some((g) => g.includes(ctx.name))) && (
+                      <button role="menuitem" onClick={() => (setCtx(null), onPanes((q) => unsplit(q, ctx.name)))}>
+                        Unsplit
+                      </button>
+                    )}
+                    {ctxSession && (
+                      <button
+                        role="menuitem"
+                        title="For another session: its Claude can read this one's conversation and send it a message"
+                        onClick={() => (setCtx(null), void navigator.clipboard.writeText(sessionReference(ctxSession)).catch(() => {}))}
+                      >
+                        Copy Reference
+                      </button>
+                    )}
+                    {ctxSession && isClaude(ctxSession) && (
+                      <button
+                        role="menuitem"
+                        disabled={ctxSession.handoff?.state === "writing"}
+                        title="Claude writes down where the work stands, then a new session picks it up from there"
+                        onClick={() => void handOff(ctxSession)}
+                      >
+                        Continue in New Session
+                      </button>
+                    )}
+                    {api && ctxSession?.sessionId && (
+                      <button role="menuitem" title="A key or password for Claude, without pasting it into the chat" onClick={() => (setCtx(null), setSecretFor(ctx.name))}>
+                        Give a Secret…
+                      </button>
+                    )}
+                    {/* The bar's Send goes with the reply (at your next prompt); a run's own menu keeps it. */}
+                    {ctxSession?.run?.exit !== undefined && (
+                      <button role="menuitem" title="Type its exit code and the last lines of its output into Claude" onClick={() => (setCtx(null), sendRunResult(ctxSession))}>
+                        Send Result to Claude
+                      </button>
+                    )}
+                    {ctxSession?.work?.prs?.map((pr) => (
+                      <button key={pr.number} role="menuitem" title={`${pr.title} (${pr.state.toLowerCase()})`} onClick={() => (setCtx(null), openWebLink(pr.url))}>
+                        Open PR #{pr.number}
+                      </button>
+                    ))}
+                  </>
+                ) : (
+                  <button
+                    role="menuitem"
+                    autoFocus
+                    disabled={busy || !api}
+                    onClick={() => {
+                      const id = ctx.conv.sessionId;
+                      setCtx(null);
+                      void start({ resume: id });
+                    }}
+                  >
+                    Resume
+                  </button>
+                )}
+              </div>
+            </>
+          );
+        })()}
       {secretFor && api && <SecretDialog api={api} session={secretFor} title={sessionOf(secretFor) ? sessionTitle(sessionOf(secretFor)!) : secretFor} onClose={() => setSecretFor(null)} />}
     </div>
   );
@@ -939,6 +1252,7 @@ export function DragGhost(props: { s?: Session; label: string; x: number; y: num
     <div className={"drag-ghost" + (props.tall && props.s ? " tall" : "")} style={{ left: props.x, top: props.y, width: props.w, height: props.h }} aria-hidden>
       <span className="srow-line">
         {props.s ? <Mark s={props.s} /> : <span className="srow-mark" />}
+        {props.s?.marker && <MarkerBadge marker={props.s.marker} />}
         <span className="srow-title">{props.label}</span>
       </span>
       {props.tall && props.s && <Doing s={props.s} />}
@@ -946,16 +1260,98 @@ export function DragGhost(props: { s?: Session; label: string; x: number; y: num
   );
 }
 
-// jobs: "2 jobs" (or "job done") before the kind's label, so a narrow list cuts the label first. A
+function HarnessPill(props: { pill: Pill }) {
+  return <span className={`harness-pill harness-${props.pill.harness}`}>{props.pill.text}</span>;
+}
+
+// bar: on a row of the list, a colour is a bar on the row's left edge, clear of the state mark beside the title.
+function MarkerBadge(props: { marker: Marker; bar?: boolean }) {
+  const { marker } = props;
+  if (marker.kind === "color") {
+    return <span className={`${props.bar ? "marker-bar" : "marker-dot"} marker-${marker.value}`} aria-label={`${marker.value} marker`} />;
+  }
+  return (
+    <span className="marker-icon" aria-label={ICON_LABEL[marker.value]}>
+      {ICON_GLYPH[marker.value]}
+    </span>
+  );
+}
+
+function MarkerPicker(props: { current?: Marker; disabled: boolean; onPick: (m: Marker | null) => void }) {
+  const activeId = props.current ? markerId(props.current) : null;
+  const toggle = (m: Marker) => props.onPick(activeId === markerId(m) ? null : m);
+  return (
+    <div className="marker-picker" role="group" aria-label="Session marker">
+      <div className="marker-picker-row">
+        {MARKER_COLORS.map((c) => {
+          const active = activeId === `color:${c}`;
+          const label = c[0].toUpperCase() + c.slice(1);
+          return (
+            <button
+              key={c}
+              type="button"
+              className={"marker-pick-color" + (active ? " active" : "")}
+              disabled={props.disabled}
+              aria-label={active ? `Clear ${c} marker` : `Mark ${c}`}
+              aria-pressed={active}
+              title={active ? `Clear ${label}` : label}
+              onClick={() => toggle({ kind: "color", value: c })}
+            >
+              <span className={`marker-dot marker-${c}`} aria-hidden />
+            </button>
+          );
+        })}
+      </div>
+      <div className="marker-picker-row">
+        {MARKER_ICONS.map((ic) => {
+          const active = activeId === `icon:${ic}`;
+          return (
+            <button
+              key={ic}
+              type="button"
+              className={"marker-pick-icon" + (active ? " active" : "")}
+              disabled={props.disabled}
+              aria-label={active ? `Clear ${ICON_LABEL[ic]} marker` : `Mark ${ICON_LABEL[ic]}`}
+              aria-pressed={active}
+              title={active ? `Clear ${ICON_LABEL[ic]}` : ICON_LABEL[ic]}
+              onClick={() => toggle({ kind: "icon", value: ic })}
+            >
+              <span aria-hidden>{ICON_GLYPH[ic]}</span>
+            </button>
+          );
+        })}
+        {props.current && (
+          <button
+            type="button"
+            className="marker-clear"
+            disabled={props.disabled}
+            title="Clear marker"
+            onClick={() => props.onPick(null)}
+          >
+            Clear
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// jobs: "2 jobs" (or "job done") before the pill, so a narrow list cuts the pill first. A
 // click on it opens the jobs popover (onJobs, with where it is), not the session.
 function Doing(props: { s: Session; now?: number; onJobs?: (at: DOMRect) => void }) {
   const { s, onJobs } = props;
-  const words = handoffWords(s) ?? doing(s);
+  const pill = sessionPill(s);
+  const words = handoffWords(s) ?? doing(s, !!pill);
   const jobs = jobsWords(s.jobs, props.now);
+  const hasLeft = !!(words || jobs);
   return (
     <span className={"srow-doing state-" + s.state}>
-      {words}
-      {words && jobs && <span aria-hidden> · </span>}
+      {words && <span className="srow-words">{words}</span>}
+      {words && jobs && (
+        <span className="srow-sep" aria-hidden>
+          ·
+        </span>
+      )}
       {jobs && (
         <span
           className="srow-jobs"
@@ -967,8 +1363,12 @@ function Doing(props: { s: Session; now?: number; onJobs?: (at: DOMRect) => void
           {jobs}
         </span>
       )}
-      {words && s.label && <span aria-hidden> · </span>}
-      {s.label && <span className="kind-label">{s.label}</span>}
+      {hasLeft && pill && (
+        <span className="srow-sep" aria-hidden>
+          ·
+        </span>
+      )}
+      {pill && <HarnessPill pill={pill} />}
     </span>
   );
 }

@@ -1,0 +1,38 @@
+❯ Do not use any tools. Write about 700 words explaining how ocean tides work. Use a heading, a few paragraphs, one
+  bullet list with bold terms, one numbered list, and one short Python code block in the middle.
+
+● How Ocean Tides Work
+
+  Anyone who has spent a day at the beach has seen the sea creep up the sand, then slowly retreat. These rises and falls
+  are tides, and they follow a rhythm so reliable that sailors, fishers and engineers have planned around them for
+  thousands of years. The cause is gravity, mainly the Moon's, with a smaller contribution from the Sun.
+
+  The Moon's pull
+
+  Gravity weakens with distance. The side of Earth facing the Moon is slightly closer to it than Earth's center, so that
+  water is pulled a little harder. The far side is pulled a little less. This difference in pull is called the tidal
+  force. It stretches the ocean into a shape like a lemon, with one bulge facing the Moon and another on the opposite
+  side.
+
+  Many people wonder why there is a bulge on the far side. One way to picture it: Earth and Moon orbit a shared center
+  of mass, and the far-side water is pulled less than the planet beneath it, so it is effectively left behind. Either
+  way, you get two bulges.
+
+  As Earth spins, a given coastline passes through both bulges each day. That is why most places see two high tides and
+  two low tides in a bit more than 24 hours. The Moon also moves along its orbit, so a full cycle takes about 24 hours
+  and 50 minutes. This is why tide times shift later by roughly 50 minutes each day.
+
+  The Sun joins in
+
+  The Sun is far more massive than the Moon, but it is also much farther away. Its tidal effect is about 46 percent as
+  strong as the Moon's. When the Sun, Moon and Earth line up, their effects add together. When they sit at right angles,
+  they partly cancel.
+
+  - Spring tides: These happen near new and full moon, when the Sun and Moon align. High tides run especially high and
+    low tides especially low. The name has nothing to do with the season.
+  -
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt · ← 2 agents                              ◐ medium · /effort

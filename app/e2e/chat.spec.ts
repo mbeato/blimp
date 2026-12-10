@@ -1,0 +1,378 @@
+// The chat view: a Claude session's conversation as messages, with a switch to its terminal.
+
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { asked, e2e, elicitationHook, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, sessionRow, startSession, waiting } from "./helpers";
+
+const name = `blimpe2e-chat-${process.pid}`;
+const shell = `blimpe2e-chatsh-${process.pid}`;
+const steps = `blimpe2e-chatsteps-${process.pid}`;
+const drafting = `blimpe2e-chatdraft-${process.pid}`;
+const jobbing = `blimpe2e-chatjob-${process.pid}`;
+const agenting = `blimpe2e-chatagent-${process.pid}`;
+const queueing = `blimpe2e-chatqueue-${process.pid}`;
+const linking = `blimpe2e-chatlink-${process.pid}`;
+const linked = `blimpe2e-chatlinked-${process.pid}`;
+const scrolling = `blimpe2e-chatscroll-${process.pid}`;
+const coding = `blimpe2e-chatcode-${process.pid}`;
+
+test.afterAll(() => [name, shell, steps, drafting, jobbing, agenting, queueing, linking, linked, scrolling, coding].forEach(killSession));
+test.afterEach(() => notWaiting(name));
+
+test("a Claude session opens as chat, shows its conversation, and follows new replies", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  const file = fakeClaude(name, dir, [asked("What is in this folder?"), said("Two files: **a.txt** and `b.txt`.")]);
+  await openApp(page, { dir, session: name, view: "chat" });
+  const chat = frontChat(page);
+  await expect(chat.locator(".chat-msg.user")).toHaveText("What is in this folder?");
+  await expect(chat.locator(".chat-msg.assistant strong")).toHaveText("a.txt");
+  await expect(chat.locator(".chat-msg.assistant code")).toHaveText("b.txt");
+  appendFileSync(file, JSON.stringify(said("Anything else?")) + "\n");
+  await expect(chat.locator(".chat-msg.assistant").last()).toHaveText("Anything else?");
+});
+
+test("the switch shows the same session's terminal and comes back", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  await openApp(page, { dir, session: name, view: "chat" });
+  const sw = frontTab(page).locator(".view-switch");
+  await expect(frontChat(page)).toBeVisible();
+  await sw.getByRole("button", { name: "Terminal" }).click();
+  await expect(frontTerm(page).locator(".xterm")).toBeVisible();
+  await expect(frontTab(page).locator(".chat:visible")).toHaveCount(0);
+  await sw.getByRole("button", { name: "Chat" }).click();
+  await expect(frontChat(page).locator(".chat-msg.user")).toBeVisible();
+  // The choice is kept for the session across a reload, whatever the setting says.
+  await sw.getByRole("button", { name: "Terminal" }).click();
+  await page.reload();
+  await expect(frontTerm(page).locator(".xterm")).toBeVisible();
+  await expect(frontTab(page).locator(".chat:visible")).toHaveCount(0);
+});
+
+test("with the setting on Terminal, a Claude session opens as a terminal with chat one click away", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "terminal" });
+  const term = frontTerm(page);
+  await expect(term.locator(".xterm")).toBeVisible();
+  await term.locator(".xterm").click();
+  await page.keyboard.type("seen-before-chat");
+  await expect.poll(() => screenText(term)).toContain("seen-before-chat");
+  const size = await term.locator(".xterm-screen").boundingBox();
+  const sw = frontTab(page).locator(".view-switch");
+  await sw.getByRole("button", { name: "Chat" }).click();
+  await expect(frontChat(page)).toBeVisible();
+  // Keys typed now go to the message box, never to the terminal under the chat.
+  await page.keyboard.type("not-for-the-terminal");
+  // Back to the terminal: the same screen at once, at the same size (it was never remounted or refitted).
+  await sw.getByRole("button", { name: "Terminal" }).click();
+  await expect(term.locator(".xterm")).toBeVisible();
+  expect(await screenText(term)).toContain("seen-before-chat");
+  expect(await screenText(term)).not.toContain("not-for-the-terminal");
+  expect(await term.locator(".xterm-screen").boundingBox()).toEqual(size);
+});
+
+test("a shell has no switch and no chat", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  startSession(shell, dir);
+  await openApp(page, { dir, session: shell, view: "chat" });
+  await expect(frontTerm(page).locator(".xterm")).toBeVisible();
+  await expect(frontTab(page).locator(`.tsplit[data-split="${shell}"] .view-switch`)).toHaveCount(0);
+});
+
+test("a message is typed into the session, and shows as yours", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  const chat = frontChat(page);
+  const box = chat.getByLabel("Message");
+  await box.fill("line one");
+  await box.press("Shift+Enter");
+  await box.type("line two");
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
+  await expect(chat.locator(".chat-msg.user.pending")).toContainText("line one");
+  await frontTab(page).locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
+  await expect(frontTerm(page)).toContainText("line two");
+});
+
+test("a message is refused while the session asks something, and can be sent again", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  const status = join(statusDir, `${name}.json`);
+  writeFileSync(status, JSON.stringify({ state: "waiting", at: Date.now(), event: "Notification" }));
+  const chat = frontChat(page);
+  await expect(sessionRow(page, name).locator(".ask")).toBeVisible({ timeout: 5000 });
+  await chat.getByLabel("Message").fill("not now");
+  await chat.getByLabel("Message").press("Enter");
+  await expect(chat.locator(".chat-msg.user.failed")).toContainText("Answer it first");
+  rmSync(status);
+  await expect(sessionRow(page, name).locator(".ask")).toHaveCount(0, { timeout: 5000 });
+  await chat.getByRole("button", { name: "Send again" }).click();
+  await expect(chat.locator(".chat-msg.user.failed")).toHaveCount(0);
+});
+
+test("a permission shows what it would run, and its answer is typed", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  waiting(name, permissionHook("Bash", { command: "git push --force" }));
+  const chat = frontChat(page);
+  const card = chat.locator(".prompt-card.permission");
+  await expect(card).toContainText("git push --force");
+  await expect(card.locator(".risky")).toBeVisible();
+  // While it asks, the message box can't send: blimpd would refuse the message.
+  await expect(chat.getByLabel("Message")).toHaveAttribute("placeholder", "Answer the question above first");
+  await card.getByRole("button", { name: "Yes" }).click();
+  // One click is one answer: the card's buttons stay off until the prompt goes or changes.
+  await expect(card.getByRole("button", { name: "Yes" })).toBeDisabled();
+  await frontTab(page).locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
+  // The key for Yes, typed into cat (which echoes it).
+  await expect.poll(async () => (await screenText(frontTerm(page))).split("\n").map((l) => l.trim()).filter(Boolean).at(-1)).toMatch(/1$/);
+});
+
+test("a dialog of two questions is answered at once; a refused answer frees the card", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  waiting(name, questionHook([
+    { question: "Which color?", header: "Color", multiSelect: false, options: [{ label: "Red" }, { label: "Green" }] },
+    { question: "Which toppings?", header: "Toppings", multiSelect: true, options: [{ label: "Salt" }, { label: "Pepper" }] },
+  ]));
+  const chat = frontChat(page);
+  const card = chat.locator(".prompt-card.question");
+  const submit = card.getByRole("button", { name: "Submit" });
+  await expect(submit).toBeDisabled();
+  await card.getByLabel("Green").check();
+  await expect(submit).toBeDisabled();
+  await card.getByLabel("Pepper").check();
+  await card.getByLabel("Something else: Which toppings?").fill("chili");
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  // cat's screen isn't Claude's dialog, so blimpd stops at its first check: that comes back as the chat's
+  // notice, and the card can be answered again.
+  await expect(chat.locator(".chat-notice")).toContainText("Finish it on the Mac", { timeout: 10_000 });
+  await expect(submit).toBeEnabled();
+});
+
+test("a prompt the chat can't answer offers the terminal", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  waiting(name, elicitationHook());
+  const card = frontChat(page).locator(".prompt-card.other");
+  await expect(card).toContainText("This needs the terminal.");
+  await card.getByRole("button", { name: "Open terminal" }).click();
+  await expect(frontTerm(page).locator(".xterm")).toBeVisible();
+  await expect(frontTab(page).locator(".chat:visible")).toHaveCount(0);
+});
+
+test("Send Path to Session puts the path in the chat's message box, not in the terminal under it", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  writeFileSync(join(dir, "send-me.txt"), "x");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  const box = frontChat(page).getByLabel("Message");
+  await box.fill("look at ");
+  await frontTab(page).locator('.tree .tree-row[data-path$="/send-me.txt"]').click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Send Path to Session" }).click();
+  // At the cursor, unsent, with the box focused for what comes next.
+  await expect(box).toHaveValue(`look at ${join(dir, "send-me.txt")} `);
+  await expect(box).toBeFocused();
+  await frontTab(page).locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
+  await expect(frontTerm(page).locator(".xterm")).toBeVisible();
+  expect(await screenText(frontTerm(page))).not.toContain("send-me.txt");
+});
+
+test("a run of tool calls is one row, which opens to show each call", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  fakeClaude(steps, dir, [asked("Run the checks"), ...ran("bun test", "ok"), ...ran("bun run build", "built"), ...ran("git status", "clean"), said("All good.")]);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: steps, view: "chat" });
+  const chat = frontChat(page);
+  const row = chat.locator(".chat-msg.steps");
+  await expect(row).toHaveCount(1);
+  await expect(row.locator(".chat-tool-summary").first()).toHaveText("3 steps");
+  await expect(chat.locator(".chat-msg.tool")).toHaveCount(0);
+  await row.getByRole("button", { name: "3 steps" }).click();
+  await expect(chat.locator(".chat-msg.tool")).toHaveCount(3);
+  // Each one plain line, a command's text without its backticks.
+  await expect(chat.locator(".chat-msg.tool .chat-tool-summary")).toHaveText(["Ran bun test", "Ran bun run build", "Ran git status"]);
+  await expect(row.locator(".chat-faint")).toHaveText("Ran 3 commands");
+});
+
+test("the reply being written shows as plain text, and gives way to the reply once it's logged", async ({ page }) => {
+  const dir = fixtureDir("chat-draft");
+  // Claude Code's screen while it writes (blimpd's draft.ts): the reply's block, the input box between two rules,
+  // and esc to interrupt under it.
+  const rule = "─".repeat(60);
+  writeFileSync(join(dir, "screen.txt"), ["❯ How do tides work?", "", "● Tides come from the Moon's pull on the oceans.", "", rule, "❯ ", rule, "  esc to interrupt", ""].join("\n"));
+  const file = fakeClaude(drafting, dir, [asked("How do tides work?")], ["sh", "-c", "cat screen.txt; exec cat"]);
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  const status = join(statusDir, `${drafting}.json`);
+  writeFileSync(status, JSON.stringify({ state: "working", at: Date.now() }));
+  try {
+    await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+    await openApp(page, { dir, session: drafting, view: "chat" });
+    const chat = frontChat(page);
+    const draft = chat.locator(".chat-msg.assistant.draft");
+    await expect(draft).toHaveText("Tides come from the Moon's pull on the oceans.", { timeout: 10_000 });
+    appendFileSync(file, JSON.stringify(said("Tides come from the **Moon's** pull on the oceans.")) + "\n");
+    await expect(chat.locator(".chat-msg.assistant strong")).toHaveText("Moon's");
+    await expect(draft).toHaveCount(0);
+    // The screen still shows it, but blimpd sees the log has it: it doesn't come back.
+    await page.waitForTimeout(1000);
+    await expect(draft).toHaveCount(0);
+  } finally {
+    rmSync(status, { force: true });
+  }
+});
+
+// Edit (which presses Up and Ctrl+U in Claude's box) isn't tried here: a cat session has no input box to take them.
+test("the messages Claude Code holds queued are listed under Queued", async ({ page }) => {
+  const dir = fixtureDir("chat-queued");
+  // Claude Code's screen with two messages queued (blimpd's draft.ts): above the input box, the Queued line under them.
+  const rule = "─".repeat(60);
+  const screen = ["❯ How do tides work?", "", "● Tides come from the Moon's pull.", "", "❯ first queued message", "", "❯ second one,", "  with two lines", "  ⎿  Queued · ctrl+x ctrl+s to send now", "", rule, "❯ Press up to edit queued messages", rule, "  esc to interrupt", ""];
+  writeFileSync(join(dir, "screen.txt"), screen.join("\n"));
+  fakeClaude(queueing, dir, [asked("How do tides work?")], ["sh", "-c", "cat screen.txt; exec cat"]);
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  const status = join(statusDir, `${queueing}.json`);
+  writeFileSync(status, JSON.stringify({ state: "working", at: Date.now() }));
+  try {
+    await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+    await openApp(page, { dir, session: queueing, view: "chat" });
+    const queued = frontChat(page).locator(".chat-queued");
+    await expect(queued.locator(".chat-queued-caption")).toContainText("Queued", { timeout: 10_000 });
+    await expect(queued.getByRole("button", { name: "Edit" })).toBeVisible();
+    await expect(queued.locator(".chat-msg.user.pending")).toHaveText(["first queued message", "second one,\nwith two lines"]);
+  } finally {
+    rmSync(status, { force: true });
+  }
+});
+
+test("the chat shows a running background job, and a foreground agent in place of its tool row", async ({ page }) => {
+  const at = new Date().toISOString();
+  // A background build, as Claude Code logs one (as jobs.spec.ts does): the call, and the result that says it runs.
+  const jobDir = fixtureDir("chat-job");
+  const output = join(jobDir, "build.output");
+  writeFileSync(output, "compiling…\nbuilt 12 files\n");
+  fakeClaude(jobbing, jobDir, [
+    asked("Build it in the background"),
+    { type: "assistant", uuid: crypto.randomUUID(), timestamp: at, message: { content: [{ type: "tool_use", id: "toolu_bg", name: "Bash", input: { command: "bun run build", description: "Run the build", run_in_background: true } }] } },
+    {
+      type: "user",
+      uuid: crypto.randomUUID(),
+      timestamp: at,
+      message: { role: "user", content: [{ tool_use_id: "toolu_bg", type: "tool_result", content: `Command running in background with ID: b1chat. Output is being written to: ${output}. You will be notified when it completes.` }] },
+      toolUseResult: { stdout: "", stderr: "", backgroundTaskId: "b1chat" },
+    },
+    said("The build runs in the background."),
+  ]);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir: jobDir, session: jobbing, view: "chat" });
+  const block = frontChat(page).locator(".chat-activity");
+  const job = block.locator(".chat-doing").filter({ hasText: "Run the build" });
+  await expect(job.locator(".chat-doing-text")).toHaveText(/^Command · Run the build( · built 12 files)?$/, { timeout: 10_000 });
+  await expect(job.locator(".chat-doing-faint")).toHaveText("in the background");
+  await expect(job.locator(".chat-doing-time")).toHaveText(/^\d+s$/);
+
+  // A working session whose last entry is an Agent call with no result yet.
+  const agentDir = fixtureDir("chat-agent");
+  fakeClaude(agenting, agentDir, [
+    asked("Find the flaky test"),
+    { type: "assistant", uuid: crypto.randomUUID(), timestamp: at, message: { content: [{ type: "tool_use", id: "toolu_ag", name: "Agent", input: { description: "Find the flaky test", prompt: "Look through the e2e runs" } }] } },
+  ]);
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  const status = join(statusDir, `${agenting}.json`);
+  writeFileSync(status, JSON.stringify({ state: "working", at: Date.now() }));
+  try {
+    await openApp(page, { dir: agentDir, session: agenting, view: "chat" });
+    const chat = frontChat(page);
+    const line = chat.locator(".chat-activity .chat-doing").filter({ hasText: "Find the flaky test" });
+    await expect(line.locator(".chat-doing-text")).toHaveText("Agent · Find the flaky test", { timeout: 10_000 });
+    await expect(chat.locator(".chat-msg.tool")).toHaveCount(0);
+    await expect(chat.locator(".chat-msg.steps")).toHaveCount(0);
+    // Claude's own turn, not a background job.
+    await expect(line.locator(".chat-doing-faint")).toHaveCount(0);
+    await expect(line.locator(".chat-doing-time")).toHaveText(/^\d+s$/);
+  } finally {
+    rmSync(status, { force: true });
+  }
+});
+
+test("a session named in Claude's text is a chip that opens that session, but not inside code", async ({ page }) => {
+  const dir = fixtureDir("chat-links");
+  fakeClaude(linked, dir, [asked("Polish the checkout page"), said("On it.")]);
+  fakeClaude(linking, dir, [asked("Who is on checkout?"), said(`${linked} is working on it. Not this one: \`${linked}\`.`)]);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: linking, view: "chat" });
+  const chat = frontChat(page);
+  const chip = chat.locator(".chat-msg.assistant .chat-sess");
+  await expect(chip).toHaveCount(1);
+  await expect(chip).toHaveText(linked);
+  await expect(chat.locator(".chat-msg.assistant code")).toHaveText(linked);
+  await chip.click();
+  // The same as a click on its row in the list: the session is shown, in the split that has the keyboard.
+  await expect(sessionRow(page, linked)).toHaveClass(/\bselected\b/);
+  await expect(frontChat(page)).toHaveAttribute("data-chat", linked);
+});
+
+test("scrolled up, the chat stays put and Jump to latest counts what came, then goes to the end", async ({ page }) => {
+  const dir = fixtureDir("chat-scroll");
+  const lines = Array.from({ length: 30 }, (_, i) => [asked(`Question ${i}`), said(`Answer ${i}, with enough words to take a line or two of the chat's width.`)]).flat();
+  const file = fakeClaude(scrolling, dir, lines);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: scrolling, view: "chat" });
+  const chat = frontChat(page);
+  const list = chat.locator(".chat-list");
+  const fromEnd = () => list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await expect(chat.locator(".chat-msg.assistant").last()).toContainText("Answer 29");
+  // At the end, a new message keeps the end in view, with no button.
+  appendFileSync(file, JSON.stringify(said("Answer 30")) + "\n");
+  await expect(chat.locator(".chat-msg.assistant").last()).toHaveText("Answer 30");
+  await expect.poll(fromEnd).toBeLessThanOrEqual(24);
+  const jump = chat.getByRole("button", { name: /Jump to latest/ });
+  await expect(jump).toHaveCount(0);
+  // Scrolled up: new messages don't move it, and the button counts them.
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await expect(jump).toBeVisible();
+  await expect(jump).toHaveText("Jump to latest");
+  appendFileSync(file, [asked("One more"), said("Answer 31")].map((l) => JSON.stringify(l) + "\n").join(""));
+  await expect(jump).toHaveText("Jump to latest2 new");
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
+  await jump.click();
+  await expect(jump).toHaveCount(0);
+  await expect.poll(fromEnd).toBeLessThanOrEqual(24);
+  // A pane too narrow for the margin still shows it (on the message box's top edge).
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await expect(jump).toBeVisible();
+});
+
+test("a code block's Copy copies its code, and a reply copies as plain text or as Markdown", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const dir = fixtureDir("chat-code");
+  const reply = "Run **this**:\n\n```sh\nbun test --watch\necho done\n```";
+  fakeClaude(coding, dir, [asked("How do I run the tests?"), said(reply)]);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: coding, view: "chat" });
+  const chat = frontChat(page);
+  const code = chat.locator(".chat-code");
+  await expect(code.locator(".chat-code-head")).toHaveAttribute("data-lang", "Shell");
+  await code.getByRole("button", { name: "Copy code" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("bun test --watch\necho done\n");
+  // The reply's own buttons show on hover, in the margin.
+  const row = chat.locator(".chat-reply").last();
+  await row.hover();
+  await row.getByRole("button", { name: "Copy as Markdown" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(reply);
+  await row.getByRole("button", { name: "Copy", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^Run this:\n+bun test --watch\necho done\s*$/);
+});

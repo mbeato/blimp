@@ -1,5 +1,5 @@
 // `blimpd usage-scan` (docs/superpowers/specs/2026-11-19-usage-design.md, "Counting"): reads what is
-// new in Claude Code's transcripts and Codex's session files and adds it to the usage database by hour,
+// new in Claude Code's transcripts, Codex's session files and Antigravity's transcripts and adds it to the usage database by hour,
 // account, model, project, helper or not, and tier. blimpd runs it as a child process, so a long first
 // scan (13 GB on claude1) doesn't hold blimpd up. Each file's rows, its seen keys and how far it was read
 // go in one transaction, so a scan stopped half way counts no line twice. Once a day it also keeps a copy
@@ -10,12 +10,13 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, rea
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { accountsDir, readRecord, recordFile } from "../accounts/store";
+import { antigravityDir, antigravitySummary } from "../antigravity";
 import { claudeDir } from "../sessions";
 import { openUsage, usageDir } from "./db";
 import { entryFor, type Entry, pricesFile, readPrices } from "./prices";
 import { accountAt, readTimeline, type Timeline } from "./whose";
 
-export type ScanDirs = { usage?: string; claude?: string; codex?: string; accounts?: string; record?: string; prices?: string };
+export type ScanDirs = { usage?: string; claude?: string; codex?: string; antigravity?: string; accounts?: string; record?: string; prices?: string };
 
 const CHUNK = 8 * 1024 * 1024;
 const COPIES = 7;
@@ -27,6 +28,8 @@ const NL = 0x0a;
 // it doesn't match.
 const CLAUDE_NEEDLES = [Buffer.from('"usage"')];
 const CODEX_NEEDLES = ["token_count", "turn_context", "session_meta"].map((s) => Buffer.from(`"${s}"`));
+const AGY_NEEDLES = [Buffer.from('"input_tokens"')];
+type Kind = "claude" | "codex" | "antigravity";
 
 // What a Codex file keeps between scans: the model and folder of the last turn_context, and the last totals.
 type Kept = { model: string; cwd: string; input: number; cached: number; output: number };
@@ -38,6 +41,31 @@ const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0
 // assistant line too, with model "<synthetic>".
 export const isReply = (j: any) =>
   j?.type === "assistant" && !!j.message?.usage && typeof j.message.usage === "object" && typeof j.message.model === "string" && j.message.model !== "<synthetic>";
+
+// An Antigravity model's family: gemini-4-neon-high is gemini-4-neon, gemini-4-hydrogen-tiered-xhigh is
+// gemini-4-hydrogen. An inference: the ending looks like the thinking level and "tiered" like a tier label,
+// and Google's price page names only the families. A name without that ending is kept as logged.
+export const agyFamily = (model: string) => model.replace(/(?:-tiered)?-(?:low|medium|high|xhigh)$/, "");
+
+// Each Antigravity conversation's transcript.jsonl, and nothing else: transcript_full.jsonl and the chunks
+// beside it hold the same replies again. A folder that isn't there has none.
+function agyTranscripts(dir: string): string[] {
+  const brain = join(dir, "brain");
+  let ids: string[];
+  try {
+    ids = readdirSync(brain);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const id of ids) {
+    const p = join(brain, id, ".system_generated", "logs", "transcript.jsonl");
+    try {
+      if (statSync(p).isFile()) out.push(p);
+    } catch {}
+  }
+  return out;
+}
 
 // Every *.jsonl under dir, at any depth. A folder that isn't there has none.
 function walk(dir: string, out: string[] = []): string[] {
@@ -101,13 +129,14 @@ function readLines(path: string, from: number, size: number, needles: Buffer[], 
 export function scan(dirs: ScanDirs = {}, now = Date.now()): { files: number; replies: number } {
   const claude = dirs.claude ?? claudeDir();
   const codex = dirs.codex ?? (process.env.CODEX_HOME || join(homedir(), ".codex"));
+  const agy = dirs.antigravity ?? antigravityDir();
   const extra = readPrices(dirs.prices ?? pricesFile()).extra;
   const timeline = readTimeline(dirs.accounts ?? accountsDir());
   const recordId = readRecord(dirs.record ?? recordFile())?.id ?? "";
   const dir = dirs.usage ?? usageDir();
   const db = openUsage(dir)!;
   try {
-    const result = scanWith(db, claude, codex, extra, timeline, recordId, now);
+    const result = scanWith(db, claude, codex, agy, extra, timeline, recordId, now);
     dailyCopy(db, dir, now);
     return result;
   } finally {
@@ -133,7 +162,7 @@ function dailyCopy(db: Database, dir: string, now: number) {
   }
 }
 
-function scanWith(db: Database, claude: string, codex: string, extra: Record<string, Entry>, timeline: Timeline | undefined, recordId: string, now: number) {
+function scanWith(db: Database, claude: string, codex: string, agy: string, extra: Record<string, Entry>, timeline: Timeline | undefined, recordId: string, now: number) {
   const known = new Map<string, { at: number; extra: string | null }>();
   for (const f of db.query("select path, at, extra from files").all() as { path: string; at: number; extra: string | null }[]) known.set(f.path, f);
   const seen = db.query("insert or ignore into seen values (?, ?)");
@@ -153,7 +182,7 @@ function scanWith(db: Database, claude: string, codex: string, extra: Record<str
   const walked = new Set<string>();
 
   // One file: its new lines summed by row key, then added with its seen keys and new place, together.
-  const readFile = db.transaction((path: string, from: number, size: number, isCodex: boolean, keptText: string | null) => {
+  const readFile = db.transaction((path: string, from: number, size: number, kind: Kind, keptText: string | null) => {
     const sums = new Map<string, Row>();
     const count = (r: Omit<Row, "replies">) => {
       const key = `${r.hour}\0${r.account}\0${r.model}\0${r.project}\0${r.helper}\0${r.tier}`;
@@ -226,17 +255,39 @@ function scanWith(db: Database, claude: string, codex: string, extra: Record<str
       }
     };
 
-    const at = readLines(path, from, size, isCodex ? CODEX_NEEDLES : CLAUDE_NEEDLES, isCodex ? codexLine : claudeLine);
+    // An Antigravity reply: a line with input_tokens, counted per reply (not a running total). input_tokens
+    // leaves out the cached part (the next reply's cache read is this one's input plus cache read), so both
+    // are stored as logged. No folder in the transcript: the conversation's workspace from Antigravity's index.
+    let agyProject: string | undefined;
+    const agyLine = (line: string) => {
+      let j: any;
+      try {
+        j = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (typeof j?.input_tokens !== "number") return;
+      const ms = typeof j.created_at === "string" ? Date.parse(j.created_at) : NaN;
+      if (Number.isNaN(ms)) return;
+      agyProject ??= antigravitySummary(path.split("/").at(-4)!, agy)?.dirs[0] ?? "";
+      const model = typeof j.model === "string" ? agyFamily(j.model) : "";
+      count({ hour: Math.floor(ms / 3_600_000), account: "antigravity", model, project: agyProject, helper: 0, tier: "", input: num(j.input_tokens), output: num(j.output_tokens), cacheRead: num(j.cache_read_tokens), write5m: 0, write1h: 0 });
+    };
+
+    const isCodex = kind === "codex";
+    const [needles, each] = isCodex ? [CODEX_NEEDLES, codexLine] : kind === "antigravity" ? [AGY_NEEDLES, agyLine] : [CLAUDE_NEEDLES, claudeLine];
+    const at = readLines(path, from, size, needles, each);
     for (const r of sums.values())
       add.run({ $hour: r.hour, $account: r.account, $model: r.model, $project: r.project, $helper: r.helper, $tier: r.tier, $replies: r.replies, $input: r.input, $output: r.output, $cacheRead: r.cacheRead, $write5m: r.write5m, $write1h: r.write1h });
     setFile.run(path, at, isCodex ? JSON.stringify(kept) : null);
   });
 
-  for (const [top, isCodex] of [
-    [join(claude, "projects"), false],
-    [join(codex, "sessions"), true],
+  for (const [kind, paths] of [
+    ["claude", walk(join(claude, "projects"))],
+    ["codex", walk(join(codex, "sessions"))],
+    ["antigravity", agyTranscripts(agy)],
   ] as const) {
-    for (const path of walk(top)) {
+    for (const path of paths) {
       walked.add(path);
       let size: number;
       try {
@@ -247,7 +298,7 @@ function scanWith(db: Database, claude: string, codex: string, extra: Record<str
       const k = known.get(path);
       // Equal: nothing new. Smaller: rewritten or cut, left alone rather than counted again.
       if (k && size <= k.at) continue;
-      readFile(path, k?.at ?? 0, size, isCodex, k?.extra ?? null);
+      readFile(path, k?.at ?? 0, size, kind, k?.extra ?? null);
       files++;
     }
   }

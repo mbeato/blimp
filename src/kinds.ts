@@ -7,7 +7,8 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, basename } from "node:path";
+import { antigravityModelLabel } from "./antigravity";
 import { HttpError } from "./files";
 import { browserReady } from "./browser/service";
 import { browserMcpConfigPath, mcpConfigPath, selfCommand } from "./browser/mcp";
@@ -21,18 +22,19 @@ export type Kind = { id: string; label: string; available: boolean; note?: strin
 // shell itself). Arguments go to the script as "$@", never pasted into it.
 export type Launch = { script?: string; args: string[]; env?: Record<string, string> };
 
-// kind: a custom kind that runs Claude Code may say which built-in kind it is (sessionKind).
-type Custom = { id: string; label: string; command: string[]; env: Record<string, string>; kind?: "claude" | "claude-glm" };
+export type Harness = "claude" | "glm" | "codex" | "antigravity" | "shell" | "run" | "custom";
+export type Pill = { harness: Harness; text: string };
+export type Custom = { id: string; label: string; command: string[]; env: Record<string, string>; kind?: "claude" | "claude-glm" | "antigravity" };
 type KindsFile = { kinds: Custom[]; glm: { model?: string; fast?: string }; note?: string };
 
 // run: a command Claude handed over, started by runs.ts (never from the kinds menu).
-const BUILT_IN = ["claude", "claude-glm", "codex", "shell", "codex-login", "run"];
+const BUILT_IN = ["claude", "claude-glm", "codex", "antigravity", "shell", "codex-login", "run"];
 
-// Only these two are Claude Code: they can resume a conversation.
-export const CLAUDE_KINDS = ["claude", "claude-glm"];
+// Legacy Claude Code IDs kept for callers that haven't moved to isClaudeKind() yet.
+export const CLAUDE_KINDS = ["claude", "claude-glm", "claude-morph", "claude-glm-morph"];
 
 // The small label a session row shows (none for Claude Code and a shell).
-const SHORT: Record<string, string> = { "claude-glm": "GLM", codex: "Codex", "codex-login": "Codex sign-in", run: "Run" };
+const SHORT: Record<string, string> = { "claude-glm": "GLM", codex: "Codex", antigravity: "Antigravity", "codex-login": "Codex sign-in", run: "Run" };
 
 export const kindsFile = () => join(blimpDir(), "kinds.json");
 export const zaiKeyFile = (home = homedir()) => join(home, ".config", "zai", "key");
@@ -75,7 +77,8 @@ function parseKinds(f: any): KindsFile {
       throw new Error(`${what} needs a command: a list of words, like ["aider", "--model", "x"]`);
     if (k.env !== undefined && (!isStrings(k.env) || !Object.keys(k.env).every((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n))))
       throw new Error(`${what} has an env that isn't names and text`);
-    if (k.kind !== undefined && !CLAUDE_KINDS.includes(k.kind)) throw new Error(`${what} can run Claude Code only as "claude" or "claude-glm"`);
+    if (k.kind !== undefined && k.kind !== "claude" && k.kind !== "claude-glm" && k.kind !== "antigravity")
+      throw new Error(`${what} can run as only "claude", "claude-glm", or "antigravity"`);
     kinds.push({ id: k.id, label: k.label.trim(), command: k.command, env: k.env ?? {}, ...(k.kind && { kind: k.kind }) });
   }
   const glm = f.glm ?? {};
@@ -89,7 +92,7 @@ function parseKinds(f: any): KindsFile {
 // where nvm is set up. One shell for all of them, kept 30 s. Finding nothing (a profile that hung or
 // failed) isn't kept: the next call asks again.
 // npx runs the browser MCP (browser/mcp.ts).
-const LOOK_FOR = ["claude", "codex", "npx"];
+const LOOK_FOR = ["claude", "codex", "agy", "npx"];
 let found: { at: number; key: string; names: Promise<Set<string>> } | undefined;
 
 export function installed(file = kindsFile()): Promise<Set<string>> {
@@ -166,6 +169,7 @@ export function listKinds(have: Set<string>, home = homedir(), file = kindsFile(
       available: have.has("codex"),
       note: !have.has("codex") ? missing("codex") : existsSync(codexAuth(home)) ? "signed in" : "not signed in",
     },
+    ...(have.has("agy") ? [{ id: "antigravity", label: "Antigravity", available: true }] : []),
     ...custom.kinds.map((k) => ({ id: k.id, label: k.label, available: have.has(k.command[0]), ...(!have.has(k.command[0]) && { note: missing(k.command[0]) }) })),
   ];
   // A bad kinds.json shows where its kinds would be, greyed, saying what's wrong.
@@ -174,7 +178,7 @@ export function listKinds(have: Set<string>, home = homedir(), file = kindsFile(
   return kinds;
 }
 
-// How to start kind `id`, or 400 if it's unknown or can't start here. resume: Claude Code only.
+// How to start kind `id`, or 400 if it's unknown or can't start here.
 // Claude Code and Codex always get blimp's MCP (the show tool, visuals/mcp.ts), and the server browser's too when
 // there's a Chrome to run and npx to run that MCP with (browser: whether the first holds; a parameter for tests):
 // Claude Code gets the config file with both then (browser/mcp.json), else the one with blimp's only.
@@ -202,6 +206,10 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
   if (!kind.available) throw new HttpError(400, `${kind.label} can't start here: ${kind.note}`);
   if (id === "shell") return { args: [] };
   if (id === "claude") return { script: 'exec claude "$@"', args: claudeArgs };
+  if (id === "antigravity") {
+    const modelArgs = opts.model && !resume ? ["--model", opts.model] : [];
+    return { script: 'exec agy "$@"', args: ["agy", ...modelArgs, ...resumeArgs] };
+  }
   if (id === "codex") {
     // Codex takes MCP servers as config overrides; values are TOML, which JSON strings and arrays are.
     // env_vars: Codex gives an MCP server only a few variables of its own (HOME, PATH…) plus the ones
@@ -240,10 +248,95 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
       env: { BLIMP_ZAI_TOKEN: zaiKey(home) },
     };
   }
-  const custom = readKindsFile(file).kinds.find((k) => k.id === id)!;
-  // One that runs Claude Code as a built-in kind resumes like it does: the conversation goes to its
-  // command last (the first message, added by POST /sessions, after it), as to Claude Code.
-  return { script: 'exec "$@"', args: ["blimp", ...custom.command, ...(custom.kind && resume ? resumeArgs : [])], env: custom.env };
+  const customKinds = readKindsFile(file).kinds;
+  const custom = customKinds.find((k) => k.id === id)!;
+  const canResume = isClaudeKind(id, customKinds) || isAntigravityKind(id, customKinds);
+  return { script: 'exec "$@"', args: ["blimp", ...custom.command, ...(canResume ? resumeArgs : [])], env: custom.env };
+}
+
+// True when a custom kind runs the Antigravity CLI (`agy`).
+export function isAntigravityCommand(command: string[]): boolean {
+  return !!command.length && basename(command[0]) === "agy";
+}
+
+// Effective built-in kind a kind ID behaves as (explicit `kind`, `agy` command, or itself).
+export function effectiveKind(id: string, custom: Custom[] = []): string {
+  const entry = custom.find((k) => k.id === id);
+  if (!entry) return id;
+  if (entry.kind) return entry.kind;
+  if (isAntigravityCommand(entry.command)) return "antigravity";
+  return id;
+}
+
+export function isClaudeKind(id: string, custom: Custom[] = []): boolean {
+  const eff = effectiveKind(id, custom);
+  return CLAUDE_KINDS.includes(id) || eff === "claude" || eff === "claude-glm";
+}
+
+export function isAntigravityKind(id: string, custom: Custom[] = []): boolean {
+  return effectiveKind(id, custom) === "antigravity";
+}
+
+// Extracts the model from `--model <val>` or `--model=<val>` in a custom kind's command.
+export function customKindModel(command: string[]): string | undefined {
+  for (let i = 0; i < command.length; i++) {
+    const arg = command[i];
+    if (arg === "--model") {
+      const next = command[i + 1]?.trim();
+      if (next && !next.startsWith("-")) return next;
+    } else if (arg.startsWith("--model=")) {
+      const val = arg.slice("--model=".length).trim();
+      if (val) return val;
+    }
+  }
+  return undefined;
+}
+
+export function harnessOf(kind: string, custom: Custom[] = []): Harness {
+  const eff = effectiveKind(kind, custom);
+  if (eff === "claude" || eff === "claude-morph") return "claude";
+  if (eff === "claude-glm" || eff === "claude-glm-morph") return "glm";
+  if (eff === "codex" || eff === "codex-login") return "codex";
+  if (eff === "antigravity") return "antigravity";
+  if (eff === "shell") return "shell";
+  if (eff === "run") return "run";
+  return "custom";
+}
+
+function glmLabel(model: string | undefined): string {
+  const id = model?.trim().replace(/\[1m\]$/i, "");
+  if (!id) return "GLM";
+  if (/^glm(?:$|[-_\s\d])/i.test(id)) {
+    const rest = id.replace(/^glm[-_\s]*/i, "").trim();
+    return rest ? `GLM ${Array.from(rest).slice(0, 18).join("")}` : "GLM";
+  }
+  return `GLM · ${modelLabel(id)}`;
+}
+
+export function pillFor(kind: string, model: string | undefined, custom: Custom[] = [], glmModel?: string): Pill {
+  const harness = harnessOf(kind, custom);
+  const entry = custom.find((k) => k.id === kind);
+  const trimmed = model?.trim();
+  switch (harness) {
+    case "claude": {
+      const base = kind === "claude" ? "Claude" : (entry?.label ?? kind);
+      return { harness, text: trimmed ? `${base} · ${modelLabel(trimmed)}` : base };
+    }
+    case "glm":
+      return { harness, text: kind === "claude-glm" ? glmLabel(trimmed || glmModel?.trim()) : (entry?.label ?? kind) };
+    case "codex":
+      return { harness, text: kind === "codex-login" ? "Codex sign-in" : "Codex" };
+    case "antigravity": {
+      const short = antigravityModelLabel(trimmed || (entry ? customKindModel(entry.command) : undefined));
+      return { harness, text: short ? `AGY · ${short}` : "AGY" };
+    }
+    case "shell":
+      return { harness, text: "Shell" };
+    case "run":
+      return { harness, text: "Run" };
+    case "custom":
+      return { harness, text: entry?.label ?? kind };
+  }
 }
 
 // Text as one shell word, whatever is in it.

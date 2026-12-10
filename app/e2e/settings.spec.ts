@@ -6,7 +6,8 @@ import { expect, test } from "@playwright/test";
 import { fixtureDir, frontTab, frontTerm, killSession, openSessionTab, startSession } from "./helpers";
 
 const session = `blimpe2e-settings-${process.pid}`;
-test.afterAll(() => killSession(session));
+const viewSession = `blimpe2e-settingsview-${process.pid}`;
+test.afterAll(() => (killSession(session), killSession(viewSession)));
 
 test("theme, terminal text size and autosave apply at once and are kept over a reload", async ({ page }) => {
   const dir = fixtureDir("settings");
@@ -44,4 +45,19 @@ test("theme, terminal text size and autosave apply at once and are kept over a r
   await expect(page.locator(".dialog.settings").getByLabel("Autosave")).not.toBeChecked();
   await page.locator(".dialog.settings").getByRole("button", { name: "Reset all" }).click();
   await expect(page.locator("html")).not.toHaveAttribute("data-theme", /./);
+});
+
+test("Open sessions as is a terminal setting, and the choice is kept", async ({ page }) => {
+  const dir = fixtureDir("settings-view");
+  startSession(viewSession, dir);
+  await openSessionTab(page, dir);
+  const saved = () => page.evaluate(() => JSON.parse(localStorage.getItem("blimp.settings") ?? "{}").sessionView);
+  await page.keyboard.press("Meta+,");
+  const row = page.locator(".dialog.settings").getByLabel("Open sessions as");
+  // openApp starts every spec on Terminal; the app itself ships on Chat.
+  await expect(row).toHaveValue("terminal");
+  await row.selectOption("chat");
+  await expect.poll(saved).toBe("chat");
+  await row.selectOption("Terminal");
+  await expect.poll(saved).toBe("terminal");
 });

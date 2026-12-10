@@ -8,7 +8,7 @@ import { decodeLayout, encodeLayout, newLayout, openTab, type Layout } from "./t
 
 // A place to open: a folder on a server (dir missing: Home), with a session to show there.
 // A new window starts from one, and ⌘K in another window hands one over.
-export type Place = { server?: string; dir?: string; session?: string };
+export type Place = { server?: string; dir?: string; session?: string; scoped?: boolean };
 
 export function placeFromQuery(query: string): Place {
   const q = new URLSearchParams(query);
@@ -17,6 +17,7 @@ export function placeFromQuery(query: string): Place {
     const v = q.get(k);
     if (v) p[k] = v;
   }
+  if (q.get("scoped") === "1") p.scoped = true;
   return p;
 }
 
@@ -27,11 +28,14 @@ export function placeQuery(p: Place, base = ""): string {
     if (p[k]) q.set(k, p[k]!);
     else q.delete(k);
   }
+  if (p.scoped) q.set("scoped", "1");
+  else q.delete("scoped");
   return q.toString();
 }
 
 // A place as a window's tabs: Home, plus the folder's tab in front when it isn't Home.
-export const layoutFor = (p: Place & { server: string }): Layout => openTab(newLayout(p.server), p.server, p.dir ?? null, p.session);
+export const layoutFor = (p: Place & { server: string }): Layout =>
+  openTab(newLayout(p.server), p.server, p.dir ?? null, p.session, p.scoped ? { scoped: true } : undefined);
 
 // The URL wins (it's kept current, so a reload stays put); a new window starts from the layout
 // or place Rust handed it (window.__blimpInit). null: neither, so this is the app starting up.
@@ -154,19 +158,22 @@ export async function setWindowTitle(title: string) {
     .catch(() => {});
 }
 
-// Every session this window has in a split, in any tab ("<server key>/<name>"). Resolves to what
-// every window shows, by window label, as does each "shown" event after it.
-export type Shown = Record<string, string[]>;
-export async function setShown(sessions: string[]): Promise<Shown> {
-  if (!inTauri()) return {};
-  return invoke<Shown>("set_shown", { sessions }).catch(() => ({}));
+// Every session this window explicitly claims, in any tab ("<server key>/<name>"), and the
+// unscoped projects ("<server key>\n<dir>") it has open. Resolves to claimed sessions per window
+// and the primary owner window per project, as does each "ownership" event after it.
+export type Ownership = { claimed: Record<string, string[]>; primary: Record<string, string> };
+const EMPTY_OWNERSHIP: Ownership = { claimed: {}, primary: {} };
+
+export async function setOwnership(claimed: string[], unscopedProjects: string[]): Promise<Ownership> {
+  if (!inTauri()) return EMPTY_OWNERSHIP;
+  return (await invoke<Ownership>("set_ownership", { claimed, unscopedProjects }).catch(() => null)) ?? EMPTY_OWNERSHIP;
 }
 
-export async function onShown(fn: (s: Shown, me: string) => void): Promise<() => void> {
+export async function onOwnership(fn: (o: Ownership, me: string) => void): Promise<() => void> {
   if (!inTauri()) return () => {};
   const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const w = getCurrentWebviewWindow();
-  return w.listen<Shown>("shown", (e) => fn(e.payload, w.label));
+  return w.listen<Ownership>("ownership", (e) => fn(e.payload, w.label));
 }
 
 export async function windowLabel(): Promise<string> {
