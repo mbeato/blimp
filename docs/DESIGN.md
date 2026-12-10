@@ -66,6 +66,7 @@ type Session = {
   dir: string;           // real path Claude runs in
   cmd: string;
   kind: string;          // the kind it was started with (see Kinds); else claude if Claude's status file was found or cmd mentions claude, else shell
+  chat?: true;           // when blimpd can serve the session's conversation on the chat socket (a Claude Code kind: harness claude or glm, see Chat); absent otherwise
   label?: string;        // short label: for claude, its model's short name once known (see Jobs, context and work); for other kinds but shell, GLM, Codex, Codex sign-in, a custom kind's label
   sessionId?: string;    // Claude's conversation id
   transcript?: string;   // the conversation's file, once Claude has written one: another session can read it (Copy Reference)

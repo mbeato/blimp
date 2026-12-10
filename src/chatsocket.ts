@@ -10,7 +10,7 @@ import { answer } from "./answer";
 import { cleanText } from "./prompt";
 import { existsSync } from "node:fs";
 import { isClaudeKind, readKindsFile } from "./kinds";
-import { claudeDir, type Session, transcriptPath } from "./sessions";
+import { chatable, claudeDir, type Session, transcriptPath } from "./sessions";
 import { Asking, findSession, forget, release, typed, type Typist, typist, wasTyped } from "./typing";
 import { isUpload, MAX_FILES } from "./uploads";
 
@@ -54,7 +54,7 @@ const send = (ws: ServerWebSocket<ChatData>, m: object) => ws.data.closed || ws.
 const find = findSession;
 
 const isClaudeChat = (s: Session) =>
-  s.harness !== undefined ? s.harness === "claude" || s.harness === "glm" : isClaudeKind(s.kind, readKindsFile().kinds);
+  s.harness !== undefined ? chatable(s.harness) : isClaudeKind(s.kind, readKindsFile().kinds);
 
 // The current conversation from the start: the last 200 messages.
 async function loadHistory(ws: ServerWebSocket<ChatData>) {

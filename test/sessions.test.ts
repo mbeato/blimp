@@ -4,6 +4,7 @@ import { appendFileSync, chmodSync, mkdtempSync, mkdirSync, readFileSync, realpa
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  chatable,
   checkZmxDir,
   deriveState,
   formatList,
@@ -197,7 +198,7 @@ test("listSessions joins zmx with Claude's session file, transcript and blimp's 
   const noMarkers = join(home, "no-markers.json");
   const noKinds = join(home, "no-kinds.json");
   expect(listSessions(home, zmxOut, join(home, "status"), join(home, "no-kind-memo.json"), {}, { since: 0, seen: {} }, {}, true, true, {}, {}, noAgy, noConv, noMarkers, noKinds)).toEqual([
-    { name: "web-1", pid: 42, clients: 1, created: 5, kind: "claude", harness: "claude", pill: { harness: "claude", text: "Claude" }, dir: "/home/u/web/src", cmd: "claude", sessionId: "s1", transcript: join(home, "projects", "-home-u-web", "s1.jsonl"), title: "Web work", status: "busy", waitingFor: undefined, updatedAt: 123, state: "working", stateSince: 123, unread: false },
+    { name: "web-1", pid: 42, clients: 1, created: 5, kind: "claude", harness: "claude", chat: true, pill: { harness: "claude", text: "Claude" }, dir: "/home/u/web/src", cmd: "claude", sessionId: "s1", transcript: join(home, "projects", "-home-u-web", "s1.jsonl"), title: "Web work", status: "busy", waitingFor: undefined, updatedAt: 123, state: "working", stateSince: 123, unread: false },
     { name: "sh-2", pid: 43, clients: 0, created: 6, kind: "shell", harness: "shell", pill: { harness: "shell", text: "Shell" }, dir: realpathSync("/tmp"), cmd: "", sessionId: undefined, title: "(new session)", status: "", waitingFor: undefined, updatedAt: undefined, state: "waiting", stateSince: 7000, unread: false },
   ]);
   // No reply yet: no model, so no label.
@@ -260,6 +261,12 @@ test("listSessions adds a Claude session's background jobs, context and git fold
   expect(r.jobs).toMatchObject([{ id: "b5bbkbpfm", status: "stopped" }]);
   expect(r.jobs![0].endedAt).toBeGreaterThan(started);
   rmSync(home, { recursive: true, force: true });
+});
+
+test("chat is set for Claude-harness sessions only", () => {
+  expect(chatable("claude")).toBe(true);
+  expect(chatable("glm")).toBe(true);
+  for (const h of ["codex", "antigravity", "shell", "run", "custom"] as const) expect(chatable(h)).toBe(false);
 });
 
 test("a session remembered as a shell that Claude now runs in is Claude Code", async () => {

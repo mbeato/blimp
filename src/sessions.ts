@@ -56,6 +56,7 @@ export type Session = ZmxSession & {
   // "claude" if Claude runs in it, "antigravity" if agy runs in it, else "shell".
   kind: string;
   harness: Harness;
+  chat?: true; // its conversation can be shown as chat (chatsocket.ts); absent for kinds without a reader
   pill: Pill;
   marker?: Marker;
   label?: string; // the small label: Claude Code's model (Opus…), or the kind's for others but a shell: GLM, Codex…
@@ -93,6 +94,9 @@ export type Session = ZmxSession & {
 };
 
 export type State = "working" | "waiting" | "done" | "unknown";
+
+// Whether blimpd can serve this session's conversation as chat (chatsocket.ts). Stage 1: Claude Code only.
+export const chatable = (harness: Harness) => harness === "claude" || harness === "glm";
 
 export const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
@@ -419,6 +423,7 @@ export function listSessions(
       ...z,
       kind,
       harness,
+      ...(chatable(harness) && { chat: true as const }),
       pill,
       ...(marker && { marker }),
       // Claude Code's row shows its model once it has replied; other kinds keep their kind's label.
