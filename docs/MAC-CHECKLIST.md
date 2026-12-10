@@ -326,7 +326,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **A run of tool calls is one row; the running command is named.**
   Do: ask Claude for a task that runs several commands in a row (for example "run the tests, then git status, then list the files").
-  Expect: while a command runs, a small line at the end of the chat (on the left, with a spinning ring) says "Running `<command>`", cut with "…" if it is long, with how long it has run counting up, and Stop is beside Send. The finished calls in a row show as one "N steps" line that opens to each call on a click and stays open as more are added.
+  Expect: while a command runs, a small line at the end of the chat (on the left, with a spinning ring) says "Running `<command>`", cut with "…" if it is long, with how long it has run counting up, and Stop is beside Send. Between commands, while Claude thinks, the line says "Working…" and, fainter, the last command it ran (not one from before your message). The finished calls in a row show as one "N steps" line that opens to each call on a click and stays open as more are added.
 
 - [ ] **A foreground agent.**
   Do: ask Claude to use one agent (subagent) for a task that takes a while, for example "use an agent to find where the chat socket is opened".

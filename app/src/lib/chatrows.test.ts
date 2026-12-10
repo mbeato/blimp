@@ -92,6 +92,17 @@ test("working with nothing pending: Working…, unless a reply is being written"
   expect(activity({ messages: [tool("t1", "Ran `x`", null)], working: true, draft: true, asked: false }).front.map((d) => d.id)).toEqual(["t1"]);
 });
 
+test("working with nothing pending names the turn's last finished tool, not one from before the last message", () => {
+  const turn = [user("a", "hi"), tool("t1", "Read a.ts"), tool("t2", "Ran `bun test`"), says("b", "Tests pass, now the build")];
+  expect(activity({ messages: turn, working: true, draft: false, asked: false }).front).toEqual([{ id: "working", label: "Working…", line: "Ran `bun test`" }]);
+  const before = [user("a", "hi"), tool("t1", "Ran `bun test`"), says("b", "done"), user("c", "and now?")];
+  expect(activity({ messages: before, working: true, draft: false, asked: false }).front).toEqual([{ id: "working", label: "Working…" }]);
+  // A pending tool still wins, and the finished one stays in the rows.
+  const pending = [...turn, tool("t3", "Ran `bun run build`", null)];
+  expect(activity({ messages: pending, working: true, draft: false, asked: false }).front).toEqual([{ id: "t3", label: "Running `bun run build`", since: 3 }]);
+  expect(rows(turn, pendingTools(turn, true)).map((r) => (r.kind === "steps" ? r.id : r.m.id))).toEqual(["a", "t1", "b"]);
+});
+
 const job = (id: string, status: Job["status"], o: Partial<Job> = {}): Job => ({ id, kind: "bash", label: `job ${id}`, startedAt: 100, status, ...o });
 
 test("while a prompt card is up nothing is in front, but jobs are still in the background", () => {

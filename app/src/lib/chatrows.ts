@@ -65,6 +65,17 @@ export type Doing = { id: string; kind?: string; label: string; since?: number; 
 
 const AGENT = new Set(["Agent", "Task"]);
 
+// The current turn's latest finished tool (after the last user message, whatever came after it), as the working
+// line's second part: what Claude did last.
+function lastDone(messages: ChatMessage[]): { line?: string } {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === "user") break;
+    if (m.role === "tool") return { line: m.summary };
+  }
+  return {};
+}
+
 // What the activity block shows. draft: a reply is being written. asked: a prompt card is up.
 // front: Claude's own turn, while it works and asks nothing: each pending tool, else "Working…" unless the reply
 // being written says it. back: the background jobs that run, whatever Claude's turn does.
@@ -73,7 +84,7 @@ export function activity(o: { messages: ChatMessage[]; working: boolean; draft: 
   const front: Doing[] = pending.map((t) =>
     AGENT.has(t.name) ? { id: t.id, kind: "Agent", label: t.summary.replace(/^Agent: /, ""), since: t.at } : { id: t.id, label: nowDoing(t), since: t.at },
   );
-  if (!front.length && o.working && !o.asked && !o.draft) front.push({ id: "working", label: "Working…" });
+  if (!front.length && o.working && !o.asked && !o.draft) front.push({ id: "working", label: "Working…", ...lastDone(o.messages) });
   const back = (o.jobs ?? [])
     .filter((j) => j.status === "running")
     .map((j) => ({ id: j.id, kind: KIND_WORD[j.kind], label: j.label, since: j.startedAt, ...(j.lastLine && { line: j.lastLine }) }));
