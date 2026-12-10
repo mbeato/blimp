@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { draftFrom, sameStart } from "../src/draft";
+import { boxText, draftFrom, queuedFrom, sameStart } from "../src/draft";
 
 const screen = (name: string) => readFileSync(join(import.meta.dir, "fixtures/draft", name), "utf8");
 
@@ -48,4 +48,26 @@ test("sameStart: the same words as Markdown, or a beginning of them", () => {
   expect(sameStart("How Ocean", "How Ocean Tides Work and much more")).toBe(true);
   expect(sameStart("Why tides happen", "How Ocean Tides Work")).toBe(false);
   expect(sameStart("", "How Ocean Tides Work")).toBe(false);
+});
+
+// The queued-message screens are built from the layout a probe of Claude Code 2.1.341 showed (60 columns here).
+test("queuedFrom: the messages above the Queued line, each wrapped line joined, the reply above never one", () => {
+  expect(queuedFrom(screen("queued.txt"))).toEqual(["first queued message", "second one,\nwith two lines"]);
+  // The reply's bullet is off the top of the screen: its indented lines are still not a message.
+  expect(queuedFrom(screen("queued-wrapped.txt"))).toEqual([
+    "please also check whether the tide tables for the harbour are right before you finish, and say which source you used",
+  ]);
+});
+
+test("queuedFrom: nothing queued without the Queued line", () => {
+  for (const f of ["stream-start.txt", "done.txt", "box-text.txt"]) expect([f, queuedFrom(screen(f))]).toEqual([f, []]);
+});
+
+test("boxText: the input box's text, unwrapped; empty for its placeholder or a bare ❯", () => {
+  expect(boxText(screen("box-text.txt"))).toBe("first queued message\nsecond one,\nwith two lines");
+  expect(boxText(screen("box-wrapped.txt"))).toBe(
+    "please also check whether the tide tables for the harbour are right before you finish, and say which source you used",
+  );
+  expect(boxText(screen("queued.txt"))).toBe("");
+  expect(boxText(screen("stream-start.txt"))).toBe("");
 });

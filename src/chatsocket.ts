@@ -7,7 +7,7 @@
 import type { ServerWebSocket } from "bun";
 import { type ChatMessage, type ChatScan, newScan, readAppended, readLast } from "./chat";
 import { answer } from "./answer";
-import { draftFrom, sameStart } from "./draft";
+import { boxText, draftFrom, queuedFrom, sameStart } from "./draft";
 import { cleanText } from "./prompt";
 import { existsSync } from "node:fs";
 import { isClaudeKind, readKindsFile } from "./kinds";
@@ -33,6 +33,7 @@ export type ChatData = {
   drafts?: boolean;
   draft?: string; // the text last sent, "" or undefined for none
   logged?: string; // the text of the current turn's latest assistant message
+  queued?: string[]; // the queued messages last sent (draft.ts queuedFrom)
   hot?: number; // read the screen until this time, though the status doesn't say working yet
   screen?: (name: string) => Promise<string>; // the session's screen as text; a test's stand-in
 };
@@ -58,17 +59,85 @@ function noteLogged(d: ChatData, messages: ChatMessage[]) {
 
 // The live preview: while Claude may be writing a reply, its screen is read, and the draft on it sent when it
 // changed. Not one the transcript already has: that one the client shows formatted. text "" clears the draft.
-async function sendDraft(ws: ServerWebSocket<ChatData>) {
+// The same read gives the messages Claude Code holds queued, sent when they changed; [] clears them.
+async function sendScreen(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
   if (!d.drafts) return;
   let text = "";
-  if (d.scan && (d.session?.state === "working" || Date.now() < (d.hot ?? 0) || d.draft)) {
-    const draft = draftFrom(await (d.screen ?? readScreen)(d.name));
+  let queued: string[] = [];
+  if (d.scan && (d.session?.state === "working" || Date.now() < (d.hot ?? 0) || d.draft || d.queued?.length)) {
+    const screen = await (d.screen ?? readScreen)(d.name);
+    const draft = draftFrom(screen);
     if (draft && !(d.logged && sameStart(draft, d.logged))) text = draft;
+    queued = queuedFrom(screen);
   }
-  if (d.closed || text === (d.draft ?? "")) return;
-  d.draft = text;
-  send(ws, { type: "draft", text });
+  if (d.closed) return;
+  if (text !== (d.draft ?? "")) {
+    d.draft = text;
+    send(ws, { type: "draft", text });
+  }
+  if (JSON.stringify(queued) !== JSON.stringify(d.queued ?? [])) {
+    d.queued = queued;
+    send(ws, { type: "queued", messages: queued });
+  }
+}
+
+// How long Up has to bring the queue into Claude's input box, and the time between Ctrl+U presses.
+const UP_MS = 2000;
+const CLEAR_MS = 150;
+// Ends an unqueue's presses early: the box is empty (Cleared) or still holds text after all it may take (Stuck).
+class Cleared extends Error {}
+class Stuck extends Error {
+  constructor(readonly text: string) {
+    super("Claude's input box still holds the text. Open the terminal.");
+  }
+}
+
+// The messages Claude Code holds queued, taken back: Up pulls them all into its input box (only while its queue shows:
+// with none, Up recalls an old prompt), their text is read off the screen, and Ctrl+U empties the box, a line per one
+// or two presses. One write in the typing queue, so nothing else is typed in between. Resolves with the text; throws
+// why not, or Stuck (with the text) when the box couldn't be emptied.
+async function unqueue(d: ChatData, id: string): Promise<string> {
+  const screen = () => (d.screen ?? readScreen)(d.name);
+  let text = "";
+  let presses = 0; // the most Ctrl+U the box's lines allow
+  try {
+    await typed(
+      d.typist,
+      id,
+      async () => {
+        if ((await find(d.name))?.state === "waiting") throw new Asking();
+        const s = await screen();
+        if (!queuedFrom(s).length) throw new Error("nothing is queued any more");
+        // As many Ctrl+U as could be needed for a box as tall as the screen: the presses stop once it is empty.
+        return ["\x1b[A", ...Array(2 * s.split("\n").length + 4).fill("\x15")];
+      },
+      async (i) => {
+        if (i === 1) {
+          for (const end = Date.now() + UP_MS; ; await Bun.sleep(100)) {
+            const s = await screen();
+            text = queuedFrom(s).length ? "" : boxText(s);
+            if (text) {
+              const box = s.split("\n").map((l) => l.trimEnd()).flatMap((l, j) => (l.startsWith("─") ? [j] : [])).slice(-2);
+              presses = 2 * (box[1] - box[0] - 1) + 4;
+              return;
+            }
+            if (Date.now() > end) throw new Error("Claude's screen didn't show the queued messages in its box. Open the terminal.");
+          }
+        }
+        await Bun.sleep(CLEAR_MS - 50); // write waits 50 ms before each part
+        if (!boxText(await screen())) throw new Cleared();
+        if (i > presses) throw new Stuck(text);
+      },
+    );
+  } catch (e) {
+    if (e instanceof Cleared) return text;
+    throw e;
+  }
+  // Every press typed (a box taller than the screen read): one last look.
+  await Bun.sleep(CLEAR_MS);
+  if (boxText(await screen())) throw new Stuck(text);
+  return text;
 }
 
 // The files Claude Code attaches as pictures when it is pasted their path.
@@ -102,6 +171,7 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
   d.fresh = false;
   // The client clears its draft on a reset or a history.
   d.draft = undefined;
+  d.queued = undefined;
   d.logged = undefined;
   if (!isClaudeChat(s) || !s.sessionId) return send(ws, { type: "unreadable" });
   d.file = transcriptPath(claudeDir(), s.sessionId);
@@ -154,7 +224,7 @@ async function tick(ws: ServerWebSocket<ChatData>) {
       noteLogged(d, add);
       if (add.length) send(ws, { type: "append", messages: add });
     }
-    await sendDraft(ws);
+    await sendScreen(ws);
   } catch {
   } finally {
     d.busy = false;
@@ -251,6 +321,18 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
       );
       // The reply can start before the status says working: the preview looks now.
       d.hot = Date.now() + HOT_MS;
+      return send(ws, { type: "ack", id });
+    }
+    if (m.type === "unqueue") {
+      let text: string;
+      try {
+        text = await unqueue(d, id);
+      } catch (e) {
+        if (!(e instanceof Stuck)) throw e;
+        send(ws, { type: "unqueued", id, text: e.text });
+        return fail(e.message);
+      }
+      send(ws, { type: "unqueued", id, text });
       return send(ws, { type: "ack", id });
     }
     // answer, interrupt and deny (answer.ts); anything else is "unknown message".

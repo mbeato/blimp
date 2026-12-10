@@ -189,3 +189,69 @@ test("with drafts off, the screen is never read and no draft is sent", async () 
     expect(drafts(sent)).toEqual([]);
   });
 });
+
+const fixture = (f: string) => readFileSync(join(import.meta.dir, "fixtures/draft", f), "utf8");
+const queuedFrames = (sent: any[]) => sent.filter((m) => m.type === "queued");
+
+test("with drafts on, the queued messages on the screen are sent once, and [] once they are gone", async () => {
+  let screen = fixture("queued.txt");
+  await previewSession("queued", true, () => screen, async (_ws, sent) => {
+    await until(() => queuedFrames(sent).length > 0, "a queued frame");
+    await Bun.sleep(600);
+    expect(queuedFrames(sent)).toEqual([{ type: "queued", messages: ["first queued message", "second one,\nwith two lines"] }]);
+    screen = fixture("stream-start.txt");
+    await until(() => queuedFrames(sent).length === 2, "the queue to clear");
+    expect(queuedFrames(sent)[1]).toEqual({ type: "queued", messages: [] });
+  });
+});
+
+// The typist's zmx client, a stand-in that keeps the keys it is given.
+const fakeClient = (ws: any) => {
+  const keys: string[] = [];
+  Object.assign(ws.data.typist, { proc: { exitCode: null, terminal: { write: (k: string) => keys.push(k) }, kill() {} }, typed: true });
+  return keys;
+};
+
+// The box after Up, with the queue's three lines in it, less one line per Ctrl+U typed (never fewer than `keep`).
+const boxAfter = (keys: string[], keep = 0) => {
+  const lines = ["❯ first queued message", "  second one,", "  with two lines"];
+  const left = lines.slice(0, Math.max(keep, lines.length - keys.filter((k) => k === "\x15").length));
+  const rule = "─".repeat(60);
+  return [...fixture("box-text.txt").split("\n").slice(0, 6), "", rule, ...(left.length ? left : ["❯ "]), rule, "  ⏵⏵ esc to interrupt", ""].join("\n");
+};
+
+test("unqueue with nothing queued on the screen types nothing and says so", async () => {
+  await previewSession("unq-none", true, () => fixture("stream-start.txt"), async (ws, sent) => {
+    const keys = fakeClient(ws);
+    await chatMessage(ws, JSON.stringify({ type: "unqueue", id: "u1" }));
+    expect(keys).toEqual([]);
+    expect(sent.at(-1)).toEqual({ type: "error", id: "u1", error: "nothing is queued any more" });
+  });
+});
+
+test("unqueue presses Up, reads the box, empties it with Ctrl+U, and sends the text back", async () => {
+  let keys: string[] = [];
+  await previewSession("unq", true, () => (keys.includes("\x1b[A") ? boxAfter(keys) : fixture("queued.txt")), async (ws, sent) => {
+    keys = fakeClient(ws);
+    await chatMessage(ws, JSON.stringify({ type: "unqueue", id: "u2" }));
+    expect(keys).toEqual(["\x1b[A", "\x15", "\x15", "\x15"]);
+    expect(sent.slice(-2)).toEqual([
+      { type: "unqueued", id: "u2", text: "first queued message\nsecond one,\nwith two lines" },
+      { type: "ack", id: "u2" },
+    ]);
+  });
+});
+
+test("unqueue that can't empty the box sends the text back and says to open the terminal", async () => {
+  let keys: string[] = [];
+  await previewSession("unq-stuck", true, () => (keys.includes("\x1b[A") ? boxAfter(keys, 1) : fixture("queued.txt")), async (ws, sent) => {
+    keys = fakeClient(ws);
+    await chatMessage(ws, JSON.stringify({ type: "unqueue", id: "u3" }));
+    // 2 × 3 lines + 4 presses, then no more.
+    expect(keys).toEqual(["\x1b[A", ...Array(10).fill("\x15")]);
+    expect(sent.slice(-2)).toEqual([
+      { type: "unqueued", id: "u3", text: "first queued message\nsecond one,\nwith two lines" },
+      { type: "error", id: "u3", error: "Claude's input box still holds the text. Open the terminal." },
+    ]);
+  });
+});

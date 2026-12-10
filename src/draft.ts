@@ -47,6 +47,67 @@ export function draftFrom(screen: string): string | undefined {
   return out.length ? out.join("\n") : undefined;
 }
 
+// Claude Code's prompt mark: "❯ " (in its input box the space is a no-break one), or "❯" alone once trimmed.
+const PROMPT = /^❯([  ]|$)/;
+const QUEUED = /^\s+⎿\s+Queued ·/;
+// What the box shows when messages are queued and nothing was typed (Claude Code 2.1.341).
+const PLACEHOLDER = "Press up to edit queued messages";
+
+// Lines that each start with a 2-character mark or indent, as text: each line the terminal wrapped joined to the
+// next (the next line's first word wouldn't have fit on it), the way draftFrom joins a reply's.
+function unwrap(block: string[], cols: number): string {
+  const out: string[] = [];
+  let joining = false;
+  block.forEach((raw, i) => {
+    const text = raw.slice(2);
+    if (joining) out[out.length - 1] += " " + text.trimStart();
+    else out.push(text);
+    const next = block[i + 1];
+    joining = next !== undefined && !!next.trim() && raw.length + 1 + firstWord(next).length > cols;
+  });
+  while (out.length && !out.at(-1)!.trim()) out.pop();
+  return out.join("\n");
+}
+
+// The screen's lines, and the input box's two rules (the last two lines that start with one). undefined for no box.
+function inputBox(screen: string) {
+  const lines = screen.split("\n").map((l) => l.trimEnd());
+  const rules = lines.flatMap((l, i) => (l.startsWith("─") ? [i] : []));
+  if (rules.length < 2) return;
+  const [b1, b2] = rules.slice(-2);
+  return { lines, b1, b2, cols: lines[b1].length };
+}
+
+// The messages Claude Code holds queued, read off its screen: the block of "❯ " messages that ends with the "⎿ Queued ·" line.
+export function queuedFrom(screen: string): string[] {
+  const box = inputBox(screen);
+  if (!box) return [];
+  const { lines, b1, cols } = box;
+  const end = lines.slice(0, b1).findLastIndex((l) => QUEUED.test(l));
+  if (end < 0) return [];
+  // Walking up: indented and blank lines belong to the "❯ " line above them; anything else ends the block, and
+  // what was collected without a "❯ " line (the reply being written, also indented) is not a message.
+  const messages: string[] = [];
+  let under: string[] = [];
+  for (let i = end - 1; i >= 0; i--) {
+    const l = lines[i];
+    if (PROMPT.test(l)) {
+      messages.unshift(unwrap([l, ...under], cols));
+      under = [];
+    } else if (!l || l.startsWith("  ")) under.unshift(l);
+    else break;
+  }
+  return messages;
+}
+
+// The text in Claude's input box (between the two rules), unwrapped; "" when empty or only its placeholder.
+export function boxText(screen: string): string {
+  const box = inputBox(screen);
+  if (!box) return "";
+  const text = unwrap(box.lines.slice(box.b1 + 1, box.b2), box.cols);
+  return !text.trim() || text === PLACEHOLDER ? "" : text;
+}
+
 const words = (s: string) => s.match(/[\p{L}\p{N}']+/gu) ?? [];
 
 // Whether a draft is only what a logged block already says: their first words are the same.
