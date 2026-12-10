@@ -17,7 +17,8 @@ export function draftFrom(screen: string): string | undefined {
   // Its footer says esc to interrupt only while Claude works.
   if (!lines.slice(b2 + 1).some((l) => l.includes("esc to interrupt"))) return;
   const cols = lines[b1].length;
-  const body = lines.slice(0, b1);
+  // Messages queued under the reply are not part of it, nor what you sent last.
+  const body = lines.slice(0, queueBlock(lines, b1, cols)?.start ?? b1);
   // Under the reply: blank lines, the spinner (a symbol at column 0) and a tip under it.
   while (body.length) {
     const l = body.at(-1)!;
@@ -78,26 +79,32 @@ function inputBox(screen: string) {
   return { lines, b1, b2, cols: lines[b1].length };
 }
 
-// The messages Claude Code holds queued, read off its screen: the block of "❯ " messages that ends with the "⎿ Queued ·" line.
-export function queuedFrom(screen: string): string[] {
-  const box = inputBox(screen);
-  if (!box) return [];
-  const { lines, b1, cols } = box;
+// The block of queued messages above the input box (its first rule at b1): where it starts and its messages.
+// undefined when nothing is queued.
+function queueBlock(lines: string[], b1: number, cols: number): { start: number; messages: string[] } | undefined {
   const end = lines.slice(0, b1).findLastIndex((l) => QUEUED.test(l));
-  if (end < 0) return [];
+  if (end < 0) return;
   // Walking up: indented and blank lines belong to the "❯ " line above them; anything else ends the block, and
   // what was collected without a "❯ " line (the reply being written, also indented) is not a message.
   const messages: string[] = [];
+  let start = end;
   let under: string[] = [];
   for (let i = end - 1; i >= 0; i--) {
     const l = lines[i];
     if (PROMPT.test(l)) {
       messages.unshift(unwrap([l, ...under], cols));
       under = [];
+      start = i;
     } else if (!l || l.startsWith("  ")) under.unshift(l);
     else break;
   }
-  return messages;
+  return { start, messages };
+}
+
+// The messages Claude Code holds queued, read off its screen: the block of "❯ " messages that ends with the "⎿ Queued ·" line.
+export function queuedFrom(screen: string): string[] {
+  const box = inputBox(screen);
+  return box ? (queueBlock(box.lines, box.b1, box.cols)?.messages ?? []) : [];
 }
 
 // The text in Claude's input box (between the two rules), unwrapped; "" when empty or only its placeholder.

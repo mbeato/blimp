@@ -42,6 +42,14 @@ test("no draft while thinking, right after a message, during a tool call, or onc
   }
 });
 
+test("with messages queued under the reply being written, the draft is the reply's text only", () => {
+  expect(draftFrom(screen("queued-draft.txt"))).toBe(
+    "Why the Moon wins\n\nThe Moon pulls on the near side of Earth more than on the far side, and the Sun does the same, but it is so much heavier, that point lies inside Earth, and so",
+  );
+  // A new prompt and no reply yet: still none.
+  expect(draftFrom(screen("next-turn.txt"))).toBeUndefined();
+});
+
 test("sameStart: the same words as Markdown, or a beginning of them", () => {
   const draft = "How Ocean Tides Work\n\nThe bold part comes first.\n\nimport math\nprint(math.pi)";
   expect(sameStart(draft, "# How Ocean Tides Work\n\nThe **bold** part comes first.\n\n```python\nimport math\nprint(math.pi)\n```")).toBe(true);
