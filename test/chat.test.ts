@@ -46,6 +46,18 @@ describe("messagesFromLine", () => {
     expect(result).toEqual([{ ...call[0], output: "3 pass", error: true }]);
   });
 
+  test("a command's description goes with it as its title, trimmed and cut; other tools have none", () => {
+    const s = newScan("/home/u/p");
+    const [m] = messagesFromLine(assistant("a1", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "bun test", description: "  Run the server tests " } }]), s);
+    expect(m).toEqual({ id: "a1#0", at, role: "tool", name: "Bash", summary: "Ran `bun test`", title: "Run the server tests", input: "bun test" });
+    const [long] = messagesFromLine(assistant("a2", [{ type: "tool_use", id: "t2", name: "Bash", input: { command: "x", description: "d".repeat(79) + "😀" } }]), s);
+    expect((long as any).title).toBe("d".repeat(79));
+    const [blank] = messagesFromLine(assistant("a3", [{ type: "tool_use", id: "t3", name: "Bash", input: { command: "x", description: "  " } }]), s);
+    expect("title" in blank).toBe(false);
+    const [read] = messagesFromLine(assistant("a4", [{ type: "tool_use", id: "t4", name: "Read", input: { file_path: "/home/u/p/a.ts", description: "no" } }]), s);
+    expect("title" in read).toBe(false);
+  });
+
   test("a ! command you ran is one message, and its output fills it in under the same id", () => {
     const s = newScan("/home/u/p");
     const run = messagesFromLine(user("u1", "<bash-input> ls -a</bash-input>"), s);
