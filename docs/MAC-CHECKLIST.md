@@ -313,7 +313,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
   Expect: the card shows the plan formatted, with the options the terminal shows. Approving it starts the work.
 
 - [ ] **Stop a running turn.**
-  Do: while Claude works, click Stop on the "Working…" line.
+  Do: while Claude works, click Stop (the square button beside Send in the message box).
   Expect: Claude stops, as with Esc in the terminal.
 
 - [ ] **A long reply as it is written.**
@@ -326,7 +326,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **A run of tool calls is one row; the working line names the command.**
   Do: ask Claude for a task that runs several commands in a row (for example "run the tests, then git status, then list the files").
-  Expect: while a command runs, the working line says "Running `<command>`" with Stop, cut with "…" if it is long. The finished calls in a row show as one "N steps" line that opens to each call on a click and stays open as more are added.
+  Expect: while a command runs, the working line (small, on the left, with a dot) says "Running `<command>`", cut with "…" if it is long, and Stop is beside Send. The finished calls in a row show as one "N steps" line that opens to each call on a click and stays open as more are added.
 
 - [ ] **The chat fills the pane.**
   Do: make the window wide (or full screen) with one split.

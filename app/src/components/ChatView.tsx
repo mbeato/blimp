@@ -239,10 +239,12 @@ export function ChatView(props: {
               onTerminal={props.onTerminal}
             />
           ) : (
-            session.state === "working" && (
+            // A small line where the reply will come, like a tool's; the reply being written says it itself. Stop is in the box.
+            session.state === "working" &&
+            !state.draft && (
               <div className="chat-working">
+                <span className="chat-working-dot" aria-hidden />
                 <span className="chat-working-what">{running ? nowDoing(running) : "Working…"}</span>
-                <button onClick={() => client.current?.stop()}>Stop</button>
               </div>
             )
           )}
@@ -314,6 +316,13 @@ export function ChatView(props: {
               send();
             }}
           />
+          {session.state === "working" && !asked && (
+            <button type="button" className="chat-stop" aria-label="Stop" title="Stop Claude" onClick={() => client.current?.stop()}>
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
+                <rect width="10" height="10" rx="2" fill="currentColor" />
+              </svg>
+            </button>
+          )}
           <button type="submit" className="chat-send" aria-label="Send" title="Send (Enter)" disabled={!canSend}>
             <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
               <path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" />

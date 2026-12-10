@@ -1233,8 +1233,7 @@ button.chat-card:hover {
 }
 
 .chat-msg.compacted,
-.chat-status,
-.chat-working {
+.chat-status {
   align-self: center;
   font-size: 0.85em;
   color: var(--fg-faint);
@@ -1246,8 +1245,7 @@ button.chat-card:hover {
   gap: 10px;
 }
 
-.chat-status button,
-.chat-working button {
+.chat-status button {
   padding: 2px 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -1255,28 +1253,48 @@ button.chat-card:hover {
   color: var(--fg);
 }
 
-.chat-status button:hover,
-.chat-working button:hover {
+.chat-status button:hover {
   background: var(--selected);
 }
 
+/* While Claude works: a small line on the left, where its reply will come, like a tool's line. */
 .chat-working {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   max-width: 100%;
+  font-size: 0.85em;
+  color: var(--fg-faint);
 }
 
-/* What's running can be a long command: one line, cut, and Stop stays in view. */
+.chat-working-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0 3px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: chat-working 1.4s ease-in-out infinite;
+}
+
+@keyframes chat-working {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-working-dot {
+    animation: none;
+  }
+}
+
+/* What's running can be a long command: one line, cut. */
 .chat-working-what {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.chat-working button {
-  flex: none;
 }
 
 .chat-jump {
@@ -1603,6 +1621,23 @@ button.chat-card:hover {
 }
 
 .chat-attach:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+/* Stop, beside Send while Claude works. */
+.chat-stop {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--fg-dim);
+}
+
+.chat-stop:hover {
   background: var(--hover);
   color: var(--fg);
 }
