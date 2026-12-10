@@ -5,7 +5,8 @@ import type { ServerLink } from "../lib/connection";
 import { useSettings } from "../lib/settings";
 import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
-import { ChatMessageView } from "./ChatMessageView";
+import { rows, nowDoing, runningTool } from "../lib/chatrows";
+import { ChatMessageView, StepsRow } from "./ChatMessageView";
 import { PromptCard } from "./PromptCard";
 
 // How near the end (px) still counts as reading the latest: the list then follows new messages.
@@ -173,6 +174,8 @@ export function ChatView(props: {
   }, [props.visible, props.focused]);
 
   const notice = state.notice ?? local;
+  // The tool running now is named in the working line, not in the rows.
+  const running = runningTool(state.messages, session.state === "working");
 
   return (
     <div
@@ -190,9 +193,9 @@ export function ChatView(props: {
     >
       <div className="chat-list" ref={list} onScroll={onScroll}>
         <div className="chat-items" ref={items}>
-          {state.messages.map((m) => (
-            <ChatMessageView key={m.id} m={m} onOpenVisual={openVisual} fileUrl={fileUrl} />
-          ))}
+          {rows(state.messages, running).map((r) =>
+            r.kind === "steps" ? <StepsRow key={r.id} tools={r.tools} /> : <ChatMessageView key={r.m.id} m={r.m} onOpenVisual={openVisual} fileUrl={fileUrl} />,
+          )}
           {state.outgoing.map((o) => (
             <div key={o.id} className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>
               {o.text}
@@ -237,7 +240,7 @@ export function ChatView(props: {
           ) : (
             session.state === "working" && (
               <div className="chat-working">
-                Working…
+                <span className="chat-working-what">{running ? nowDoing(running) : "Working…"}</span>
                 <button onClick={() => client.current?.stop()}>Stop</button>
               </div>
             )

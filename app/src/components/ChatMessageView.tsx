@@ -123,3 +123,28 @@ function ToolRow(props: { m: Extract<ChatMessage, { role: "tool" }> }) {
     </div>
   );
 }
+
+// A run of tool calls as one line ("9 steps", and how many failed); a click shows each one's row. Keyed by its first
+// tool's id, it stays open or closed while the run grows.
+export function StepsRow(props: { tools: Extract<ChatMessage, { role: "tool" }>[] }) {
+  const { tools } = props;
+  const [open, setOpen] = useState(false);
+  const failed = tools.filter((t) => t.error).length;
+  return (
+    <div className="chat-msg steps" data-id={tools[0].id}>
+      <button className="chat-tool" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className={"tree-twisty" + (open ? " open" : "")}>›</span>
+        <span className="chat-tool-summary">
+          {tools.length} steps{failed > 0 && <span className="chat-steps-failed"> · {failed} failed</span>}
+        </span>
+      </button>
+      {open && (
+        <div className="chat-steps-body">
+          {tools.map((t) => (
+            <ToolRow key={t.id} m={t} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

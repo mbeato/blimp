@@ -3,12 +3,13 @@
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { asked, e2e, elicitationHook, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, said, screenText, sessionRow, startSession, waiting } from "./helpers";
+import { asked, e2e, elicitationHook, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, sessionRow, startSession, waiting } from "./helpers";
 
 const name = `blimpe2e-chat-${process.pid}`;
 const shell = `blimpe2e-chatsh-${process.pid}`;
+const steps = `blimpe2e-chatsteps-${process.pid}`;
 
-test.afterAll(() => (killSession(name), killSession(shell)));
+test.afterAll(() => (killSession(name), killSession(shell), killSession(steps)));
 test.afterEach(() => notWaiting(name));
 
 test("a Claude session opens as chat, shows its conversation, and follows new replies", async ({ page }) => {
@@ -176,4 +177,19 @@ test("Send Path to Session puts the path in the chat's message box, not in the t
   await frontTab(page).locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
   await expect(frontTerm(page).locator(".xterm")).toBeVisible();
   expect(await screenText(frontTerm(page))).not.toContain("send-me.txt");
+});
+
+test("a run of tool calls is one row, which opens to show each call", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  fakeClaude(steps, dir, [asked("Run the checks"), ...ran("bun test", "ok"), ...ran("bun run build", "built"), ...ran("git status", "clean"), said("All good.")]);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: steps, view: "chat" });
+  const chat = frontChat(page);
+  const row = chat.locator(".chat-msg.steps");
+  await expect(row).toHaveCount(1);
+  await expect(row.locator(".chat-tool-summary").first()).toHaveText("3 steps");
+  await expect(chat.locator(".chat-msg.tool")).toHaveCount(0);
+  await row.getByRole("button", { name: "3 steps" }).click();
+  await expect(chat.locator(".chat-msg.tool")).toHaveCount(3);
+  await expect(chat.locator(".chat-msg.tool .chat-tool-summary")).toHaveText(["Ran `bun test`", "Ran `bun run build`", "Ran `git status`"]);
 });

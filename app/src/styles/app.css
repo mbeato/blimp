@@ -1160,6 +1160,19 @@ h2 {
   color: var(--fg-dim);
 }
 
+/* A run of tool calls folded into one line, like a tool's; open, each tool's own row. */
+.chat-steps-failed {
+  color: var(--danger);
+}
+
+.chat-steps-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  padding-left: 14px;
+}
+
 /* A ! command you ran: your bubble, its output under it. */
 .chat-msg.shell {
   align-self: flex-end;
@@ -1246,6 +1259,19 @@ button.chat-card:hover {
   display: flex;
   align-items: center;
   gap: 10px;
+  max-width: 100%;
+}
+
+/* What's running can be a long command: one line, cut, and Stop stays in view. */
+.chat-working-what {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-working button {
+  flex: none;
 }
 
 .chat-jump {

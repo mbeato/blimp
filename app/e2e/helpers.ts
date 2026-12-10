@@ -143,6 +143,15 @@ export function fakeClaude(name: string, dir: string, lines: object[] = []) {
 // Log entries as Claude Code writes them. The uuid is what blimpd's chat.ts makes each message's id from.
 export const said = (text: string) => ({ type: "assistant", uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), message: { content: [{ type: "text", text }] } });
 export const asked = (text: string) => ({ type: "user", uuid: crypto.randomUUID(), timestamp: new Date().toISOString(), message: { role: "user", content: text } });
+// A Bash call and its result: two entries, the call in Claude's and the result in the next user entry.
+export const ran = (command: string, output = "") => {
+  const id = `toolu_${crypto.randomUUID()}`;
+  const timestamp = new Date().toISOString();
+  return [
+    { type: "assistant", uuid: crypto.randomUUID(), timestamp, message: { content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } },
+    { type: "user", uuid: crypto.randomUUID(), timestamp, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: output }] } },
+  ];
+};
 // A session waits on what Claude asks: its status file written by blimpd's own `hook` (src/hooks.ts), from
 // the hook input Claude Code would send, so the prompt is the one promptFromHook makes of it.
 export function waiting(name: string, hook: object) {
