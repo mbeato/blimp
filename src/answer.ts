@@ -27,9 +27,12 @@ export async function answer(t: Typist, id: string, m: any): Promise<void> {
       p = s?.state === "waiting" && s.prompt?.at === m.at ? s.prompt : undefined;
       const r = p ? answerSteps(p, m.answers, m.labels) : { error: "the question changed" };
       if ("error" in r) throw new Error(r.error);
-      steps = r.steps;
-      await onScreen(name, p!, steps[0].expect);
-      return r.steps.map((s) => s.keys);
+      // The first step is the same in both layouts; the screen it met says which one the rest are for.
+      const ask = parseDialog(await onScreen(name, p!, r.steps[0].expect))?.ask;
+      const a = ask ? answerSteps(p!, m.answers, m.labels, true) : r;
+      if ("error" in a) throw new Error(a.error);
+      steps = a.steps;
+      return steps.map((s) => s.keys);
     }, (i) => onScreen(name, p!, steps[i].expect));
   }
   if (m.type === "answer") {
@@ -104,13 +107,13 @@ async function answered(name: string) {
   }
 }
 
-// Waits (up to 3 s) for Claude's screen to show where the next keys belong. Otherwise the answer stops
-// there: the rest would land in the wrong place.
+// Waits (up to 3 s) for Claude's screen to show where the next keys belong, and returns that screen. Otherwise
+// the answer stops there: the rest would land in the wrong place.
 async function untilScreen(name: string, where: string, want: string, meets: (screen: string) => boolean, read: (screen: string) => unknown) {
   const end = Date.now() + 3000;
   for (;;) {
     const screen = (await zmxOutput("history", name)).split("\n").slice(-120).join("\n");
-    if (meets(screen)) return;
+    if (meets(screen)) return screen;
     if (Date.now() > end) {
       // What it saw, so a stopped answer can be told apart from a new dialog layout.
       console.error(`answer for ${name} stopped before ${where} (${want}); the screen read as ${JSON.stringify(read(screen))}; the screen's end:\n${screen.split("\n").slice(-30).join("\n")}`);

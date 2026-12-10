@@ -1,0 +1,11 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Color
+
+  Which color for the probe?
+  ❯ 1. Red
+       A warm color
+    2. Blue
+       A cool color
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

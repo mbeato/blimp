@@ -1,0 +1,12 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Shape
+
+  │ This is a deliberately long question for the probe, written so that it has to wrap onto a second line on a
+  │ terminal one hundred and twenty columns wide, and maybe a third one too: which shape should we use?
+  ❯ 1. Circle
+       Round
+    2. Square
+       Four corners
+    3. Type something else
+
+  ↑/↓ to navigate · enter to select · esc to cancel

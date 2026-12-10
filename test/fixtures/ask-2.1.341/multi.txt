@@ -1,0 +1,14 @@
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Ask · Toppings
+
+  Which toppings for the probe?
+  ❯ 1. [ ] Cheese
+           Melty
+    2. [ ] Ham
+           Salty
+    3. [ ] Olives
+           Briny
+    4. [ ] Type something else
+       Submit
+
+  ↑/↓ to navigate · space to toggle · esc to cancel
