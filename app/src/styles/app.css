@@ -1257,44 +1257,64 @@ button.chat-card:hover {
   background: var(--selected);
 }
 
-/* While Claude works: a small line on the left, where its reply will come, like a tool's line. */
-.chat-working {
+/* What runs now, where the reply will come: small left-aligned lines like a tool's, each with the session list's
+   working mark, an optional kind word, what it is (cut), a job's last output line and how long it has run. */
+.chat-activity {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
+  flex-direction: column;
+  gap: 4px;
   font-size: 0.85em;
   color: var(--fg-faint);
 }
 
-.chat-working-dot {
+.chat-activity-caption {
+  margin-top: 4px;
+  font-size: 0.9em;
+}
+
+.chat-doing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.chat-doing-mark {
   flex: none;
-  width: 6px;
-  height: 6px;
-  margin: 0 3px;
-  border-radius: 50%;
-  background: currentColor;
-  animation: chat-working 1.4s ease-in-out infinite;
+  width: 14px;
+  display: grid;
+  place-items: center;
 }
 
-@keyframes chat-working {
-  50% {
-    opacity: 0.25;
-  }
+.chat-doing-kind {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 0.9em;
+  color: var(--fg-dim);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .chat-working-dot {
-    animation: none;
-  }
-}
-
-/* What's running can be a long command: one line, cut. */
-.chat-working-what {
+.chat-doing-label,
+.chat-doing-line {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.chat-doing-label {
+  color: var(--fg-dim);
+}
+
+.chat-doing-line {
+  flex: 1 1 0;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.9em;
+}
+
+.chat-doing-time {
+  flex: none;
 }
 
 .chat-jump {

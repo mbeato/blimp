@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import type { Job } from "./api";
 import type { ChatMessage } from "./chat";
-import { nowDoing, rows, runningTool } from "./chatrows";
+import { activity, nowDoing, pendingTools, ranFor, rows } from "./chatrows";
 
 const user = (id: string, text: string): ChatMessage => ({ id, at: 1, role: "user", text });
 const says = (id: string, text: string): ChatMessage => ({ id, at: 2, role: "assistant", text });
@@ -35,25 +36,90 @@ test("two runs split by Claude's text are two steps rows", () => {
   expect(r[2].kind === "steps" && r[2].tools.map((t) => t.id)).toEqual(["t3", "t4"]);
 });
 
-test("the running tool is left out of the rows and is what runningTool returns", () => {
+test("one pending tool is left out of the rows and is what pendingTools returns", () => {
   const list = [user("a", "hi"), tool("t1"), tool("t2"), tool("t3", "Ran `bun test`", null)];
-  const running = runningTool(list, true);
-  expect(running?.id).toBe("t3");
-  const r = rows(list, running);
+  const pending = pendingTools(list, true);
+  expect(pending.map((t) => t.id)).toEqual(["t3"]);
+  const r = rows(list, pending);
   expect(r.map((x) => (x.kind === "steps" ? x.id : x.m.id))).toEqual(["a", "t1"]);
   expect(r[1].kind === "steps" && r[1].tools.map((t) => t.id)).toEqual(["t1", "t2"]);
   // Left with one tool, the run is a message row again.
-  expect(rows([tool("t1"), tool("t2", "Ran `x`", null)], runningTool([tool("t1"), tool("t2", "Ran `x`", null)], true))).toEqual([{ kind: "message", m: tool("t1") }]);
+  const two = [tool("t1"), tool("t2", "Ran `x`", null)];
+  expect(rows(two, pendingTools(two, true))).toEqual([{ kind: "message", m: tool("t1") }]);
 });
 
-test("nothing is running while the session isn't working, even a tool without output", () => {
-  expect(runningTool([tool("t1", "Ran `x`", null)], false)).toBeUndefined();
+test("two parallel pending tools are both in front and both out of the rows", () => {
+  const list = [user("a", "hi"), tool("t1"), tool("t2", "Ran `bun test`", null), tool("t3", "Read a.ts", null)];
+  const pending = pendingTools(list, true);
+  expect(pending.map((t) => t.id)).toEqual(["t2", "t3"]);
+  expect(rows(list, pending)).toEqual([
+    { kind: "message", m: list[0] },
+    { kind: "message", m: list[1] },
+  ]);
+  expect(activity({ messages: list, working: true, draft: false, asked: false }).front).toEqual([
+    { id: "t2", label: "Running `bun test`", since: 3 },
+    { id: "t3", label: "Reading a.ts", since: 3 },
+  ]);
 });
 
-test("a last tool that has its output is not running", () => {
-  expect(runningTool([tool("t1"), tool("t2")], true)).toBeUndefined();
-  expect(runningTool([tool("t1", "Ran `x`", null), says("b", "hm")], true)).toBeUndefined();
-  expect(runningTool([], true)).toBeUndefined();
+test("a pending Agent shows as kind Agent with its description", () => {
+  const agent = { ...tool("g1", "Agent: Find the flaky test", null), name: "Agent" };
+  const task = { ...tool("g2", "Agent: Read the docs", null), name: "Task" };
+  expect(activity({ messages: [user("a", "hi"), agent, task], working: true, draft: false, asked: false }).front).toEqual([
+    { id: "g1", kind: "Agent", label: "Find the flaky test", since: 3 },
+    { id: "g2", kind: "Agent", label: "Read the docs", since: 3 },
+  ]);
+});
+
+test("a tool without output that isn't in the trailing run of tools is not pending", () => {
+  expect(pendingTools([tool("t1", "Ran `x`", null), says("b", "hm")], true)).toEqual([]);
+  expect(pendingTools([tool("t1", "Ran `x`", null), says("b", "hm"), tool("t2", "Ran `y`", null)], true).map((t) => t.id)).toEqual(["t2"]);
+  expect(pendingTools([tool("t1"), tool("t2")], true)).toEqual([]);
+  expect(pendingTools([], true)).toEqual([]);
+});
+
+test("nothing is pending and nothing is in front while the session isn't working, even a tool without output", () => {
+  const list = [tool("t1", "Ran `x`", null)];
+  expect(pendingTools(list, false)).toEqual([]);
+  expect(activity({ messages: list, working: false, draft: false, asked: false }).front).toEqual([]);
+});
+
+test("working with nothing pending: Working…, unless a reply is being written", () => {
+  const list = [user("a", "hi")];
+  expect(activity({ messages: list, working: true, draft: false, asked: false }).front).toEqual([{ id: "working", label: "Working…" }]);
+  expect(activity({ messages: list, working: true, draft: true, asked: false }).front).toEqual([]);
+  // A pending tool still shows while a draft does.
+  expect(activity({ messages: [tool("t1", "Ran `x`", null)], working: true, draft: true, asked: false }).front.map((d) => d.id)).toEqual(["t1"]);
+});
+
+const job = (id: string, status: Job["status"], o: Partial<Job> = {}): Job => ({ id, kind: "bash", label: `job ${id}`, startedAt: 100, status, ...o });
+
+test("while a prompt card is up nothing is in front, but jobs are still in the background", () => {
+  const a = activity({ messages: [tool("t1", "Ran `x`", null)], working: true, draft: false, asked: true, jobs: [job("j1", "running")] });
+  expect(a.front).toEqual([]);
+  expect(a.back.map((d) => d.id)).toEqual(["j1"]);
+});
+
+test("only running jobs are in the background, with their kind word and last line", () => {
+  const jobs = [
+    job("j1", "running", { kind: "monitor", label: "Watch the deploy", lastLine: "step 3 of 5" }),
+    job("j2", "done"),
+    job("j3", "failed"),
+    job("j4", "stopped"),
+    job("j5", "running", { kind: "agent", label: "Review the diff", startedAt: 200 }),
+  ];
+  expect(activity({ messages: [], working: false, draft: false, asked: false, jobs }).back).toEqual([
+    { id: "j1", kind: "Monitor", label: "Watch the deploy", since: 100, line: "step 3 of 5" },
+    { id: "j5", kind: "Agent", label: "Review the diff", since: 200 },
+  ]);
+  expect(activity({ messages: [], working: false, draft: false, asked: false }).back).toEqual([]);
+});
+
+test("ranFor: seconds under a minute, then minutes and hours", () => {
+  expect(ranFor(5_000)).toBe("5s");
+  expect(ranFor(59_000)).toBe("59s");
+  expect(ranFor(61_000)).toBe("1m");
+  expect(ranFor(65 * 60_000)).toBe("1h 5m");
 });
 
 test("nowDoing says each summary in the present", () => {

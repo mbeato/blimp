@@ -5,7 +5,8 @@ import type { ServerLink } from "../lib/connection";
 import { useSettings } from "../lib/settings";
 import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
-import { rows, nowDoing, runningTool } from "../lib/chatrows";
+import { activity, pendingTools, rows } from "../lib/chatrows";
+import { ChatActivity } from "./ChatActivity";
 import { ChatMessageView, StepsRow } from "./ChatMessageView";
 import { PromptCard } from "./PromptCard";
 
@@ -174,8 +175,19 @@ export function ChatView(props: {
   }, [props.visible, props.focused]);
 
   const notice = state.notice ?? local;
-  // The tool running now is named in the working line, not in the rows.
-  const running = runningTool(state.messages, session.state === "working");
+  // What runs now (the activity block): Claude's pending tools are named there, not in the rows, and its background jobs.
+  const working = session.state === "working";
+  const pending = pendingTools(state.messages, working && !asked);
+  const doing = activity({ messages: state.messages, working, draft: !!state.draft, asked, jobs: session.jobs });
+  const doingAny = doing.front.length + doing.back.length > 0;
+  // How long each has run, counted on once a second while the block shows anything.
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!doingAny || !props.visible) return;
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [doingAny, props.visible]);
 
   return (
     <div
@@ -193,7 +205,7 @@ export function ChatView(props: {
     >
       <div className="chat-list" ref={list} onScroll={onScroll}>
         <div className="chat-items" ref={items}>
-          {rows(state.messages, running).map((r) =>
+          {rows(state.messages, pending).map((r) =>
             r.kind === "steps" ? <StepsRow key={r.id} tools={r.tools} /> : <ChatMessageView key={r.m.id} m={r.m} onOpenVisual={openVisual} fileUrl={fileUrl} />,
           )}
           {state.outgoing.map((o) => (
@@ -226,7 +238,7 @@ export function ChatView(props: {
           )}
           {state.phase === "reconnecting" && <div className="chat-status">Reconnecting…</div>}
           {state.phase === "ended" && <div className="chat-status">This session has ended.</div>}
-          {session.prompt ? (
+          {session.prompt && (
             <PromptCard
               key={JSON.stringify(session.prompt)}
               prompt={session.prompt}
@@ -238,16 +250,9 @@ export function ChatView(props: {
               onDeny={(at, why) => (client.current?.clearNotice(), client.current?.deny(at, why))}
               onTerminal={props.onTerminal}
             />
-          ) : (
-            // A small line where the reply will come, like a tool's; the reply being written says it itself. Stop is in the box.
-            session.state === "working" &&
-            !state.draft && (
-              <div className="chat-working">
-                <span className="chat-working-dot" aria-hidden />
-                <span className="chat-working-what">{running ? nowDoing(running) : "Working…"}</span>
-              </div>
-            )
           )}
+          {/* Small lines where the reply will come, like a tool's; Stop is in the box. */}
+          <ChatActivity front={doing.front} back={doing.back} now={now} />
         </div>
       </div>
       {away && (

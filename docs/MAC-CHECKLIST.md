@@ -324,9 +324,25 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
   Do: ask Claude to read a file and run a command, then answer.
   Expect: no `Bash(…)`, `Reading 1 file…` or `⎿` line ever shows as reply text; only Claude's own words do.
 
-- [ ] **A run of tool calls is one row; the working line names the command.**
+- [ ] **A run of tool calls is one row; the running command is named.**
   Do: ask Claude for a task that runs several commands in a row (for example "run the tests, then git status, then list the files").
-  Expect: while a command runs, the working line (small, on the left, with a dot) says "Running `<command>`", cut with "…" if it is long, and Stop is beside Send. The finished calls in a row show as one "N steps" line that opens to each call on a click and stays open as more are added.
+  Expect: while a command runs, a small line at the end of the chat (on the left, with a spinning ring) says "Running `<command>`", cut with "…" if it is long, with how long it has run counting up, and Stop is beside Send. The finished calls in a row show as one "N steps" line that opens to each call on a click and stays open as more are added.
+
+- [ ] **A foreground agent.**
+  Do: ask Claude to use one agent (subagent) for a task that takes a while, for example "use an agent to find where the chat socket is opened".
+  Expect: while it runs, the end of the chat has a line with an "Agent" tag and the agent's description, and its time counting up (seconds, then minutes). No tool row for it until it finishes; then it is a tool row (or part of an "N steps" row) like any other.
+
+- [ ] **Two parallel agents.**
+  Do: ask Claude to run two agents at the same time, for example "in parallel, have one agent read the README and another read DESIGN.md".
+  Expect: two "Agent" lines, one per agent, each with its own description and time. When one finishes its line goes and the other stays.
+
+- [ ] **A background command with its last line.**
+  Do: ask Claude to run a long command in the background, for example "run `for i in $(seq 60); do echo step $i; sleep 1; done` in the background".
+  Expect: under "In the background", a line with a "Command" tag, the command's label and its last output line in monospace (it changes about every 10 s), cut with "…" when long.
+
+- [ ] **Jobs still shown after the turn ends.**
+  Do: with the background command above still running, let Claude finish its reply.
+  Expect: "Working…" and Stop go, but "In the background" and the job's line stay until the job ends. They show under a prompt card too.
 
 - [ ] **The chat fills the pane.**
   Do: make the window wide (or full screen) with one split.

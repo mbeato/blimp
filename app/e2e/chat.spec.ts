@@ -9,8 +9,10 @@ const name = `blimpe2e-chat-${process.pid}`;
 const shell = `blimpe2e-chatsh-${process.pid}`;
 const steps = `blimpe2e-chatsteps-${process.pid}`;
 const drafting = `blimpe2e-chatdraft-${process.pid}`;
+const jobbing = `blimpe2e-chatjob-${process.pid}`;
+const agenting = `blimpe2e-chatagent-${process.pid}`;
 
-test.afterAll(() => (killSession(name), killSession(shell), killSession(steps), killSession(drafting)));
+test.afterAll(() => [name, shell, steps, drafting, jobbing, agenting].forEach(killSession));
 test.afterEach(() => notWaiting(name));
 
 test("a Claude session opens as chat, shows its conversation, and follows new replies", async ({ page }) => {
@@ -218,6 +220,55 @@ test("the reply being written shows as plain text, and gives way to the reply on
     // The screen still shows it, but blimpd sees the log has it: it doesn't come back.
     await page.waitForTimeout(1000);
     await expect(draft).toHaveCount(0);
+  } finally {
+    rmSync(status, { force: true });
+  }
+});
+
+test("the chat shows a running background job, and a foreground agent in place of its tool row", async ({ page }) => {
+  const at = new Date().toISOString();
+  // A background build, as Claude Code logs one (as jobs.spec.ts does): the call, and the result that says it runs.
+  const jobDir = fixtureDir("chat-job");
+  const output = join(jobDir, "build.output");
+  writeFileSync(output, "compiling…\nbuilt 12 files\n");
+  fakeClaude(jobbing, jobDir, [
+    asked("Build it in the background"),
+    { type: "assistant", uuid: crypto.randomUUID(), timestamp: at, message: { content: [{ type: "tool_use", id: "toolu_bg", name: "Bash", input: { command: "bun run build", description: "Run the build", run_in_background: true } }] } },
+    {
+      type: "user",
+      uuid: crypto.randomUUID(),
+      timestamp: at,
+      message: { role: "user", content: [{ tool_use_id: "toolu_bg", type: "tool_result", content: `Command running in background with ID: b1chat. Output is being written to: ${output}. You will be notified when it completes.` }] },
+      toolUseResult: { stdout: "", stderr: "", backgroundTaskId: "b1chat" },
+    },
+    said("The build runs in the background."),
+  ]);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir: jobDir, session: jobbing, view: "chat" });
+  const block = frontChat(page).locator(".chat-activity");
+  await expect(block).toContainText("In the background", { timeout: 10_000 });
+  await expect(block.locator(".chat-doing").filter({ hasText: "Run the build" }).locator(".chat-doing-kind")).toHaveText("Command");
+
+  // A working session whose last entry is an Agent call with no result yet.
+  const agentDir = fixtureDir("chat-agent");
+  fakeClaude(agenting, agentDir, [
+    asked("Find the flaky test"),
+    { type: "assistant", uuid: crypto.randomUUID(), timestamp: at, message: { content: [{ type: "tool_use", id: "toolu_ag", name: "Agent", input: { description: "Find the flaky test", prompt: "Look through the e2e runs" } }] } },
+  ]);
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  const status = join(statusDir, `${agenting}.json`);
+  writeFileSync(status, JSON.stringify({ state: "working", at: Date.now() }));
+  try {
+    await openApp(page, { dir: agentDir, session: agenting, view: "chat" });
+    const chat = frontChat(page);
+    const line = chat.locator(".chat-activity .chat-doing").filter({ hasText: "Find the flaky test" });
+    await expect(line.locator(".chat-doing-kind")).toHaveText("Agent", { timeout: 10_000 });
+    await expect(line.locator(".chat-doing-label")).toHaveText("Find the flaky test");
+    await expect(chat.locator(".chat-msg.tool")).toHaveCount(0);
+    await expect(chat.locator(".chat-msg.steps")).toHaveCount(0);
+    // Claude's own turn, not a background job.
+    await expect(chat.locator(".chat-activity-caption")).toHaveCount(0);
   } finally {
     rmSync(status, { force: true });
   }

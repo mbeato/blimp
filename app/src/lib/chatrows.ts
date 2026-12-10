@@ -1,20 +1,30 @@
-// The chat's messages as the rows it draws (ChatView): a run of tool calls folds into one "steps" row, and the tool
-// running now is left out of it, for the working line to name.
+// The chat's messages as the rows it draws (ChatView): a run of tool calls folds into one "steps" row, and the tools
+// running now are left out of it, for the activity block to name, with the session's background jobs.
 
+import type { Job } from "./api";
 import type { ChatMessage } from "./chat";
+import { duration, KIND_WORD } from "./jobs";
 
 type Tool = Extract<ChatMessage, { role: "tool" }>;
 export type Row = { kind: "message"; m: ChatMessage } | { kind: "steps"; id: string; tools: Tool[] };
 
-// The tool that is running now: the last message, when the session is working and it has no output yet.
-export function runningTool(messages: ChatMessage[], working: boolean): Tool | undefined {
-  const last = messages.at(-1);
-  if (working && last?.role === "tool" && last.output === undefined) return last;
+// The tools running now: those with no output in the trailing run of tool messages, while the session works.
+// Several when Claude made parallel calls.
+export function pendingTools(messages: ChatMessage[], working: boolean): Tool[] {
+  if (!working) return [];
+  const out: Tool[] = [];
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role !== "tool") break;
+    if (m.output === undefined) out.unshift(m);
+  }
+  return out;
 }
 
-// The messages as rows: a run of two or more tools (the running one left out) is one "steps" row, under its first
+// The messages as rows: a run of two or more tools (the pending ones left out) is one "steps" row, under its first
 // tool's id. A run of one stays a message row.
-export function rows(messages: ChatMessage[], running?: Tool): Row[] {
+export function rows(messages: ChatMessage[], pending: Tool[] = []): Row[] {
+  const left = new Set(pending.map((t) => t.id));
   const out: Row[] = [];
   let run: Tool[] = [];
   const flush = () => {
@@ -23,7 +33,7 @@ export function rows(messages: ChatMessage[], running?: Tool): Row[] {
     run = [];
   };
   for (const m of messages) {
-    if (running && m.id === running.id) continue;
+    if (left.has(m.id)) continue;
     if (m.role === "tool") run.push(m);
     else {
       flush();
@@ -47,4 +57,30 @@ const NOW: [string, string][] = [
 export function nowDoing(t: Tool): string {
   for (const [was, is] of NOW) if (t.summary.startsWith(was)) return is + t.summary.slice(was.length);
   return t.summary + "…";
+}
+
+// One line of the activity block: an optional kind word ("Agent", "Command"), what it is, since when (ms), and a
+// background job's last output line.
+export type Doing = { id: string; kind?: string; label: string; since?: number; line?: string };
+
+const AGENT = new Set(["Agent", "Task"]);
+
+// What the activity block shows. draft: a reply is being written. asked: a prompt card is up.
+// front: Claude's own turn, while it works and asks nothing: each pending tool, else "Working…" unless the reply
+// being written says it. back: the background jobs that run, whatever Claude's turn does.
+export function activity(o: { messages: ChatMessage[]; working: boolean; draft: boolean; asked: boolean; jobs?: Job[] }): { front: Doing[]; back: Doing[] } {
+  const pending = pendingTools(o.messages, o.working && !o.asked);
+  const front: Doing[] = pending.map((t) =>
+    AGENT.has(t.name) ? { id: t.id, kind: "Agent", label: t.summary.replace(/^Agent: /, ""), since: t.at } : { id: t.id, label: nowDoing(t), since: t.at },
+  );
+  if (!front.length && o.working && !o.asked && !o.draft) front.push({ id: "working", label: "Working…" });
+  const back = (o.jobs ?? [])
+    .filter((j) => j.status === "running")
+    .map((j) => ({ id: j.id, kind: KIND_WORD[j.kind], label: j.label, since: j.startedAt, ...(j.lastLine && { line: j.lastLine }) }));
+  return { front, back };
+}
+
+// "12s" under a minute, then lib/jobs.ts duration.
+export function ranFor(ms: number): string {
+  return ms < 60_000 ? `${Math.floor(Math.max(0, ms) / 1000)}s` : duration(ms);
 }
