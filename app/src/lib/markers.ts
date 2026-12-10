@@ -39,8 +39,9 @@ export function markerKey(item: { sessionId?: string; name?: string }): string {
 
 export const markerId = (m: Marker): string => `${m.kind}:${m.value}`;
 
-// Distinct markers present across running sessions and Earlier rows, with counts, in stable palette order
-// (colors first, then icons).
+// Distinct markers present across running sessions and Earlier rows, in stable palette order (colors first, then
+// icons). count: how many running sessions carry it, so it goes down when one ends; a marker only Earlier rows
+// carry is listed with 0 (its chip filters Earlier, with no number).
 export function usedMarkers(
   running: Pick<Session, "marker">[],
   past: Pick<Conversation, "marker">[] = [],
@@ -54,20 +55,20 @@ export function usedMarkers(
   for (const c of past) {
     if (!c.marker) continue;
     const id = markerId(c.marker);
-    counts.set(id, (counts.get(id) ?? 0) + 1);
+    if (!counts.has(id)) counts.set(id, 0);
   }
   const out: UsedMarker[] = [];
   for (const value of MARKER_COLORS) {
     const marker: Marker = { kind: "color", value };
     const id = markerId(marker);
     const count = counts.get(id);
-    if (count) out.push({ id, marker, count });
+    if (count !== undefined) out.push({ id, marker, count });
   }
   for (const value of MARKER_ICONS) {
     const marker: Marker = { kind: "icon", value };
     const id = markerId(marker);
     const count = counts.get(id);
-    if (count) out.push({ id, marker, count });
+    if (count !== undefined) out.push({ id, marker, count });
   }
   return out;
 }

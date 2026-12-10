@@ -57,7 +57,7 @@ describe("markers helpers", () => {
     expect(markerId({ kind: "icon", value: "rocket" })).toBe("icon:rocket");
   });
 
-  test("usedMarkers deduplicates across running + Earlier rows, counts accurately, and sorts in stable palette order", () => {
+  test("usedMarkers deduplicates across running + Earlier rows, counts running sessions only, and sorts in stable palette order", () => {
     const running = [
       sess("a", { marker: { kind: "icon", value: "rocket" } }),
       sess("b", { marker: { kind: "color", value: "blue" } }),
@@ -71,12 +71,22 @@ describe("markers helpers", () => {
       conv("c4"),
     ];
     expect(usedMarkers(running, past)).toEqual([
-      { id: "color:red", marker: { kind: "color", value: "red" }, count: 2 },
+      { id: "color:red", marker: { kind: "color", value: "red" }, count: 1 },
       { id: "color:blue", marker: { kind: "color", value: "blue" }, count: 1 },
-      { id: "icon:star", marker: { kind: "icon", value: "star" }, count: 1 },
-      { id: "icon:rocket", marker: { kind: "icon", value: "rocket" }, count: 2 },
+      { id: "icon:star", marker: { kind: "icon", value: "star" }, count: 0 },
+      { id: "icon:rocket", marker: { kind: "icon", value: "rocket" }, count: 1 },
     ]);
     expect(usedMarkers([], [])).toEqual([]);
+  });
+
+  test("usedMarkers: a marker on one running and one Earlier row counts 1; one only on Earlier rows is listed with 0", () => {
+    const red = { kind: "color", value: "red" } as const;
+    const pin = { kind: "icon", value: "pin" } as const;
+    expect(usedMarkers([sess("a", { marker: red })], [conv("c1", red)])).toEqual([{ id: "color:red", marker: red, count: 1 }]);
+    expect(usedMarkers([], [conv("c1", pin), conv("c2", pin)])).toEqual([{ id: "icon:pin", marker: pin, count: 0 }]);
+    // The session ended (it left the running list and is an Earlier row now): the number goes down.
+    expect(usedMarkers([sess("a", { marker: red }), sess("b", { marker: red })], [])[0].count).toBe(2);
+    expect(usedMarkers([sess("a", { marker: red })], [conv("b", red)])[0].count).toBe(1);
   });
 
   test("filterItemsByMarker keeps matching singles and split groups where at least one member matches", () => {

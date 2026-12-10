@@ -738,7 +738,8 @@ export function TerminalPane(props: {
   // Each running session appears in at most one open window's list at a time.
   const mine = props.isPrimary ? null : new Set([...(props.owned ?? []), ...p.panes, ...p.groups.flat()]);
   const listed = running.filter((s) => (!mine || mine.has(s.name)) && !props.claimedElsewhere(s.name));
-  const markers = usedMarkers(listed, past);
+  // The chips count running sessions; one ended here drops at once, before the server's list catches up.
+  const markers = usedMarkers(listed.filter((s) => !ended.has(s.name)), past);
   const markersKey = markers.map((m) => `${m.id}:${m.count}`).join(",");
   const activeMarkerFilter = markerFilter && markers.some((m) => m.id === markerFilter) ? markerFilter : null;
   useEffect(() => {
@@ -1036,11 +1037,11 @@ export function TerminalPane(props: {
                       type="button"
                       className={"marker-chip" + (active ? " active" : "")}
                       aria-pressed={active}
-                      title={`${label} (${u.count})`}
+                      title={u.count ? `${label} (${u.count})` : label}
                       onClick={() => setMarkerFilter((f) => (f === u.id ? null : u.id))}
                     >
                       <MarkerBadge marker={u.marker} />
-                      <span className="marker-chip-count">{u.count}</span>
+                      {u.count > 0 && <span className="marker-chip-count">{u.count}</span>}
                     </button>
                   );
                 })}
