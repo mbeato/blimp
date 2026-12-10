@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../lib/api";
 import { ChatClient, initial, type ChatState } from "../lib/chat";
 import type { ServerLink } from "../lib/connection";
 import { useSettings } from "../lib/settings";
 import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
-import { activity, pendingTools, rows } from "../lib/chatrows";
+import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
+import { dayLabel, newMessages, sameDay } from "../lib/chatdoc";
 import { ChatActivity } from "./ChatActivity";
-import { ChatMessageView, StepsRow } from "./ChatMessageView";
+import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
+import { Icon } from "./ChatIcons";
 import { PromptCard } from "./PromptCard";
 
 // How near the end (px) still counts as reading the latest: the list then follows new messages.
@@ -20,6 +22,8 @@ const MAX_FILES = 10;
 // drops: where the pane sends files let go on this split; set only while the chat is on screen, so in the
 // terminal view they're typed into the terminal as before. pastes: the same for text pasted into the session from
 // elsewhere (Send Path to Session, a browser tab's Send to session): it goes in the message box, unsent.
+// sessions: the app's session list beside it, whose names in the chat are chips; onOpenSession: a chip's click, the
+// list row's own (TerminalPane's showHere).
 export function ChatView(props: {
   link: ServerLink;
   session: Session;
@@ -30,6 +34,8 @@ export function ChatView(props: {
   upload: (items: Item[]) => Promise<string[]>;
   drops: Map<string, (items: Item[]) => void>;
   pastes: Map<string, (text: string) => void>;
+  sessions: Session[];
+  onOpenSession: (name: string) => void;
 }) {
   const { session } = props;
   // The chat's text follows the terminal's size, one step bigger: at the same size its letters look smaller than the terminal's.
@@ -53,28 +59,44 @@ export function ChatView(props: {
   }, [props.visible, session.name]);
 
   // Follows the end while you're there; scrolled up, it stays put and Latest brings you back.
-  const list = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   const items = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [away, setAway] = useState(false);
+  // How many messages there were when you scrolled up: Jump to latest counts the ones after.
+  const [awayAt, setAwayAt] = useState(0);
+  const count = useRef(0);
+  count.current = state.messages.length;
   const toEnd = () => {
-    const el = list.current;
+    const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
   };
   useLayoutEffect(() => {
     // Anything that changes the height (a new message, Markdown that's ready, the box growing) keeps the end in view.
     const ro = new ResizeObserver(() => stick.current && toEnd());
-    ro.observe(list.current!);
+    ro.observe(scroller.current!);
     ro.observe(items.current!);
     return () => ro.disconnect();
   }, []);
   const onScroll = () => {
-    const el = list.current!;
+    const el = scroller.current!;
     // A hidden list has no height: that isn't scrolling up.
     if (!el.clientHeight) return;
+    const was = stick.current;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_END;
+    if (was && !stick.current) setAwayAt(count.current);
     setAway(!stick.current);
   };
+
+  // The session chips: the list's names and marks, re-made only when one of them changes.
+  const openSession = useRef(props.onOpenSession);
+  openSession.current = props.onOpenSession;
+  const markOf = (s: Session): Mark => (s.state === "waiting" ? "waiting" : s.unread ? "unread" : s.state === "working" ? "working" : "idle");
+  const linkKey = props.sessions.map((s) => `${s.name}:${markOf(s)}`).join("\n");
+  const links = useMemo<ChatLinks>(() => {
+    const marks = new Map(props.sessions.map((s) => [s.name, markOf(s)]));
+    return { names: [...marks.keys()], mark: (n) => marks.get(n) ?? "idle", open: (n) => openSession.current(n) };
+  }, [linkKey]);
 
   const onOpenVisual = useRef(props.onOpenVisual);
   onOpenVisual.current = props.onOpenVisual;
@@ -203,6 +225,16 @@ export function ChatView(props: {
     return () => clearInterval(t);
   }, [doingAny, props.visible]);
 
+  // The rows, each day's first under a day line.
+  const list = rows(state.messages, pending);
+  const rowAt = (r: Row) => (r.kind === "steps" ? r.tools[0].at : r.m.at);
+  let lastAt = 0;
+  const today = Date.now();
+  // What the box's line says about the session: its model and how full Claude's context is, when blimpd says.
+  const model = session.pill?.text ?? session.label;
+  const ctx = session.context && session.context.limit > 0 ? Math.min(100, Math.round((session.context.used / session.context.limit) * 100)) : null;
+  const fresh = away ? newMessages(state.messages, awayAt) : 0;
+
   return (
     <div
       className="chat"
@@ -217,98 +249,151 @@ export function ChatView(props: {
         void attach(list);
       }}
     >
-      <div className="chat-list" ref={list} onScroll={onScroll}>
-        <div className="chat-items" ref={items}>
-          {rows(state.messages, pending).map((r) =>
-            r.kind === "steps" ? <StepsRow key={r.id} tools={r.tools} /> : <ChatMessageView key={r.m.id} m={r.m} onOpenVisual={openVisual} fileUrl={fileUrl} />,
-          )}
-          {state.outgoing.filter((o) => !(o.state === "sent" && queued.has(squash(o.text)))).map((o) => (
-            <div key={o.id} className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>
-              {o.text}
-              {o.state === "failed" && (
-                <div className="chat-error">
-                  <span>{o.error}</span>
-                  <span className="chat-error-actions">
-                    <button onClick={() => client.current?.retry(o.id)}>Send again</button>
-                    <button
-                      onClick={() => {
-                        client.current?.discard(o.id);
-                        if (!text) setText(o.text);
-                      }}
-                    >
-                      Remove
-                    </button>
+      <LinksContext value={links}>
+        <div className="chat-scroll">
+          <div className="chat-list" ref={scroller} onScroll={onScroll}>
+            <div className="chat-items" ref={items}>
+              {list.map((r) => {
+                const at = rowAt(r);
+                const day = at > 0 && (!lastAt || !sameDay(lastAt, at));
+                if (at > 0) lastAt = at;
+                return (
+                  <Fragment key={r.kind === "steps" ? r.id : r.m.id}>
+                    {day && (
+                      <div className="chat-r chat-day">
+                        <div className="chat-sep">{dayLabel(at, today)}</div>
+                      </div>
+                    )}
+                    {r.kind === "steps" ? <StepsRow tools={r.tools} /> : <ChatMessageView m={r.m} onOpenVisual={openVisual} fileUrl={fileUrl} />}
+                  </Fragment>
+                );
+              })}
+              {state.outgoing.filter((o) => !(o.state === "sent" && queued.has(squash(o.text)))).map((o) => (
+                <div key={o.id} className="chat-r chat-turn">
+                  <div className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>
+                    {o.text}
+                    {o.state === "failed" && (
+                      <div className="chat-error">
+                        <span>{o.error}</span>
+                        <span className="chat-error-actions">
+                          <button onClick={() => client.current?.retry(o.id)}>Send again</button>
+                          <button
+                            onClick={() => {
+                              client.current?.discard(o.id);
+                              if (!text) setText(o.text);
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+              {state.draft && (
+                <div className="chat-r chat-reply">
+                  <div className="chat-msg assistant draft">{state.draft}</div>
+                  <span className="chat-c3 chat-writing">Writing</span>
+                </div>
+              )}
+              {state.phase === "unreadable" && (
+                <div className="chat-r">
+                  <div className="chat-status">
+                    There's no conversation to show yet.
+                    <button onClick={props.onTerminal}>Open terminal</button>
+                  </div>
+                </div>
+              )}
+              {state.phase === "reconnecting" && (
+                <div className="chat-r">
+                  <div className="chat-status">Reconnecting…</div>
+                </div>
+              )}
+              {state.phase === "ended" && (
+                <div className="chat-r">
+                  <div className="chat-status">This session has ended.</div>
+                </div>
+              )}
+              {session.prompt && (
+                <div className="chat-r chat-asks">
+                  <span className="chat-rail chat-node">
+                    <span className="ask" aria-hidden>
+                      ?
+                    </span>
                   </span>
+                  <PromptCard
+                    key={JSON.stringify(session.prompt)}
+                    prompt={session.prompt}
+                    ready={live}
+                    notice={state.notice}
+                    // The last notice goes, so a refusal of this answer shows as a new one (and frees the card).
+                    onAnswer={(a) => (client.current?.clearNotice(), client.current?.answer(a))}
+                    onDismiss={(at) => (client.current?.clearNotice(), client.current?.dismiss(at))}
+                    onDeny={(at, why) => (client.current?.clearNotice(), client.current?.deny(at, why))}
+                    onTerminal={props.onTerminal}
+                  />
+                </div>
+              )}
+              {/* Small lines where the reply will come, like a step's; Stop is in the box. */}
+              <ChatActivity front={doing.front} back={doing.back} now={now} />
+              {state.queued && (
+                <div className="chat-r chat-queued">
+                  <div>
+                    <div className="chat-queued-caption">
+                      <Icon name="clock" />
+                      Queued, sends when this reply ends
+                      <button onClick={() => (client.current?.clearNotice(), client.current?.unqueue())} title="Take the queued messages back into the message box">
+                        Edit
+                      </button>
+                    </div>
+                    {state.queued.map((q, i) => (
+                      <div key={i} className="chat-msg user pending queued">
+                        {q}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
-          ))}
-          {state.draft && <div className="chat-msg assistant draft">{state.draft}</div>}
-          {state.queued && (
-            <div className="chat-queued">
-              <div className="chat-queued-caption">
-                Queued
-                <button onClick={() => (client.current?.clearNotice(), client.current?.unqueue())} title="Take the queued messages back into the message box">
-                  Edit
+          </div>
+          {away && (
+            <div className="chat-jump-anchor">
+              <div className="chat-r">
+                <button
+                  className="chat-c3 chat-jump"
+                  onClick={() => {
+                    stick.current = true;
+                    setAway(false);
+                    toEnd();
+                  }}
+                >
+                  <Icon name="down" />
+                  Jump to latest
+                  {fresh > 0 && <span className="chat-jump-n">{fresh} new</span>}
                 </button>
               </div>
-              {state.queued.map((q, i) => (
-                <div key={i} className="chat-msg user pending">
-                  {q}
-                </div>
-              ))}
             </div>
           )}
-          {state.phase === "unreadable" && (
-            <div className="chat-status">
-              There's no conversation to show yet.
-              <button onClick={props.onTerminal}>Open terminal</button>
-            </div>
-          )}
-          {state.phase === "reconnecting" && <div className="chat-status">Reconnecting…</div>}
-          {state.phase === "ended" && <div className="chat-status">This session has ended.</div>}
-          {session.prompt && (
-            <PromptCard
-              key={JSON.stringify(session.prompt)}
-              prompt={session.prompt}
-              ready={live}
-              notice={state.notice}
-              // The last notice goes, so a refusal of this answer shows as a new one (and frees the card).
-              onAnswer={(a) => (client.current?.clearNotice(), client.current?.answer(a))}
-              onDismiss={(at) => (client.current?.clearNotice(), client.current?.dismiss(at))}
-              onDeny={(at, why) => (client.current?.clearNotice(), client.current?.deny(at, why))}
-              onTerminal={props.onTerminal}
-            />
-          )}
-          {/* Small lines where the reply will come, like a tool's; Stop is in the box. */}
-          <ChatActivity front={doing.front} back={doing.back} now={now} />
         </div>
-      </div>
-      {away && (
-        <button
-          className="chat-jump"
-          onClick={() => {
-            stick.current = true;
-            setAway(false);
-            toEnd();
-          }}
-        >
-          Latest
-        </button>
-      )}
+      </LinksContext>
       {notice && (
-        <div className="chat-notice" role="status">
-          <span>{notice}</span>
-          <button
-            className="tab-close"
-            aria-label="Dismiss"
-            onClick={() => {
-              client.current?.clearNotice();
-              setLocal(null);
-            }}
-          >
-            ×
-          </button>
+        <div className="chat-notice-row">
+          <div className="chat-r">
+            <div className="chat-notice" role="status">
+              <span>{notice}</span>
+              <button
+                className="tab-close"
+                aria-label="Dismiss"
+                onClick={() => {
+                  client.current?.clearNotice();
+                  setLocal(null);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          </div>
         </div>
       )}
       <form
@@ -318,50 +403,64 @@ export function ChatView(props: {
           send();
         }}
       >
-        {files.length > 0 && (
-          <div className="chat-files">
-            {files.map((f) => (
-              <span key={f} className="chat-file" title={f}>
-                {baseName(f)}
-                <button type="button" aria-label={`Remove ${baseName(f)}`} onClick={() => unattach(f)}>
-                  ×
+        <div className="chat-r">
+          <div className="chat-span">
+            <div className="chat-box-row">
+              {files.length > 0 && (
+                <div className="chat-files">
+                  {files.map((f) => (
+                    <span key={f} className="chat-file" title={f}>
+                      {baseName(f)}
+                      <button type="button" aria-label={`Remove ${baseName(f)}`} onClick={() => unattach(f)}>
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <textarea
+                ref={box}
+                aria-label="Message"
+                placeholder={asked ? "Answer the question above first" : "Message"}
+                rows={1}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                onKeyDown={(e) => {
+                  // Enter sends, ⇧Enter is a new line, and Enter that ends an input method's composing is the method's.
+                  if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                  e.preventDefault();
+                  send();
+                }}
+              />
+              <div className="chat-box-tools">
+                <button type="button" className="chat-attach" aria-label="Attach files" title="Attach files" onClick={() => void pickFiles().then((list) => attach(list))}>
+                  <Icon name="clip" />
                 </button>
-              </span>
-            ))}
+                <span className="chat-ctx">
+                  {model && <span className="chat-ctx-model">{model}</span>}
+                  {ctx !== null && (
+                    <span className="chat-meter" title={`${ctx}% of Claude's context is used`}>
+                      <i style={{ ["--used" as string]: `${ctx}%` }} />
+                      {ctx}% context
+                    </span>
+                  )}
+                </span>
+                {session.state === "working" && !asked && (
+                  <button type="button" className="chat-stop" aria-label="Stop" title="Stop Claude" onClick={() => client.current?.stop()}>
+                    <Icon name="stop" />
+                    Stop
+                  </button>
+                )}
+                <button type="submit" className="chat-send" aria-label="Send" title="Send (Enter)" disabled={!canSend}>
+                  <Icon name="up" />
+                </button>
+              </div>
+            </div>
+            <div className="chat-hints">
+              <span>Enter to send</span>
+              <span>Shift+Enter for a new line</span>
+            </div>
           </div>
-        )}
-        <div className="chat-box-row">
-          <button type="button" className="chat-attach" aria-label="Attach files" title="Attach files" onClick={() => void pickFiles().then((list) => attach(list))}>
-            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
-              <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.5" />
-            </svg>
-          </button>
-          <textarea
-            ref={box}
-            aria-label="Message"
-            placeholder={asked ? "Answer the question above first" : "Message"}
-            rows={1}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              // Enter sends, ⇧Enter is a new line, and Enter that ends an input method's composing is the method's.
-              if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-              e.preventDefault();
-              send();
-            }}
-          />
-          {session.state === "working" && !asked && (
-            <button type="button" className="chat-stop" aria-label="Stop" title="Stop Claude" onClick={() => client.current?.stop()}>
-              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden>
-                <rect width="10" height="10" rx="2" fill="currentColor" />
-              </svg>
-            </button>
-          )}
-          <button type="submit" className="chat-send" aria-label="Send" title="Send (Enter)" disabled={!canSend}>
-            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden>
-              <path d="M8 13V3M3.5 7.5L8 3l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
-            </svg>
-          </button>
         </div>
       </form>
     </div>

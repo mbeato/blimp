@@ -1,14 +1,27 @@
-import { memo, useEffect, useState } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import DOMPurify from "dompurify";
 import type { ChatMessage } from "../lib/chat";
-import { peerMessage } from "../lib/chatrows";
+import { clockTime, codeLabel, findSessionNames, stepsWords } from "../lib/chatdoc";
+import { didWords, peerMessage } from "../lib/chatrows";
 import { limiter } from "../lib/gallery";
 import { openWebLink } from "../lib/links";
 import { parseMarkdown } from "../lib/markdown";
 import { PURIFY } from "./FileViews";
+import { COPY_SVG, Icon, toolIcon } from "./ChatIcons";
 
 // Each Markdown parse is a worker of its own (lib/markdown.ts); a history of 200 messages would start 100 at once.
 const parsing = limiter(4);
+
+type Tool = Extract<ChatMessage, { role: "tool" }>;
+
+// The sessions in the app's list, for the session chips in Claude's text and in a peer message's line: their names,
+// each one's state mark, and what a click does (the list row's own click, passed down by TerminalPane).
+export type Mark = "waiting" | "unread" | "working" | "idle";
+export type ChatLinks = { names: string[]; mark: (name: string) => Mark; open: (name: string) => void };
+export const LinksContext = createContext<ChatLinks>({ names: [], mark: () => "idle", open: () => {} });
+
+// The chat is one grid for every row (app.css .chat-r): the rail (marks, step icons), the reading column, and the
+// margin (times, a reply's Copy buttons). Rows put their parts in that order: rail, column, margin.
 
 // One message of the chat socket's (lib/chat.ts), by role. Your words are plain text; Claude's are Markdown,
 // sanitized as the files pane's preview is (FileViews.tsx), and a link in them opens only if it's a web link.
@@ -16,65 +29,174 @@ export const ChatMessageView = memo(function ChatMessageView(props: { m: ChatMes
   const { m } = props;
   switch (m.role) {
     case "user":
-      if (peerMessage(m.text)) return <PeerRow id={m.id} text={m.text} />;
+      if (peerMessage(m.text)) return <PeerRow id={m.id} at={m.at} text={m.text} />;
       return (
-        <div className={"chat-msg " + m.role} data-id={m.id}>
-          {m.text}
+        <div className="chat-r chat-turn">
+          <div className={"chat-msg " + m.role} data-id={m.id}>
+            {m.text}
+          </div>
+          <When at={m.at} />
         </div>
       );
     case "assistant":
-      return <AssistantText id={m.id} text={m.text} />;
+      return <AssistantText id={m.id} at={m.at} text={m.text} />;
     case "tool":
-      return <ToolRow m={m} />;
+      return (
+        <ol className="chat-tl chat-tight">
+          <ToolRow m={m} />
+        </ol>
+      );
     case "shell":
       return (
-        <div className={"chat-msg " + m.role} data-id={m.id}>
-          <div className="chat-shell-input">! {m.input}</div>
-          {m.output !== undefined && <pre>{m.output}</pre>}
+        <div className="chat-r chat-turn">
+          <div className={"chat-msg " + m.role} data-id={m.id}>
+            <div className="chat-shell-input">! {m.input}</div>
+            {m.output !== undefined && <pre>{m.output}</pre>}
+          </div>
+          <When at={m.at} />
         </div>
       );
     case "visual":
       return (
-        <div className={"chat-msg " + m.role} data-id={m.id}>
-          {m.gone ? (
-            <div className="chat-card gone">
-              <span className="chat-card-title">{m.title}</span>
-              <span className="chat-card-note">No longer kept</span>
-            </div>
-          ) : (
-            <button className="chat-card" title="Open it in a tab" onClick={() => props.onOpenVisual(m.visual, m.title)}>
-              <span className="chat-card-title">{m.title}</span>
-            </button>
-          )}
+        <div className="chat-r">
+          <div className={"chat-msg " + m.role} data-id={m.id}>
+            {m.gone ? (
+              <div className="chat-card gone">
+                <span className="chat-card-title">{m.title}</span>
+                <span className="chat-card-note">No longer kept</span>
+              </div>
+            ) : (
+              <button className="chat-card" title="Open it in a tab" onClick={() => props.onOpenVisual(m.visual, m.title)}>
+                <span className="chat-card-title">{m.title}</span>
+              </button>
+            )}
+          </div>
         </div>
       );
     case "file": {
       const url = m.image && !m.gone ? props.fileUrl(m.file) : null;
       return (
-        <div className={"chat-msg " + m.role} data-id={m.id} title={m.file}>
-          <span className="chat-file-name">{m.name}</span>
-          {url && <img src={url} alt={m.name} draggable={false} />}
+        <div className="chat-r">
+          <div className={"chat-msg " + m.role} data-id={m.id} title={m.file}>
+            <span className="chat-file-name">{m.name}</span>
+            {url && <img src={url} alt={m.name} draggable={false} />}
+          </div>
         </div>
       );
     }
     case "compacted":
       return (
-        <div className={"chat-msg " + m.role} data-id={m.id}>
-          Session compacted
+        <div className="chat-r chat-day">
+          <div className={"chat-msg " + m.role + " chat-sep"} data-id={m.id}>
+            Session compacted
+          </div>
         </div>
       );
   }
 });
 
-// Claude's text.
-function AssistantText(props: { id: string; text: string }) {
-  return <MarkdownText className="chat-msg assistant" id={props.id} text={props.text} />;
+// A message's time, in the margin.
+function When(props: { at: number }) {
+  return props.at ? <time className="chat-c3 chat-when">{clockTime(props.at)}</time> : <span className="chat-c3" />;
+}
+
+// Claude's text, and in the margin beside it, shown on hover or keyboard focus: Copy (as it reads) and Copy as
+// Markdown (as Claude wrote it), then its time.
+function AssistantText(props: { id: string; at: number; text: string }) {
+  const body = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState<"text" | "md" | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(null), 1200);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const copy = (what: "text" | "md") => {
+    const s = what === "md" ? props.text : (body.current?.innerText ?? props.text);
+    void navigator.clipboard.writeText(s).then(
+      () => setCopied(what),
+      () => {},
+    );
+  };
+  return (
+    <div className="chat-r chat-reply">
+      <MarkdownText className="chat-msg assistant" id={props.id} text={props.text} chat ref={body} />
+      <div className="chat-c3 chat-acts">
+        <button type="button" aria-label="Copy" title="Copy" onClick={() => copy("text")}>
+          <Icon name={copied === "text" ? "check" : "copy"} />
+        </button>
+        <button type="button" aria-label="Copy as Markdown" title="Copy as Markdown" onClick={() => copy("md")}>
+          <Icon name={copied === "md" ? "check" : "md"} />
+        </button>
+        {props.at > 0 && <time className="chat-when">{clockTime(props.at)}</time>}
+      </div>
+    </div>
+  );
+}
+
+// A session's state mark (StateMark's, as markup), for a chip built outside React.
+function markHtml(mark: Mark): string {
+  if (mark === "waiting") return '<span class="ask" aria-hidden="true">?</span>';
+  if (mark === "unread") return '<span class="unread-dot"></span>';
+  if (mark === "working") return '<span class="state-working"><span class="state-dot"></span></span>';
+  return '<span class="state-dot"></span>';
+}
+
+// The chat's additions to Claude's sanitized HTML: each code block in a frame with its language and Copy (the
+// label and the button's word are drawn by CSS, so they're never part of the text a selection or Copy takes), and
+// each whole-word session name outside code and links as a chip that opens that session. Built with DOM calls on
+// already-sanitized HTML: no text becomes markup.
+function decorate(html: string, links: ChatLinks): string {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  for (const pre of t.content.querySelectorAll("pre")) {
+    const fig = document.createElement("figure");
+    fig.className = "chat-code";
+    const head = document.createElement("div");
+    head.className = "chat-code-head";
+    head.dataset.lang = codeLabel(pre.querySelector("code")?.className ?? "");
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "chat-copy";
+    copy.setAttribute("aria-label", "Copy code");
+    copy.innerHTML = COPY_SVG;
+    head.append(copy);
+    pre.replaceWith(fig);
+    fig.append(head, pre);
+  }
+  if (links.names.length) {
+    const walker = document.createTreeWalker(t.content, NodeFilter.SHOW_TEXT);
+    const texts: Text[] = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement?.closest("code, pre, a, button")) texts.push(n as Text);
+    for (const node of texts) {
+      const s = node.data;
+      const found = findSessionNames(s, links.names);
+      if (!found.length) continue;
+      const frag = document.createDocumentFragment();
+      let at = 0;
+      for (const f of found) {
+        frag.append(s.slice(at, f.start));
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "chat-sess";
+        chip.dataset.session = f.name;
+        chip.title = `Open ${f.name}`;
+        chip.innerHTML = markHtml(links.mark(f.name));
+        chip.append(f.name);
+        frag.append(chip);
+        at = f.end;
+      }
+      frag.append(s.slice(at));
+      node.replaceWith(frag);
+    }
+  }
+  return t.innerHTML;
 }
 
 // Markdown (Claude's text, a plan to approve): the plain text until it's ready (or if it can't be rendered), then
-// the sanitized HTML.
-export function MarkdownText(props: { className: string; id?: string; text: string }) {
+// the sanitized HTML. chat: with the chat's code frames and session chips (decorate).
+export function MarkdownText(props: { className: string; id?: string; text: string; chat?: boolean; ref?: Ref<HTMLDivElement> }) {
   const [html, setHtml] = useState<string | null>(null);
+  const links = useContext(LinksContext);
   useEffect(() => {
     const ac = new AbortController();
     parsing(() => (ac.signal.aborted ? Promise.reject(new DOMException("Aborted", "AbortError")) : parseMarkdown(props.text, ac.signal)))
@@ -85,9 +207,10 @@ export function MarkdownText(props: { className: string; id?: string; text: stri
       );
     return () => ac.abort();
   }, [props.text]);
-  if (html === null)
+  const shown = useMemo(() => (html !== null && props.chat ? decorate(html, links) : html), [html, props.chat, links]);
+  if (shown === null)
     return (
-      <div className={props.className + " plain"} data-id={props.id}>
+      <div className={props.className + " plain"} data-id={props.id} ref={props.ref}>
         {props.text}
       </div>
     );
@@ -95,9 +218,25 @@ export function MarkdownText(props: { className: string; id?: string; text: stri
     <div
       className={props.className}
       data-id={props.id}
-      dangerouslySetInnerHTML={{ __html: html }}
+      ref={props.ref}
+      dangerouslySetInnerHTML={{ __html: shown }}
       onClick={(e) => {
-        const a = (e.target as HTMLElement).closest("a");
+        const el = e.target as HTMLElement;
+        const copy = el.closest<HTMLButtonElement>(".chat-copy");
+        if (copy) {
+          const code = copy.closest(".chat-code")?.querySelector("pre")?.textContent ?? "";
+          void navigator.clipboard.writeText(code).then(
+            () => {
+              copy.dataset.copied = "";
+              setTimeout(() => delete copy.dataset.copied, 1200);
+            },
+            () => {},
+          );
+          return;
+        }
+        const chip = el.closest<HTMLElement>(".chat-sess");
+        if (chip?.dataset.session) return links.open(chip.dataset.session);
+        const a = el.closest("a");
         if (!a) return;
         e.preventDefault();
         openWebLink(a.getAttribute("href") ?? "");
@@ -106,63 +245,133 @@ export function MarkdownText(props: { className: string; id?: string; text: stri
   );
 }
 
-// A tool call: its title (a command's description) when it has one, else its one-line summary; a click shows what went in and what came out.
-function ToolRow(props: { m: Extract<ChatMessage, { role: "tool" }> }) {
-  const { m } = props;
-  const [open, setOpen] = useState(false);
+// A session named in a line the chat draws itself (a peer message's): a chip when it's in the app's list, else
+// its name as text.
+function SessionName(props: { name: string }) {
+  const links = useContext(LinksContext);
+  if (!links.names.includes(props.name)) return <span className="chat-peer-name">{props.name}</span>;
+  const mark = links.mark(props.name);
   return (
-    <div className={"chat-msg tool" + (m.error ? " error" : "")} data-id={m.id}>
-      <button className={"chat-tool" + (m.error ? " error" : "")} aria-expanded={open} title={m.name} onClick={() => setOpen(!open)}>
-        <span className={"tree-twisty" + (open ? " open" : "")}>›</span>
-        <span className="chat-tool-summary">{m.title || m.summary}</span>
-      </button>
-      {open && (
-        <div className="chat-tool-body">
-          <pre>{m.input}</pre>
-          {m.output !== undefined && <pre className="chat-tool-output">{m.output}</pre>}
-        </div>
+    <button
+      type="button"
+      className="chat-sess"
+      data-session={props.name}
+      title={`Open ${props.name}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        links.open(props.name);
+      }}
+    >
+      {mark === "waiting" ? (
+        <span className="ask" aria-hidden>
+          ?
+        </span>
+      ) : mark === "unread" ? (
+        <span className="unread-dot" />
+      ) : mark === "working" ? (
+        <span className="state-working">
+          <span className="state-dot" />
+        </span>
+      ) : (
+        <span className="state-dot" />
       )}
-    </div>
+      {props.name}
+    </button>
   );
 }
 
-// A run of tool calls as one line ("9 steps", and how many failed); a click shows each one's row. Keyed by its first
-// tool's id, it stays open or closed while the run grows.
-export function StepsRow(props: { tools: Extract<ChatMessage, { role: "tool" }>[] }) {
+// A tool call on the rail: its icon, then one plain line, its title (a command's description) when it has one, else
+// its summary with a command's text plain (lib/chatrows.ts didWords); a failed one in the error colour with the
+// word "Failed". A click shows what went in and what came out.
+function ToolRow(props: { m: Tool }) {
+  const { m } = props;
+  const [open, setOpen] = useState(false);
+  return (
+    <li className={"chat-r chat-msg tool" + (m.error ? " error" : "")} data-id={m.id}>
+      <span className="chat-rail chat-node">
+        <Icon name={toolIcon(m.name, m.error)} />
+      </span>
+      <div className="chat-step-wrap">
+        <button className={"chat-step" + (m.error ? " error" : "")} aria-expanded={open} title={m.name} onClick={() => setOpen(!open)}>
+          <span className="chat-tool-summary">{didWords(m)}</span>
+          {m.error && <span className="chat-step-detail">Failed</span>}
+        </button>
+        {open && (
+          <div className="chat-tool-body">
+            <pre>{m.input}</pre>
+            {m.output !== undefined && <pre className="chat-tool-output">{m.output}</pre>}
+          </div>
+        )}
+      </div>
+    </li>
+  );
+}
+
+// A run of tool calls as one line on the rail: "9 steps", what they did in a few words, and how many failed; a
+// click opens them as a timeline. Keyed by its first tool's id, it stays open or closed while the run grows.
+export function StepsRow(props: { tools: Tool[] }) {
   const { tools } = props;
   const [open, setOpen] = useState(false);
   const failed = tools.filter((t) => t.error).length;
   return (
-    <div className="chat-msg steps" data-id={tools[0].id}>
-      <button className="chat-tool" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className={"tree-twisty" + (open ? " open" : "")}>›</span>
-        <span className="chat-tool-summary">
-          {tools.length} steps{failed > 0 && <span className="chat-steps-failed"> · {failed} failed</span>}
+    <div className="chat-msg steps chat-tight" data-id={tools[0].id}>
+      <button className={"chat-r chat-fold" + (open ? " open" : "")} aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="chat-rail chat-node">
+          <Icon name="chev" className="chat-chev" />
+        </span>
+        <span className="chat-sum">
+          <span className="chat-tool-summary">{tools.length} steps</span>
+          <span className="chat-faint">{stepsWords(tools)}</span>
+          {failed > 0 && <span className="chat-steps-failed">· {failed} failed</span>}
         </span>
       </button>
       {open && (
-        <div className="chat-steps-body">
+        <ol className="chat-tl chat-steps-body">
           {tools.map((t) => (
             <ToolRow key={t.id} m={t} />
           ))}
-        </div>
+        </ol>
       )}
     </div>
   );
 }
 
-// A message from another Claude session (lib/chatrows.ts peerMessage): one folded line, like a tool's; a click shows
-// what it said, its result as Markdown when it sent one.
-function PeerRow(props: { id: string; text: string }) {
+// A message from another Claude session (lib/chatrows.ts peerMessage): one folded line on the rail, "Message from"
+// and the session (a chip when it's in the app's list), its length; a click shows what it said, its result as
+// Markdown when it sent one.
+function PeerRow(props: { id: string; at: number; text: string }) {
   const p = peerMessage(props.text)!;
   const [open, setOpen] = useState(false);
+  const lines = p.body.split("\n").filter((l) => l.trim()).length;
   return (
-    <div className="chat-msg peer" data-id={props.id}>
-      <button className="chat-tool" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className={"tree-twisty" + (open ? " open" : "")}>›</span>
-        <span className="chat-tool-summary">{p.from ? `Message from ${p.from}` : "Message from another session"}</span>
-      </button>
-      {open && (p.markdown ? <MarkdownText className="chat-msg assistant chat-peer-body" text={p.body} /> : <div className="chat-tool-body"><pre>{p.body}</pre></div>)}
+    <div className="chat-msg peer chat-tight" data-id={props.id}>
+      <div className={"chat-r chat-fold" + (open ? " open" : "")} onClick={() => setOpen(!open)}>
+        <span className="chat-rail chat-node">
+          <Icon name="msg" />
+        </span>
+        <span className="chat-sum">
+          <button
+            type="button"
+            className="chat-tool chat-tool-summary"
+            aria-expanded={open}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(!open);
+            }}
+          >
+            {p.from ? "Message from" : "Message from another session"}
+          </button>
+          {p.from && <SessionName name={p.from} />}
+          <span className="chat-faint">{lines === 1 ? "1 line" : `${lines} lines`}</span>
+          <Icon name="chev" className="chat-chev small" />
+        </span>
+        <When at={props.at} />
+      </div>
+      {open && (
+        <div className="chat-r">
+          {p.markdown ? <MarkdownText className="chat-msg assistant chat-peer-body" text={p.body} chat /> : <div className="chat-peer-body plain">{p.body}</div>}
+        </div>
+      )}
     </div>
   );
 }

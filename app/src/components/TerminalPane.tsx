@@ -919,6 +919,8 @@ export function TerminalPane(props: {
                     upload={uploadAll}
                     drops={chatDrops}
                     pastes={chatPastes}
+                    sessions={listed}
+                    onOpenSession={showHere}
                   />
                 )}
               </div>

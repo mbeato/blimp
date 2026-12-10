@@ -991,7 +991,11 @@ h2 {
   visibility: hidden;
 }
 
-/* ---- the chat view (components/ChatView.tsx, ChatMessageView.tsx): over the terminal, below the strip ---- */
+/* ---- the chat view (components/ChatView.tsx, ChatMessageView.tsx): over the terminal, below the strip ----
+   A quiet document (docs/superpowers/specs/chat-quiet-document/): one left-anchored grid for every row, a rail for
+   marks and step icons, a reading column of at most 680px, and a margin for times and a reply's Copy buttons. Your
+   words are tinted blocks, not bubbles. Sizes are in em of the chat's text (the terminal's size, one bigger), so at
+   the default 14px: 13px is 0.929em, 12px 0.857em. */
 
 .chat {
   position: absolute;
@@ -1001,14 +1005,58 @@ h2 {
   flex-direction: column;
   background: var(--bg);
   color: var(--fg);
-  line-height: 1.5;
+  line-height: 1.55;
   user-select: text;
   -webkit-user-select: text;
   cursor: auto;
+  container: chat / inline-size;
+  /* Light faint text a step darker in the chat, so it passes 4.5:1 (theme.css). */
+  --fg-faint: var(--chat-faint);
+  --rail: 24px;
+  --col: 680px;
+  --margin: 152px;
+  --gap: 16px;
+  --pad-l: 24px;
+  --pad-r: 20px;
 }
 
 .chat[hidden] {
   display: none;
+}
+
+/* Every row: rail, reading column, margin. A row's parts go in that order. */
+.chat-r {
+  display: grid;
+  grid-template-columns: var(--rail) minmax(0, var(--col)) var(--margin);
+  column-gap: var(--gap);
+  align-items: start;
+}
+
+.chat-r > * {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.chat-r > .chat-rail {
+  grid-column: 1;
+}
+
+.chat-r > .chat-c3 {
+  grid-column: 3;
+}
+
+.chat-r > .chat-span,
+.chat-day > .chat-sep,
+.chat-r > .chat-notice {
+  grid-column: 2 / 4;
+}
+
+.chat-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .chat-list {
@@ -1018,10 +1066,28 @@ h2 {
 }
 
 .chat-items {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 18px 18px;
+  padding: 20px var(--pad-r) 24px var(--pad-l);
+}
+
+/* The rhythm: 12px between a turn's parts, 32px before your next message or a day line, 6px between steps. */
+.chat-items > * + * {
+  margin-top: 12px;
+}
+
+.chat-items > .chat-turn:not(:first-child),
+.chat-items > .chat-day:not(:first-child),
+.chat-items > .chat-day + * {
+  margin-top: 32px;
+}
+
+.chat-items > .chat-tight + .chat-tight,
+.chat-items > * + .chat-tl,
+.chat-items > .chat-tl + * {
+  margin-top: 6px;
+}
+
+.chat-items > .chat-queued {
+  margin-top: 20px;
 }
 
 .chat-msg {
@@ -1029,13 +1095,34 @@ h2 {
   overflow-wrap: break-word;
 }
 
-/* Your words: a bubble on the right, line breaks kept. */
+/* A day line, and "Session compacted" in the same quiet style. */
+.chat-sep {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.857em;
+  font-weight: 600;
+  color: var(--fg-dim);
+}
+
+.chat-sep::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.chat-msg.compacted {
+  font-weight: 500;
+  color: var(--fg-faint);
+}
+
+/* Your words: a slim tinted block with a left edge, line breaks kept; the time in the margin. */
 .chat-msg.user {
-  align-self: flex-end;
-  max-width: 80%;
-  padding: 6px 11px;
-  border-radius: 10px;
-  background: var(--selected);
+  padding: 8px 12px;
+  border-left: 2px solid var(--fg-faint);
+  border-radius: 0 6px 6px 0;
+  background: var(--hover);
   white-space: pre-wrap;
 }
 
@@ -1043,55 +1130,83 @@ h2 {
   color: var(--fg-dim);
 }
 
-/* The messages Claude Code holds queued: pending bubbles under a small caption, with Edit, quiet like the activity block. */
-.chat-queued {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.chat-queued-caption {
-  align-self: flex-end;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.85em;
-  color: var(--fg-faint);
-}
-
-.chat-queued-caption button {
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: none;
-  color: var(--fg-dim);
-  font: inherit;
-  cursor: pointer;
-}
-
-.chat-queued-caption button:hover {
-  background: var(--selected);
-}
-
 .chat-msg.user.failed {
-  border: 1px solid var(--danger);
+  border-left-color: var(--danger);
 }
 
 .chat-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
   margin-top: 4px;
-  font-size: 0.85em;
+  font-size: 0.857em;
   color: var(--danger);
   white-space: normal;
 }
 
-/* Claude's words: full width, its Markdown styled as the files pane's preview is. */
-.chat-msg.assistant.plain {
+.chat-error-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.chat-error-actions button,
+.chat-status button {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.chat-error-actions button:hover,
+.chat-status button:hover {
+  background: var(--selected);
+}
+
+.chat-when,
+.chat-writing {
+  padding-top: 9px;
+  font-size: 0.857em;
+  color: var(--fg-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chat-writing {
+  padding-top: 2px;
+}
+
+/* Claude's words: the document. (Not the session list's pinned assistant, .assistant, whose edge and padding it
+   would otherwise share.) */
+.chat-msg.assistant {
+  padding-bottom: 0;
+  border-bottom: 0;
+  line-height: 1.6;
+}
+
+.chat-msg.assistant.plain,
+.chat-msg.assistant.draft {
   white-space: pre-wrap;
 }
 
-/* The reply being written: plain text off Claude's screen, its lines as they are. */
-.chat-msg.assistant.draft {
-  white-space: pre-wrap;
+/* The reply being written ends in a caret. */
+.chat-msg.assistant.draft::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: var(--fg);
+  animation: chat-blink 1.05s steps(1) infinite;
+}
+
+@keyframes chat-blink {
+  50% {
+    opacity: 0;
+  }
 }
 
 .chat-msg.assistant > :first-child {
@@ -1102,83 +1217,319 @@ h2 {
   margin-bottom: 0;
 }
 
+.chat-msg.assistant p {
+  margin: 0 0 10px;
+}
+
 .chat-msg.assistant h1,
 .chat-msg.assistant h2,
-.chat-msg.assistant h3 {
-  font-size: 1.1em;
+.chat-msg.assistant h3,
+.chat-msg.assistant h4 {
+  font-size: 1.07em;
   font-weight: 600;
-  margin: 1em 0 0.4em;
+  letter-spacing: -0.005em;
+  margin: 18px 0 6px;
+}
+
+.chat-msg.assistant h1 {
+  font-size: 1.15em;
+}
+
+.chat-msg.assistant ul,
+.chat-msg.assistant ol {
+  margin: 0 0 10px;
+  padding-left: 20px;
+}
+
+.chat-msg.assistant li {
+  margin: 2px 0;
+  padding-left: 2px;
+}
+
+.chat-msg.assistant li > p {
+  margin: 0;
+}
+
+.chat-msg.assistant li::marker {
+  color: var(--fg-faint);
 }
 
 .chat-msg.assistant a {
   color: inherit;
   text-decoration: underline;
   text-decoration-color: var(--fg-faint);
+  text-underline-offset: 3px;
 }
 
 .chat-msg code,
 .chat-msg pre {
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 0.92em;
 }
 
 .chat-msg.assistant code {
+  font-size: 0.88em;
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--hover);
 }
 
-.chat-msg pre {
-  margin: 6px 0 0;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: var(--bg-side);
-  overflow-x: auto;
-  white-space: pre-wrap;
-}
-
 .chat-msg.assistant pre code {
   padding: 0;
   background: none;
+  font-size: inherit;
 }
 
 .chat-msg.assistant blockquote {
-  margin: 0;
+  margin: 0 0 10px;
   padding-left: 12px;
-  border-left: 3px solid var(--line);
+  border-left: 2px solid var(--line-strong);
   color: var(--fg-dim);
 }
 
-.chat-msg.assistant table {
-  border-collapse: collapse;
+.chat-msg.assistant hr {
+  margin: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
 }
 
-.chat-msg.assistant th,
+/* Tables: rules under the rows only, numbers lined up. Wide ones scroll in the column. */
+.chat-msg.assistant table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 4px 0 12px;
+  font-size: 0.95em;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-msg.assistant th {
+  text-align: left;
+  font-weight: 600;
+  color: var(--fg-dim);
+  padding: 4px 18px 4px 0;
+  border-bottom: 1px solid var(--line-strong);
+}
+
 .chat-msg.assistant td {
-  padding: 3px 9px;
-  border: 1px solid var(--line);
+  padding: 5px 18px 5px 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .chat-msg.assistant img {
   max-width: 100%;
 }
 
-/* A tool call: one small, muted line; open, what went in and what came out. */
-.chat-tool {
-  display: flex;
-  align-items: center;
-  max-width: 100%;
-  font-size: 0.85em;
-  color: var(--fg-faint);
-  text-align: left;
+/* A code block: its language and Copy over it (drawn by CSS, so neither is ever copied with the text), the code
+   scrolling inside. */
+.chat-code {
+  margin: 8px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-side);
+  overflow: hidden;
 }
 
-.chat-tool:hover {
+.chat-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.857em;
+  line-height: 1;
+  color: var(--fg-faint);
+}
+
+.chat-code-head::before {
+  content: attr(data-lang);
+}
+
+.chat-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
   color: var(--fg-dim);
 }
 
-.chat-tool.error {
-  color: var(--danger);
+.chat-copy::after {
+  content: "Copy";
+}
+
+.chat-copy[data-copied]::after {
+  content: "Copied";
+}
+
+.chat-copy:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.chat-copy .chat-i {
+  width: 12px;
+  height: 12px;
+}
+
+.chat-code pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-size: 0.893em;
+  line-height: 1.6;
+  white-space: pre;
+  color: var(--fg);
+}
+
+/* A reply's Copy and Copy as Markdown, then its time: in the margin, shown on hover and on keyboard focus. */
+.chat-acts {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 0.857em;
+  color: var(--fg-faint);
+  visibility: hidden;
+}
+
+.chat-reply:hover .chat-acts,
+.chat-reply:focus-within .chat-acts {
+  visibility: visible;
+}
+
+.chat-acts button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--fg-dim);
+}
+
+.chat-acts button:hover {
+  background: var(--selected);
+  color: var(--fg);
+}
+
+.chat-acts .chat-when {
+  margin-left: 6px;
+  padding-top: 0;
+  font-size: 1em;
+}
+
+.chat-reply:hover > .chat-msg.assistant:not(.draft) {
+  border-radius: 6px;
+  background: var(--hover);
+  box-shadow: 0 0 0 10px var(--hover);
+}
+
+/* A session named in the chat: its state mark, then its name. A click opens it. */
+.chat-sess {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  margin: 0 1px;
+  padding: 0 7px 0 6px;
+  vertical-align: 1px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--hover);
+  font-size: 0.93em;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.chat-sess:hover {
+  border-color: var(--focus);
+  background: var(--selected);
+}
+
+.chat-sess .unread-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.chat-sess .ask {
+  font-size: 11px;
+}
+
+/* Icons: 1.5 strokes in the text's colour. */
+.chat-i {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The rail: a step's icon, a working mark, the question's "?". */
+.chat-node {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: var(--rail);
+  height: 24px;
+  color: var(--fg-faint);
+}
+
+.chat-node .chat-i {
+  width: 13px;
+  height: 13px;
+}
+
+/* Steps and live work as a timeline: a thin line down the rail joins their marks. */
+.chat-tl {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-tl::before {
+  content: "";
+  position: absolute;
+  left: calc(var(--rail) / 2 - 0.5px);
+  top: 14px;
+  bottom: 14px;
+  width: 1px;
+  background: var(--line-strong);
+}
+
+.chat-tl > li + li {
+  margin-top: 2px;
+}
+
+.chat-tl .chat-node {
+  background: radial-gradient(circle, var(--bg) 8.5px, transparent 9px);
+}
+
+/* A step: one plain line; a click shows what went in and what came out. */
+.chat-step {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  min-height: 24px;
+  padding-top: 2px;
+  font-size: 0.929em;
+  text-align: left;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.chat-step:hover .chat-tool-summary {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
 }
 
 .chat-tool-summary {
@@ -1188,48 +1539,134 @@ h2 {
   white-space: nowrap;
 }
 
-.chat-tool-body pre {
-  max-height: 320px;
-  overflow: auto;
-  font-size: 0.8em;
-  color: var(--fg-dim);
+.chat-step-detail {
+  flex: none;
 }
 
-/* A message from another Claude session: folded like a tool; open, its words wrapped, or its result as Markdown. */
-.chat-msg.peer .chat-tool-body pre {
-  white-space: pre-wrap;
-}
-
-.chat-peer-body {
-  margin-top: 4px;
-}
-
-/* A run of tool calls folded into one line, like a tool's; open, each tool's own row. */
-.chat-steps-failed {
+.chat-step.error,
+.chat-msg.tool.error .chat-node {
   color: var(--danger);
 }
 
-.chat-steps-body {
+.chat-tool-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-top: 4px;
-  padding-left: 14px;
+  gap: 6px;
+  margin: 6px 0 4px;
 }
 
-/* A ! command you ran: your bubble, its output under it. */
-.chat-msg.shell {
-  align-self: flex-end;
-  max-width: 80%;
-}
-
-.chat-shell-input {
-  padding: 6px 11px;
-  border-radius: 10px;
-  background: var(--selected);
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 0.92em;
+.chat-tool-body pre {
+  max-height: 320px;
+  margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-side);
+  font-size: 0.857em;
+  line-height: 1.55;
   white-space: pre-wrap;
+  color: var(--fg-dim);
+}
+
+/* A folded row (a run of steps, a peer's message): a chevron or icon on the rail, a line of plain words. */
+.chat-fold {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-sum {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 24px;
+  padding-top: 2px;
+  font-size: 0.929em;
+  color: var(--fg-dim);
+}
+
+.chat-fold:hover .chat-sum,
+.chat-fold:hover .chat-sum .chat-tool {
+  color: var(--fg);
+}
+
+.chat-faint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-faint);
+}
+
+.chat-steps-failed {
+  flex: none;
+  color: var(--danger);
+}
+
+.chat-chev {
+  transition: transform 0.12s ease;
+}
+
+.chat-fold.open .chat-chev {
+  transform: rotate(90deg);
+}
+
+.chat-chev.small {
+  align-self: center;
+  width: 12px;
+  height: 12px;
+  color: var(--fg-faint);
+}
+
+.chat-steps-body {
+  margin: 6px 0 2px;
+}
+
+/* A message from another session. */
+.chat-msg.peer .chat-tool {
+  flex: none;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.chat-peer-name {
+  color: var(--fg);
+}
+
+.chat-peer-body {
+  margin: 6px 0 2px;
+  padding: 8px 12px;
+  border-left: 2px solid var(--line-strong);
+  font-size: 0.964em;
+  color: var(--fg-dim);
+}
+
+.chat-peer-body.plain {
+  white-space: pre-wrap;
+}
+
+/* A ! command you ran: your block in code type, its output under it. */
+.chat-shell-input {
+  padding: 8px 12px;
+  border-left: 2px solid var(--fg-faint);
+  border-radius: 0 6px 6px 0;
+  background: var(--hover);
+  font-size: 0.893em;
+  white-space: pre-wrap;
+}
+
+.chat-msg.shell pre {
+  max-height: 320px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-side);
+  font-size: 0.857em;
+  white-space: pre-wrap;
+  color: var(--fg-dim);
 }
 
 .chat-card {
@@ -1252,17 +1689,16 @@ button.chat-card:hover {
 }
 
 .chat-card-note {
-  font-size: 0.85em;
+  font-size: 0.857em;
   color: var(--fg-faint);
 }
 
 .chat-msg.file {
-  align-self: flex-end;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 4px;
-  font-size: 0.85em;
+  font-size: 0.857em;
   color: var(--fg-dim);
 }
 
@@ -1271,61 +1707,29 @@ button.chat-card:hover {
   border-radius: 6px;
 }
 
-.chat-msg.compacted,
-.chat-status {
-  align-self: center;
-  font-size: 0.85em;
-  color: var(--fg-faint);
-}
-
 .chat-status {
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.chat-status button {
-  padding: 2px 10px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--hover);
-  color: var(--fg);
-}
-
-.chat-status button:hover {
-  background: var(--selected);
-}
-
-/* What runs now, where the reply will come: small left-aligned lines like a tool's, each with the session list's
-   working mark, then plain text, its parts set off by " · " (components/ChatActivity.tsx). */
-.chat-activity {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 0.85em;
+  font-size: 0.929em;
   color: var(--fg-faint);
 }
 
-.chat-doing {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  white-space: nowrap;
+/* What runs now, where the reply will come: lines on the rail with the session list's working mark, plain words,
+   "in the background" fainter after them, how long at the right end (components/ChatActivity.tsx). */
+.chat-doing-mark .state-dot {
+  width: 8px;
+  height: 8px;
 }
 
-.chat-doing-mark {
-  flex: none;
-  width: 14px;
-  display: grid;
-  place-items: center;
-}
-
-/* One font and size for every part; what it is cut with "…", the faint tail (in the background, the time) kept
-   right after it, not at the pane's far edge. */
 .chat-doing-words {
   display: flex;
-  min-width: 0;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 24px;
+  padding-top: 2px;
+  font-size: 0.929em;
+  white-space: nowrap;
 }
 
 .chat-doing-text {
@@ -1337,90 +1741,151 @@ button.chat-card:hover {
 
 .chat-doing-faint {
   flex: none;
-  white-space: pre;
+  color: var(--fg-faint);
 }
 
-.chat-jump {
-  position: absolute;
-  right: 18px;
-  bottom: 64px;
-  padding: 3px 11px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--bg-raised);
-  color: var(--fg-dim);
-  font-size: 12px;
-  box-shadow: var(--shadow);
+.chat-doing-time {
+  flex: none;
+  margin-left: auto;
+  font-size: 0.923em;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-faint);
 }
 
-.chat-jump:hover {
-  color: var(--fg);
-}
-
-.chat-error {
+/* The messages Claude Code holds queued: a caption with Edit, then each as a block with a dashed edge. */
+.chat-queued-caption {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 10px;
+  gap: 8px;
+  font-size: 0.857em;
+  color: var(--fg-faint);
 }
 
-.chat-error-actions {
-  display: flex;
-  gap: 6px;
+.chat-queued-caption .chat-i {
+  width: 12px;
+  height: 12px;
 }
 
-.chat-error-actions button {
-  padding: 1px 8px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
+.chat-queued-caption button {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
   background: var(--hover);
   color: var(--fg);
 }
 
-.chat-error-actions button:hover {
+.chat-queued-caption button:hover {
   background: var(--selected);
 }
 
-/* What a waiting Claude asks (components/PromptCard.tsx): under the last message, its answers as buttons. */
+.chat-msg.user.queued {
+  margin-top: 4px;
+  border-left-style: dashed;
+  border-left-color: var(--line-strong);
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+/* Jump to latest: over the conversation's end, in the margin, while you read further up. */
+.chat-jump-anchor {
+  position: absolute;
+  z-index: 4;
+  left: 0;
+  right: 0;
+  bottom: 12px;
+  padding: 0 var(--pad-r) 0 var(--pad-l);
+  pointer-events: none;
+}
+
+.chat-r > .chat-jump {
+  grid-column: 3;
+  justify-self: start;
+}
+
+.chat-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+  font-size: 0.893em;
+  white-space: nowrap;
+  color: var(--fg);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.chat-jump .chat-i {
+  width: 12px;
+  height: 12px;
+}
+
+.chat-jump-n {
+  font-weight: 500;
+  color: var(--unread);
+}
+
+/* What a waiting Claude asks (components/PromptCard.tsx): a card with the amber edge that means it waits for you. */
 .prompt-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
   margin: 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
+  padding: 14px 16px 12px;
+  border: 1px solid var(--line-strong);
   border-left: 3px solid var(--waiting);
-  border-radius: 8px;
+  border-radius: 4px 8px 8px 4px;
   background: var(--bg-side);
 }
 
-.prompt-head {
+.prompt-card > * + * {
+  margin-top: 8px;
+}
+
+.prompt-card > .prompt-label + .prompt-head {
+  margin-top: 1px;
+}
+
+.prompt-card > .prompt-sub {
+  margin-top: 2px;
+}
+
+.prompt-card > .prompt-options.column,
+.prompt-card > .prompt-question:first-child + * {
+  margin-top: 12px;
+}
+
+.prompt-label {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
-  gap: 4px 8px;
+  gap: 8px;
+  font-size: 0.857em;
+  color: var(--fg-faint);
+}
+
+.prompt-head {
   padding: 0;
+  font-size: 1.071em;
   font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.005em;
 }
 
 .prompt-summary {
-  min-width: 0;
-  font-weight: 400;
-  color: var(--fg-dim);
   overflow-wrap: anywhere;
 }
 
-.prompt-header {
-  font-size: 0.8em;
-  font-weight: 400;
+.prompt-sub,
+.prompt-hint {
+  font-size: 0.857em;
   color: var(--fg-faint);
 }
 
 .prompt-card .risky {
-  padding: 0 6px;
-  border: 1px solid var(--danger);
-  border-radius: 4px;
-  font-size: 0.8em;
   font-weight: 600;
   color: var(--danger);
 }
@@ -1429,10 +1894,11 @@ button.chat-card:hover {
 .prompt-folder {
   margin: 0;
   padding: 6px 9px;
+  border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--bg);
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 0.92em;
+  font-size: 0.893em;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-height: 240px;
@@ -1473,36 +1939,47 @@ button.chat-card:hover {
 
 .prompt-options.column {
   flex-direction: column;
-  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 4px;
 }
 
-.prompt-card button {
-  padding: 3px 11px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--hover);
-  color: var(--fg);
+/* An answer: a row that answers on a click, its label over its description. */
+.prompt-option,
+.prompt-choice {
+  display: flex;
+  border: 1px solid transparent;
+  border-radius: 7px;
   text-align: left;
-}
-
-.prompt-card button:hover:not(:disabled) {
-  background: var(--selected);
-}
-
-.prompt-card button:disabled {
-  opacity: 0.5;
+  color: var(--fg);
+  cursor: pointer;
 }
 
 .prompt-option {
-  display: flex;
   flex-direction: column;
+  align-items: flex-start;
+  padding: 8px 10px;
+}
+
+.prompt-option > span,
+.prompt-choice-words {
+  font-weight: 500;
+}
+
+.prompt-option:hover:not(:disabled),
+.prompt-choice:hover {
+  background: var(--hover);
 }
 
 .prompt-option small,
 .prompt-choice small {
   display: block;
-  font-size: 0.85em;
+  font-size: 0.893em;
+  font-weight: 400;
   color: var(--fg-dim);
+}
+
+.prompt-option:disabled {
+  opacity: 0.5;
 }
 
 .prompt-text {
@@ -1510,12 +1987,17 @@ button.chat-card:hover {
   gap: 6px;
 }
 
+.prompt-other {
+  padding: 4px 10px;
+}
+
 .prompt-text input,
 .prompt-own {
   flex: 1;
   min-width: 0;
-  padding: 3px 8px;
-  border: 1px solid var(--line);
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
   border-radius: 6px;
   background: var(--bg-input);
   color: var(--fg);
@@ -1523,47 +2005,160 @@ button.chat-card:hover {
   outline: none;
 }
 
+.prompt-text input::placeholder,
+.prompt-own::placeholder {
+  color: var(--fg-faint);
+}
+
 .prompt-text input:focus,
 .prompt-own:focus {
   border-color: var(--focus);
 }
 
+/* More questions, or a multi-choice one: each answer a row with its radio button or checkbox at the right. */
 .prompt-question {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
   margin: 0;
   padding: 0;
   border: 0;
 }
 
+.prompt-card > .prompt-question + .prompt-question {
+  margin-top: 16px;
+}
+
+.prompt-question > legend {
+  margin-bottom: 8px;
+}
+
+.prompt-question > legend .prompt-label {
+  margin-bottom: 1px;
+}
+
 .prompt-choice {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+}
+
+.prompt-choice:has(input:checked) {
+  border-color: var(--line-strong);
+  background: var(--selected);
+}
+
+.prompt-choice input {
+  order: 2;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 4px 0 0 auto;
+  border: 1.5px solid var(--fg-faint);
+  border-radius: 50%;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+
+.prompt-choice input[type="checkbox"] {
+  border-radius: 3px;
+}
+
+.prompt-choice input[type="radio"]:checked {
+  border: 4px solid var(--fg);
+}
+
+.prompt-choice input[type="checkbox"]:checked {
+  border-color: var(--fg);
+  background: var(--fg);
+  box-shadow: inset 0 0 0 2px var(--bg-side);
+}
+
+.prompt-choice input:focus-visible {
+  outline-offset: 2px;
+}
+
+.prompt-own {
+  flex: none;
+  margin: 4px 10px 0;
 }
 
 .prompt-foot {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px;
 }
 
-.prompt-card .prompt-dismiss {
+.prompt-card > .prompt-foot {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.prompt-hint {
+  margin-right: auto;
+}
+
+.prompt-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 3px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--hover);
+  color: var(--fg);
+  font-size: 0.929em;
+  text-align: left;
+  cursor: pointer;
+}
+
+.prompt-btn:hover:not(:disabled) {
+  background: var(--selected);
+}
+
+.prompt-btn.primary {
+  border-color: var(--fg);
+  background: var(--fg);
+  color: var(--bg);
+  font-weight: 500;
+}
+
+.prompt-btn.primary:hover:not(:disabled) {
+  background: var(--fg);
+  opacity: 0.9;
+}
+
+.prompt-btn.ghost {
   border-color: transparent;
   background: none;
   color: var(--fg-dim);
 }
 
+.prompt-btn.ghost:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.prompt-btn:disabled {
+  opacity: 0.5;
+}
+
 /* Why an answer, a stop or an attachment didn't go: above the box until the next message, or its ×. */
+.chat-notice-row {
+  flex: none;
+  padding: 4px var(--pad-r) 0 var(--pad-l);
+}
+
 .chat-notice {
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: 860px;
-  width: 100%;
-  margin: 0 auto;
-  padding: 4px 18px;
-  font-size: 0.85em;
+  font-size: 0.857em;
   color: var(--fg-dim);
 }
 
@@ -1576,18 +2171,28 @@ button.chat-card:hover {
   visibility: visible;
 }
 
-/* The message box: attached files over the text, Attach on its left and Send on its right. */
+/* The message box, lined up with the reading column: the text, then Attach, the session's model and context,
+   Stop and Send; how to send under it. */
 .chat-box {
   flex: none;
-  width: 100%;
-  padding: 4px 18px 14px;
+  padding: 8px var(--pad-r) 12px var(--pad-l);
+}
+
+.chat-box-row {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-input);
+}
+
+.chat-box-row:focus-within {
+  border-color: var(--focus);
 }
 
 .chat-files {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 6px;
+  padding: 8px 10px 0;
 }
 
 .chat-file {
@@ -1598,7 +2203,7 @@ button.chat-card:hover {
   padding: 1px 4px 1px 8px;
   border: 1px solid var(--line);
   border-radius: 5px;
-  font-size: 0.85em;
+  font-size: 0.857em;
   color: var(--fg-dim);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1619,25 +2224,12 @@ button.chat-card:hover {
   color: var(--fg);
 }
 
-.chat-box-row {
-  display: flex;
-  align-items: flex-end;
-  gap: 6px;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg-input);
-}
-
-.chat-box-row:focus-within {
-  border-color: var(--focus);
-}
-
 .chat-box textarea {
-  flex: 1;
-  min-width: 0;
-  max-height: calc(1.5em * 8 + 8px);
-  padding: 4px 2px;
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  max-height: calc(1.5em * 8 + 12px);
+  padding: 10px 12px 2px;
   border: 0;
   outline: none;
   resize: none;
@@ -1652,6 +2244,13 @@ button.chat-card:hover {
   color: var(--fg-faint);
 }
 
+.chat-box-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 6px;
+}
+
 .chat-attach,
 .chat-send {
   flex: none;
@@ -1661,6 +2260,7 @@ button.chat-card:hover {
   height: 28px;
   border-radius: 7px;
   color: var(--fg-dim);
+  cursor: pointer;
 }
 
 .chat-attach:hover {
@@ -1668,16 +2268,61 @@ button.chat-card:hover {
   color: var(--fg);
 }
 
+.chat-ctx {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  margin-left: 4px;
+  overflow: hidden;
+  font-size: 0.857em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--fg-faint);
+}
+
+.chat-ctx-model {
+  color: var(--fg-dim);
+}
+
+.chat-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-meter i {
+  position: relative;
+  width: 28px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.chat-meter i::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--used);
+  border-radius: 2px;
+  background: var(--fg-dim);
+}
+
 /* Stop, beside Send while Claude works. */
 .chat-stop {
   flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   height: 28px;
-  border: 1px solid var(--line);
+  margin-left: auto;
+  padding: 0 10px 0 6px;
+  border: 1px solid var(--line-strong);
   border-radius: 7px;
+  font-size: 0.893em;
   color: var(--fg-dim);
+  cursor: pointer;
 }
 
 .chat-stop:hover {
@@ -1686,13 +2331,94 @@ button.chat-card:hover {
 }
 
 .chat-send {
+  margin-left: auto;
   background: var(--fg);
   color: var(--bg);
+}
+
+.chat-stop + .chat-send {
+  margin-left: 4px;
 }
 
 .chat-send:disabled {
   background: var(--hover);
   color: var(--fg-faint);
+  cursor: default;
+}
+
+.chat-hints {
+  display: flex;
+  gap: 14px;
+  margin-top: 6px;
+  padding-left: 2px;
+  font-size: 0.82em;
+  color: var(--fg-faint);
+}
+
+/* A narrower pane: the margin goes first (a reply's Copy buttons then float at its top right, times are left
+   out), then the rail and the gaps tighten. */
+@container chat (max-width: 760px) {
+  .chat-scroll,
+  .chat-notice-row,
+  .chat-box {
+    --pad-l: 16px;
+    --pad-r: 16px;
+  }
+  .chat-r {
+    grid-template-columns: var(--rail) minmax(0, 1fr);
+    column-gap: 12px;
+  }
+  .chat-r > .chat-c3 {
+    display: none;
+  }
+  .chat-r > .chat-span,
+  .chat-day > .chat-sep,
+  .chat-r > .chat-notice {
+    grid-column: 2;
+  }
+  .chat-reply {
+    position: relative;
+  }
+  .chat-r > .chat-acts {
+    position: absolute;
+    top: -14px;
+    right: 0;
+    display: flex;
+    padding: 1px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--bg-raised);
+    box-shadow: var(--shadow);
+  }
+  .chat-acts .chat-when {
+    display: none;
+  }
+  .chat-r > .chat-jump {
+    grid-column: 2;
+    justify-self: end;
+  }
+}
+
+@container chat (max-width: 480px) {
+  .chat-scroll,
+  .chat-notice-row,
+  .chat-box {
+    --rail: 16px;
+    --pad-l: 8px;
+    --pad-r: 10px;
+  }
+  .chat-r {
+    column-gap: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-msg.assistant.draft::after {
+    animation: none;
+  }
+  .chat-chev {
+    transition: none;
+  }
 }
 
 .tsplit-divider {

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import type { Prompt, Question } from "../lib/api";
 import type { Answer } from "../lib/chat";
 import { MarkdownText } from "./ChatMessageView";
@@ -47,21 +47,28 @@ export function PromptCard(props: {
     f();
   };
   const answer = (a: Answer) => once(() => props.onAnswer(a));
-  const dismiss = (
+  // The card's last line: a hint on the left, then Dismiss, then the card's own Submit when it has one.
+  const foot = (hint?: string, submit?: ReactNode) => (
     <div className="prompt-foot">
-      <button type="button" className="prompt-dismiss" disabled={off} onClick={() => once(() => props.onDismiss(at))}>
+      {hint && <span className="prompt-hint">{hint}</span>}
+      <button type="button" className="prompt-btn ghost prompt-dismiss" disabled={off} onClick={() => once(() => props.onDismiss(at))}>
         Dismiss
       </button>
+      {submit}
     </div>
   );
   const root = "prompt-card " + p.kind;
+  // The single question's typed answer: its field is in the options, its Submit in the card's last line.
+  const textForm = `${id}-text`;
 
   if (p.kind === "other" || !p.answerable)
     return (
       <div className={root} data-at={at}>
         <div className="prompt-head">This needs the terminal.</div>
-        <div className="prompt-options">
-          <button onClick={props.onTerminal}>Open terminal</button>
+        <div className="prompt-foot">
+          <button className="prompt-btn primary" onClick={props.onTerminal}>
+            Open terminal
+          </button>
         </div>
       </div>
     );
@@ -73,7 +80,7 @@ export function PromptCard(props: {
         <div className="prompt-folder">{p.folder}</div>
         <div className="prompt-options">
           {(p.options ?? []).map((o, i) => (
-            <button key={i} disabled={off} onClick={() => answer({ at, pick: i, label: o })}>
+            <button key={i} className={"prompt-btn" + (i === 0 ? " primary" : "")} disabled={off} onClick={() => answer({ at, pick: i, label: o })}>
               {o}
             </button>
           ))}
@@ -84,16 +91,18 @@ export function PromptCard(props: {
   if (p.kind === "permission")
     return (
       <div className={root} data-at={at}>
-        <div className="prompt-head">
+        <div className="prompt-label">
           <span className="prompt-tool">{p.tool}</span>
-          <span className="prompt-summary">{p.summary}</span>
           {p.risky && <span className="risky">Risky</span>}
+        </div>
+        <div className="prompt-head">
+          <span className="prompt-summary">{p.summary}</span>
         </div>
         {p.input && <pre className="prompt-input">{p.input}</pre>}
         {p.plan && <MarkdownText className="prompt-plan" text={p.plan} />}
         <div className="prompt-options">
           {(p.options ?? []).map((o, i) => (
-            <button key={i} disabled={off} onClick={() => answer({ at, pick: i, label: o })}>
+            <button key={i} className={"prompt-btn" + (i === 0 ? " primary" : "")} disabled={off} onClick={() => answer({ at, pick: i, label: o })}>
               {o}
             </button>
           ))}
@@ -106,11 +115,11 @@ export function PromptCard(props: {
           }}
         >
           <input aria-label="No, because…" placeholder="No, because…" value={typed} onChange={(e) => setTyped(e.target.value)} />
-          <button type="submit" disabled={off || !typed.trim()}>
+          <button type="submit" className="prompt-btn" disabled={off || !typed.trim()}>
             Send reason
           </button>
         </form>
-        {dismiss}
+        {foot()}
       </div>
     );
 
@@ -119,10 +128,11 @@ export function PromptCard(props: {
     const q = questions[0];
     return (
       <div className={root} data-at={at}>
+        {q.header && <div className="prompt-label prompt-header">{q.header}</div>}
         <div className="prompt-head">
-          {q.header && <span className="prompt-header">{q.header}</span>}
           <span>{q.question}</span>
         </div>
+        <div className="prompt-sub">{q.preview ? "Pick one" : "Pick one, or type your own answer"}</div>
         <div className="prompt-options column">
           {q.options.map((o, i) => (
             <button key={i} className="prompt-option" disabled={off} onClick={() => answer({ at, pick: i, label: o.label })}>
@@ -130,23 +140,28 @@ export function PromptCard(props: {
               {o.description && <small>{o.description}</small>}
             </button>
           ))}
+          {/* A question with previews takes only its options (blimpd refuses a typed answer). */}
+          {!q.preview && (
+            <form
+              id={textForm}
+              className="prompt-text prompt-other"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (typed.trim()) answer({ at, answers: [{ text: typed.trim() }], labels: [[]] });
+              }}
+            >
+              <input aria-label="Something else" placeholder="Type something else" value={typed} onChange={(e) => setTyped(e.target.value)} />
+            </form>
+          )}
         </div>
-        {/* A question with previews takes only its options (blimpd refuses a typed answer). */}
-        {!q.preview && (
-          <form
-            className="prompt-text"
-            onSubmit={(e) => {
-              e.preventDefault();
-              if (typed.trim()) answer({ at, answers: [{ text: typed.trim() }], labels: [[]] });
-            }}
-          >
-            <input aria-label="Something else" placeholder="Something else" value={typed} onChange={(e) => setTyped(e.target.value)} />
-            <button type="submit" disabled={off || !typed.trim()}>
-              Send
+        {foot(
+          q.preview ? undefined : "Enter to submit",
+          !q.preview && (
+            <button type="submit" form={textForm} className="prompt-btn primary" disabled={off || !typed.trim()}>
+              Submit
             </button>
-          </form>
+          ),
         )}
-        {dismiss}
       </div>
     );
   }
@@ -173,7 +188,7 @@ export function PromptCard(props: {
       {questions.map((q, i) => (
         <fieldset key={i} className="prompt-question">
           <legend className="prompt-head">
-            {q.header && <span className="prompt-header">{q.header}</span>}
+            {q.header && <span className="prompt-label prompt-header">{q.header}</span>}
             <span>{q.question}</span>
           </legend>
           {q.options.map((o, k) => (
@@ -190,7 +205,7 @@ export function PromptCard(props: {
                   }
                 }}
               />
-              <span>
+              <span className="prompt-choice-words">
                 {o.label}
                 {o.description && <small>{o.description}</small>}
               </span>
@@ -200,7 +215,7 @@ export function PromptCard(props: {
             <input
               className="prompt-own"
               aria-label={`Something else: ${q.question}`}
-              placeholder="Something else"
+              placeholder="Type something else"
               value={texts[i]}
               onChange={(e) => {
                 setTexts(setAt(texts, i, e.target.value));
@@ -210,12 +225,12 @@ export function PromptCard(props: {
           )}
         </fieldset>
       ))}
-      <div className="prompt-options">
-        <button type="submit" disabled={off || !valid}>
+      {foot(
+        undefined,
+        <button type="submit" className="prompt-btn primary" disabled={off || !valid}>
           Submit
-        </button>
-      </div>
-      {dismiss}
+        </button>,
+      )}
     </form>
   );
 }

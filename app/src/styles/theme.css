@@ -11,7 +11,11 @@
   --fg: #e4e4e7;
   --fg-dim: #a0a1a8;
   --fg-faint: #707179;
+  /* The chat's faint text (app.css .chat): the same in dark; in light a step darker than --fg-faint, so it passes
+     4.5:1 on white and on the sidebar's grey. Only in the chat: elsewhere it would change screens already set. */
+  --chat-faint: #707179;
   --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.12); /* the chat's card edges, timeline and message box */
   --hover: rgba(255, 255, 255, 0.05);
   --selected: rgba(255, 255, 255, 0.1);
   --focus: rgba(255, 255, 255, 0.4);
@@ -92,7 +96,9 @@
     --fg: #1d1d1f;
     --fg-dim: #5d5e66;
     --fg-faint: #8e8f96;
+    --chat-faint: #6b6c74;
     --line: rgba(0, 0, 0, 0.09);
+    --line-strong: rgba(0, 0, 0, 0.16);
     --hover: rgba(0, 0, 0, 0.04);
     --selected: rgba(0, 0, 0, 0.075);
     --focus: rgba(0, 0, 0, 0.4);
@@ -161,7 +167,9 @@
   --fg: #1d1d1f;
   --fg-dim: #5d5e66;
   --fg-faint: #8e8f96;
+  --chat-faint: #6b6c74;
   --line: rgba(0, 0, 0, 0.09);
+  --line-strong: rgba(0, 0, 0, 0.16);
   --hover: rgba(0, 0, 0, 0.04);
   --selected: rgba(0, 0, 0, 0.075);
   --focus: rgba(0, 0, 0, 0.4);
