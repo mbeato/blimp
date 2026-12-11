@@ -72,14 +72,17 @@ export function ChatView(props: {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
   };
-  const lastTop = useRef(0);
+  // Where the list was, and how tall it and its text were, when last looked at (after a change of height, or a scroll).
+  const last = useRef({ top: 0, height: 0, view: 0 });
+  const look = () => {
+    const el = scroller.current!;
+    last.current = { top: el.scrollTop, height: el.scrollHeight, view: el.clientHeight };
+  };
   useLayoutEffect(() => {
     // Anything that changes the height (a new message, Markdown that's ready, the box growing) keeps the end in view.
-    // Where that leaves the list is not a scroll of yours: text that shrank moves the list up, and if more text
-    // grows before that scroll's event comes, the event would look like a scroll up and let go of the end.
     const ro = new ResizeObserver(() => {
       if (stick.current) toEnd();
-      lastTop.current = scroller.current!.scrollTop;
+      look();
     });
     ro.observe(scroller.current!);
     ro.observe(items.current!);
@@ -93,11 +96,14 @@ export function ChatView(props: {
     const top = el.scrollTop;
     const left = el.scrollHeight - top - el.clientHeight;
     // Only your own scroll lets go of the end or takes it back: up, by any amount, lets go; down to near the end
-    // takes it back. Text that grew under a scroll of ours (the event comes a frame late) is neither, so it can't
-    // let go by itself; and text that shrank leaves you at the very end, which isn't scrolling up.
-    if (top < lastTop.current && left > 1) stick.current = false;
-    else if (left <= 1 || (top > lastTop.current && left <= NEAR_END)) stick.current = true;
-    lastTop.current = top;
+    // takes it back. A scroll is yours only if nothing changed height with it. Text that changes height (Markdown
+    // that's ready) moves the list too, and in WebKit, which has no scroll anchoring and sends the scroll's event
+    // before the list is measured again, text that shrank and then grew looks just like a scroll up: a chat opened
+    // again stopped half way up. Then the list is measured next, and goes back to the end.
+    const sized = el.scrollHeight !== last.current.height || el.clientHeight !== last.current.view;
+    if (top < last.current.top && left > 1 && !sized) stick.current = false;
+    else if (left <= 1 || (top > last.current.top && left <= NEAR_END)) stick.current = true;
+    look();
     if (was && !stick.current) setAwayAt(count.current);
     setAway(!stick.current);
   };
