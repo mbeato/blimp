@@ -350,7 +350,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **The chat stays a left-anchored column.**
   Do: make the window wide (or full screen) with one split, then narrow the split step by step to its smallest.
-  Expect: wide, the text keeps to a column of about 680 px on the left with times to its right, no wide empty space on the left and nothing centred; the message box lines up with the text's left edge. Narrower, the times go first, then the rail and gaps get smaller; nothing overlaps or is cut off. Your messages, steps, the question card and the box all keep the same left edge.
+  Expect: wide, the text fills the window's width with times at the far right, no wide empty space on either side and nothing centred; the message box lines up with the text's left edge. Narrower, the times go first, then the rail and gaps get smaller; nothing overlaps or is cut off. Your messages, steps, the question card and the box all keep the same left edge.
 
 - [ ] **Light and dark.**
   Do: switch Settings > Theme between Light and Dark with a conversation on screen that has steps, a code block, a table and a question card.

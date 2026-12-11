@@ -993,7 +993,7 @@ h2 {
 
 /* ---- the chat view (components/ChatView.tsx, ChatMessageView.tsx): over the terminal, below the strip ----
    A quiet document (docs/superpowers/specs/chat-quiet-document/): one left-anchored grid for every row, a rail for
-   marks and step icons, a reading column of at most 680px, and a margin for times and a reply's Copy buttons. Your
+   marks and step icons, a reading column that fills the pane's width, and a margin for times and a reply's Copy buttons. Your
    words are tinted blocks, not bubbles. Sizes are in em of the chat's text (the terminal's size, one bigger), so at
    the default 14px: 13px is 0.929em, 12px 0.857em. */
 
@@ -1013,7 +1013,7 @@ h2 {
   /* Light faint text a step darker in the chat, so it passes 4.5:1 (theme.css). */
   --fg-faint: var(--chat-faint);
   --rail: 24px;
-  --col: 680px;
+  --col: 1fr;
   --margin: 152px;
   --gap: 16px;
   --pad-l: 24px;
