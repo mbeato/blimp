@@ -5,7 +5,8 @@ import * as fs from "node:fs";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chatData, chatMessage, closeChat, openChat } from "../src/chatsocket";
+import { chatData, chatMessage, closeChat, openChat, subagentsCost } from "../src/chatsocket";
+import { newScan } from "../src/chat";
 import * as sessions from "../src/sessions";
 import { zmxEnv, zmxPath } from "../src/sessions";
 import { agyLog, logText } from "./fixtures/agy-log";
@@ -406,5 +407,142 @@ test("Edit on an Antigravity session's queue: Up, its box read, emptied with Ctr
       ]);
     },
     { drafts: true, screen: () => (keys.includes("\x1b[A") ? box() : shot("queued-two.txt")) },
+  );
+});
+
+const metaFrames = (sent: any[]) => sent.filter((m) => m.type === "meta");
+
+test("subagentsCost incrementally sums priced subagent replies with multi-block dedupe", () => {
+  const dir = mkdtempSync(join(tmpdir(), "blimp-subcost-"));
+  try {
+    const main = join(dir, "sess1.jsonl");
+    const subDir = join(dir, "sess1", "subagents");
+    mkdirSync(subDir, { recursive: true });
+    const scan = newScan(dir);
+    scan.prices = {};
+    const state = new Map();
+
+    // No subagent files yet -> undefined.
+    expect(subagentsCost(main, scan, state)).toBeUndefined();
+
+    // Non-agent file is ignored.
+    writeFileSync(join(subDir, "other.jsonl"), JSON.stringify({ type: "assistant", message: { id: "x", model: "claude-opus-5-5", usage: { input_tokens: 1_000_000, output_tokens: 0 } } }) + "\n");
+    expect(subagentsCost(main, scan, state)).toBeUndefined();
+
+    // agent-a1 has two blocks for the same reply (deduped) -> claude-opus-5-5 input=4 $/M -> 1M * 4 = $4.
+    const a1 = join(subDir, "agent-a1.jsonl");
+    const r1 = JSON.stringify({
+      type: "assistant",
+      requestId: "req1",
+      message: { id: "m1", model: "claude-opus-5-5", usage: { input_tokens: 1_000_000, output_tokens: 0 } },
+    });
+    writeFileSync(a1, r1 + "\n" + r1 + "\n");
+    expect(subagentsCost(main, scan, state)).toBeCloseTo(4, 6);
+
+    // Calling again with no new bytes keeps the exact sum without recounting.
+    expect(subagentsCost(main, scan, state)).toBeCloseTo(4, 6);
+
+    // Appending a new reply to agent-a1 and adding agent-a2 sums incrementally.
+    // claude-sonnet-5-5: input=2 $/M -> 500k = $1.
+    appendFileSync(
+      a1,
+      JSON.stringify({ type: "assistant", requestId: "req2", message: { id: "m2", model: "claude-sonnet-5-5", usage: { input_tokens: 500_000, output_tokens: 0 } } }) + "\n",
+    );
+    writeFileSync(
+      join(subDir, "agent-a2.jsonl"),
+      JSON.stringify({ type: "assistant", requestId: "req3", message: { id: "m3", model: "claude-sonnet-5-5", usage: { input_tokens: 250_000, output_tokens: 0 } } }) + "\n",
+    );
+    expect(subagentsCost(main, scan, state)).toBeCloseTo(4 + 1 + 0.5, 6);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("with drafts on, meta frames report effort and main + subagent cost after history and on changes; drafts off never sends meta", async () => {
+  const pricedLine = (uuid: string, id: string, effort: string | undefined, inputTokens: number) =>
+    JSON.stringify({
+      type: "assistant",
+      uuid,
+      requestId: `req-${id}`,
+      ...(effort && { effort }),
+      timestamp: new Date().toISOString(),
+      message: {
+        role: "assistant",
+        id,
+        model: "claude-opus-5-5",
+        content: [{ type: "text", text: `reply ${id}` }],
+        usage: { input_tokens: inputTokens, output_tokens: 0 },
+      },
+    }) + "\n";
+
+  // drafts = true: receives meta on updates from main and subagent transcripts, no duplicates when unchanged.
+  await previewSession("meta-on", true, () => "", async (_ws, sent, transcript) => {
+    expect(metaFrames(sent)).toEqual([]); // initial transcript only had a user prompt
+
+    // Main transcript gets a reply with effort=high and 100k opus input tokens ($0.40).
+    appendFileSync(transcript, pricedLine("a1", "m1", "high", 100_000));
+    await until(() => metaFrames(sent).length === 1, "first meta frame");
+    expect(metaFrames(sent)[0].effort).toBe("high");
+    expect(metaFrames(sent)[0].cost).toBeCloseTo(0.4, 6);
+
+    // Unchanged ticks do not emit another meta frame.
+    await Bun.sleep(600);
+    expect(metaFrames(sent)).toHaveLength(1);
+
+    // Subagent transcript adds 50k opus input tokens ($0.20) -> total $0.60.
+    const subDir = join(transcript.slice(0, -".jsonl".length), "subagents");
+    mkdirSync(subDir, { recursive: true });
+    writeFileSync(join(subDir, "agent-sub1.jsonl"), pricedLine("sa1", "sm1", undefined, 50_000));
+    await until(() => metaFrames(sent).length === 2, "subagent cost meta frame");
+    expect(metaFrames(sent)[1].effort).toBe("high");
+    expect(metaFrames(sent)[1].cost).toBeCloseTo(0.6, 6);
+
+    // Effort changes to max without cost change -> emits updated meta frame.
+    appendFileSync(
+      transcript,
+      JSON.stringify({
+        type: "assistant",
+        uuid: "a2",
+        effort: "max",
+        timestamp: new Date().toISOString(),
+        message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "ok" }] },
+      }) + "\n",
+    );
+    await until(() => metaFrames(sent).length === 3, "effort change meta frame");
+    expect(metaFrames(sent)[2].effort).toBe("max");
+    expect(metaFrames(sent)[2].cost).toBeCloseTo(0.6, 6);
+  });
+
+  // drafts = false (phone): never sends meta frames even when effort & cost are logged.
+  await previewSession("meta-off", false, () => "", async (_ws, sent, transcript) => {
+    appendFileSync(transcript, pricedLine("a1", "m1", "high", 100_000));
+    await until(() => sent.some((m) => m.type === "append"), "append on phone socket");
+    await Bun.sleep(400);
+    expect(metaFrames(sent)).toEqual([]);
+  });
+});
+
+test("with drafts on, meta frame is sent right after history for both Claude and Antigravity sessions", async () => {
+  await agySession(
+    "meta",
+    async ({ ws, sent, sid, log }) => {
+      // Rewrite agy log with a priced PLANNER_RESPONSE + CHECKPOINT before opening the socket.
+      writeFileSync(
+        log(sid),
+        [
+          agyStep(0, "USER_INPUT", { content: "<USER_REQUEST>\nHi\n</USER_REQUEST>" }),
+          // gemini-4-neon: input=3 $/M -> 100k = $0.30
+          agyStep(1, "PLANNER_RESPONSE", { model: "gemini-4-neon-high", content: "Hello.", input_tokens: 100_000, output_tokens: 0, cache_read_tokens: 0 }),
+          // CHECKPOINT inherits gemini-4-neon -> 50k = $0.15 -> total $0.45
+          agyStep(2, "CHECKPOINT", { content: "compacted", input_tokens: 50_000, output_tokens: 0, cache_read_tokens: 0 }),
+        ].join(""),
+      );
+      await openChat(ws);
+      expect(sent[0]?.type).toBe("history");
+      expect(sent[1]?.type).toBe("meta");
+      expect(sent[1].effort).toBe("high");
+      expect(sent[1].cost).toBeCloseTo(0.45, 6);
+    },
+    { drafts: true, screen: () => "" },
   );
 });

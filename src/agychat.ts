@@ -13,7 +13,10 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { antigravityDir, parseAntigravityTime } from "./antigravity";
-import { cap, type ChatMessage, type ChatScan, cut, newScan, rel, str, type ToolMessage } from "./chat";
+import { type AgentInfo, cap, type ChatMessage, type ChatScan, cut, newScan, rel, str, type ToolMessage } from "./chat";
+import { diffFromAgyToolInput } from "./chatdiff";
+import { costOf, readPrices } from "./usage/prices";
+import { agyFamily } from "./usage/scan";
 
 // A scan of an agy log: chat.ts's readAppended and readLast read it with this file's parser. Its tools are keyed by
 // the step their result will be logged at.
@@ -119,8 +122,17 @@ function systemNotice(content: string): { text: string; body: string } | undefin
 // What agy logs for a command you declined, and what the chat says instead of agy's instructions to the model.
 const DECLINED = /user denied permission to run command/;
 
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
 // A result's text without the "Created At:" and "Completed At:" lines agy starts it with.
-const resultText = (c: string) => c.replace(/^(?:(?:Created|Completed) At: [^\n]*(?:\n|$))+/, "");
+const HEADER = /^(?:(?:Created|Completed) At: [^\n]*(?:\n|$))+/;
+const resultText = (c: string) => c.replace(HEADER, "");
+
+function completedTime(c: string): number {
+  const head = HEADER.exec(c)?.[0];
+  const m = head && /^Completed At:\s*(.+)$/m.exec(head);
+  return m ? parseAntigravityTime(m[1].trim()) : 0;
+}
 
 export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
   let r: any;
@@ -133,6 +145,27 @@ export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
   if (typeof step !== "number") return [];
   const id = `s${step}`;
   const at = parseAntigravityTime(r.created_at);
+  const rawModel = typeof r.model === "string" && r.model ? r.model : "";
+  const model = rawModel ? (s.agyModel = agyFamily(rawModel)) : undefined;
+  if (typeof r.input_tokens === "number") {
+    const costModel = model ?? s.agyModel ?? "";
+    if (costModel) {
+      const c = costOf(
+        {
+          replies: 1,
+          input: num(r.input_tokens),
+          output: num(r.output_tokens),
+          cacheRead: num(r.cache_read_tokens),
+          write5m: 0,
+          write1h: 0,
+        },
+        costModel,
+        "",
+        (s.prices ??= readPrices().extra),
+      );
+      if (c !== undefined) s.cost = (s.cost ?? 0) + c;
+    }
+  }
   switch (r.type) {
     case "USER_INPUT": {
       const text = typedText(str(r.content));
@@ -149,15 +182,20 @@ export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
     case "CHECKPOINT":
       return [{ id, at, role: "compacted" }];
     case "PLANNER_RESPONSE": {
+      const eff = rawModel.match(/-(low|medium|high|xhigh)$/)?.[1];
+      if (eff) s.effort = eff;
       const out: ChatMessage[] = [];
       if (str(r.content).trim()) {
         s.notice = undefined;
-        out.push({ id, at, role: "assistant", text: r.content });
+        out.push({ id, at, role: "assistant", text: r.content, ...(model && { model }) });
       } else if (str(r.error).trim()) out.push(...errorNotice(id, at, str(r.error), s));
       if (!Array.isArray(r.tool_calls)) return out;
       r.tool_calls.forEach((c: any, i: number) => {
         const name = str(c?.name);
         const title = name === "run_command" ? cut(str(c?.args?.toolSummary).trim(), 80) : "";
+        const diff = diffFromAgyToolInput(name, c?.args, s.dir);
+        const role = str(c?.args?.Role || c?.args?.TypeName).trim();
+        const agent: AgentInfo | undefined = name === "invoke_subagent" ? { ...(role && { role }) } : undefined;
         const t: ToolMessage = {
           id: `${id}c${i}`,
           at,
@@ -166,6 +204,8 @@ export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
           summary: agyToolSummary(name, c?.args, s.dir),
           ...(title && { title }),
           input: cap(name === "run_command" ? str(c?.args?.CommandLine) : JSON.stringify(c?.args ?? {}, null, 2)),
+          ...(diff && { diff }),
+          ...(agent && { agent }),
         };
         s.tools.set(String(step + 1 + i), t);
         out.push({ ...t });
@@ -176,8 +216,15 @@ export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
       const t = s.tools.get(String(step));
       if (!t) return [];
       s.tools.delete(String(step));
-      t.output = DECLINED.test(str(r.error)) ? "You declined this command" : cap([str(r.error), resultText(str(r.content))].filter((x) => x.trim()).join("\n"));
+      const raw = str(r.content);
+      const doneAt = completedTime(raw) || at;
+      if (doneAt > 0) t.doneAt = doneAt;
+      t.output = DECLINED.test(str(r.error)) ? "You declined this command" : cap([str(r.error), resultText(raw)].filter((x) => x.trim()).join("\n"));
       if (r.status === "ERROR" || r.status === "CANCELED" || str(r.error)) t.error = true;
+      if (t.agent || t.name === "Agent") {
+        const cid = /"conversationId"\s*:\s*"([^"]+)"/.exec(t.output)?.[1];
+        if (cid) t.agent = { ...t.agent, id: cid };
+      }
       return [{ ...t }];
     }
     default:

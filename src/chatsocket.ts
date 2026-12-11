@@ -6,18 +6,22 @@
 // conversation is read from agy's own log (agychat.ts), its draft and queued messages off agy's screen (agydraft.ts).
 
 import type { ServerWebSocket } from "bun";
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { agyTranscriptPath, newAgyScan } from "./agychat";
 import { ANTIGRAVITY_TRUST_NOTE, ANTIGRAVITY_TRUST_REFUSAL } from "./antigravity";
-import { type ChatMessage, type ChatScan, newScan, readAppended, readLast } from "./chat";
+import { type ChatMessage, type ChatScan, claudeLineCost, newScan, readAppended, readLast } from "./chat";
 import { answer } from "./answer";
 import { agyBoxText, agyDraftFrom, agyQueuedFrom } from "./agydraft";
 import { boxText, draftFrom, queuedFrom, sameStart } from "./draft";
 import { cleanText } from "./prompt";
-import { existsSync } from "node:fs";
 import { isClaudeKind, readKindsFile } from "./kinds";
 import { chatable, claudeDir, type Session, transcriptPath, zmxOutput } from "./sessions";
 import { Asking, findSession, forget, release, typed, type Typist, typist, wasTyped } from "./typing";
 import { isUpload, MAX_FILES } from "./uploads";
+import { readPrices } from "./usage/prices";
+
+export type SubagentScan = { offset: number; cost?: number; seen: Set<string> };
 
 export type ChatData = {
   kind: "chat";
@@ -38,6 +42,8 @@ export type ChatData = {
   draft?: string; // the text last sent, "" or undefined for none
   logged?: string; // the text of the current turn's latest assistant message
   queued?: string[]; // the queued messages last sent (draft.ts queuedFrom)
+  meta?: { effort?: string; cost?: number }; // the session meta last sent (?draft=1)
+  subagents?: Map<string, SubagentScan>; // incremental cost scans per Claude subagent transcript
   hot?: number; // read the screen until this time, though the status doesn't say working yet
   screen?: (name: string) => Promise<string>; // the session's screen as text; a test's stand-in
 };
@@ -191,6 +197,92 @@ const asking = (s?: Session) =>
 // then it is an empty chat that takes that prompt (a new id is then a reset and its history, as for any session).
 const served = (s: Session) => isChat(s) && (!!s.sessionId || isAgy(s));
 
+const SUBAGENT_CHUNK = 4 << 20;
+
+// Cumulative USD cost across a Claude session's subagent transcripts (<transcriptBase>/subagents/agent-*.jsonl),
+// incrementally scanning new bytes per subagent file. Returns undefined until at least one priced reply is seen.
+export function subagentsCost(transcriptFile: string, scan: ChatScan, state: Map<string, SubagentScan> = new Map()): number | undefined {
+  if (!transcriptFile.endsWith(".jsonl")) return;
+  const dir = join(transcriptFile.slice(0, -".jsonl".length), "subagents");
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const extra = (scan.prices ??= readPrices().extra);
+  let total: number | undefined;
+  for (const name of names) {
+    if (!name.startsWith("agent-") || !name.endsWith(".jsonl")) continue;
+    const path = join(dir, name);
+    let size: number;
+    try {
+      size = statSync(path).size;
+    } catch {
+      continue;
+    }
+    let st = state.get(path);
+    if (!st || size < st.offset) {
+      st = { offset: 0, seen: new Set() };
+      state.set(path, st);
+    }
+    if (size > st.offset) {
+      let fd: number | undefined;
+      try {
+        fd = openSync(path, "r");
+        while (st.offset < size) {
+          let advanced = false;
+          for (let len = Math.min(size - st.offset, SUBAGENT_CHUNK); ; len = Math.min(size - st.offset, len * 2)) {
+            const buf = Buffer.alloc(len);
+            const n = readSync(fd, buf, 0, len, st.offset);
+            const end = buf.lastIndexOf(10, n - 1);
+            if (end < 0 && n === len && len < size - st.offset) continue;
+            if (end < 0) break;
+            st.offset += end + 1;
+            advanced = true;
+            for (const line of buf.toString("utf8", 0, end).split("\n")) {
+              if (!line.includes('"usage"')) continue;
+              let r: any;
+              try {
+                r = JSON.parse(line);
+              } catch {
+                continue;
+              }
+              const c = claudeLineCost(r, st.seen, extra);
+              if (c !== undefined) st.cost = (st.cost ?? 0) + c;
+            }
+            break;
+          }
+          if (!advanced) break;
+        }
+      } catch {
+      } finally {
+        if (fd !== undefined) closeSync(fd);
+      }
+    }
+    if (st.cost !== undefined) total = (total ?? 0) + st.cost;
+  }
+  return total;
+}
+
+function sendMeta(ws: ServerWebSocket<ChatData>) {
+  const d = ws.data;
+  if (!d.drafts || !d.scan || d.closed) return;
+  const effort = d.scan.effort;
+  const mainCost = d.scan.cost;
+  const subCost = d.file && !(d.session && isAgy(d.session)) ? subagentsCost(d.file, d.scan, (d.subagents ??= new Map())) : undefined;
+  const cost = mainCost !== undefined || subCost !== undefined ? (mainCost ?? 0) + (subCost ?? 0) : undefined;
+  if (!effort && cost === undefined) return;
+  const prev = d.meta;
+  const sameEffort = effort === prev?.effort;
+  const sameCost =
+    (cost === undefined && prev?.cost === undefined) ||
+    (cost !== undefined && prev?.cost !== undefined && Math.round(cost * 10000) === Math.round(prev.cost * 10000));
+  if (prev && sameEffort && sameCost) return;
+  d.meta = { ...(effort && { effort }), ...(cost !== undefined && { cost }) };
+  send(ws, { type: "meta", ...d.meta });
+}
+
 // The current conversation from the start: the last 200 messages.
 async function loadHistory(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
@@ -202,6 +294,8 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
   d.draft = undefined;
   d.queued = undefined;
   d.logged = undefined;
+  d.meta = undefined;
+  d.subagents = undefined;
   if (!served(s)) return send(ws, { type: "unreadable" });
   d.file = s.sessionId ? logFile(s, s.sessionId) : undefined;
   if (!d.file) {
@@ -214,6 +308,7 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
     const messages = await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed);
     noteLogged(d, messages);
     send(ws, { type: "history", messages });
+    sendMeta(ws);
   } catch {
     d.scan = undefined;
     send(ws, { type: "unreadable" });
@@ -252,6 +347,7 @@ async function tick(ws: ServerWebSocket<ChatData>) {
       const add: ChatMessage[] = readAppended(d.file, d.scan);
       noteLogged(d, add);
       if (add.length) send(ws, { type: "append", messages: add });
+      sendMeta(ws);
     }
     await sendScreen(ws);
   } catch {

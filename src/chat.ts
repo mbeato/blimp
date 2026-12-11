@@ -5,11 +5,29 @@
 
 import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { diffFromStructuredPatch, diffFromToolInput } from "./chatdiff";
 import { uploadsDir } from "./uploads";
+import { costOf, type Entry, entryFor, readPrices } from "./usage/prices";
 import { isKept, isVisualId } from "./visuals/store";
 
+export type DiffPreview = { file: string; path: string; added: number; removed: number; lines: string[]; more?: number };
+export type AgentInfo = { id?: string; role?: string; async?: boolean };
+
 // title: what a command is for, in Claude's words (a Bash call's description), when it gave one.
-export type ToolMessage = { id: string; at: number; role: "tool"; name: string; summary: string; title?: string; input: string; output?: string; error?: boolean };
+export type ToolMessage = {
+  id: string;
+  at: number;
+  doneAt?: number;
+  role: "tool";
+  name: string;
+  summary: string;
+  title?: string;
+  input: string;
+  output?: string;
+  error?: boolean;
+  diff?: DiffPreview;
+  agent?: AgentInfo;
+};
 export type ShellMessage = { id: string; at: number; role: "shell"; input: string; output?: string };
 // A page Claude showed with blimp's show tool (visuals/mcp.ts): a card on the phone. gone: its copy is no longer kept.
 export type VisualMessage = { id: string; at: number; role: "visual"; title: string; visual: string; summary: string; gone?: true };
@@ -21,7 +39,7 @@ export type FileMessage = { id: string; at: number; role: "file"; file: string; 
 export type NoticeMessage = { id: string; at: number; role: "notice"; kind: "error" | "peer"; text: string; body?: string };
 export type ChatMessage =
   | { id: string; at: number; role: "user"; text: string }
-  | { id: string; at: number; role: "assistant"; text: string }
+  | { id: string; at: number; role: "assistant"; text: string; model?: string; durationMs?: number }
   | { id: string; at: number; role: "compacted" }
   | ToolMessage
   | ShellMessage
@@ -39,6 +57,12 @@ export type ChatScan = {
   shells: Map<string, ShellMessage>;
   parse?: (line: string, s: ChatScan) => ChatMessage[];
   notice?: string; // an Antigravity log's last error notice, until a message comes: the same error again isn't shown twice
+  effort?: string;
+  cost?: number;
+  seenUsage?: Set<string>;
+  lastAssistant?: Extract<ChatMessage, { role: "assistant" }>;
+  agyModel?: string;
+  prices?: Record<string, Entry>;
 };
 export const newScan = (dir: string): ChatScan => ({ offset: 0, dir, tools: new Map(), shells: new Map() });
 
@@ -144,6 +168,32 @@ function resultText(c: unknown): string {
   return c.map((b: any) => (b?.type === "text" ? str(b.text) : b?.type === "image" ? "[image]" : "")).join("\n");
 }
 
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+// USD cost of a single Claude assistant reply line, deduped across multi-block lines (same rule as usage/scan.ts).
+export function claudeLineCost(r: any, seen: Set<string>, extra: Record<string, Entry>): number | undefined {
+  const m = r?.message;
+  const u = m?.usage;
+  if (r?.type !== "assistant" || !u || typeof u !== "object" || typeof m?.model !== "string" || m.model === "<synthetic>") return;
+  if (m.id) {
+    const key = `${m.id}:${r.requestId ?? ""}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+  }
+  const write1h = num(u.cache_creation?.ephemeral_1h_input_tokens);
+  const c = {
+    replies: 1,
+    input: num(u.input_tokens),
+    output: num(u.output_tokens),
+    cacheRead: num(u.cache_read_input_tokens),
+    write5m: Math.max(0, num(u.cache_creation_input_tokens) - write1h),
+    write1h,
+  };
+  const long = entryFor(m.model, extra)?.long;
+  const tier = u.speed === "fast" ? "fast" : long && c.input + c.cacheRead + c.write5m + c.write1h > long.over ? "long" : "";
+  return costOf(c, m.model, tier, extra);
+}
+
 export function messagesFromLine(line: string, s: ChatScan): ChatMessage[] {
   let r: any;
   try {
@@ -154,8 +204,18 @@ export function messagesFromLine(line: string, s: ChatScan): ChatMessage[] {
   const at = Date.parse(r?.timestamp) || 0;
   const c = r?.message?.content;
   const out: ChatMessage[] = [];
+  // Trailing turn_duration attaches to the turn's latest assistant message under the same id.
+  if (r?.type === "system" && r.subtype === "turn_duration" && typeof r.durationMs === "number" && r.durationMs >= 0) {
+    if (!s.lastAssistant) return [];
+    const updated = { ...s.lastAssistant, durationMs: r.durationMs };
+    s.lastAssistant = undefined;
+    return [updated];
+  }
   // Claude Code writes a compaction's summary as a prompt; the chat shows one line instead.
-  if (r?.type === "user" && r.isCompactSummary) return [{ id: r.uuid, at, role: "compacted" }];
+  if (r?.type === "user" && r.isCompactSummary) {
+    s.lastAssistant = undefined;
+    return [{ id: r.uuid, at, role: "compacted" }];
+  }
   // A ! command is a prompt that's only <bash-input>; its output, the next entry, is only <bash-stdout> and <bash-stderr>.
   if (r?.type === "user" && typeof c === "string" && c.startsWith("<bash-input>")) {
     const m: ShellMessage = { id: r.uuid, at, role: "shell", input: cap(inTag(c, "bash-input").trim()) };
@@ -180,6 +240,8 @@ export function messagesFromLine(line: string, s: ChatScan): ChatMessage[] {
   }
   if (r?.type === "user" && !r.isMeta) {
     const pictures = Array.isArray(r.imagePasteIds) && r.imagePasteIds.length > 0;
+    const isPrompt = typeof c === "string" ? typed(c) : Array.isArray(c) && (pictures || c.some((b: any) => b?.type === "text" && typed(b.text)));
+    if (isPrompt) s.lastAssistant = undefined;
     // What you typed, with its files as cards after it (a video's path; the pictures' come in the next entry).
     const said = (id: string, words: string): ChatMessage[] => {
       if (!typed(words)) return [];
@@ -196,23 +258,57 @@ export function messagesFromLine(line: string, s: ChatScan): ChatMessage[] {
         s.tools.delete(b.tool_use_id);
         t.output = cap(resultText(b.content));
         if (b.is_error) t.error = true;
+        if (at > 0) t.doneAt = at;
+        const u = r.toolUseResult;
+        if (u && typeof u === "object") {
+          if (!b.is_error && Array.isArray(u.structuredPatch)) {
+            const patched = diffFromStructuredPatch(u.structuredPatch, str(u.filePath) || t.diff?.path || "", s.dir);
+            if (patched) t.diff = patched;
+          }
+          const agentId = str(u.agentId);
+          const isAsync = u.status === "async_launched";
+          if (agentId || isAsync) {
+            t.agent = {
+              ...t.agent,
+              ...(agentId && { id: agentId }),
+              ...(isAsync && { async: true }),
+            };
+          }
+        }
         out.push(visualOf(t, t.output, !!b.is_error) ?? { ...t });
       }
     });
-  } else if (r?.type === "assistant" && Array.isArray(c)) {
+  } else if (r?.type === "assistant") {
+    const eff = str(r.effort ?? r.perTurnEffort).trim().toLowerCase();
+    if (eff) s.effort = eff;
+    const cost = claudeLineCost(r, (s.seenUsage ??= new Set()), (s.prices ??= readPrices().extra));
+    if (cost !== undefined) s.cost = (s.cost ?? 0) + cost;
+    if (!Array.isArray(c)) return out;
+    const rawModel = str(r.message?.model).trim();
+    const model = rawModel && rawModel !== "<synthetic>" ? rawModel : undefined;
     c.forEach((b: any, i: number) => {
       const id = `${r.uuid}#${i}`;
-      if (b?.type === "text" && str(b.text).trim()) out.push({ id, at, role: "assistant", text: b.text });
+      if (b?.type === "text" && str(b.text).trim()) {
+        const m: Extract<ChatMessage, { role: "assistant" }> = { id, at, role: "assistant", text: b.text, ...(model && { model }) };
+        s.lastAssistant = m;
+        out.push({ ...m });
+      }
       if (b?.type === "tool_use") {
-        const title = toolTitle(b.name, b.input);
+        const name = str(b.name);
+        const title = toolTitle(name, b.input);
+        const diff = diffFromToolInput(name, b.input, s.dir);
+        const role = str(b.input?.subagent_type).trim();
+        const agent: AgentInfo | undefined = name === "Agent" || name === "Task" ? { ...(role && { role }) } : undefined;
         const t: ToolMessage = {
           id,
           at,
           role: "tool",
-          name: str(b.name),
-          summary: toolSummary(str(b.name), b.input, s.dir),
+          name,
+          summary: toolSummary(name, b.input, s.dir),
           ...(title && { title }),
-          input: toolInput(b.name, b.input),
+          input: toolInput(name, b.input),
+          ...(diff && { diff }),
+          ...(agent && { agent }),
         };
         s.tools.set(b.id, t);
         out.push({ ...t });
@@ -226,7 +322,19 @@ export function messagesFromLine(line: string, s: ChatScan): ChatMessage[] {
 // line is read next time, once it ends. At most max bytes, unless one line is longer than that.
 export function readAppended(file: string, s: ChatScan, max = Infinity): ChatMessage[] {
   const size = statSync(file).size;
-  if (size < s.offset) Object.assign(s, newScan(s.dir)); // rewritten shorter: start over
+  if (size < s.offset) {
+    const { parse, prices } = s;
+    Object.assign(s, newScan(s.dir), {
+      parse,
+      prices,
+      notice: undefined,
+      effort: undefined,
+      cost: undefined,
+      seenUsage: undefined,
+      lastAssistant: undefined,
+      agyModel: undefined,
+    }); // rewritten shorter: start over
+  }
   if (size === s.offset) return [];
   const fd = openSync(file, "r");
   try {

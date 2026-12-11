@@ -31,7 +31,7 @@ describe("agyMessagesFromLine", () => {
 
   test("a reply's text is an assistant message; its thinking is not shown, an empty text is no message", () => {
     const s = newAgyScan(DIR);
-    expect(agyMessagesFromLine(reply(3, { content: "Done. **All** green.", thinking: "hmm" }), s)).toEqual([{ id: "s3", at, role: "assistant", text: "Done. **All** green." }]);
+    expect(agyMessagesFromLine(reply(3, { content: "Done. **All** green.", thinking: "hmm" }), s)).toEqual([{ id: "s3", at, role: "assistant", text: "Done. **All** green.", model: "gemini-4-neon" }]);
     expect(agyMessagesFromLine(reply(4, { content: "", thinking: "hmm" }), s)).toEqual([]);
   });
 
@@ -104,27 +104,29 @@ describe("agyMessagesFromLine", () => {
       ["s4c1", "tool", "Read b.ts"],
       ["s4c2", "tool", "Ran `ls`"],
     ]);
-    expect(agyMessagesFromLine(result(5, "1: aaa"), s)).toEqual([{ ...calls[1], output: "1: aaa" }]);
-    expect(agyMessagesFromLine(result(6, "1: bbb"), s)).toEqual([{ ...calls[2], output: "1: bbb" }]);
-    expect(agyMessagesFromLine(result(7, "Command exited with code 0."), s)).toEqual([{ ...calls[3], output: "Command exited with code 0." }]);
+    const doneAt = Date.parse("2026-12-01T11:00:01+01:00");
+    expect(agyMessagesFromLine(result(5, "1: aaa"), s)).toEqual([{ ...calls[1], output: "1: aaa", doneAt }]);
+    expect(agyMessagesFromLine(result(6, "1: bbb"), s)).toEqual([{ ...calls[2], output: "1: bbb", doneAt }]);
+    expect(agyMessagesFromLine(result(7, "Command exited with code 0."), s)).toEqual([{ ...calls[3], output: "Command exited with code 0.", doneAt }]);
     // Each result is used once.
     expect(agyMessagesFromLine(result(7, "again"), s)).toEqual([]);
   });
 
   test("an errored or cancelled tool is marked failed, with agy's error first", () => {
+    const doneAt = Date.parse("2026-12-01T11:00:01+01:00");
     const s = newAgyScan(DIR);
     const [edit] = agyMessagesFromLine(call("edit_file", { Path: "/home/u/proj/a.ts", Target: "x", Replacement: "y" }), s);
-    expect(agyMessagesFromLine(result(5, "", { status: "ERROR", error: "target not found" }), s)).toEqual([{ ...edit, output: "target not found", error: true }]);
+    expect(agyMessagesFromLine(result(5, "", { status: "ERROR", error: "target not found" }), s)).toEqual([{ ...edit, output: "target not found", error: true, doneAt }]);
     const s2 = newAgyScan(DIR);
     const [cmd] = agyMessagesFromLine(call("run_command", { CommandLine: "sleep 9" }), s2);
-    expect(agyMessagesFromLine(result(5, "partial output", { status: "CANCELED" }), s2)).toEqual([{ ...cmd, output: "partial output", error: true }]);
+    expect(agyMessagesFromLine(result(5, "partial output", { status: "CANCELED" }), s2)).toEqual([{ ...cmd, output: "partial output", error: true, doneAt }]);
   });
 
   test("a command agy put in the background has its 'running' result as its output", () => {
     const s = newAgyScan(DIR);
     const [cmd] = agyMessagesFromLine(call("run_command", { CommandLine: "sleep 60" }), s);
     const content = "Tool is running as a background task with task id: t-16\nTask Description: sleep 60";
-    expect(agyMessagesFromLine(line({ step_index: 5, type: "GENERIC", status: "RUNNING", content: "Created At: 2026-12-01T11:00:00+01:00\n" + content }), s)).toEqual([{ ...cmd, output: content }]);
+    expect(agyMessagesFromLine(line({ step_index: 5, type: "GENERIC", status: "RUNNING", content: "Created At: 2026-12-01T11:00:00+01:00\n" + content }), s)).toEqual([{ ...cmd, output: content, doneAt: at }]);
   });
 
   test("times come from created_at", () => {
@@ -165,14 +167,15 @@ describe("errors and messages from other conversations", () => {
     agyMessagesFromLine(reply(1, { content: "", error: e }), t);
     expect(agyMessagesFromLine(reply(2, { content: "", error: e }), t)).toEqual([]);
     // A reply with text and an error shows its text.
-    expect(agyMessagesFromLine(reply(8, { content: "Partial answer.", error: e }), newAgyScan(DIR))).toEqual([{ id: "s8", at, role: "assistant", text: "Partial answer." }]);
+    expect(agyMessagesFromLine(reply(8, { content: "Partial answer.", error: e }), newAgyScan(DIR))).toEqual([{ id: "s8", at, role: "assistant", text: "Partial answer.", model: "gemini-4-neon" }]);
   });
 
   test("a command you declined reads as declined, not agy's instructions to the model", () => {
+    const doneAt = Date.parse("2026-12-01T11:00:01+01:00");
     const s = newAgyScan(DIR);
     const [cmd] = agyMessagesFromLine(call("run_command", { CommandLine: "printf x > y" }), s);
     const err = 'permission check failed for unsandboxed "printf x > y": user denied permission to run command:\nprintf x > y\nDo not attempt to circumvent this denial.';
-    expect(agyMessagesFromLine(result(5, "Encountered error in step execution: " + err, { status: "ERROR", error: err }), s)).toEqual([{ ...cmd, output: "You declined this command", error: true }]);
+    expect(agyMessagesFromLine(result(5, "Encountered error in step execution: " + err, { status: "ERROR", error: err }), s)).toEqual([{ ...cmd, output: "You declined this command", error: true, doneAt }]);
   });
 
   test("a message from another conversation and a background task update are folded notices; hook text is not shown", () => {
@@ -259,5 +262,139 @@ describe("agyTranscriptPath", () => {
     expect(agyTranscriptPath("../x", tmp)).toBeUndefined();
     expect(agyTranscriptPath("..", tmp)).toBeUndefined();
     expect(agyTranscriptPath("", tmp)).toBeUndefined();
+  });
+});
+
+describe("agy chat polish: diffs, doneAt, model, effort, cost, invoke_subagent", () => {
+  test("edit_file (single and Edits) and write_file produce diff previews", () => {
+    const s = newAgyScan(DIR);
+    const [single] = agyMessagesFromLine(
+      call("edit_file", {
+        Path: "/home/u/proj/src/a.ts",
+        Target: "k1\nk2\nk3\nold\nk4\nk5\nk6",
+        Replacement: "k1\nk2\nk3\nnew\nk4\nk5\nk6",
+      }),
+      s,
+    ) as any[];
+    expect(single.diff).toEqual({
+      file: "src/a.ts",
+      path: "/home/u/proj/src/a.ts",
+      added: 1,
+      removed: 1,
+      lines: [" k2", " k3", "-old", "+new", " k4", " k5"],
+    });
+
+    const [multi] = agyMessagesFromLine(
+      call("edit_file", {
+        Path: "/elsewhere/b.ts",
+        Edits: [
+          { Target: "a", Replacement: "b" },
+          { Target: "c", Replacement: "d\ne" },
+        ],
+      }),
+      newAgyScan(DIR),
+    ) as any[];
+    expect(multi.diff).toEqual({
+      file: "/elsewhere/b.ts",
+      path: "/elsewhere/b.ts",
+      added: 3,
+      removed: 2,
+      lines: ["-a", "+b", "@@ ... @@", "-c", "+d", "+e"],
+    });
+
+    const body = Array.from({ length: 45 }, (_, i) => `row ${i}`).join("\n");
+    const [write] = agyMessagesFromLine(
+      call("write_file", { Path: "/home/u/proj/new.md", Content: body }),
+      newAgyScan(DIR),
+    ) as any[];
+    expect(write.diff.file).toBe("new.md");
+    expect(write.diff.added).toBe(45);
+    expect(write.diff.removed).toBe(0);
+    expect(write.diff.lines).toHaveLength(40);
+    expect(write.diff.more).toBe(5);
+  });
+
+  test("model normalization, effort extraction, and cumulative cost including CHECKPOINT", () => {
+    const s = newAgyScan(DIR);
+    s.prices = {};
+    // gemini-4-neon: input=3, output=15, cacheRead=0.15 ($/M)
+    const [m1] = agyMessagesFromLine(
+      reply(1, { model: "gemini-4-neon-high", content: "Hi", input_tokens: 1_000_000, output_tokens: 100_000, cache_read_tokens: 2_000_000 }),
+      s,
+    ) as any[];
+    expect(m1.model).toBe("gemini-4-neon");
+    expect(s.effort).toBe("high");
+    // 1M*3 + 0.1M*15 + 2M*0.15 = 3 + 1.5 + 0.3 = 4.8
+    expect(s.cost).toBeCloseTo(4.8, 6);
+
+    // CHECKPOINT has no model field: inherits s.agyModel ("gemini-4-neon").
+    agyMessagesFromLine(
+      line({ step_index: 2, source: "SYSTEM", type: "CHECKPOINT", content: "compacted", input_tokens: 500_000, output_tokens: 0, cache_read_tokens: 0 }),
+      s,
+    );
+    expect(s.cost).toBeCloseTo(4.8 + 1.5, 6);
+
+    // -tiered-xhigh strips both -tiered and -xhigh for model, extracts xhigh for effort.
+    // gemini-4-hydrogen: input=1.5, output=7.5, cacheRead=0.075 ($/M)
+    const [m2] = agyMessagesFromLine(
+      reply(3, { model: "gemini-4-hydrogen-tiered-xhigh", content: "Next", input_tokens: 1_000_000, output_tokens: 0, cache_read_tokens: 0 }),
+      s,
+    ) as any[];
+    expect(m2.model).toBe("gemini-4-hydrogen");
+    expect(s.effort).toBe("xhigh");
+    expect(s.cost).toBeCloseTo(4.8 + 1.5 + 1.5, 6);
+  });
+
+  test("invoke_subagent captures role and extracts conversationId from GENERIC result; non-agent tools do not", () => {
+    const s = newAgyScan(DIR);
+    const [ag] = agyMessagesFromLine(
+      call("invoke_subagent", { Role: "implementer", TypeName: "coder", Prompt: "build" }),
+      s,
+    ) as any[];
+    expect(ag.agent).toEqual({ role: "implementer" });
+    const [res] = agyMessagesFromLine(
+      result(5, '{"conversationId": "conv-sub-123", "status": "ok"}'),
+      s,
+    ) as any[];
+    expect(res.agent).toEqual({ role: "implementer", id: "conv-sub-123" });
+
+    // Falls back to TypeName when Role is omitted.
+    const s2 = newAgyScan(DIR);
+    const [ag2] = agyMessagesFromLine(call("invoke_subagent", { TypeName: "code-reviewer" }), s2) as any[];
+    expect(ag2.agent).toEqual({ role: "code-reviewer" });
+
+    // A non-agent tool whose output happens to contain "conversationId" does not get agent metadata.
+    const s3 = newAgyScan(DIR);
+    agyMessagesFromLine(call("read_file", { Path: "/home/u/proj/a.json" }), s3);
+    const [readRes] = agyMessagesFromLine(result(5, '{"conversationId": "nope"}'), s3) as any[];
+    expect("agent" in readRes).toBe(false);
+  });
+
+  test("GENERIC doneAt parses Completed At header and falls back to created_at (ignoring body text)", () => {
+    const s = newAgyScan(DIR);
+    agyMessagesFromLine(call("run_command", { CommandLine: "echo hi" }), s);
+    const [res] = agyMessagesFromLine(
+      line({
+        step_index: 5,
+        type: "GENERIC",
+        created_at: "2026-12-01T10:00:09Z",
+        content: "Created At: 2026-12-01T11:00:00+01:00\nCompleted At: 2026-12-01T11:00:05+01:00\nCompleted At: 2099-01-01T00:00:00Z",
+      }),
+      s,
+    ) as any[];
+    expect(res.doneAt).toBe(Date.parse("2026-12-01T11:00:05+01:00"));
+
+    const s2 = newAgyScan(DIR);
+    agyMessagesFromLine(call("run_command", { CommandLine: "echo hi" }), s2);
+    const [res2] = agyMessagesFromLine(
+      line({
+        step_index: 5,
+        type: "GENERIC",
+        created_at: "2026-12-01T10:00:09Z",
+        content: "Created At: 2026-12-01T11:00:00+01:00\noutput without completed header",
+      }),
+      s2,
+    ) as any[];
+    expect(res2.doneAt).toBe(Date.parse("2026-12-01T10:00:09Z"));
   });
 });

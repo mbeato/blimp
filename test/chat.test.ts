@@ -43,7 +43,7 @@ describe("messagesFromLine", () => {
     const call = messagesFromLine(assistant("a1", [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "bun test\necho more" } }]), s);
     expect(call).toEqual([{ id: "a1#0", at, role: "tool", name: "Bash", summary: "Ran `bun test`", input: "bun test\necho more" }]);
     const result = messagesFromLine(user("u9", [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "3 pass" }], is_error: true }]), s);
-    expect(result).toEqual([{ ...call[0], output: "3 pass", error: true }]);
+    expect(result).toEqual([{ ...call[0], output: "3 pass", error: true, doneAt: at }]);
   });
 
   test("a command's description goes with it as its title, trimmed and cut; other tools have none", () => {
@@ -225,4 +225,283 @@ test("mergeById replaces by id and appends new ones", () => {
   const a = { id: "1", at: 0, role: "user" as const, text: "a" };
   const b = { id: "2", at: 0, role: "user" as const, text: "b" };
   expect(mergeById([a, b], [{ ...a, text: "A" }, { id: "3", at: 0, role: "user", text: "c" }]).map((m: any) => m.text)).toEqual(["A", "b", "c"]);
+});
+
+describe("chat polish: diffs, durations, model, effort, cost, agent metadata", () => {
+  test("Edit/MultiEdit/Write/NotebookEdit build fallback diffs, and structuredPatch upgrades Edit on tool_result", () => {
+    const s = newScan("/home/u/p");
+    // Edit with common prefix/suffix trimmed to 2 context lines around the change, relative path resolved against s.dir.
+    const [editCall] = messagesFromLine(
+      assistant("a1", [
+        {
+          type: "tool_use",
+          id: "t-edit",
+          name: "Edit",
+          input: {
+            file_path: "src/app.ts",
+            old_string: "l1\nl2\nl3\nl4\nold\nl6\nl7\nl8",
+            new_string: "l1\nl2\nl3\nl4\nnew1\nnew2\nl6\nl7\nl8",
+          },
+        },
+      ]),
+      s,
+    ) as any[];
+    expect(editCall.diff).toEqual({
+      file: "src/app.ts",
+      path: "/home/u/p/src/app.ts",
+      added: 2,
+      removed: 1,
+      lines: [" l3", " l4", "-old", "+new1", "+new2", " l6", " l7"],
+    });
+
+    // tool_result with structuredPatch upgrades diff with real hunk headers and counts across all lines before 40-line cap.
+    const manyLines = Array.from({ length: 50 }, (_, i) => `+line ${i}`);
+    const [editResult] = messagesFromLine(
+      line({
+        type: "user",
+        uuid: "u1",
+        timestamp: "2026-10-19T12:00:05.000Z",
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t-edit", content: "ok" }] },
+        toolUseResult: {
+          filePath: "/home/u/p/src/app.ts",
+          structuredPatch: [
+            { oldStart: 10, oldLines: 2, newStart: 10, newLines: 51, lines: [" ctx", "-old", ...manyLines] },
+          ],
+        },
+      }),
+      s,
+    ) as any[];
+    expect(editResult.doneAt).toBe(Date.parse("2026-10-19T12:00:05.000Z"));
+    expect(editResult.diff.file).toBe("src/app.ts");
+    expect(editResult.diff.path).toBe("/home/u/p/src/app.ts");
+    expect(editResult.diff.added).toBe(50);
+    expect(editResult.diff.removed).toBe(1);
+    expect(editResult.diff.lines).toHaveLength(40);
+    expect(editResult.diff.lines[0]).toBe("@@ -10,2 +10,51 @@");
+    expect(editResult.diff.lines[1]).toBe(" ctx");
+    expect(editResult.diff.lines[2]).toBe("-old");
+    expect(editResult.diff.lines[3]).toBe("+line 0");
+    expect(editResult.diff.more).toBe(53 - 40);
+
+    // MultiEdit joins hunks cleanly.
+    const [multi] = messagesFromLine(
+      assistant("a2", [
+        {
+          type: "tool_use",
+          id: "t-multi",
+          name: "MultiEdit",
+          input: {
+            file_path: "/home/u/p/a.ts",
+            edits: [
+              { old_string: "foo", new_string: "bar" },
+              { old_string: "baz", new_string: "qux" },
+            ],
+          },
+        },
+      ]),
+      s,
+    ) as any[];
+    expect(multi.diff).toEqual({
+      file: "a.ts",
+      path: "/home/u/p/a.ts",
+      added: 2,
+      removed: 2,
+      lines: ["-foo", "+bar", "@@ ... @@", "-baz", "+qux"],
+    });
+
+    // Write caps long lines at 300 chars (never splitting surrogate pairs) and truncates at 40 lines.
+    const longLine = "a".repeat(298) + "😀" + "tail";
+    const [writeCall] = messagesFromLine(
+      assistant("a3", [
+        {
+          type: "tool_use",
+          id: "t-write",
+          name: "Write",
+          input: { file_path: "/home/u/p/new.ts", content: [longLine, ...Array.from({ length: 44 }, (_, i) => `l${i}`)].join("\n") + "\n" },
+        },
+      ]),
+      s,
+    ) as any[];
+    expect(writeCall.diff.added).toBe(45);
+    expect(writeCall.diff.removed).toBe(0);
+    expect(writeCall.diff.lines).toHaveLength(40);
+    expect(writeCall.diff.lines[0]).toBe("+" + "a".repeat(298)); // emoji at index 299..300 isn't split
+    expect(writeCall.diff.more).toBe(5);
+
+    // NotebookEdit
+    const [nb] = messagesFromLine(
+      assistant("a4", [
+        { type: "tool_use", id: "t-nb", name: "NotebookEdit", input: { notebook_path: "/home/u/p/nb.ipynb", new_source: "x = 1\ny = 2" } },
+      ]),
+      s,
+    ) as any[];
+    expect(nb.diff).toEqual({ file: "nb.ipynb", path: "/home/u/p/nb.ipynb", added: 2, removed: 0, lines: ["+x = 1", "+y = 2"] });
+  });
+
+  test("turn_duration attaches durationMs to the latest assistant message under the same id, cleared on a new user prompt", () => {
+    const s = newScan("/home/u/p");
+    const [m1] = messagesFromLine(
+      line({ type: "assistant", uuid: "a1", message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "Working." }] } }),
+      s,
+    ) as any[];
+    expect(m1).toEqual({ id: "a1#0", at, role: "assistant", text: "Working.", model: "claude-opus-5-5" });
+    // Tool call + tool_result in the same turn does not clear lastAssistant.
+    messagesFromLine(assistant("a2", [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/home/u/p/x" } }]), s);
+    messagesFromLine(user("u1", [{ type: "tool_result", tool_use_id: "t1", content: "ok" }]), s);
+    const [m2] = messagesFromLine(
+      line({ type: "assistant", uuid: "a3", message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "Done." }] } }),
+      s,
+    ) as any[];
+    const [dur] = messagesFromLine(line({ type: "system", subtype: "turn_duration", durationMs: 4321 }), s) as any[];
+    expect(dur).toEqual({ ...m2, durationMs: 4321 });
+    // Second turn_duration does nothing (already consumed).
+    expect(messagesFromLine(line({ type: "system", subtype: "turn_duration", durationMs: 9999 }), s)).toEqual([]);
+    // A new user prompt clears lastAssistant so a stray turn_duration doesn't attach to the previous turn.
+    messagesFromLine(assistant("a4", [{ type: "text", text: "Hi" }]), s);
+    messagesFromLine(user("u2", "next question"), s);
+    expect(messagesFromLine(line({ type: "system", subtype: "turn_duration", durationMs: 123 }), s)).toEqual([]);
+  });
+
+  test("model skips <synthetic>, effort tracks latest lowercase, cost dedupes multi-block lines and supports readLast", async () => {
+    const s = newScan("/home/u/p");
+    s.prices = {};
+    // Synthetic model is omitted on message and not priced.
+    const [syn] = messagesFromLine(
+      line({
+        type: "assistant",
+        uuid: "s1",
+        message: { role: "assistant", model: "<synthetic>", id: "m0", content: [{ type: "text", text: "Interrupted" }], usage: { input_tokens: 1000, output_tokens: 500 } },
+      }),
+      s,
+    ) as any[];
+    expect("model" in syn).toBe(false);
+    expect(s.cost).toBeUndefined();
+
+    // Multi-block assistant reply with same message.id + requestId is counted ONCE.
+    // claude-opus-5-5: input=4, output=20, cacheRead=0.2, write5m=5, write1h=8 ($/M), fast=2x.
+    const block1 = line({
+      type: "assistant",
+      uuid: "a1",
+      requestId: "req1",
+      effort: "HIGH",
+      message: {
+        role: "assistant",
+        id: "msg1",
+        model: "claude-opus-5-5",
+        content: [{ type: "thinking", thinking: "..." }],
+        usage: {
+          input_tokens: 100_000,
+          output_tokens: 50_000,
+          cache_read_input_tokens: 500_000,
+          cache_creation_input_tokens: 300_000,
+          cache_creation: { ephemeral_1h_input_tokens: 100_000 },
+        },
+      },
+    });
+    const block2 = line({
+      type: "assistant",
+      uuid: "a2",
+      requestId: "req1",
+      perTurnEffort: "XHigh",
+      message: {
+        role: "assistant",
+        id: "msg1",
+        model: "claude-opus-5-5",
+        content: [{ type: "text", text: "Answer" }],
+        usage: {
+          input_tokens: 100_000,
+          output_tokens: 50_000,
+          cache_read_input_tokens: 500_000,
+          cache_creation_input_tokens: 300_000,
+          cache_creation: { ephemeral_1h_input_tokens: 100_000 },
+        },
+      },
+    });
+    messagesFromLine(block1, s);
+    messagesFromLine(block2, s);
+    // Expected: (100k*4 + 50k*20 + 500k*0.2 + 200k*5 + 100k*8) / 1e6 = (0.4 + 1.0 + 0.1 + 1.0 + 0.8) = 3.3
+    expect(s.cost).toBeCloseTo(3.3, 6);
+    expect(s.effort).toBe("xhigh");
+
+    // Fast tier doubles price.
+    messagesFromLine(
+      line({
+        type: "assistant",
+        uuid: "a3",
+        requestId: "req2",
+        message: {
+          role: "assistant",
+          id: "msg2",
+          model: "claude-opus-5-5",
+          content: [{ type: "text", text: "Fast" }],
+          usage: { input_tokens: 100_000, output_tokens: 0, speed: "fast" },
+        },
+      }),
+      s,
+    );
+    expect(s.cost).toBeCloseTo(3.3 + 0.8, 6);
+
+    // readLast still accumulates effort and cost across the whole transcript, not just the last n messages.
+    const file = join(tmp, "full-cost.jsonl");
+    const lines = [
+      line({
+        type: "assistant",
+        uuid: "e0",
+        requestId: "r0",
+        effort: "max",
+        message: { role: "assistant", id: "m0", model: "claude-opus-5-5", content: [{ type: "text", text: "first" }], usage: { input_tokens: 1_000_000, output_tokens: 0 } },
+      }),
+      ...Array.from({ length: 10 }, (_, i) => user(`u${i}`, `msg ${i}`)),
+      line({
+        type: "assistant",
+        uuid: "e1",
+        requestId: "r1",
+        message: { role: "assistant", id: "m1", model: "claude-opus-5-5", content: [{ type: "text", text: "last" }], usage: { input_tokens: 500_000, output_tokens: 0 } },
+      }),
+    ];
+    writeFileSync(file, lines.join("\n") + "\n");
+    const fullScan = newScan("/home/u/p");
+    fullScan.prices = {};
+    const last = await readLast(file, fullScan, 3);
+    expect(last).toHaveLength(3);
+    expect(fullScan.effort).toBe("max");
+    expect(fullScan.cost).toBeCloseTo(4 + 2, 6);
+  });
+
+  test("Agent and Task calls capture role, agentId, and async status", () => {
+    const s = newScan("/home/u/p");
+    const [call] = messagesFromLine(
+      assistant("a1", [
+        { type: "tool_use", id: "t-ag", name: "Agent", input: { description: "Research", subagent_type: "researcher" } },
+      ]),
+      s,
+    ) as any[];
+    expect(call.agent).toEqual({ role: "researcher" });
+    const [res] = messagesFromLine(
+      line({
+        type: "user",
+        uuid: "u1",
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t-ag", content: "launched" }] },
+        toolUseResult: { status: "async_launched", agentId: "a33c01bf" },
+      }),
+      s,
+    ) as any[];
+    expect(res.agent).toEqual({ role: "researcher", id: "a33c01bf", async: true });
+
+    const [taskCall] = messagesFromLine(
+      assistant("a2", [{ type: "tool_use", id: "t-task", name: "Task", input: { description: "Quick" } }]),
+      s,
+    ) as any[];
+    expect(taskCall.agent).toEqual({});
+    const [taskRes] = messagesFromLine(
+      line({
+        type: "user",
+        uuid: "u2",
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t-task", content: "done" }] },
+        toolUseResult: { status: "completed", agentId: "b999" },
+      }),
+      s,
+    ) as any[];
+    expect(taskRes.agent).toEqual({ id: "b999" });
+  });
 });

@@ -376,7 +376,7 @@ describe("shownJobs", () => {
     const now = 33 * m;
     expect(shownJobs(a, now).map((j) => j.id)).toEqual(["b1", "a1", "b2"]);
     expect(shownJobs(a, now + 2 * m).map((j) => j.id)).toEqual(["b1", "b2"]);
-    expect(Object.keys(shownJobs(a, now)[1]).sort()).toEqual(["endedAt", "id", "kind", "label", "startedAt", "status"]);
+    expect(Object.keys(shownJobs(a, now)[1]).sort()).toEqual(["endedAt", "id", "kind", "label", "startedAt", "status", "summary"]);
   });
 
   test("a running Monitor's output file is found in the tasks folder its transcript's jobs use", () => {
@@ -437,5 +437,85 @@ describe("transcriptActivity", () => {
     const f = join(tmp, "long.jsonl");
     writeFileSync(f, JSON.stringify({ type: "user", pad: "z".repeat(5000) }) + "\n" + R.agentStarted + "\n");
     expect(transcriptActivity(f, 2048)!.jobs.has("a33c01bf52352f75b")).toBe(true);
+  });
+});
+
+describe("subagent live step and completion summary", () => {
+  test("Job.summary captures <result> (preferred) or <summary> (fallback), redacts, caps at 160 chars, and clears on resume", () => {
+    const id = "a053cf9c336268644";
+    const a = newActivity();
+    fold(a, [{ type: "start", at: 1, id, kind: "agent", label: "Run Haiku researcher A/B wave" }]);
+    // Waiting on own background work -> still running, no completion summary yet.
+    fold(a, lineEvents(R.agentWaitingQueued));
+    expect(job(a, id)?.summary).toBeUndefined();
+    // Finished with <result> -> summary comes from <result>.
+    fold(a, lineEvents(R.agentWaitingFinished));
+    expect(job(a, id)?.summary).toBe("Haiku research helpers at low effort beat today's setup on speed and cost.");
+    // Resumed -> summary is cleared.
+    fold(a, [{ type: "resume", at: 999, id }]);
+    expect(job(a, id)?.summary).toBeUndefined();
+
+    // Without <result>, falls back to <summary>, redacted and capped at 160 chars.
+    const b = newActivity();
+    fold(b, [{ type: "start", at: 1, id: "a2", kind: "agent", label: "x" }]);
+    fold(b, [{ type: "end", at: 2, ids: ["a2"], status: "done", summary: "API_KEY=sk-live-abcdefghijklmnop123 " + "w".repeat(200) }]);
+    expect(job(b, "a2")?.summary).toStartWith("API_KEY=… ");
+    expect(job(b, "a2")?.summary).toHaveLength(160);
+  });
+
+  test("running agent gets lastLine from <transcriptBase>/subagents/agent-<id>.jsonl (tool_use, text fallback, >32KB, and updates)", () => {
+    const main = join(tmp, "sess-sub.jsonl");
+    const subDir = join(tmp, "sess-sub", "subagents");
+    mkdirSync(subDir, { recursive: true });
+    const subFile = join(subDir, "agent-ag1.jsonl");
+    const stepLine = (content: unknown[]) =>
+      JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-opus-5-5", content } });
+
+    writeFileSync(
+      subFile,
+      [
+        JSON.stringify({ type: "user", message: { role: "user", content: "go" } }),
+        stepLine([{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/Users/u/blimp/src/chat.ts" } }]),
+      ].join("\n") + "\n",
+    );
+
+    const a = newActivity();
+    a.file = main;
+    fold(a, [
+      { type: "start", at: 10, id: "ag1", kind: "agent", label: "Explore" },
+      { type: "start", at: 20, id: "ag-missing", kind: "agent", label: "Missing file" },
+      { type: "start", at: 30, id: "../escape", kind: "agent", label: "Unsafe id" },
+    ]);
+
+    let jobs = shownJobs(a, 100);
+    expect(jobs.find((j) => j.id === "ag1")?.lastLine).toBe("Reading chat.ts");
+    expect(jobs.find((j) => j.id === "ag-missing")?.lastLine).toBeUndefined();
+    expect(jobs.find((j) => j.id === "../escape")?.lastLine).toBeUndefined();
+
+    // Subsequent Edit tool_use updates lastLine immediately.
+    appendFileSync(subFile, stepLine([{ type: "tool_use", id: "t2", name: "Edit", input: { file_path: "/Users/u/blimp/src/activity.ts" } }]) + "\n");
+    jobs = shownJobs(a, 100);
+    expect(jobs.find((j) => j.id === "ag1")?.lastLine).toBe("Editing activity.ts");
+
+    // Bash with description uses description; without description uses command.
+    appendFileSync(subFile, stepLine([{ type: "tool_use", id: "t3", name: "Bash", input: { command: "bun test", description: "Running tests" } }]) + "\n");
+    expect(shownJobs(a, 100).find((j) => j.id === "ag1")?.lastLine).toBe("Running tests");
+
+    // Assistant text fallback when no later tool_use (and skips thinking-only lines).
+    appendFileSync(subFile, stepLine([{ type: "text", text: "All tests pass now.\nMore details." }]) + "\n");
+    appendFileSync(subFile, stepLine([{ type: "thinking", thinking: "pondering" }]) + "\n");
+    expect(shownJobs(a, 100).find((j) => j.id === "ag1")?.lastLine).toBe("All tests pass now.");
+
+    // Large file (>32 KB) still finds the latest tool_use in the last 32 KB cleanly.
+    const big = join(subDir, "agent-ag2.jsonl");
+    writeFileSync(
+      big,
+      JSON.stringify({ type: "user", pad: "p".repeat(40_000) }) +
+        "\n" +
+        stepLine([{ type: "tool_use", id: "t9", name: "Grep", input: { pattern: "TODO" } }]) +
+        "\n",
+    );
+    fold(a, [{ type: "start", at: 40, id: "ag2", kind: "agent", label: "Big" }]);
+    expect(shownJobs(a, 100).find((j) => j.id === "ag2")?.lastLine).toBe("Searching for TODO");
   });
 });

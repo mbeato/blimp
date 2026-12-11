@@ -19,8 +19,9 @@ import { runnableCommands } from "./runnable";
 export type JobKind = "bash" | "monitor" | "agent" | "workflow";
 export type JobStatus = "running" | "done" | "failed" | "stopped";
 // startedAt and endedAt in ms; clients work out how long it's run. lastLine: a running bash job's or
-// Monitor's last output line, read at most every 10 s.
-export type Job = { id: string; kind: JobKind; label: string; startedAt: number; status: JobStatus; outputFile?: string; endedAt?: number; exit?: number; lastLine?: string };
+// Monitor's last output line (read at most every 10 s), or a running agent's latest step. summary: a
+// finished job's completion summary from its <task-notification>.
+export type Job = { id: string; kind: JobKind; label: string; startedAt: number; status: JobStatus; outputFile?: string; endedAt?: number; exit?: number; lastLine?: string; summary?: string };
 export type Git = { cwd: string; branch?: string };
 
 // What one transcript line says.
@@ -213,6 +214,7 @@ export function fold(a: Activity, events: ActivityEvent[]) {
         j.status = "running";
         delete j.endedAt;
         delete j.exit;
+        delete j.summary;
       } else {
         a.jobs.set(e.id, { id: e.id, kind: "agent", label: "Agent", status: "running", startedAt: e.at });
         prune(a, e.at);
@@ -224,13 +226,21 @@ export function fold(a: Activity, events: ActivityEvent[]) {
       // reports back by message ends each time with the same summary and result: its usage, which
       // grows with each run, tells a new end from a copy.
       const key = `${e.status}\0${e.summary}\0${e.result ?? ""}\0${e.usage ?? ""}`;
+      const rawSummary = (e.result || e.summary || "").replace(/\s+/g, " ").trim();
+      const sum = rawSummary ? cut(redact(rawSummary), 160) : "";
       for (const id of e.ids) {
         const j = a.jobs.get(id);
         if (!j || j.seen?.includes(key)) continue;
         j.seen = [...(j.seen ?? []), key].slice(-MAX_SEEN);
         j.status = e.status;
-        if (e.status === "running") delete j.endedAt;
-        else j.endedAt = e.at;
+        if (e.status === "running") {
+          delete j.endedAt;
+          delete j.summary;
+        } else {
+          j.endedAt = e.at;
+          if (sum) j.summary = sum;
+          else delete j.summary;
+        }
         if (e.exit !== undefined) j.exit = e.exit;
         else delete j.exit;
         if (e.outputFile) j.outputFile = e.outputFile;
@@ -311,21 +321,128 @@ async function readTail(path: string): Promise<string | undefined> {
   }
 }
 
+// A running subagent's most recent step, read from the last 32 KB of its transcript. Cached by size+mtime.
+const AGENT_TAIL_BYTES = 32 * 1024;
+const SAFE_AGENT_ID = /^[A-Za-z0-9_-]+$/;
+const agentSteps = new Map<string, { size: number; mtimeMs: number; line?: string }>();
+
+function formatAgentTool(name: string, input: any): string {
+  const file = (k: string) => {
+    const p = str(input?.[k]);
+    return p ? basename(p) : "";
+  };
+  switch (name) {
+    case "Read":
+      return file("file_path") ? `Reading ${file("file_path")}` : "Reading file";
+    case "Edit":
+    case "MultiEdit":
+      return file("file_path") ? `Editing ${file("file_path")}` : "Editing file";
+    case "NotebookEdit":
+      return file("notebook_path") ? `Editing ${file("notebook_path")}` : "Editing notebook";
+    case "Write":
+      return file("file_path") ? `Writing ${file("file_path")}` : "Writing file";
+    case "Bash": {
+      const desc = str(input?.description).trim();
+      if (desc) return desc;
+      const cmd = str(input?.command).split("\n")[0].trim();
+      return cmd ? `Running ${cmd}` : "Running command";
+    }
+    case "Grep": {
+      const pat = str(input?.pattern).trim();
+      return pat ? `Searching for ${pat}` : "Searching files";
+    }
+    case "Glob": {
+      const pat = str(input?.pattern).trim();
+      return pat ? `Searching ${pat}` : "Searching files";
+    }
+    case "WebSearch": {
+      const q = str(input?.query).trim();
+      return q ? `Searching web: ${q}` : "Searching web";
+    }
+    case "WebFetch":
+      return "Fetching page";
+    case "Agent":
+    case "Task": {
+      const desc = str(input?.description).trim();
+      return desc ? `Agent: ${desc}` : "Running agent";
+    }
+    default:
+      return name || "Working";
+  }
+}
+
+export function agentStepFromText(text: string): string | undefined {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i];
+    if (!l || !l.includes('"assistant"')) continue;
+    let r: any;
+    try {
+      r = JSON.parse(l);
+    } catch {
+      continue;
+    }
+    if (r?.type !== "assistant" || r.message?.model === "<synthetic>" || !Array.isArray(r.message?.content)) continue;
+    const c = r.message.content;
+    for (let k = c.length - 1; k >= 0; k--) {
+      const b = c[k];
+      if (b?.type === "tool_use" && typeof b.name === "string") {
+        return cut(redact(formatAgentTool(b.name, b.input).replace(/\s+/g, " ").trim()), 160);
+      }
+      if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
+        const textLines = b.text.split("\n").map((x: string) => x.trim()).filter(Boolean);
+        const pick = textLines.find((x: string) => !x.startsWith("```")) ?? textLines[0];
+        if (pick) return cut(redact(pick.replace(/\s+/g, " ")), 160);
+      }
+    }
+  }
+}
+
+export function agentStepTail(path: string): string | undefined {
+  let st: ReturnType<typeof statSync>;
+  try {
+    st = statSync(path);
+  } catch {
+    return;
+  }
+  const cached = agentSteps.get(path);
+  if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) return cached.line;
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const n = Math.min(AGENT_TAIL_BYTES, st.size);
+    const buf = Buffer.alloc(n);
+    const got = n > 0 ? readSync(fd, buf, 0, n, st.size - n) : 0;
+    const line = got > 0 ? agentStepFromText(buf.toString("utf8", 0, got)) : undefined;
+    if (agentSteps.size > 500) agentSteps.clear();
+    agentSteps.set(path, { size: st.size, mtimeMs: st.mtimeMs, line });
+    return line;
+  } catch {
+    return;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 // Claude Code's own folder for a session's output files, when no job has named it yet: the transcript's
 // project folder and session id under /tmp/claude-<uid> (on a Mac /tmp is /private/tmp, the same place).
 const guessTasks = (file: string) => join("/tmp", `claude-${process.getuid!()}`, basename(dirname(file)), basename(file, ".jsonl"), "tasks");
 
 // The jobs to show: running ones, and finished ones for 30 minutes. A Monitor's result doesn't name its
 // output file; it's in the same folder as the other jobs'.
-export function shownJobs(a: Activity, now = Date.now()): Job[] {
+export function shownJobs(a: Activity, now = Date.now(), file = a.file): Job[] {
   if (a.jobs.size > MAX_JOBS / 2) prune(a, now);
-  const tasks = a.tasks ?? (a.file && guessTasks(a.file));
+  const tasks = a.tasks ?? (file && guessTasks(file));
+  const subagentsDir = file && file.endsWith(".jsonl") ? join(file.slice(0, -".jsonl".length), "subagents") : undefined;
   const out: Job[] = [];
   for (const { seen, ...j } of a.jobs.values()) {
     if (j.status !== "running" && (j.endedAt ?? 0) < now - KEEP_DONE) continue;
     if (!j.outputFile && j.kind === "monitor" && tasks) j.outputFile = join(tasks, `${j.id}.output`);
     if (j.status === "running" && (j.kind === "bash" || j.kind === "monitor") && j.outputFile) {
       const line = outputTail(j.outputFile, now);
+      if (line) j.lastLine = line;
+    } else if (j.status === "running" && j.kind === "agent" && subagentsDir && SAFE_AGENT_ID.test(j.id)) {
+      const line = agentStepTail(join(subagentsDir, `agent-${j.id}.jsonl`));
       if (line) j.lastLine = line;
     }
     out.push(j);
