@@ -350,6 +350,22 @@ test("scrolled up, the chat stays put and Jump to latest counts what came, then 
   await jump.click();
   await expect(jump).toHaveCount(0);
   await expect.poll(fromEnd).toBeLessThanOrEqual(24);
+  // A small scroll up lets go of the end too: what comes next doesn't snap it back.
+  await list.evaluate((el) => (el.scrollTop -= 10));
+  await expect(jump).toBeVisible();
+  const held = await list.evaluate((el) => el.scrollTop);
+  appendFileSync(file, JSON.stringify(said("Answer 32")) + "\n");
+  await expect(chat.locator(".chat-msg.assistant").last()).toHaveText("Answer 32");
+  await page.waitForTimeout(200);
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(held);
+  // Sending from further up goes to the end, and stays there when your message shows.
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await chat.getByLabel("Message").fill("And one from me");
+  await chat.getByLabel("Message").press("Enter");
+  await expect(chat.locator(".chat-msg.user.pending")).toContainText("And one from me");
+  await page.waitForTimeout(200);
+  expect(await fromEnd()).toBeLessThanOrEqual(1);
+  await expect(jump).toHaveCount(0);
   // A pane too narrow for the margin still shows it (on the message box's top edge).
   await page.setViewportSize({ width: 1100, height: 800 });
   await list.evaluate((el) => (el.scrollTop = 0));

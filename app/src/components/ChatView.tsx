@@ -78,12 +78,20 @@ export function ChatView(props: {
     ro.observe(items.current!);
     return () => ro.disconnect();
   }, []);
+  const lastTop = useRef(0);
   const onScroll = () => {
     const el = scroller.current!;
     // A hidden list has no height: that isn't scrolling up.
     if (!el.clientHeight) return;
     const was = stick.current;
-    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight <= NEAR_END;
+    const top = el.scrollTop;
+    const left = el.scrollHeight - top - el.clientHeight;
+    // Only your own scroll lets go of the end or takes it back: up, by any amount, lets go; down to near the end
+    // takes it back. Text that grew under a scroll of ours (the event comes a frame late) is neither, so it can't
+    // let go by itself; and text that shrank leaves you at the very end, which isn't scrolling up.
+    if (top < lastTop.current && left > 1) stick.current = false;
+    else if (left <= 1 || (top > lastTop.current && left <= NEAR_END)) stick.current = true;
+    lastTop.current = top;
     if (was && !stick.current) setAwayAt(count.current);
     setAway(!stick.current);
   };
