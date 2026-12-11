@@ -6,7 +6,7 @@
 //   GENERIC            a tool's result: a reply with K calls at step N is followed by their results at N+1 … N+K
 //   CHECKPOINT         a compaction
 //   ERROR_MESSAGE      why a reply failed: a notice (a PLANNER_RESPONSE with an error and no text too)
-//   SYSTEM_MESSAGE     agy's notes to the model, not shown; except a message from another conversation: a notice
+//   SYSTEM_MESSAGE     agy's notes to the model, not shown; except a message from another conversation or a background task update: a notice
 // Tool calls take the names the apps already know where there is one (run_command reads as Claude's Bash, read_file
 // as Read…); agy's other tools keep their own names, with plain words of their own.
 
@@ -102,13 +102,18 @@ function errorNotice(id: string, at: number, error: string, s: ChatScan): ChatMe
   return [{ id, at, role: "notice", kind: "error", text }];
 }
 
-// A message from another conversation, as agy hands it to the model: "[Message] … sender=<conversation id>
-// priority=… content=<text>" inside its SYSTEM_MESSAGE wrapper. A background task's news (sender=<id>/task-N) isn't one.
-function peerBody(content: string): string | undefined {
+// A message from another conversation (sender=<id>) or a background task update (sender=<id>/task-N), as agy hands
+// it to the model: "[Message] … sender=… priority=… content=<text>" inside its SYSTEM_MESSAGE wrapper.
+function systemNotice(content: string): { text: string; body: string } | undefined {
+  if (!content.includes("<SYSTEM_MESSAGE>\n")) return;
   const inner = content.slice(content.indexOf("<SYSTEM_MESSAGE>\n") + "<SYSTEM_MESSAGE>\n".length);
-  const m = /^\[Message\] [^\n]*?\bsender=([^\s/]+) [^\n]*?\bcontent=([\s\S]*)$/.exec(inner);
-  if (!content.includes("<SYSTEM_MESSAGE>\n") || !m) return;
-  return m[2].replace(/\n<\/SYSTEM_MESSAGE>\s*$/, "").trim();
+  const m = /^\[Message\] [^\n]*?\bsender=(\S+) [^\n]*?\bcontent=([\s\S]*)$/.exec(inner);
+  if (!m) return;
+  const sender = m[1];
+  const body = m[2].replace(/\n<\/SYSTEM_MESSAGE>\s*$/, "").trim();
+  if (!body) return;
+  if (/^[^/\s]+\/task-[^/\s]+$/.test(sender)) return { text: "Background task update", body };
+  if (!sender.includes("/")) return { text: "Message from another session", body };
 }
 
 // What agy logs for a command you declined, and what the chat says instead of agy's instructions to the model.
@@ -137,8 +142,9 @@ export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
     case "ERROR_MESSAGE":
       return str(r.error).trim() ? errorNotice(id, at, str(r.error), s) : [];
     case "SYSTEM_MESSAGE": {
-      const body = peerBody(str(r.content));
-      return body ? [{ id, at, role: "notice", kind: "peer", text: "Message from another session", body }] : [];
+      if (r.source === "SYSTEM_SDK") return [];
+      const n = systemNotice(str(r.content));
+      return n ? [{ id, at, role: "notice", kind: "peer", text: n.text, body: n.body }] : [];
     }
     case "CHECKPOINT":
       return [{ id, at, role: "compacted" }];

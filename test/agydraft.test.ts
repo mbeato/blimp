@@ -40,6 +40,66 @@ describe("agyDraftFrom", () => {
     expect(sameStart(agyDraftFrom(screen("writing.txt"))!, logged)).toBe(true);
     expect(sameStart(agyDraftFrom(screen("writing.txt"))!, "Something else entirely.")).toBe(false);
   });
+
+  const makeScreen = (bodyLines: string[], cols = 60) => {
+    const rule = "─".repeat(cols);
+    return [...bodyLines, rule, ">", rule, "esc to cancel"].join("\n");
+  };
+
+  test("a reply with no 'Thought for' line right after the prompt is still read (single-line and wrapped)", () => {
+    const single = makeScreen(["> Say hi", "", "  Hello there.", "⡿  Generating..."]);
+    expect(agyDraftFrom(single)).toBe("Hello there.");
+
+    const wrapped = makeScreen(
+      [
+        "> Explain bread",
+        "",
+        "  Bread rises because yeast eats the sugars in the dough and",
+        "  breathes out carbon dioxide gas.",
+        "⡿  Generating...",
+      ],
+      60,
+    );
+    expect(agyDraftFrom(wrapped)).toBe("Bread rises because yeast eats the sugars in the dough and breathes out carbon dioxide gas.");
+  });
+
+  test("a reply with no 'Thought for' line after a finished tool row is still read", () => {
+    const afterTool = makeScreen([
+      "> Check recipe.txt",
+      "",
+      "● Ran (cat recipe.txt) (ctrl+o to expand)",
+      "",
+      "  The recipe uses a slow overnight rise.",
+      "⡿  Generating...",
+    ]);
+    expect(agyDraftFrom(afterTool)).toBe("The recipe uses a slow overnight rise.");
+
+    // Even when an earlier Thought for line preceded the tool row, with no second Thought for line after the tool.
+    const afterThoughtAndTool = makeScreen([
+      "> Check recipe.txt",
+      "",
+      "▸ Thought for 3s, 120 tokens",
+      "  Reading the recipe first...",
+      "",
+      "● Ran (cat recipe.txt) (ctrl+o to expand)",
+      "",
+      "  The recipe uses a slow overnight rise.",
+      "⡿  Generating...",
+    ]);
+    expect(agyDraftFrom(afterThoughtAndTool)).toBe("The recipe uses a slow overnight rise.");
+  });
+
+  test("prompt plus spinner with no reply text yet (including a wrapped multi-line prompt) returns undefined", () => {
+    const bare = makeScreen(["> Say hi", "⣾  Thinking..."]);
+    expect(agyDraftFrom(bare)).toBeUndefined();
+
+    const multiline = makeScreen([
+      "> First line of a longer prompt that wraps onto the next",
+      "  second line indented by two spaces",
+      "⣾  Thinking...",
+    ]);
+    expect(agyDraftFrom(multiline)).toBeUndefined();
+  });
 });
 
 describe("agyQueuedFrom", () => {

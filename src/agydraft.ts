@@ -72,14 +72,26 @@ export function agyDraftFrom(screen: string): string | undefined {
   body.pop();
   const start = body.findLastIndex((l) => l.startsWith("▸ Thought for "));
   const sent = body.findLastIndex((l) => l.startsWith("> "));
-  if (start < 0 || start < sent) return;
-  // The thinking's summary sits right under its line, before a blank line; the reply comes after.
-  let i = start + 1;
-  while (i < body.length && body[i].trim()) i++;
+  // Skip the thinking line (and its contiguous summary) when present after the prompt, else the prompt (and its
+  // wrapped continuation lines).
+  let floor = 0;
+  if (start >= 0 && start >= sent) {
+    floor = start + 1;
+    while (floor < body.length && body[floor].trim()) floor++;
+  } else if (sent >= 0) {
+    floor = sent + 1;
+    while (floor < body.length && body[floor].trim()) floor++;
+  }
+  // Collect the trailing indented reply lines right above the spinner, stopping at any non-reply line (tool ●/○,
+  // question ?, prompt >, result ⎿, thinking ▸).
+  const isReply = (l: string) => !l.trim() || (l.startsWith("  ") && !l.trimStart().startsWith("⎿"));
+  let i = body.length;
+  while (i > floor && isReply(body[i - 1])) i--;
+  // Don't mistake continuation lines right under a ⎿ tool result for a reply.
+  if (i > floor && body[i - 1].trimStart().startsWith("⎿")) while (i < body.length && body[i].trim()) i++;
   const block = body.slice(i);
   while (block.length && !block[0].trim()) block.shift();
-  // Only the reply's own indented lines: a tool line (●, ○), a question (?) or a result (⎿) means it isn't one.
-  if (!block.length || block.some((l) => l.trim() && !l.startsWith("  ")) || block.some((l) => l.trimStart().startsWith("⎿"))) return;
+  if (!block.length) return;
   return unwrap(block, cols) || undefined;
 }
 

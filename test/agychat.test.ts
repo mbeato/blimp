@@ -175,7 +175,7 @@ describe("errors and messages from other conversations", () => {
     expect(agyMessagesFromLine(result(5, "Encountered error in step execution: " + err, { status: "ERROR", error: err }), s)).toEqual([{ ...cmd, output: "You declined this command", error: true }]);
   });
 
-  test("a message from another conversation is a folded notice; a background task's news and hook text are not shown", () => {
+  test("a message from another conversation and a background task update are folded notices; hook text is not shown", () => {
     const s = newAgyScan(DIR);
     const wrap = (inner: string) => `The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n${inner}\n</SYSTEM_MESSAGE>`;
     const peer = wrap("[Message] timestamp=2026-12-01T10:00:00Z sender=0000aaaa-1111-2222-3333-444455556666 priority=MESSAGE_PRIORITY_HIGH content=The review is done.\nTwo small fixes.");
@@ -183,9 +183,12 @@ describe("errors and messages from other conversations", () => {
       { id: "s9", at, role: "notice", kind: "peer", text: "Message from another session", body: "The review is done.\nTwo small fixes." },
     ]);
     const task = wrap('[Message] timestamp=2026-12-01T10:00:00Z sender=0000aaaa-1111-2222-3333-444455556666/task-16 priority=MESSAGE_PRIORITY_HIGH content=Task id "x/task-16" finished');
-    expect(agyMessagesFromLine(line({ step_index: 10, source: "SYSTEM", type: "SYSTEM_MESSAGE", content: task }), s)).toEqual([]);
+    expect(agyMessagesFromLine(line({ step_index: 10, source: "SYSTEM", type: "SYSTEM_MESSAGE", content: task }), s)).toEqual([
+      { id: "s10", at, role: "notice", kind: "peer", text: "Background task update", body: 'Task id "x/task-16" finished' },
+    ]);
     const hook = wrap("The following system message was injected by a PreInvocation hook:\nnotes");
     expect(agyMessagesFromLine(line({ step_index: 11, source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE", content: hook }), s)).toEqual([]);
+    expect(agyMessagesFromLine(line({ step_index: 12, source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE", content: peer }), s)).toEqual([]);
   });
 });
 
