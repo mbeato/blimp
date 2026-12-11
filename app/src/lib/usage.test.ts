@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Job, Session } from "./api";
-import { accountName, amount, axis, barInfo, busiest, cacheShare, change, chart, dayLabel, high, measured, modelName, money, projectParts, resetsIn, share, tokens, windowLabel, type Sum, type UsageView } from "./usage";
+import { accountName, addDays, amount, axis, barInfo, busiest, cacheShare, change, chart, dayLabel, high, localDay, measured, modelName, money, pickDate, projectParts, rangeAsk, rangeLabel, resetsIn, share, tokens, windowLabel, type Sum, type UsageView } from "./usage";
 
 const sum = (s: Partial<Sum> = {}): Sum => ({ replies: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, helperCost: 0, ...s });
 
@@ -258,4 +258,45 @@ test("barInfo: working and waiting over every session; the focused session's lab
   const closed = barInfo([sess({ name: "d", work: { branch: "x", prs: [pr(1, "CLOSED")] } })], "/r/app", "d");
   expect(closed.branch).toBe("x");
   expect(closed.pr).toBeUndefined();
+});
+
+test("rangeAsk: Today, 7 days, 30 days and All by days; Yesterday, the months and Custom by dates from this Mac's day", () => {
+  expect(rangeAsk("today", "2026-12-11")).toEqual({ days: 1 });
+  expect(rangeAsk("7", "2026-12-11")).toEqual({ days: 7 });
+  expect(rangeAsk("30", "2026-12-11")).toEqual({ days: 30 });
+  expect(rangeAsk("all", "2026-12-11")).toEqual({ days: 3660 });
+  expect(rangeAsk("yesterday", "2026-12-11")).toEqual({ from: "2026-12-10", to: "2026-12-10" });
+  expect(rangeAsk("yesterday", "2027-01-01")).toEqual({ from: "2026-12-31", to: "2026-12-31" });
+  expect(rangeAsk("yesterday", "2026-03-01")).toEqual({ from: "2026-02-28", to: "2026-02-28" });
+  expect(rangeAsk("month", "2026-12-11")).toEqual({ from: "2026-12-01", to: "2026-12-11" });
+  expect(rangeAsk("month", "2026-12-01")).toEqual({ from: "2026-12-01", to: "2026-12-01" });
+  expect(rangeAsk("lastMonth", "2026-12-11")).toEqual({ from: "2026-11-01", to: "2026-11-30" });
+  expect(rangeAsk("lastMonth", "2026-03-31")).toEqual({ from: "2026-02-01", to: "2026-02-28" });
+  expect(rangeAsk("lastMonth", "2028-03-15")).toEqual({ from: "2028-02-01", to: "2028-02-29" }); // a leap year
+  expect(rangeAsk("lastMonth", "2027-01-10")).toEqual({ from: "2026-12-01", to: "2026-12-31" });
+  expect(rangeAsk("lastMonth", "2026-08-01")).toEqual({ from: "2026-07-01", to: "2026-07-31" });
+  expect(rangeAsk({ from: "2026-11-02", to: "2026-11-09" }, "2026-12-11")).toEqual({ from: "2026-11-02", to: "2026-11-09" });
+});
+
+test("addDays and localDay: whole days on the text, and this Mac's own date", () => {
+  expect(addDays("2026-12-31", 1)).toBe("2027-01-01");
+  expect(addDays("2026-03-01", -1)).toBe("2026-02-28");
+  expect(addDays("2026-11-19", -29)).toBe("2026-10-21");
+  expect(localDay(new Date(2026, 0, 5, 23, 59))).toBe("2026-01-05");
+  expect(localDay(new Date(2026, 11, 31, 0, 1))).toBe("2026-12-31");
+});
+
+test("rangeLabel: two days with a dash between, one day by itself", () => {
+  expect(rangeLabel({ from: "2026-12-01", to: "2026-12-10" })).toBe("Dec 1 – Dec 10");
+  expect(rangeLabel({ from: "2026-12-09", to: "2026-12-09" })).toBe("Dec 9");
+  expect(rangeLabel({ from: "2026-12-28", to: "2027-01-03" })).toBe("Dec 28 – Jan 3");
+});
+
+test("pickDate: a new From or To; the other moves to match so the range is never backwards; an empty field changes nothing", () => {
+  const r = { from: "2026-12-01", to: "2026-12-10" };
+  expect(pickDate(r, "from", "2026-12-05")).toEqual({ from: "2026-12-05", to: "2026-12-10" });
+  expect(pickDate(r, "from", "2026-12-20")).toEqual({ from: "2026-12-20", to: "2026-12-20" });
+  expect(pickDate(r, "to", "2026-11-20")).toEqual({ from: "2026-11-20", to: "2026-11-20" });
+  expect(pickDate(r, "to", "2026-12-03")).toEqual({ from: "2026-12-01", to: "2026-12-03" });
+  expect(pickDate(r, "to", "")).toBe(r);
 });

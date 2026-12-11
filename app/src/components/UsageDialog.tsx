@@ -2,16 +2,21 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ApiError } from "../lib/api";
 import { errorText, type ServerLink } from "../lib/connection";
 import { relTime } from "../lib/time";
-import { accountName, amount, busiest, cacheShare, change, dayLabel, high, measured, modelName, money, projectParts, resetsIn, share, sumTokens, tokens, windowLabel, type Measure, type NowView, type Sum, type UsageView, type Window } from "../lib/usage";
+import { accountName, addDays, amount, busiest, cacheShare, change, dayLabel, high, localDay, measured, modelName, money, pickDate, projectParts, rangeAsk, rangeLabel, resetsIn, share, sumTokens, tokens, windowLabel, type Measure, type NowView, type Sum, type UsageRange, type UsageView, type Window } from "../lib/usage";
 import { Dialog } from "./Dialog";
 import { Meter, shown, tzNow } from "./StatusBar";
 import { chartSeries, CostChart } from "./UsageChart";
 
-const RANGES = [
-  { value: 1, label: "Today" },
-  { value: 7, label: "7 days" },
-  { value: 30, label: "30 days" },
-  { value: 3660, label: "All" },
+type Preset = Exclude<UsageRange, object>;
+const RANGES: { value: Preset | "custom"; label: string }[] = [
+  { value: "today", label: "Today" },
+  { value: "yesterday", label: "Yesterday" },
+  { value: "7", label: "7 days" },
+  { value: "30", label: "30 days" },
+  { value: "month", label: "This month" },
+  { value: "lastMonth", label: "Last month" },
+  { value: "all", label: "All" },
+  { value: "custom", label: "Custom" },
 ];
 
 const MEASURES: { value: Measure; label: string }[] = [
@@ -27,7 +32,7 @@ type Tab = "account" | "model" | "project";
 // body scrolls.
 export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
   const l = props.link;
-  const [days, setDays] = useState(30);
+  const [range, setRange] = useState<UsageRange>("30");
   const [measure, setMeasure] = useState<Measure>("cost");
   const [by, setBy] = useState<"account" | "model">("model");
   const [tab, setTab] = useState<Tab>("model");
@@ -35,15 +40,25 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
   const [now, setNow] = useState<NowView | null>(null);
   const [error, setError] = useState("");
 
+  const today = localDay();
+  const ask = rangeAsk(range, today);
+  const dates = "from" in ask;
+  const asked = JSON.stringify(ask);
+
   useEffect(() => {
     const api = l.api;
     if (!api) return setError(`${l.name} isn't connected.`);
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () => {
-      api.usage(days, tzNow()).then(
+      api.usage(ask, tzNow()).then(
         (v) => {
           if (!live) return;
+          // A blimpd from before dates ignores them and answers with days: say so, not its numbers.
+          if ("from" in ask && !v.scanning && !v.range && v.days.length) {
+            setView(null);
+            return setError(`blimpd on ${l.name} is too old to pick dates. Update it (Server > Update Server…).`);
+          }
           setView(v);
           setError("");
           // The first scan of the history is still running: ask again until it has ended.
@@ -61,9 +76,25 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
       live = false;
       clearTimeout(timer);
     };
-  }, [l.api, days]);
+  }, [l.api, asked]);
 
-  const hourly = days === 1 && !!view?.hours;
+  // Custom starts as the range that was showing.
+  const choose = (value: Preset | "custom") => {
+    if (value !== "custom") return setRange(value);
+    if (view?.range) return setRange(view.range);
+    if ("from" in ask) return setRange(ask);
+    const from = addDays(today, 1 - ask.days);
+    setRange({ from: view?.firstDay && view.firstDay > from ? view.firstDay : from, to: today });
+  };
+  // The range in words, and whether it ends today (its last day, or hour, isn't over).
+  const shown = view?.range ?? (dates ? ask : undefined);
+  const words = dates ? rangeLabel(shown!) : ask.days === 1 ? "today" : ask.days > 366 ? "all of the history" : `the last ${ask.days} days`;
+  const live = !dates || shown!.to === today;
+  // Today isn't over, so it is held against the whole of yesterday.
+  const n = view?.days.length ?? 0;
+  const before = !dates ? (ask.days === 1 ? "all of yesterday" : `the ${ask.days} days before`) : n !== 1 ? `the ${n} days before` : live ? "all of yesterday" : "the day before";
+
+  const hourly = !!view?.hours;
   // An older blimpd sends no tokens by day: no Show switch, and everything goes by cost.
   const noTokens = !!view && view.days.length > 0 && !view.days[0].tokensByModel;
   const m: Measure = noTokens ? "cost" : measure;
@@ -74,7 +105,20 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
         <h2>Usage</h2>
         <span className="usage-server">{l.name}</span>
         {!noTokens && <Choice label="Show" options={MEASURES} value={measure} onChange={setMeasure} />}
-        <Choice label="Range" options={RANGES} value={days} onChange={setDays} />
+        <select className="usage-range" aria-label="Range" value={typeof range === "string" ? range : "custom"} onChange={(e) => choose(e.target.value as Preset | "custom")}>
+          {RANGES.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+        {typeof range === "object" &&
+          (["from", "to"] as const).map((which) => (
+            <label key={which} className="usage-date">
+              {which === "from" ? "From" : "To"}
+              <input type="date" value={range[which]} min={view?.firstDay} max={today} onChange={(e) => setRange(pickDate(range, which, e.target.value))} />
+            </label>
+          ))}
       </div>
       <div className="usage-body">
         {now && <Limits now={now} />}
@@ -82,7 +126,8 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
         {view?.scanning && <p className="usage-note">Counting your history…</p>}
         {view && !view.scanning && (
           <>
-            <Headline view={view} days={days} measure={m} />
+            {dates && <p className="usage-when">{words}</p>}
+            <Headline view={view} before={before} live={live} measure={m} />
             <section className="usage-card" aria-label={title}>
               <div className="usage-card-head">
                 <h3>{title}</h3>
@@ -96,7 +141,7 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
                   onChange={setBy}
                 />
               </div>
-              <CostChart view={view} by={by} days={days} measure={m} />
+              <CostChart view={view} by={by} words={words} live={live} measure={m} />
             </section>
             <Breakdown view={view} tab={tab} onTab={setTab} by={by} measure={m} home={l.home} />
           </>
@@ -193,19 +238,19 @@ function Limits(props: { now: NowView }) {
 
 // Four numbers in one strip, each with a line of context: cost against the period before (never coloured: spending
 // more isn't a fault), tokens and the share read from cache, replies and the helpers' share of cost, cost per day
-// (Today: per hour) and the busiest one. By tokens only the last changes: tokens per day and the busiest by tokens.
-function Headline(props: { view: UsageView; days: number; measure: Measure }) {
+// (one day: per hour) and the busiest one. By tokens only the last changes: tokens per day and the busiest by tokens.
+// before: the period before, in words. live: the range ends today, so today's hours so far, not all 24.
+function Headline(props: { view: UsageView; before: string; live: boolean; measure: Measure }) {
   const v = props.view;
   const t = v.totals;
-  // Today isn't over, so it is held against the whole of yesterday.
-  const before = props.days === 1 ? "all of yesterday" : `the ${props.days} days before`;
+  const before = props.before;
   const c = change(t.cost, v.previous?.cost);
   const vs = c === undefined ? "" : c === "the same" ? `the same as ${before}` : `${c} than ${before}`;
   const fmt = props.measure === "tokens" ? tokens : money;
   const all = amount(t, props.measure);
   let per: { label: string; value: string; note: string };
-  if (props.days === 1 && v.hours) {
-    const hours = new Date().getHours() + 1; // today's hours so far, this one included
+  if (v.hours) {
+    const hours = props.live ? new Date().getHours() + 1 : 24; // today's hours so far, this one included
     const peak = busiest(measured(v.hours.map((h) => ({ ...h, day: `${String(h.hour).padStart(2, "0")}:00` })), props.measure));
     per = { label: "Per hour", value: fmt(all / hours), note: peak ? `busiest ${peak.day} · ${fmt(peak.cost)}` : "" };
   } else {
