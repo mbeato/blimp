@@ -163,11 +163,23 @@ function dailyCopy(db: Database, dir: string, now: number) {
 }
 
 function scanWith(db: Database, claude: string, codex: string, agy: string, extra: Record<string, Entry>, timeline: Timeline | undefined, recordId: string, now: number) {
+  const setMeta = db.query("insert or replace into meta values (?, ?)");
+  // One-time migration for DBs that scanned Antigravity CHECKPOINT lines with a blank model: re-scan
+  // Antigravity transcripts cleanly while leaving Claude and Codex rows and offsets untouched.
+  if (
+    !db.query("select 1 from meta where key = 'agyCheckpointMigrated'").get() &&
+    db.query("select 1 from rows where account = 'antigravity' and model = '' limit 1").get()
+  ) {
+    db.transaction(() => {
+      db.run("delete from rows where account = 'antigravity'");
+      db.run("delete from files where path like '%/.system_generated/logs/transcript.jsonl'");
+      setMeta.run("agyCheckpointMigrated", "1");
+    })();
+  }
   const known = new Map<string, { at: number; extra: string | null }>();
   for (const f of db.query("select path, at, extra from files").all() as { path: string; at: number; extra: string | null }[]) known.set(f.path, f);
   const seen = db.query("insert or ignore into seen values (?, ?)");
   const setFile = db.query("insert or replace into files values (?, ?, ?)");
-  const setMeta = db.query("insert or replace into meta values (?, ?)");
   const add = db.query(
     `insert into rows values ($hour, $account, $model, $project, $helper, $tier, $replies, $input, $output, $cacheRead, $write5m, $write1h)
      on conflict (hour, account, model, project, helper, tier) do update set
@@ -199,7 +211,9 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
       replies++;
     };
     const helperFile = path.includes("/subagents/");
-    const kept: Kept = keptText ? JSON.parse(keptText) : { model: "", cwd: "", input: 0, cached: 0, output: 0 };
+    const isCodex = kind === "codex";
+    const isAgy = kind === "antigravity";
+    const kept: Kept = isCodex && keptText ? JSON.parse(keptText) : { model: "", cwd: "", input: 0, cached: 0, output: 0 };
 
     const claudeLine = (line: string) => {
       let j: any;
@@ -258,7 +272,9 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
     // An Antigravity reply: a line with input_tokens, counted per reply (not a running total). input_tokens
     // leaves out the cached part (the next reply's cache read is this one's input plus cache read), so both
     // are stored as logged. No folder in the transcript: the conversation's workspace from Antigravity's index.
+    // CHECKPOINT lines log tokens without a model field: inherit the last reply's normalized model, kept in files.extra.
     let agyProject: string | undefined;
+    let agyModel = isAgy && keptText ? (JSON.parse(keptText).model ?? "") : "";
     const agyLine = (line: string) => {
       let j: any;
       try {
@@ -270,16 +286,15 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
       const ms = typeof j.created_at === "string" ? Date.parse(j.created_at) : NaN;
       if (Number.isNaN(ms)) return;
       agyProject ??= antigravitySummary(path.split("/").at(-4)!, agy)?.dirs[0] ?? "";
-      const model = typeof j.model === "string" ? agyFamily(j.model) : "";
+      const model = typeof j.model === "string" && j.model ? (agyModel = agyFamily(j.model)) : agyModel;
       count({ hour: Math.floor(ms / 3_600_000), account: "antigravity", model, project: agyProject, helper: 0, tier: "", input: num(j.input_tokens), output: num(j.output_tokens), cacheRead: num(j.cache_read_tokens), write5m: 0, write1h: 0 });
     };
 
-    const isCodex = kind === "codex";
-    const [needles, each] = isCodex ? [CODEX_NEEDLES, codexLine] : kind === "antigravity" ? [AGY_NEEDLES, agyLine] : [CLAUDE_NEEDLES, claudeLine];
+    const [needles, each] = isCodex ? [CODEX_NEEDLES, codexLine] : isAgy ? [AGY_NEEDLES, agyLine] : [CLAUDE_NEEDLES, claudeLine];
     const at = readLines(path, from, size, needles, each);
     for (const r of sums.values())
       add.run({ $hour: r.hour, $account: r.account, $model: r.model, $project: r.project, $helper: r.helper, $tier: r.tier, $replies: r.replies, $input: r.input, $output: r.output, $cacheRead: r.cacheRead, $write5m: r.write5m, $write1h: r.write1h });
-    setFile.run(path, at, isCodex ? JSON.stringify(kept) : null);
+    setFile.run(path, at, isCodex ? JSON.stringify(kept) : isAgy && agyModel ? JSON.stringify({ model: agyModel }) : null);
   });
 
   for (const [kind, paths] of [

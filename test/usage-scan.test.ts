@@ -285,6 +285,64 @@ test("Antigravity: -tiered and the thinking level come off; another name is kept
   ]);
 });
 
+const agyCheckpoint = (step: number, input: number, cached: number, output: number, at = T0) =>
+  JSON.stringify({ step_index: step, source: "SYSTEM", type: "CHECKPOINT", status: "DONE", created_at: iso(at).replace(/\.\d{3}Z$/, "Z"), content: "# Resuming from a compaction", input_tokens: input, cache_read_tokens: cached, output_tokens: output }) + "\n";
+
+test("Antigravity: a CHECKPOINT line with no model inherits the previous reply's normalized model, including across incremental scans", () => {
+  const d = fresh();
+  const f = agyFile(d);
+  put(f, agyReply(1, "gemini-4-neon-high", 100, 10, 20) + agyCheckpoint(2, 50, 110, 5));
+  expect(scan(d, NOW)).toEqual({ files: 1, replies: 2 });
+  expect(rows(d)).toEqual([
+    { hour: Math.floor(T0 / H), account: "antigravity", model: "gemini-4-neon", project: "", helper: 0, tier: "", replies: 2, input: 150, output: 25, cache_read: 120, write_5m: 0, write_1h: 0 },
+  ]);
+  // Incremental scan: another CHECKPOINT appended later still inherits gemini-4-neon from files.extra.
+  appendFileSync(f, agyCheckpoint(3, 30, 140, 8, T0 + H));
+  expect(scan(d, NOW)).toEqual({ files: 1, replies: 1 });
+  expect(rows(d)).toEqual([
+    { hour: Math.floor(T0 / H), account: "antigravity", model: "gemini-4-neon", project: "", helper: 0, tier: "", replies: 2, input: 150, output: 25, cache_read: 120, write_5m: 0, write_1h: 0 },
+    { hour: Math.floor(T0 / H) + 1, account: "antigravity", model: "gemini-4-neon", project: "", helper: 0, tier: "", replies: 1, input: 30, output: 8, cache_read: 140, write_5m: 0, write_1h: 0 },
+  ]);
+  // Switching models updates the inherited model for subsequent checkpoints.
+  appendFileSync(f, agyReply(4, "gemini-4-hydrogen-tiered-xhigh", 20, 5, 4, T0 + H) + agyCheckpoint(5, 10, 25, 2, T0 + H));
+  expect(scan(d, NOW)).toEqual({ files: 1, replies: 2 });
+  expect(rows(d).map((r) => [r.hour - Math.floor(T0 / H), r.model, r.replies])).toEqual([
+    [0, "gemini-4-neon", 2],
+    [1, "gemini-4-hydrogen", 2],
+    [1, "gemini-4-neon", 1],
+  ]);
+});
+
+test("Antigravity: one-time migration re-scans Antigravity when an existing DB has a blank-model row, leaving Claude and Codex untouched", () => {
+  const d = fresh();
+  const cFile = session(d, "a.jsonl");
+  const xFile = codexFile(d);
+  const aFile = agyFile(d);
+  put(cFile, claude({ id: "m1" }));
+  put(xFile, codexLine("turn_context", { cwd: "/home/u/cx", model: "gpt-6-astra" }) + tokenCount([100, 40, 10]));
+  put(aFile, agyReply(1, "gemini-4-neon-high", 100, 10, 20) + agyCheckpoint(2, 50, 110, 5));
+  scan(d, NOW);
+
+  // Simulate an older DB that already scanned the Antigravity file with a blank-model CHECKPOINT row.
+  const db = openUsage(d.usage)!;
+  db.run("delete from rows where account = 'antigravity'");
+  db.run("insert into rows values (?, 'antigravity', 'gemini-4-neon', '', 0, '', 1, 100, 20, 10, 0, 0)", [Math.floor(T0 / H)]);
+  db.run("insert into rows values (?, 'antigravity', '', '', 0, '', 1, 50, 5, 110, 0, 0)", [Math.floor(T0 / H)]);
+  db.run("delete from meta where key = 'agyCheckpointMigrated'");
+  db.close();
+
+  // Next scan re-scans ONLY the Antigravity transcript; Claude and Codex files aren't re-read and their rows stay intact.
+  expect(scan(d, NOW)).toEqual({ files: 1, replies: 2 });
+  expect(meta(d, "agyCheckpointMigrated")).toBe("1");
+  expect(rows(d).map((r) => [r.account, r.model, r.replies, r.input])).toEqual([
+    ["", "claude-opus-5-5", 1, 10],
+    ["antigravity", "gemini-4-neon", 2, 150],
+    ["codex", "gpt-6-astra", 1, 60],
+  ]);
+  // Subsequent scan does not re-scan Antigravity.
+  expect(scan(d, NOW)).toEqual({ files: 0, replies: 0 });
+});
+
 test("a file gone from disk leaves the files table and its totals stay; a file that shrank is left alone", () => {
   const d = fresh();
   const a = session(d, "a.jsonl");

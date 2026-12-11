@@ -48,6 +48,7 @@ export const PRICES: Record<string, Entry> = {
   "GLM-5.3-Flash": { input: 0.15, output: 0.5, cacheRead: 0.03, write5m: 0.15, write1h: 0.15 },
   "morph-dsv41flash": { input: 0.3, output: 1.2, cacheRead: 0.006, write5m: 0.3, write1h: 0.3 },
   "morph-dsv41flash-abliterated": { input: 0.3, output: 1.2, cacheRead: 0.006, write5m: 0.3, write1h: 0.3 },
+  "morph-kimik31": { input: 2.5, output: 14, cacheRead: 0.29, write5m: 2.5, write1h: 2.5 },
   "gemini-4-neon": { input: 3, output: 15, cacheRead: 0.15, write5m: 3, write1h: 3 },
   "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075, write5m: 1.5, write1h: 1.5 },
   "gemini-4-carbon": { input: 4, output: 20, cacheRead: 0.2, write5m: 4, write1h: 4 },

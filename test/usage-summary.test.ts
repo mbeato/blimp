@@ -76,25 +76,25 @@ test("totals and cost for two models, by account, model and project, most cost f
 
 test("a model with no price counts its tokens, adds no cost, and is named in unpriced", () => {
   const db = filled([
-    { model: "morph-kimik31", account: "other", input: 500, output: 10 },
+    { model: "some-unpriced-model", account: "other", input: 500, output: 10 },
     { model: "claude-opus-5-5", input: 1 },
   ]);
   const v = summarize(db, opts({ prices: { extra: {}, note: "~/.blimp/prices.json is ignored: not a JSON object" } }));
-  expect(v.unpriced).toEqual(["morph-kimik31"]);
+  expect(v.unpriced).toEqual(["some-unpriced-model"]);
   expect(v.note).toBe("~/.blimp/prices.json is ignored: not a JSON object");
-  const glm = v.models.find((m) => m.model === "morph-kimik31")!;
-  expect(glm).toMatchObject({ priced: false, cost: 0, input: 500, output: 10 });
+  const unpriced = v.models.find((m) => m.model === "some-unpriced-model")!;
+  expect(unpriced).toMatchObject({ priced: false, cost: 0, input: 500, output: 10 });
   // No cost either way: the one with more tokens comes first.
   expect(v.models[0].model).toBe("claude-opus-5-5");
   expect(v.totals.input).toBe(501);
   // Its tokens are in the day's token maps; its cost is 0.
-  expect(v.days.at(-1)!.tokensByModel).toEqual({ "morph-kimik31": 510, "claude-opus-5-5": 1 });
+  expect(v.days.at(-1)!.tokensByModel).toEqual({ "some-unpriced-model": 510, "claude-opus-5-5": 1 });
   expect(v.days.at(-1)!.tokensByAccount).toEqual({ other: 510, A: 1 });
-  expect(v.days.at(-1)!.byModel["morph-kimik31"]).toBe(0);
+  expect(v.days.at(-1)!.byModel["some-unpriced-model"]).toBe(0);
   // A price from prices.json prices it.
-  const priced = summarize(db, opts({ prices: { extra: { "morph-kimik31": { input: 1, output: 1, cacheRead: 1, write5m: 1, write1h: 1 } } } }));
+  const priced = summarize(db, opts({ prices: { extra: { "some-unpriced-model": { input: 1, output: 1, cacheRead: 1, write5m: 1, write1h: 1 } } } }));
   expect(priced.unpriced).toEqual([]);
-  expect(priced.models[0]).toMatchObject({ model: "morph-kimik31", priced: true });
+  expect(priced.models[0]).toMatchObject({ model: "some-unpriced-model", priced: true });
 });
 
 test("tz moves a 23:30 UTC hour into the next local day", () => {

@@ -38,16 +38,16 @@ test("costOf: the plain price, fast doubles it, Haiku 5.5's long prompt uses the
 
 test("a model with no price gives undefined", () => {
   expect(costOf(million, "some-new-model", "")).toBeUndefined();
-  expect(entryFor("morph-kimik31")).toBeUndefined();
 });
 
 test("the GLM, Morph, Gemini and newer Codex models have a price", () => {
-  for (const id of ["GLM-5.4", "GLM-5.3", "GLM-5.3-Flash", "gpt-6.2-astra", "gpt-6-luna", "morph-dsv41flash-abliterated", "morph-dsv41flash", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"])
+  for (const id of ["GLM-5.4", "GLM-5.3", "GLM-5.3-Flash", "gpt-6.2-astra", "gpt-6-luna", "morph-dsv41flash-abliterated", "morph-dsv41flash", "morph-kimik31", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"])
     expect(entryFor(id)).toBeDefined();
   // As logged: no write tokens, input without the cached part.
   const reply = { replies: 1, input: 2e6, output: 1e6, cacheRead: 10e6, write5m: 0, write1h: 0 };
   expect(costOf(reply, "GLM-5.4", "")).toBeCloseTo(2 * 1.4 + 4.4 + 10 * 0.26, 9);
   expect(costOf(reply, "morph-dsv41flash-abliterated", "")).toBeCloseTo(2 * 0.3 + 1.2 + 10 * 0.006, 9);
+  expect(costOf(reply, "morph-kimik31", "")).toBeCloseTo(2 * 2.5 + 14 + 10 * 0.29, 9);
   expect(costOf(reply, "gemini-4-neon", "")).toBeCloseTo(2 * 3 + 15 + 10 * 0.15, 9);
 });
 
