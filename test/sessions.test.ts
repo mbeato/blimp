@@ -886,6 +886,46 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
     }
   });
 
+  test("an agy session whose hook says working is done once its conversation went idle after that hook", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-idle-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const agyDir = join(home, "antigravity");
+      const [idleNew, idleOld, running] = ["55555555-0000-0000-0000-000000000001", "55555555-0000-0000-0000-000000000002", "55555555-0000-0000-0000-000000000003"];
+      // The hooks say working at 1 010 000 ms (1970-01-01 00:16:50). Conversations changed at 00:17:00 or 00:16:40.
+      makeAgyFixture(agyDir, [
+        { id: idleNew, status: "CASCADE_RUN_STATUS_IDLE", updatedAt: "1970-01-01 00:17:00.000+00:00" },
+        { id: idleOld, status: "CASCADE_RUN_STATUS_IDLE", updatedAt: "1970-01-01 00:16:40.000+00:00" },
+        { id: running, status: "CASCADE_RUN_STATUS_RUNNING", updatedAt: "1970-01-01 00:17:00.000+00:00" },
+      ]);
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(memoFile, JSON.stringify({ "a-stopped": "antigravity", "a-sent": "antigravity", "a-running": "antigravity" }));
+      const hook = (sessionId: string) => JSON.stringify({ state: "working", at: 1_010_000, since: 1_010_000, sessionId, event: "UserPromptSubmit" });
+      writeFileSync(join(home, "status", "a-stopped.json"), hook(idleNew));
+      writeFileSync(join(home, "status", "a-sent.json"), hook(idleOld));
+      writeFileSync(join(home, "status", "a-running.json"), hook(running));
+      // A Claude session whose hook says working, beside them: unchanged.
+      writeFileSync(join(home, "sessions", "64.json"), JSON.stringify({ sessionId: "c1", status: "busy" }));
+      writeFileSync(join(home, "status", "c-busy.json"), JSON.stringify({ state: "working", at: 1_010_000 }));
+      const zmxOut = ["a-stopped", "a-sent", "a-running"]
+        .map((n, i) => `  name=${n}\tpid=${61 + i}\tclients=0\tcreated=1000\tcwd=${home}\tcmd=agy`)
+        .concat(`  name=c-busy\tpid=64\tclients=0\tcreated=1000\tcwd=${home}\tcmd=claude`)
+        .join("\n");
+      const { listSessions } = await import("../src/sessions");
+      const list = listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, true, false, {}, {}, agyDir, join(home, "conv.json"), join(home, "markers.json"), join(home, "kinds.json"));
+      const byName = Object.fromEntries(list.map((s) => [s.name, s]));
+      // Refused or stopped with Esc: agy fires no Stop hook, but its conversation went idle after the prompt.
+      expect(byName["a-stopped"]).toMatchObject({ state: "done", stateSince: 1_020_000 });
+      // A prompt just sent: the hook is newer than the conversation's last change.
+      expect(byName["a-sent"]).toMatchObject({ state: "working", stateSince: 1_010_000 });
+      expect(byName["a-running"]).toMatchObject({ state: "working", stateSince: 1_010_000 });
+      expect(byName["c-busy"]).toMatchObject({ state: "working" });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("agy's folder trust question is a wait only while nothing says agy got past it since the session began", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-trust-")));
     try {

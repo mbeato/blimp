@@ -413,6 +413,10 @@ export function listSessions(
       if (agy.status === "CASCADE_RUN_STATUS_RUNNING") st = { state: "working", stateSince: agy.updatedAt || undefined };
       else if (agy.status === "CASCADE_RUN_STATUS_IDLE") st = { state: "done", stateSince: agy.updatedAt || undefined };
     }
+    // agy fires no Stop hook after a refused command or Esc: its hook still says working while the conversation went
+    // IDLE after it. A prompt just sent has a hook newer than the conversation's last change, and stays working.
+    if (isAgy && st.state === "working" && hookFresh && agy?.status === "CASCADE_RUN_STATUS_IDLE" && agy.updatedAt > (hook.at as number))
+      st = { state: "done", stateSince: agy.updatedAt };
     // Hooks agy runs (a plugin can send it blimpd's) report no wait. Its own log says when it waits on an approval or a question (antigravity.ts),
     // while its conversation stays RUNNING; an answer, Esc, a new prompt or the process ending ends it, and a
     // conversation that went IDLE (denied, cancelled, finished) isn't waiting whatever the log says.
