@@ -886,6 +886,36 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
     }
   });
 
+  test("a waiting agy question is read again until it can be answered, for at most 2 s; then it keeps what it got", async () => {
+    const { agyPromptFor } = await import("../src/sessions");
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-ask-")));
+    try {
+      const agyDir = join(home, "antigravity");
+      const sid = "66666666-0000-0000-0000-000000000001";
+      const logs = join(agyDir, "brain", sid, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      const ask = { name: "ask_question", args: { questions: [{ question: "Which drink?", options: ["tea", "milk"], is_multi_select: false }] } };
+      writeFileSync(join(logs, "transcript_full.jsonl"), JSON.stringify({ step_index: 8, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [ask] }) + "\n");
+      const drawn = ["Question 1/1: Which drink?", "", "> 1. tea", "  2. milk", "  3. Write-in...", "", "  ↑/↓ Navigate · enter Select · esc Skip", "esc to cancel"].join("\n");
+      let screen = "> Ask me a drink\n⣾  Working...";
+      const pending = { kind: "question" as const, step: 9 };
+      // Not drawn yet: a question card that can't be answered, read again next time.
+      const first = agyPromptFor("ask-1", pending, sid, agyDir, () => screen, 1_000);
+      expect(first).toMatchObject({ kind: "question", answerable: false, at: 1_000 });
+      screen = drawn;
+      expect(agyPromptFor("ask-1", pending, sid, agyDir, () => screen, 1_500)).toMatchObject({ kind: "question", answerable: true, at: 1_000 });
+      // Answerable once: kept for the wait, the screen no longer read.
+      expect(agyPromptFor("ask-1", pending, sid, agyDir, () => "", 1_800)).toMatchObject({ answerable: true });
+      // Still not drawn after 2 s: it stays not answerable for the wait.
+      const late = "> Ask me a drink\n⣾  Working...";
+      agyPromptFor("ask-2", pending, sid, agyDir, () => late, 10_000);
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => late, 12_100)).toMatchObject({ answerable: false });
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => drawn, 12_200)).toMatchObject({ answerable: false });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("an agy session whose hook says working is done once its conversation went idle after that hook", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-idle-")));
     try {

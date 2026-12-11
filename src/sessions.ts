@@ -351,21 +351,31 @@ function promptFor(name: string, hook: any): Prompt | undefined {
 // What a waiting Antigravity session asks (agyprompt.ts): its call from the conversation log and its choices from the
 // screen. at is when this wait (this session at this step) was first seen: the same for the whole wait, another for
 // the next. The screen is read until a prompt comes of it, for at most 2 s (agy can log the wait before it draws it);
-// then the wait keeps what it got, and none means the terminal card.
+// then the wait keeps what it got, and none means the terminal card. A question is read again until it is one the
+// chat can answer (agy may not have drawn it yet), for at most those 2 s too.
 const agyAsks = new Map<string, { at: number; prompt?: Prompt; done?: boolean }>();
-function agyPromptFor(name: string, pending: AntigravityPending, sessionId: string, agyDir: string): (Prompt & { at: number }) | undefined {
+const agyScreen = (name: string) => {
+  const r = Bun.spawnSync([zmxPath(), "history", name], { env: zmxEnv(), stdout: "pipe", stderr: "ignore", ...ZMX_LIMIT });
+  return r.exitedDueToTimeout ? "" : r.stdout.toString().split("\n").slice(-60).join("\n");
+};
+export function agyPromptFor(
+  name: string,
+  pending: AntigravityPending,
+  sessionId: string,
+  agyDir: string,
+  screen = agyScreen,
+  now = Date.now(),
+): (Prompt & { at: number }) | undefined {
   const key = `${name}\0${pending.kind}\0${pending.step}`;
   let a = agyAsks.get(key);
   if (!a) {
     if (agyAsks.size > 200) agyAsks.clear();
-    agyAsks.set(key, (a = { at: Date.now() }));
+    agyAsks.set(key, (a = { at: now }));
   }
   if (!a.done) {
     const file = agyTranscriptPath(sessionId, agyDir);
-    const r = Bun.spawnSync([zmxPath(), "history", name], { env: zmxEnv(), stdout: "pipe", stderr: "ignore", ...ZMX_LIMIT });
-    const screen = r.exitedDueToTimeout ? "" : r.stdout.toString().split("\n").slice(-60).join("\n");
-    a.prompt = agyPrompt(pending, file ? agyPendingCall(file, pending.step) : undefined, screen);
-    a.done = !!a.prompt || Date.now() > a.at + 2000;
+    a.prompt = agyPrompt(pending, file ? agyPendingCall(file, pending.step) : undefined, screen(name));
+    a.done = (!!a.prompt && (a.prompt.kind !== "question" || a.prompt.answerable)) || now > a.at + 2000;
   }
   return a.prompt && { ...a.prompt, at: a.at };
 }
