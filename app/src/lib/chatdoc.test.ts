@@ -125,6 +125,7 @@ test("effortLabel maps known levels and capitalizes unknown ones", () => {
   expect(effortLabel("high")).toBe("High effort");
   expect(effortLabel("xhigh")).toBe("Extra high effort");
   expect(effortLabel("max")).toBe("Max effort");
+  expect(effortLabel("ultra")).toBe("Ultra effort");
   expect(effortLabel("turbo")).toBe("Turbo effort");
 });
 

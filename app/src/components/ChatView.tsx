@@ -243,8 +243,8 @@ export function ChatView(props: {
   const canPickEffort = Boolean(session.chat && !session.worker && session.harness !== "glm");
 
   const live = state.phase === "live";
-  // While Claude asks something the card answers it; blimpd would refuse a message. An Antigravity session that
-  // waits gets the card that sends you to the terminal (chatPrompt).
+  // While Claude asks something the card answers it; blimpd would refuse a message. An Antigravity or Codex session
+  // that waits gets the card that sends you to the terminal (chatPrompt).
   const prompt = chatPrompt(session);
   const asked = !!prompt;
   const canSend = live && !uploading && (!!text.trim() || files.length > 0) && !asked && !switching;
@@ -779,7 +779,7 @@ export function ChatView(props: {
                     ) : (
                       <span className="chat-ctx-model">{model}</span>
                     ))}
-                  {canPickEffort && <EffortPicker link={props.link} session={session} currentEffort={activeEffort} />}
+                  {canPickEffort && <EffortPicker link={props.link} session={session} label={model ?? session.kind} currentEffort={activeEffort} />}
                   {((!canPickEffort && effort) || ctx !== null || cost) && (
                     <span className="chat-ctx-meta">
                       {!canPickEffort && effort && <span className="chat-ctx-effort">{effort}</span>}

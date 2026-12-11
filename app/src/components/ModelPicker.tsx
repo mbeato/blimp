@@ -5,10 +5,22 @@ import { errorText, type ServerLink } from "../lib/connection";
 const CLAUDE_FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
 
 export function currentSwitchHarness(session: Pick<Session, "kind" | "harness">): SwitchHarness {
-  if (session.harness === "antigravity" || session.harness === "glm" || session.harness === "claude") return session.harness;
+  if (
+    session.harness === "antigravity" ||
+    session.harness === "glm" ||
+    session.harness === "claude" ||
+    session.harness === "codex"
+  ) {
+    return session.harness;
+  }
   if (session.kind === "antigravity") return "antigravity";
   if (session.kind === "claude-glm") return "glm";
+  if (session.kind === "codex") return "codex";
   return "claude";
+}
+
+export function harnessFamily(h: SwitchHarness): "claude" | "antigravity" | "codex" {
+  return h === "glm" ? "claude" : h;
 }
 
 function matchesModel(sessionModel: string, opt: SwitchModelOption, harness: Session["harness"]): boolean {
@@ -24,6 +36,10 @@ function matchesModel(sessionModel: string, opt: SwitchModelOption, harness: Ses
   }
   if (harness === "antigravity" || opt.kind === "antigravity") {
     const norm = (s: string) => s.replace(/(?:-tiered)?-(?:low|medium|high|xhigh)$/i, "");
+    return norm(cur) === norm(target);
+  }
+  if (harness === "codex" || opt.kind === "codex") {
+    const norm = (s: string) => s.replace(/[\s-]+/g, "");
     return norm(cur) === norm(target);
   }
   return false;
@@ -174,7 +190,7 @@ export function ModelPicker(props: {
     }
   };
 
-  const curIsAgy = curHarness === "antigravity";
+  const curFamily = harnessFamily(curHarness);
 
   return (
     <div ref={rootRef} className="model-picker">
@@ -218,7 +234,7 @@ export function ModelPicker(props: {
             <div className="model-menu-note">No models available</div>
           )}
           {orderedGroups.map((g) => {
-            const viaHandoff = hasMessages && curIsAgy !== (g.harness === "antigravity");
+            const viaHandoff = hasMessages && curFamily !== harnessFamily(g.harness);
             return (
               <div key={g.harness} className="model-group" role="group" aria-label={g.label}>
                 <div className="model-group-head">

@@ -21,10 +21,10 @@ export type MarkerColor = "red" | "orange" | "yellow" | "green" | "blue" | "purp
 export type MarkerIcon = "star" | "bolt" | "bug" | "lock" | "flask" | "palette" | "rocket" | "pin";
 export type Marker = { kind: "color"; value: MarkerColor } | { kind: "icon"; value: MarkerIcon };
 
-export type SwitchHarness = "claude" | "glm" | "antigravity";
+export type SwitchHarness = "claude" | "glm" | "antigravity" | "codex";
 export type SwitchState = "writing" | "swapping" | "failed";
 export type SwitchMode = "in-place" | "handoff" | "direct";
-export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export type SwitchView = {
   state: SwitchState;
   targetKind: string;
@@ -39,6 +39,7 @@ export type SwitchModelOption = {
   model?: string;
   label: string;
   pill: string;
+  efforts?: EffortLevel[];
 };
 export type SwitchModelGroup = {
   harness: SwitchHarness;

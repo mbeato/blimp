@@ -2,6 +2,7 @@
 
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
 import { agyAsked, agySaid, asked, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, sessionRow, startSession, waiting } from "./helpers";
 
@@ -35,6 +36,8 @@ const effortAgySess = `blimpe2e-chateffagy-${process.pid}`;
 const effortGlmSess = `blimpe2e-chateffglm-${process.pid}`;
 const effortSwitchSess = `blimpe2e-chateffsw-${process.pid}`;
 const effortCarrySess = `blimpe2e-chateffcarry-${process.pid}`;
+const codexSwitchSess = `blimpe2e-chatcdxsw-${process.pid}`;
+const codexChatSess = `blimpe2e-chatcdx-${process.pid}`;
 
 test.afterAll(() =>
   [
@@ -68,6 +71,8 @@ test.afterAll(() =>
     effortGlmSess,
     effortSwitchSess,
     effortCarrySess,
+    codexSwitchSess,
+    codexChatSess,
   ].forEach(killSession),
 );
 test.afterEach(() => notWaiting(name));
@@ -1859,4 +1864,379 @@ test("effort picker active effort is carried over when switching models via mode
   await expect.poll(() => switchBodies.length).toBe(3);
   expect(switchBodies[1]).toEqual({ kind: "antigravity", model: "gemini-4-neon", currentEffort: "xhigh" });
   expect(switchBodies[2]).toEqual({ kind: "antigravity", model: "gemini-4-neon", effort: "xhigh", currentEffort: "xhigh", skipHandoff: true });
+});
+
+const MODEL_GROUPS_WITH_CODEX = [
+  ...MODEL_GROUPS,
+  {
+    harness: "codex",
+    label: "OpenAI",
+    options: [
+      {
+        kind: "codex",
+        model: "gpt-6.2-astra",
+        label: "GPT-6.2-Astra",
+        pill: "Codex · GPT-6.2-Astra",
+        efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      },
+      {
+        kind: "codex",
+        model: "gpt-6-luna",
+        label: "GPT-6-Luna",
+        pill: "Codex · GPT-6-Luna",
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+      },
+    ],
+  },
+];
+
+const EFFORT_MAP_WITH_CODEX = {
+  ...EFFORT_MAP,
+  codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
+};
+
+function fakeCodex(
+  sessName: string,
+  dir: string,
+  opts: { model: string; effort?: string; title?: string; lines: object[] },
+) {
+  startSession(sessName, dir, ["sh", "-c", "exec cat", "codex"]);
+  const sid = crypto.randomUUID();
+  const codexRoot = join(e2e().fixtures, ".codex");
+  const sessionsDir = join(codexRoot, "sessions", "2026", "12", "11");
+  mkdirSync(sessionsDir, { recursive: true });
+  const rollout = join(sessionsDir, `rollout-2026-12-11-${sid}.jsonl`);
+  writeFileSync(rollout, opts.lines.map((l) => JSON.stringify(l) + "\n").join(""));
+
+  const db = new DatabaseSync(join(codexRoot, "state_5.sqlite"));
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT, model TEXT, reasoning_effort TEXT, tokens_used INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER, archived INTEGER DEFAULT 0)",
+  );
+  const now = Date.now();
+  db.prepare(
+    "INSERT OR REPLACE INTO threads (id, rollout_path, cwd, title, model, reasoning_effort, tokens_used, created_at_ms, updated_at_ms, archived) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+  ).run(sid, rollout, dir, opts.title ?? sessName, opts.model, opts.effort ?? null, 1200, now, now);
+  db.close();
+
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  writeFileSync(join(statusDir, `${sessName}.json`), JSON.stringify({ state: "done", at: now + 1000, sessionId: sid }));
+  return { sid, rollout };
+}
+
+test("model picker shows OpenAI group via handoff from Claude (not GLM) and switches into Codex cleanly", async ({ page }) => {
+  const dir = fixtureDir("chat-switch-codex");
+  const t0 = Date.now() - 20_000;
+  fakeClaude(codexSwitchSess, dir, [
+    { ...asked("Start in Claude"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 1000).toISOString(),
+      message: { model: "claude-opus-5-5", usage: { input_tokens: 100, output_tokens: 50 }, content: [{ type: "text", text: "Claude reply." }] },
+    },
+  ]);
+
+  let patch: Record<string, unknown> | null = null;
+  let lastSessions: any[] = [];
+  let eventsWs: { send: (data: string) => void } | null = null;
+  let chatWs: { send: (data: string) => void } | null = null;
+  let overrideChat = false;
+  const switchBodies: any[] = [];
+
+  const applyPatch = (sessions: any[]) =>
+    patch ? sessions.map((s) => (s.name === codexSwitchSess ? { ...s, ...patch } : s)) : sessions;
+
+  const pushSessions = () => {
+    if (eventsWs && lastSessions.length) {
+      eventsWs.send(JSON.stringify({ type: "sessions", sessions: applyPatch(lastSessions) }));
+    }
+  };
+
+  await page.route(/\/models$/, (route) =>
+    route.fulfill({ json: { groups: MODEL_GROUPS_WITH_CODEX, efforts: EFFORT_MAP_WITH_CODEX } }),
+  );
+  await page.route(new RegExp(`/sessions/${codexSwitchSess}/switch$`), async (route) => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.continue();
+    const body = req.postDataJSON();
+    switchBodies.push(body);
+    const view = {
+      state: "writing",
+      targetKind: "codex",
+      targetModel: body.model,
+      targetLabel: "Codex · GPT-6.2-Astra",
+      mode: "handoff",
+    };
+    patch = { switch: view };
+    await route.fulfill({ status: 202, json: view });
+    pushSessions();
+  });
+
+  await page.routeWebSocket(/\/events/, (ws) => {
+    eventsWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "sessions" && Array.isArray(parsed.sessions)) {
+            lastSessions = parsed.sessions;
+            ws.send(JSON.stringify({ ...parsed, sessions: applyPatch(parsed.sessions) }));
+            return;
+          }
+        } catch {}
+      }
+      ws.send(msg);
+    });
+  });
+
+  await page.routeWebSocket(new RegExp(`/sessions/${codexSwitchSess}/chat`), (ws) => {
+    chatWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      if (!overrideChat) ws.send(msg);
+    });
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: codexSwitchSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const btn = chat.locator(".model-picker-btn");
+  await expect(btn).toHaveText("Claude · Opus");
+
+  await btn.click();
+  const menu = chat.locator(".model-menu");
+  await expect(menu).toBeVisible();
+
+  const groupHeads = menu.locator(".model-group-head");
+  await expect(groupHeads.nth(0)).toContainText("Claude");
+  await expect(groupHeads.nth(0).locator(".model-group-tag")).toHaveCount(0);
+  await expect(groupHeads.nth(1)).toContainText("Antigravity");
+  await expect(groupHeads.nth(1).locator(".model-group-tag")).toHaveText("via handoff");
+  await expect(groupHeads.nth(2)).toContainText("GLM");
+  await expect(groupHeads.nth(2).locator(".model-group-tag")).toHaveCount(0);
+  await expect(groupHeads.nth(3)).toContainText("OpenAI");
+  await expect(groupHeads.nth(3).locator(".model-group-tag")).toHaveText("via handoff");
+
+  await menu.getByRole("menuitem", { name: /GPT-6\.2-Astra/ }).click();
+  await expect.poll(() => switchBodies.length).toBe(1);
+  expect(switchBodies[0]).toEqual({ kind: "codex", model: "gpt-6.2-astra" });
+
+  const bar = chat.locator(".chat-switch-bar");
+  await expect(bar).toContainText("Writing handoff for Codex · GPT-6.2-Astra…");
+
+  patch = {
+    state: "working",
+    switch: {
+      state: "swapping",
+      targetKind: "codex",
+      targetModel: "gpt-6.2-astra",
+      targetLabel: "Codex · GPT-6.2-Astra",
+      mode: "handoff",
+    },
+  };
+  pushSessions();
+  await expect(bar).toContainText("Switching to Codex · GPT-6.2-Astra…");
+
+  overrideChat = true;
+  patch = {
+    kind: "codex",
+    harness: "codex",
+    model: "gpt-6.2-astra",
+    pill: { harness: "codex", text: "Codex · GPT-6.2-Astra" },
+    effort: "high",
+    state: "done",
+    switch: undefined,
+  };
+  pushSessions();
+  chatWs!.send(JSON.stringify({ type: "reset" }));
+  chatWs!.send(
+    JSON.stringify({
+      type: "history",
+      messages: [
+        { id: "s0:u1", at: t0, role: "user", text: "Start in Claude" },
+        { id: "s0:a1", at: t0 + 1000, role: "assistant", text: "Claude reply.", model: "claude-opus-5-5" },
+        { id: "seg-0-switch", at: t0 + 5000, role: "notice", kind: "switch", text: "Switched to Codex · GPT-6.2-Astra" },
+        { id: "s1:a2", at: t0 + 7000, role: "assistant", text: "Continuing in Codex.", model: "gpt-6.2-astra" },
+      ],
+    }),
+  );
+
+  await expect(bar).toHaveCount(0);
+  await expect(btn).toHaveText("Codex · GPT-6.2-Astra");
+  await expect(chat.locator(".chat-switch-divider")).toContainText("Switched to Codex · GPT-6.2-Astra");
+  await expect(chat.locator(".chat-msg.assistant").last()).toHaveText("Continuing in Codex.");
+
+  await btn.click();
+  await expect(groupHeads.nth(0)).toContainText("OpenAI");
+  await expect(groupHeads.nth(0).locator(".model-group-tag")).toHaveCount(0);
+  await expect(groupHeads.nth(1)).toContainText("Antigravity");
+  await expect(groupHeads.nth(1).locator(".model-group-tag")).toHaveText("via handoff");
+  await expect(groupHeads.nth(2)).toContainText("Claude");
+  await expect(groupHeads.nth(2).locator(".model-group-tag")).toHaveText("via handoff");
+  await expect(groupHeads.nth(3)).toContainText("GLM");
+  await expect(groupHeads.nth(3).locator(".model-group-tag")).toHaveText("via handoff");
+  const astraOpt = menu.getByRole("menuitem", { name: /GPT-6\.2-Astra/ });
+  await expect(astraOpt).toHaveAttribute("aria-current", "true");
+  await expect(astraOpt.locator(".model-opt-check")).toHaveText("✓");
+});
+
+test("Codex chat opens in Chat view with per-model Ultra effort and Open terminal card when waiting", async ({ page }) => {
+  const dir = fixtureDir("chat-codex");
+  const t0 = Date.now() - 20_000;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const { sid } = fakeCodex(codexChatSess, dir, {
+    model: "gpt-6.2-astra",
+    effort: "ultra",
+    lines: [
+      { timestamp: iso(t0), type: "turn_context", payload: { cwd: dir, model: "gpt-6.2-astra", effort: "ultra" } },
+      {
+        timestamp: iso(t0 + 500),
+        type: "event_msg",
+        payload: {
+          type: "item_completed",
+          item: { type: "UserMessage", id: "cdx-u1", content: [{ type: "text", text: "Check the rollout parser" }] },
+        },
+      },
+      {
+        timestamp: iso(t0 + 2000),
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "cdx-a1",
+          role: "assistant",
+          model: "gpt-6.2-astra",
+          content: [{ type: "output_text", text: "Parsed **Codex** rollout." }],
+        },
+      },
+      {
+        timestamp: iso(t0 + 2500),
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: {
+            total_token_usage: { input_tokens: 1000, cached_input_tokens: 0, output_tokens: 200 },
+            model_context_window: 200_000,
+            model: "gpt-6.2-astra",
+          },
+        },
+      },
+      { timestamp: iso(t0 + 3000), type: "event_msg", payload: { type: "task_complete", duration_ms: 8000 } },
+    ],
+  });
+
+  let patch: Record<string, unknown> | null = null;
+  let lastSessions: any[] = [];
+  let eventsWs: { send: (data: string) => void } | null = null;
+  let chatWs: { send: (data: string) => void } | null = null;
+
+  const applyPatch = (sessions: any[]) =>
+    patch ? sessions.map((s) => (s.name === codexChatSess ? { ...s, ...patch } : s)) : sessions;
+
+  await page.route(/\/models$/, (route) =>
+    route.fulfill({ json: { groups: MODEL_GROUPS_WITH_CODEX, efforts: EFFORT_MAP_WITH_CODEX } }),
+  );
+  await page.route(new RegExp(`/sessions/${codexChatSess}/switch$`), async (route) => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.continue();
+    const body = req.postDataJSON();
+    await route.fulfill({
+      status: 202,
+      json: { state: "swapping", targetKind: body.kind, targetModel: body.model, targetLabel: "Codex · GPT-6-Luna", mode: "in-place" },
+    });
+    patch = {
+      model: "gpt-6-luna",
+      pill: { harness: "codex", text: "Codex · GPT-6-Luna" },
+      effort: "max",
+    };
+    if (eventsWs && lastSessions.length) {
+      eventsWs.send(JSON.stringify({ type: "sessions", sessions: applyPatch(lastSessions) }));
+    }
+    chatWs?.send(JSON.stringify({ type: "meta", effort: "max" }));
+  });
+
+  await page.routeWebSocket(/\/events/, (ws) => {
+    eventsWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "sessions" && Array.isArray(parsed.sessions)) {
+            lastSessions = parsed.sessions;
+            ws.send(JSON.stringify({ ...parsed, sessions: applyPatch(parsed.sessions) }));
+            return;
+          }
+        } catch {}
+      }
+      ws.send(msg);
+    });
+  });
+
+  await page.routeWebSocket(new RegExp(`/sessions/${codexChatSess}/chat`), (ws) => {
+    chatWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => ws.send(msg));
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: codexChatSess, view: "chat" });
+
+  const chat = frontChat(page);
+  await expect(frontTab(page).locator(".view-switch").getByRole("button", { name: "Chat" })).toBeEnabled();
+  await expect(chat.locator(".chat-msg.user")).toHaveText("Check the rollout parser");
+  await expect(chat.locator(".chat-msg.assistant strong")).toHaveText("Codex");
+
+  const modelBtn = chat.locator(".model-picker-btn");
+  const effortBtn = chat.locator(".effort-picker-btn");
+  await expect(modelBtn).toHaveText("Codex · GPT-6.2-Astra");
+  await expect(effortBtn).toHaveText("Ultra effort");
+
+  // GPT-6.2-Astra supports Ultra effort.
+  await effortBtn.click();
+  const effortMenu = chat.locator(".effort-menu");
+  await expect(effortMenu).toBeVisible();
+  await expect(effortMenu.locator(".model-opt-label")).toHaveText(["Low", "Medium", "High", "Extra high", "Max", "Ultra"]);
+  const ultraOpt = effortMenu.getByRole("menuitem", { name: "Ultra", exact: true });
+  await expect(ultraOpt).toHaveAttribute("aria-current", "true");
+  await expect(ultraOpt.locator(".model-opt-check")).toHaveText("✓");
+  await page.keyboard.press("Escape");
+  await expect(effortMenu).toHaveCount(0);
+
+  // Switch to GPT-6-Luna, whose effort options stop at Max.
+  await modelBtn.click();
+  await chat.locator(".model-menu").getByRole("menuitem", { name: /GPT-6-Luna/ }).click();
+  await expect(modelBtn).toHaveText("Codex · GPT-6-Luna");
+  await expect(effortBtn).toHaveText("Max effort");
+
+  await effortBtn.click();
+  await expect(effortMenu).toBeVisible();
+  await expect(effortMenu.locator(".model-opt-label")).toHaveText(["Low", "Medium", "High", "Extra high", "Max"]);
+  await expect(effortMenu.getByRole("menuitem", { name: "Ultra", exact: true })).toHaveCount(0);
+  await expect(effortMenu.getByRole("menuitem", { name: "Max", exact: true })).toHaveAttribute("aria-current", "true");
+  await page.keyboard.press("Escape");
+  await expect(effortMenu).toHaveCount(0);
+
+  // When Codex is waiting on an approval, chat renders the Open terminal card and disables inputs.
+  const statusFile = join(e2e().statusDir, `${codexChatSess}.json`);
+  try {
+    writeFileSync(statusFile, JSON.stringify({ state: "waiting", at: Date.now() + 5000, sessionId: sid }));
+    const card = chat.locator(".prompt-card.other");
+    await expect(card).toContainText("This needs the terminal.", { timeout: 5000 });
+    await expect(card).toContainText("Waiting for approval in Codex");
+    await expect(chat.getByLabel("Message")).toHaveAttribute("placeholder", "Answer the question above first");
+    await expect(modelBtn).toBeDisabled();
+    await expect(effortBtn).toBeDisabled();
+    await card.getByRole("button", { name: "Open terminal" }).click();
+    await expect(frontTerm(page).locator(".xterm")).toBeVisible();
+    await expect(frontTab(page).locator(".chat:visible")).toHaveCount(0);
+  } finally {
+    notWaiting(codexChatSess);
+  }
 });

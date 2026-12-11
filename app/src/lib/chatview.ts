@@ -7,7 +7,8 @@ import { isAntigravity, isClaude } from "./sessions";
 
 export type View = "chat" | "terminal";
 
-const isCodex = (s: Pick<Session, "kind">) => s.kind === "codex";
+const isCodex = (s: Pick<Session, "kind" | "harness">) =>
+  s.kind !== "codex-login" && (s.harness === "codex" || s.kind === "codex");
 
 // The sessions that get the switch: the kinds of agent blimp shows, or will show, as chat.
 export const hasSwitch = (s: Pick<Session, "kind" | "harness">) => isClaude(s) || isAntigravity(s) || isCodex(s);
@@ -15,22 +16,27 @@ export const hasSwitch = (s: Pick<Session, "kind" | "harness">) => isClaude(s) |
 // Why the Chat side is off, or null when chat is available.
 export function whyNoChat(s: Pick<Session, "kind" | "harness" | "chat">): string | null {
   if (s.chat) return null;
-  if (isCodex(s)) return "Chat isn't available for Codex yet";
-  // blimpd sets chat on every Claude and Antigravity session, so one without it is an older blimpd.
-  if (isClaude(s) || isAntigravity(s)) return "Update the server to use chat";
+  // blimpd sets chat on every Claude, Antigravity, and Codex session, so one without it is an older blimpd.
+  if (isClaude(s) || isAntigravity(s) || isCodex(s)) return "Update the server to use chat";
   return "Chat isn't available for this kind of session";
 }
 
 // The agent a chat is with, for the words that name it ("Stop Claude").
-export const agentName = (s: Pick<Session, "kind" | "harness">) => (isAntigravity(s) ? "Antigravity" : "Claude");
+export const agentName = (s: Pick<Session, "kind" | "harness">) =>
+  isAntigravity(s) ? "Antigravity" : isCodex(s) ? "Codex" : "Claude";
 
-// What the chat's card asks about: the session's prompt; or, for an Antigravity session waiting on an approval or a
-// question, which the chat can't answer yet, the card that sends you to the terminal, with what it waits for (its
-// note, "Wants to run a command").
+// What the chat's card asks about: the session's prompt; or, for an Antigravity or Codex session waiting on an
+// approval or a question, which the chat can't answer yet, the card that sends you to the terminal.
 export function chatPrompt(s: Pick<Session, "kind" | "harness" | "state" | "stateSince" | "prompt" | "note">): Prompt | undefined {
-  if (s.prompt || !isAntigravity(s) || s.state !== "waiting") return s.prompt;
-  const note = s.note?.status === "question" ? s.note : undefined;
-  return { kind: "other", answerable: false, at: note?.at ?? s.stateSince, ...(note && { summary: note.text }) };
+  if (s.prompt || s.state !== "waiting") return s.prompt;
+  if (isAntigravity(s)) {
+    const note = s.note?.status === "question" ? s.note : undefined;
+    return { kind: "other", answerable: false, at: note?.at ?? s.stateSince, ...(note && { summary: note.text }) };
+  }
+  if (isCodex(s)) {
+    return { kind: "other", answerable: false, at: s.stateSince, summary: "Waiting for approval in Codex" };
+  }
+  return undefined;
 }
 
 export function viewFor(s: Pick<Session, "name" | "chat">, setting: View, picked: Record<string, View>): View {

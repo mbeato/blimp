@@ -18,14 +18,16 @@ test("the choice made for a session beats the setting", () => {
 });
 
 test("agents get the switch, a shell doesn't", () => {
-  expect([claude, codex, agy, shell].map(hasSwitch)).toEqual([true, true, true, false]);
+  expect([claude, codex, agy, shell, { kind: "codex-login", harness: "codex" as const }].map(hasSwitch)).toEqual([true, true, true, false, false]);
 });
 
 test("why chat is off", () => {
   expect(whyNoChat(claude)).toBeNull();
-  expect(whyNoChat(codex)).toBe("Chat isn't available for Codex yet");
+  expect(whyNoChat({ ...codex, chat: true })).toBeNull();
+  // blimpd sets chat on every Claude, Antigravity, and Codex session: one without it is an older blimpd.
+  expect(whyNoChat(codex)).toBe("Update the server to use chat");
+  expect(whyNoChat({ kind: "codex-login", harness: "codex" })).toBe("Chat isn't available for this kind of session");
   expect(whyNoChat({ ...agy, chat: true })).toBeNull();
-  // blimpd sets chat on every Claude and Antigravity session: one without it is an older blimpd.
   expect(whyNoChat(agy)).toBe("Update the server to use chat");
   expect(whyNoChat({ kind: "claude", harness: "claude" })).toBe("Update the server to use chat");
   expect(whyNoChat(shell)).toBe("Chat isn't available for this kind of session");
@@ -35,9 +37,10 @@ test("the agent a chat is with, by name", () => {
   expect(agentName(claude)).toBe("Claude");
   expect(agentName({ kind: "claude-glm", harness: "glm" })).toBe("Claude");
   expect(agentName(agy)).toBe("Antigravity");
+  expect(agentName(codex)).toBe("Codex");
 });
 
-test("the chat's card: the session's prompt, or the terminal card for an Antigravity session that waits", () => {
+test("the chat's card: the session's prompt, or the terminal card for an Antigravity or Codex session that waits", () => {
   const prompt = { kind: "permission", at: 5, answerable: true };
   expect(chatPrompt({ ...claude, state: "waiting", prompt })).toBe(prompt);
   expect(chatPrompt({ ...claude, state: "waiting" })).toBeUndefined();
@@ -46,6 +49,15 @@ test("the chat's card: the session's prompt, or the terminal card for an Antigra
   expect(chatPrompt({ ...agy, state: "waiting", stateSince: 6, note })).toEqual({ kind: "other", answerable: false, at: 7, summary: "Wants to run a command" });
   // Waiting with no note (an older blimpd, or a hook that said so): the card, with no words of its own.
   expect(chatPrompt({ ...agy, state: "waiting", stateSince: 6 })).toEqual({ kind: "other", answerable: false, at: 6 });
+  expect(chatPrompt({ ...codex, state: "working" })).toBeUndefined();
+  expect(chatPrompt({ ...codex, state: "waiting", stateSince: 8 })).toEqual({
+    kind: "other",
+    answerable: false,
+    at: 8,
+    summary: "Waiting for approval in Codex",
+  });
+  expect(chatPrompt({ ...codex, state: "waiting", stateSince: 8, prompt })).toBe(prompt);
+  expect(chatPrompt({ kind: "codex-login", harness: "codex", state: "waiting", stateSince: 8 })).toBeUndefined();
 });
 
 test("the remembered choices: read, set, and forget ended sessions", () => {

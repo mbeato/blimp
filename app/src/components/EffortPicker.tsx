@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import type { EffortLevel, Session, SwitchHarness } from "../lib/api";
+import type { EffortLevel, Session, SwitchHarness, SwitchModelGroup } from "../lib/api";
 import { effortLabel } from "../lib/chatdoc";
 import { errorText, type ServerLink } from "../lib/connection";
-import { currentSwitchHarness } from "./ModelPicker";
+import { currentSwitchHarness, isModelOptionActive } from "./ModelPicker";
 
-export const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
+export const CLAUDE_AGY_EFFORTS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
+export const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
 
 const MENU_LABELS: Record<EffortLevel, string> = {
   low: "Low",
@@ -12,6 +13,7 @@ const MENU_LABELS: Record<EffortLevel, string> = {
   high: "High",
   xhigh: "Extra high",
   max: "Max",
+  ultra: "Ultra",
 };
 
 /** Plain human label for an effort option inside the EffortPicker menu. */
@@ -32,16 +34,28 @@ export function isEffortActive(currentEffort: string | undefined, level: EffortL
   return normalizeEffort(currentEffort) === level;
 }
 
-/** Resolves supported effort levels from GET /models, falling back for older servers on Claude/Antigravity. */
+/** Resolves supported effort levels from GET /models, checking the active model option first, then harness map or fallback. */
 export function effortsForResponse(
-  res: { efforts?: Partial<Record<SwitchHarness, EffortLevel[]>> } | null | undefined,
+  res: { groups?: SwitchModelGroup[]; efforts?: Partial<Record<SwitchHarness, EffortLevel[]>> } | null | undefined,
   harness: SwitchHarness,
+  session?: Pick<Session, "kind" | "harness" | "model" | "pill">,
+  label?: string,
 ): EffortLevel[] {
+  if (session && Array.isArray(res?.groups)) {
+    const activeLabel = label ?? session.pill?.text ?? "";
+    for (const g of res.groups) {
+      for (const opt of g.options) {
+        if (isModelOptionActive(session, activeLabel, opt) && Array.isArray(opt.efforts) && opt.efforts.length > 0) {
+          return opt.efforts;
+        }
+      }
+    }
+  }
   const listed = res?.efforts?.[harness];
   if (Array.isArray(listed)) return listed;
-  // Older blimpd omitted `efforts` from GET /models: Claude and Antigravity accept all five levels.
-  if (res?.efforts === undefined && (harness === "claude" || harness === "antigravity")) {
-    return [...EFFORT_LEVELS];
+  // Older blimpd omitted `efforts` from GET /models: Claude, Antigravity, and Codex accept the 5 base levels.
+  if (res?.efforts === undefined && (harness === "claude" || harness === "antigravity" || harness === "codex")) {
+    return [...CLAUDE_AGY_EFFORTS];
   }
   return [];
 }
@@ -50,10 +64,11 @@ export function effortsForResponse(
 export function EffortPicker(props: {
   link: ServerLink;
   session: Session;
+  label?: string;
   currentEffort?: string;
   onSwitched?: () => void;
 }) {
-  const { link, session, currentEffort } = props;
+  const { link, session, label, currentEffort } = props;
   const [open, setOpen] = useState(false);
   const [efforts, setEfforts] = useState<EffortLevel[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -82,8 +97,10 @@ export function EffortPicker(props: {
   }, [link.api]);
 
   useEffect(() => {
+    reqId.current++;
     setEfforts(null);
-  }, [curHarness]);
+    setLoading(false);
+  }, [curHarness, session.model, label]);
 
   useEffect(() => {
     setOpen(false);
@@ -133,7 +150,7 @@ export function EffortPicker(props: {
     void api.models().then(
       (res) => {
         if (reqId.current !== id) return;
-        setEfforts(effortsForResponse(res, curHarness));
+        setEfforts(effortsForResponse(res, curHarness, session, label));
         setLoading(false);
       },
       (e) => {
