@@ -1,0 +1,208 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { agyMessagesFromLine, agyTranscriptPath, newAgyScan } from "../src/agychat";
+import { mergeById, readAppended, readLast } from "../src/chat";
+
+const tmp = mkdtempSync(join(tmpdir(), "blimp-agychat-"));
+afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+const FIXTURE = join(import.meta.dir, "fixtures", "agychat", "transcript_full.jsonl");
+const DIR = "/home/u/proj";
+const T = "2026-12-01T10:00:00Z";
+const at = Date.parse(T);
+const line = (o: object) => JSON.stringify({ status: "DONE", created_at: T, ...o });
+const userInput = (step: number, text: string) =>
+  line({ step_index: step, source: "USER_EXPLICIT", type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: x.\n</ADDITIONAL_METADATA>` });
+const reply = (step: number, o: object) => line({ step_index: step, source: "MODEL", type: "PLANNER_RESPONSE", model: "gemini-4-neon-high", ...o });
+const result = (step: number, content: string, o: object = {}) =>
+  line({ step_index: step, source: "MODEL", type: "GENERIC", content: `Created At: 2026-12-01T11:00:00+01:00\nCompleted At: 2026-12-01T11:00:01+01:00\n${content}`, ...o });
+const call = (name: string, args: object) => reply(4, { tool_calls: [{ name, args }] });
+
+describe("agyMessagesFromLine", () => {
+  test("what you typed is a user message, without agy's wrapper and notes", () => {
+    const s = newAgyScan(DIR);
+    expect(agyMessagesFromLine(userInput(0, "first line\nsecond line"), s)).toEqual([{ id: "s0", at, role: "user", text: "first line\nsecond line" }]);
+    // A prompt logged without the wrapper is shown as logged.
+    expect(agyMessagesFromLine(line({ step_index: 1, type: "USER_INPUT", content: "plain words" }), s)).toEqual([{ id: "s1", at, role: "user", text: "plain words" }]);
+    expect(agyMessagesFromLine(userInput(2, "  "), s)).toEqual([]);
+  });
+
+  test("a reply's text is an assistant message; its thinking is not shown, an empty text is no message", () => {
+    const s = newAgyScan(DIR);
+    expect(agyMessagesFromLine(reply(3, { content: "Done. **All** green.", thinking: "hmm" }), s)).toEqual([{ id: "s3", at, role: "assistant", text: "Done. **All** green." }]);
+    expect(agyMessagesFromLine(reply(4, { content: "", thinking: "hmm" }), s)).toEqual([]);
+  });
+
+  test("system lines are not shown; a compaction is the one 'Session compacted' line", () => {
+    const s = newAgyScan(DIR);
+    expect(agyMessagesFromLine(line({ step_index: 1, source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE", content: "The following is a <SYSTEM_MESSAGE> …" }), s)).toEqual([]);
+    expect(agyMessagesFromLine(line({ step_index: 2, source: "SYSTEM", type: "ERROR_MESSAGE", error: "API error" }), s)).toEqual([]);
+    expect(agyMessagesFromLine(line({ step_index: 3, source: "SYSTEM", type: "CHECKPOINT", content: "# Resuming from a compaction\n…" }), s)).toEqual([{ id: "s3", at, role: "compacted" }]);
+  });
+
+  test("lines that aren't JSON, unknown types and a result with no call are skipped", () => {
+    const s = newAgyScan(DIR);
+    expect(agyMessagesFromLine("not json", s)).toEqual([]);
+    expect(agyMessagesFromLine('{"type":"USER_INPUT","step_ind', s)).toEqual([]);
+    expect(agyMessagesFromLine("null", s)).toEqual([]);
+    expect(agyMessagesFromLine(line({ step_index: 5, type: "SOMETHING_NEW", content: "x" }), s)).toEqual([]);
+    expect(agyMessagesFromLine(result(6, "orphan"), s)).toEqual([]);
+  });
+
+  test("run_command reads like Claude's Bash: the command, agy's own summary as its title", () => {
+    const s = newAgyScan(DIR);
+    expect(agyMessagesFromLine(call("run_command", { CommandLine: "bun test\necho more", WaitMsBeforeAsync: 5000, toolSummary: "  Run the tests " }), s)).toEqual([
+      { id: "s4c0", at, role: "tool", name: "Bash", summary: "Ran `bun test`", title: "Run the tests", input: "bun test\necho more" },
+    ]);
+    const [bare] = agyMessagesFromLine(call("run_command", { CommandLine: "ls" }), newAgyScan(DIR));
+    expect("title" in bare).toBe(false);
+  });
+
+  test("files, the web and agents read like Claude's Read, Edit, Write, a web search and an Agent call", () => {
+    const one = (name: string, args: object) => agyMessagesFromLine(call(name, args), newAgyScan(DIR))[0] as any;
+    expect(one("read_file", { Path: "/home/u/proj/src/a.ts", StartLine: 1, EndLine: 9 })).toMatchObject({ name: "Read", summary: "Read src/a.ts" });
+    expect(one("edit_file", { Path: "/home/u/proj/a.ts", Target: "x", Replacement: "y" })).toMatchObject({ name: "Edit", summary: "Edited a.ts" });
+    expect(one("edit_file", { Path: "/elsewhere/b.ts", Edits: [{ Target: "x", Replacement: "y" }] })).toMatchObject({ name: "Edit", summary: "Edited /elsewhere/b.ts" });
+    expect(one("write_file", { Path: "/home/u/proj/new.md", Content: "hi", Overwrite: false })).toMatchObject({ name: "Write", summary: "Wrote new.md" });
+    expect(one("search_web", { query: "bun sqlite wal" })).toMatchObject({ name: "WebSearch", summary: "Searched for bun sqlite wal" });
+    expect(one("invoke_subagent", { Role: "Review the parser", TypeName: "code-reviewer", Prompt: "…" })).toMatchObject({ name: "Agent", summary: "Agent: Review the parser" });
+    const read = one("read_file", { Path: "/home/u/proj/a.ts" });
+    expect(JSON.parse(read.input)).toEqual({ Path: "/home/u/proj/a.ts" });
+  });
+
+  test("agy's other tools keep their names and get plain words of their own", () => {
+    const one = (name: string, args: object) => agyMessagesFromLine(call(name, args), newAgyScan(DIR))[0] as any;
+    expect(one("manage_task", { Action: "status", TaskId: "t-1" })).toMatchObject({ name: "manage_task", summary: "Checked a task" });
+    expect(one("manage_task", { Action: "kill", TaskId: "t-1" })).toMatchObject({ summary: "Stopped a task" });
+    expect(one("manage_task", { Action: "list" })).toMatchObject({ summary: "Listed tasks" });
+    expect(one("update_steps", { steps: [{ title: "a", status: "done" }] })).toMatchObject({ name: "update_steps", summary: "Updated the steps" });
+    expect(one("send_message", { Recipient: "r", Message: "m" })).toMatchObject({ name: "send_message", summary: "Sent a message" });
+    expect(one("ask_question", { questions: [{ question: "q", options: [], is_multi_select: false }] })).toMatchObject({ name: "ask_question", summary: "Asked a question" });
+    expect(one("ask_question", { questions: [{}, {}] })).toMatchObject({ summary: "Asked 2 questions" });
+    expect(one("manage_subagents", { Action: "list" })).toMatchObject({ name: "manage_subagents", summary: "Listed agents" });
+    expect(one("call_mcp_tool", { ServerName: "maps", ToolName: "find_place", Arguments: {} })).toMatchObject({ name: "call_mcp_tool", summary: "Called maps: find_place" });
+    expect(one("brand_new_tool", { x: 1 })).toMatchObject({ name: "brand_new_tool", summary: "brand_new_tool" });
+  });
+
+  test("a reply's text comes before its calls; each call's result fills it in, in order, under the same id", () => {
+    const s = newAgyScan(DIR);
+    const calls = agyMessagesFromLine(
+      reply(4, {
+        content: "Looking.",
+        tool_calls: [
+          { name: "read_file", args: { Path: "/home/u/proj/a.ts" } },
+          { name: "read_file", args: { Path: "/home/u/proj/b.ts" } },
+          { name: "run_command", args: { CommandLine: "ls" } },
+        ],
+      }),
+      s,
+    );
+    expect(calls.map((m) => [m.id, m.role, (m as any).summary])).toEqual([
+      ["s4", "assistant", undefined],
+      ["s4c0", "tool", "Read a.ts"],
+      ["s4c1", "tool", "Read b.ts"],
+      ["s4c2", "tool", "Ran `ls`"],
+    ]);
+    expect(agyMessagesFromLine(result(5, "1: aaa"), s)).toEqual([{ ...calls[1], output: "1: aaa" }]);
+    expect(agyMessagesFromLine(result(6, "1: bbb"), s)).toEqual([{ ...calls[2], output: "1: bbb" }]);
+    expect(agyMessagesFromLine(result(7, "Command exited with code 0."), s)).toEqual([{ ...calls[3], output: "Command exited with code 0." }]);
+    // Each result is used once.
+    expect(agyMessagesFromLine(result(7, "again"), s)).toEqual([]);
+  });
+
+  test("an errored or cancelled tool is marked failed, with agy's error first", () => {
+    const s = newAgyScan(DIR);
+    const [edit] = agyMessagesFromLine(call("edit_file", { Path: "/home/u/proj/a.ts", Target: "x", Replacement: "y" }), s);
+    expect(agyMessagesFromLine(result(5, "", { status: "ERROR", error: "target not found" }), s)).toEqual([{ ...edit, output: "target not found", error: true }]);
+    const s2 = newAgyScan(DIR);
+    const [cmd] = agyMessagesFromLine(call("run_command", { CommandLine: "sleep 9" }), s2);
+    expect(agyMessagesFromLine(result(5, "partial output", { status: "CANCELED" }), s2)).toEqual([{ ...cmd, output: "partial output", error: true }]);
+  });
+
+  test("a command agy put in the background has its 'running' result as its output", () => {
+    const s = newAgyScan(DIR);
+    const [cmd] = agyMessagesFromLine(call("run_command", { CommandLine: "sleep 60" }), s);
+    const content = "Tool is running as a background task with task id: t-16\nTask Description: sleep 60";
+    expect(agyMessagesFromLine(line({ step_index: 5, type: "GENERIC", status: "RUNNING", content: "Created At: 2026-12-01T11:00:00+01:00\n" + content }), s)).toEqual([{ ...cmd, output: content }]);
+  });
+
+  test("times come from created_at", () => {
+    const s = newAgyScan(DIR);
+    const [m] = agyMessagesFromLine(line({ step_index: 0, type: "USER_INPUT", created_at: "2026-12-01T10:00:05Z", content: "hi" }), s);
+    expect(m.at).toBe(Date.parse("2026-12-01T10:00:05Z"));
+    const [none] = agyMessagesFromLine(line({ step_index: 1, type: "USER_INPUT", created_at: "", content: "hi" }), s);
+    expect(none.at).toBe(0);
+  });
+});
+
+describe("reading an agy transcript", () => {
+  test("the whole fixture as the chat shows it", () => {
+    const list = mergeById([], readAppended(FIXTURE, newAgyScan(DIR)));
+    expect(list.map((m) => [m.id, m.role, m.role === "tool" ? `${m.summary}${m.error ? " (failed)" : ""}` : "text" in m ? m.text : ""])).toEqual([
+      ["s0", "user", "Count the words in notes.txt\nand tell me."],
+      ["s2c0", "tool", "Read notes.txt"],
+      ["s2c1", "tool", "Ran `wc -w notes.txt`"],
+      ["s5", "assistant", "notes.txt has **3** words."],
+      ["s6", "compacted", ""],
+      ["s7", "user", "Fix the typo in a.ts"],
+      ["s8", "assistant", "Fixing it now."],
+      ["s8c0", "tool", "Edited a.ts (failed)"],
+      ["s10", "assistant", "The typo isn't there any more."],
+    ]);
+    const cmd = list.find((m) => m.id === "s2c1") as any;
+    expect(cmd.output).toBe("Command exited with code 0.\n\nCommand output:\n3 notes.txt");
+    expect(cmd.title).toBe("Count the words");
+  });
+
+  test("a half-written last line is read once it ends", () => {
+    const file = join(tmp, "half.jsonl");
+    const all = readFileSync(FIXTURE, "utf8");
+    const cut = all.indexOf("\n", all.indexOf('"step_index":5')) - 20; // inside step 5's line
+    writeFileSync(file, all.slice(0, cut));
+    const s = newAgyScan(DIR);
+    expect(readAppended(file, s).map((m) => m.id)).toEqual(["s0", "s2c0", "s2c1", "s2c0", "s2c1"]);
+    appendFileSync(file, all.slice(cut));
+    expect(readAppended(file, s).map((m) => m.id)).toEqual(["s5", "s6", "s7", "s8", "s8c0", "s8c0", "s10"]);
+    expect(readAppended(file, s)).toEqual([]);
+  });
+
+  test("readLast keeps only the last n messages, results still paired with their calls", async () => {
+    const list = await readLast(FIXTURE, newAgyScan(DIR), 3);
+    expect(list.map((m) => m.id)).toEqual(["s8", "s8c0", "s10"]);
+    expect((list[1] as any).error).toBe(true);
+    // A chunk smaller than a line: the same messages.
+    const small = await readLast(FIXTURE, newAgyScan(DIR), 200, 100);
+    expect(small).toEqual(mergeById([], readAppended(FIXTURE, newAgyScan(DIR))));
+  });
+
+  test("a file rewritten shorter is read again from the start", () => {
+    const file = join(tmp, "rewritten.jsonl");
+    copyFileSync(FIXTURE, file);
+    const s = newAgyScan(DIR);
+    readAppended(file, s);
+    writeFileSync(file, userInput(0, "new start") + "\n");
+    expect(readAppended(file, s)).toEqual([{ id: "s0", at, role: "user", text: "new start" }]);
+  });
+});
+
+describe("agyTranscriptPath", () => {
+  const logs = (dir: string, id: string) => join(dir, "brain", id, ".system_generated", "logs");
+
+  test("the full transcript, else the short one, else none", () => {
+    const dir = join(tmp, "agydata");
+    mkdirSync(logs(dir, "conv-a"), { recursive: true });
+    writeFileSync(join(logs(dir, "conv-a"), "transcript.jsonl"), "");
+    expect(agyTranscriptPath("conv-a", dir)).toBe(join(logs(dir, "conv-a"), "transcript.jsonl"));
+    writeFileSync(join(logs(dir, "conv-a"), "transcript_full.jsonl"), "");
+    expect(agyTranscriptPath("conv-a", dir)).toBe(join(logs(dir, "conv-a"), "transcript_full.jsonl"));
+    expect(agyTranscriptPath("conv-b", dir)).toBeUndefined();
+  });
+
+  test("an id that isn't a plain name is no path", () => {
+    expect(agyTranscriptPath("../x", tmp)).toBeUndefined();
+    expect(agyTranscriptPath("..", tmp)).toBeUndefined();
+    expect(agyTranscriptPath("", tmp)).toBeUndefined();
+  });
+});

@@ -27,15 +27,22 @@ export type ChatMessage =
 
 // tools: tool_use id -> its message, so a later result can fill it in (then it's dropped).
 // shells: the same for ! commands, by the command's entry (its output's entry is a child of it).
-export type ChatScan = { offset: number; dir: string; tools: Map<string, ToolMessage>; shells: Map<string, ShellMessage> };
+// parse: how a line becomes messages, for a log that isn't Claude's (agychat.ts); Claude's by default.
+export type ChatScan = {
+  offset: number;
+  dir: string;
+  tools: Map<string, ToolMessage>;
+  shells: Map<string, ShellMessage>;
+  parse?: (line: string, s: ChatScan) => ChatMessage[];
+};
 export const newScan = (dir: string): ChatScan => ({ offset: 0, dir, tools: new Map(), shells: new Map() });
 
 // Never between the two halves of an emoji: a lone surrogate can make the phone reject the whole frame.
-const cut = (s: string, n: number) => s.slice(0, /[\ud800-\udbff]/.test(s[n - 1] ?? "") ? n - 1 : n);
+export const cut = (s: string, n: number) => s.slice(0, /[\ud800-\udbff]/.test(s[n - 1] ?? "") ? n - 1 : n);
 
 const CAP = 20_000;
-const cap = (s: string) => (s.length > CAP ? cut(s, CAP) + "\n… (cut)" : s);
-const str = (v: unknown) => (typeof v === "string" ? v : "");
+export const cap = (s: string) => (s.length > CAP ? cut(s, CAP) + "\n… (cut)" : s);
+export const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 // Command wrappers (<command-name>), command output and system reminders all start with a tag;
 // what a person types doesn't (the same rule titles use).
@@ -70,7 +77,7 @@ function withoutFiles(text: string, pictures: boolean): { text: string; files: s
   return { text: text.trim(), files };
 }
 
-const rel = (p: string, dir: string) => (dir && p.startsWith(dir + "/") ? p.slice(dir.length + 1) : p);
+export const rel = (p: string, dir: string) => (dir && p.startsWith(dir + "/") ? p.slice(dir.length + 1) : p);
 
 export function toolSummary(name: string, input: any, dir: string): string {
   switch (name) {
@@ -210,7 +217,7 @@ export function messagesFromLine(line: string, s: ChatScan): ChatMessage[] {
   return out;
 }
 
-// Transcripts only grow. Read the complete lines added since the last read; an unfinished last
+// Transcripts only grow (Claude's, and agy's: docs/DESIGN.md). Read the complete lines added since the last read; an unfinished last
 // line is read next time, once it ends. At most max bytes, unless one line is longer than that.
 export function readAppended(file: string, s: ChatScan, max = Infinity): ChatMessage[] {
   const size = statSync(file).size;
@@ -228,7 +235,7 @@ export function readAppended(file: string, s: ChatScan, max = Infinity): ChatMes
       return buf
         .toString("utf8", 0, end)
         .split("\n")
-        .flatMap((l) => messagesFromLine(l, s));
+        .flatMap((l) => (s.parse ?? messagesFromLine)(l, s));
     }
   } finally {
     closeSync(fd);
