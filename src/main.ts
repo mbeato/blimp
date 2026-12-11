@@ -22,7 +22,7 @@
 //   blimpd answer <session> <n>      pick option n of what a session asks (act.ts)
 //   blimpd accounts            the saved Claude logins: which is in use, which is out (accounts/cli.ts)
 //   blimpd account use|forget <email>  put a saved login in place now, or remove one (accounts/cli.ts)
-//   blimpd usage [--days N]    tokens and cost at API prices, and the limits, from the running blimpd (usage/cli.ts)
+//   blimpd usage [--days N | --from D [--to D]]    tokens and cost at API prices, and the limits, from the running blimpd (usage/cli.ts)
 //   blimpd install-statusline  put blimpd in front of Claude Code's status line, to read its limit numbers (usage/statusline.ts)
 //   blimpd uninstall-statusline  put the status line back as it was
 //   blimpd statusline          what that status line runs (reads Claude's status line JSON on stdin)
@@ -149,6 +149,6 @@ if (cmd === "sessions") {
 } else if (cmd === "--version" || cmd === "version") {
   console.log(pkg.version);
 } else {
-  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | read <session or conversation id> [--last N] | start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N] | install-statusline | uninstall-statusline | --version");
+  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | read <session or conversation id> [--last N] | start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
   process.exit(cmd ? 1 : 0);
 }

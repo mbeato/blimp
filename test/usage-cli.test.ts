@@ -83,6 +83,41 @@ test("--days takes 1 to 3660; anything else is the usage line and 1", async () =
   for (const args of [["--days"], ["--days", "0"], ["--days", "3661"], ["--days", "1.5"], ["--weeks", "2"], ["--days", "7", "x"]]) expect(await runUsage(args)).toBe(1);
 });
 
+test("--from and --to: real dates; --to alone, --days with either, a flag twice or a bad date is the usage line and 1", async () => {
+  for (const args of [
+    ["--to", "2026-12-10"],
+    ["--from"],
+    ["--from", "2026-12-1"],
+    ["--from", "2026-02-30"],
+    ["--from", "2026-12-01", "--to"],
+    ["--from", "2026-12-01", "--to", "x"],
+    ["--days", "7", "--from", "2026-12-01"],
+    ["--from", "2026-12-01", "--days", "7"],
+    ["--days", "7", "--to", "2026-12-01"],
+    ["--from", "2026-12-01", "--from", "2026-12-02"],
+    ["--from", "2026-12-01", "--to", "2026-12-10", "x"],
+  ])
+    expect(await runUsage(args)).toBe(1);
+});
+
+test("a range by dates names its days in the header line, one day by itself", () => {
+  const head = (range?: { from: string; to: string }, asked?: { from: string; to: string }) =>
+    usageText({ ...view, ...(range && { range }) }, now, AT, asked)
+      .split("\n")
+      .find((l) => l.includes("at API prices"));
+  expect(head({ from: "2026-12-01", to: "2026-12-10" }, { from: "2026-12-01", to: "2026-12-31" })).toBe("Dec 1 – Dec 10 at API prices: $1,235");
+  expect(head({ from: "2026-12-09", to: "2026-12-09" }, { from: "2026-12-09", to: "2026-12-09" })).toBe("Dec 9 at API prices: $1,235");
+  // Nothing left in the range: the dates asked.
+  const empty = { ...view, totals: sum({}), days: [], accounts: [], models: [], projects: [] };
+  expect(usageText(empty, now, AT, { from: "2025-01-01", to: "2025-01-31" }).split("\n")).toContain("Jan 1 – Jan 31 at API prices: $0");
+  // By days, as before.
+  expect(head({ from: "2026-10-21", to: "2026-11-19" })).toBe("Last 30 days at API prices: $1,235");
+});
+
+test("dates asked of a blimpd that answers with days and no range: too old, not wrong numbers", () => {
+  expect(usageText(view, now, AT, { from: "2026-12-01", to: "2026-12-10" })).toBe("The running blimpd is too old to pick dates. Restart it, then try again.");
+});
+
 const SNAPSHOT = [
   "a@x.com (in use): 5h 62% resets 14:20, week 21% resets Nov 24, as of 3 h ago",
   "8c1f2a3b-0000-4000-8000-000000000000: week reset, as of 2 d ago",
