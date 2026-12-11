@@ -158,6 +158,37 @@ describe("fold", () => {
     expect(job(a, id)).not.toHaveProperty("endedAt");
   });
 
+  // Hand-made, in the shape Claude Code 2.1.341 writes: an agent that reports back by message has the same
+  // short result each time it ends, and only its usage (tokens, tool uses, duration so far) tells the ends apart.
+  test("an agent that ends again with the same summary and result, after waiting on its own work, is done", () => {
+    const id = "a0123456789abcdef";
+    const note = (status: string, summary: string, usage: string, extra = "") =>
+      `<task-notification>\n<task-id>${id}</task-id>\n${extra}<output-file>${tasks}/${id}.output</output-file>\n<status>${status}</status>\n<summary>${summary}</summary>\n<result>The agent replied by message.</result>\n<usage>${usage}</usage>\n</task-notification>`;
+    const queued = (iso: string, text: string) => JSON.stringify({ type: "queue-operation", operation: "enqueue", timestamp: iso, sessionId: SID, content: text });
+    const attached = (iso: string, text: string) => JSON.stringify({ type: "attachment", isSidechain: false, timestamp: iso, attachment: { type: "queued_command", prompt: text } });
+    const usage = (tokens: number, tools: number, ms: number) => `<subagent_tokens>${tokens}</subagent_tokens><tool_uses>${tools}</tool_uses><duration_ms>${ms}</duration_ms>`;
+    const first = note("completed", 'Agent "Merge the branch" finished', usage(1000, 4, 60000), "<tool-use-id>toolu_first</tool-use-id>\n");
+    const waiting = note("completed", 'Agent "Merge the branch" is waiting on its own background work', usage(2000, 9, 300000), "<tool-use-id>toolu_again</tool-use-id>\n");
+    const last = note("completed", 'Agent "Merge the branch" finished', usage(2100, 10, 500000));
+    const a = newActivity();
+    fold(a, [{ type: "start", at: at("2026-12-01T10:00:00Z"), id, kind: "agent", label: "Merge the branch" }]);
+    fold(a, lineEvents(queued("2026-12-01T10:01:00Z", first)));
+    fold(a, lineEvents(attached("2026-12-01T10:01:00Z", first)));
+    expect(job(a, id)).toMatchObject({ status: "done", endedAt: at("2026-12-01T10:01:00Z") });
+    // Sent another message: it works again, then waits on background work of its own. Still running.
+    fold(a, lineEvents(queued("2026-12-01T10:05:00Z", waiting)));
+    fold(a, lineEvents(attached("2026-12-01T10:05:00Z", waiting)));
+    expect(job(a, id)).toMatchObject({ status: "running" });
+    expect(job(a, id)).not.toHaveProperty("endedAt");
+    // It ends again, saying what the first end said, with its usage grown.
+    fold(a, lineEvents(queued("2026-12-01T10:09:00Z", last)));
+    expect(job(a, id)).toMatchObject({ status: "done", endedAt: at("2026-12-01T10:09:00Z") });
+    // Its copy, and a late copy of an earlier one, change nothing.
+    fold(a, lineEvents(attached("2026-12-01T10:10:00Z", last)));
+    fold(a, lineEvents(attached("2026-12-01T10:11:00Z", waiting)));
+    expect(job(a, id)).toMatchObject({ status: "done", endedAt: at("2026-12-01T10:09:00Z") });
+  });
+
   test("one notification can end several jobs; ids that never started are ignored", () => {
     const a = newActivity();
     fold(a, [{ type: "start", at: 1, id: "bjnvayqae", kind: "bash", label: "x" }, { type: "start", at: 2, id: "b3at273kr", kind: "bash", label: "y" }]);
