@@ -21,8 +21,8 @@ export const typist = (name: string): Typist => ({ name });
 
 // Text for the person who sent it: what they should do about it.
 export class Asking extends Error {
-  constructor() {
-    super("Claude is asking something. Answer it first.");
+  constructor(who = "Claude") {
+    super(`${who} is asking something. Answer it first.`);
   }
 }
 

@@ -103,8 +103,8 @@ export type Session = ZmxSession & {
 
 export type State = "working" | "waiting" | "done" | "unknown";
 
-// Whether blimpd can serve this session's conversation as chat (chatsocket.ts). Stage 1: Claude Code only.
-export const chatable = (harness: Harness) => harness === "claude" || harness === "glm";
+// Whether blimpd can serve this session's conversation as chat (chatsocket.ts): Claude Code's, and agy's (agychat.ts).
+export const chatable = (harness: Harness) => harness === "claude" || harness === "glm" || harness === "antigravity";
 
 export const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 

@@ -267,10 +267,11 @@ test("listSessions adds a Claude session's background jobs, context and git fold
   rmSync(home, { recursive: true, force: true });
 });
 
-test("chat is set for Claude-harness sessions only", () => {
+test("chat is set for Claude-harness and Antigravity sessions only", () => {
   expect(chatable("claude")).toBe(true);
   expect(chatable("glm")).toBe(true);
-  for (const h of ["codex", "antigravity", "shell", "run", "custom"] as const) expect(chatable(h)).toBe(false);
+  expect(chatable("antigravity")).toBe(true);
+  for (const h of ["codex", "shell", "run", "custom"] as const) expect(chatable(h)).toBe(false);
 });
 
 test("a session remembered as a shell that Claude now runs in is Claude Code", async () => {

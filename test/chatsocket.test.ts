@@ -1,5 +1,6 @@
 // The chat socket against a fake WebSocket, for what the server tests can't make happen.
 import { expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +8,7 @@ import { join } from "node:path";
 import { chatData, chatMessage, closeChat, openChat } from "../src/chatsocket";
 import * as sessions from "../src/sessions";
 import { zmxEnv, zmxPath } from "../src/sessions";
+import { agyLog, logText } from "./fixtures/agy-log";
 
 test("a chat socket that can't start closes with 1011 instead of taking blimpd down", async () => {
   // A zmx socket folder others can write: every zmx call refuses to run.
@@ -24,92 +26,6 @@ test("a chat socket that can't start closes with 1011 instead of taking blimpd d
     if (old === undefined) delete process.env.ZMX_DIR;
     else process.env.ZMX_DIR = old;
     rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("an Antigravity session with a sessionId is unreadable and never scans Claude transcripts", async () => {
-  const zDir = mkdtempSync("/tmp/bz-chat-");
-  chmodSync(zDir, 0o700);
-  const root = mkdtempSync(join(tmpdir(), "blimp-chat-agy-"));
-  const blimp = join(root, "blimp");
-  const claude = join(root, "claude");
-  const agy = join(root, "antigravity");
-  const work = join(root, "work");
-  mkdirSync(blimp, { recursive: true });
-  mkdirSync(join(claude, "projects", "-tmp"), { recursive: true });
-  mkdirSync(agy, { recursive: true });
-  mkdirSync(work, { recursive: true });
-
-  const sid = "11111111-1111-1111-1111-111111111111";
-  const sid2 = "22222222-2222-2222-2222-222222222222";
-  const name = `blimpunit-agy-${process.pid}`;
-  // Leave sid absent from claude/projects (testing the empty-history + infinite tick-scan bug),
-  // and place a real Claude transcript under sid2 to prove reset -> loadHistory never reads it either.
-  writeFileSync(
-    join(claude, "projects", "-tmp", `${sid2}.jsonl`),
-    JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: "wrong transcript 2" } }) + "\n",
-  );
-  writeFileSync(join(blimp, "session-kinds.json"), JSON.stringify({ [name]: "antigravity" }));
-  writeFileSync(join(blimp, "session-conversations.json"), JSON.stringify({ [name]: sid }));
-
-  const prev = {
-    ZMX_DIR: process.env.ZMX_DIR,
-    BLIMPD_SOCKET: process.env.BLIMPD_SOCKET,
-    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
-    ANTIGRAVITY_APP_DATA_DIR: process.env.ANTIGRAVITY_APP_DATA_DIR,
-  };
-  process.env.ZMX_DIR = zDir;
-  process.env.BLIMPD_SOCKET = join(blimp, "blimpd.sock");
-  process.env.CLAUDE_CONFIG_DIR = claude;
-  process.env.ANTIGRAVITY_APP_DATA_DIR = agy;
-
-  const transcriptSpy = spyOn(sessions, "transcriptPath");
-  const readdirSpy = spyOn(fs, "readdirSync");
-  const sent: any[] = [];
-  let closed: { code: number; reason: string } | undefined;
-  const ws: any = {
-    data: chatData(name),
-    send: (raw: string) => sent.push(JSON.parse(raw)),
-    close: (code: number, reason: string) => (closed = { code, reason }),
-  };
-
-  try {
-    Bun.spawnSync([zmxPath(), "attach", name, "cat"], { cwd: work, env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-
-    await openChat(ws);
-    expect(closed).toBeUndefined();
-    expect(ws.data.fresh).toBeFalsy();
-    expect(sent).toEqual([{ type: "unreadable" }]);
-
-    // Wait across tick() cycles (250 ms each, find() every 4th tick) to verify tick() does not scan Claude transcripts.
-    await Bun.sleep(1150);
-    expect(sent).toEqual([{ type: "unreadable" }]);
-
-    // Input from phone is rejected rather than typed into an Antigravity session.
-    await chatMessage(ws, JSON.stringify({ type: "input", id: "m1", text: "hi" }));
-    expect(sent[sent.length - 1]).toEqual({ type: "error", id: "m1", error: "open this session on the Mac" });
-
-    // Even if a hook assigns a new conversation id and triggers reset -> loadHistory(), it stays unreadable.
-    mkdirSync(join(blimp, "status"), { recursive: true });
-    writeFileSync(join(blimp, "status", `${name}.json`), JSON.stringify({ state: "working", at: Date.now() + 5000, sessionId: sid2 }));
-    await Bun.sleep(1150);
-    expect(sent).toContainEqual({ type: "reset" });
-    expect(sent.filter((m) => m.type === "unreadable").length).toBeGreaterThanOrEqual(2);
-    expect(sent.some((m) => m.type === "history" || m.type === "append")).toBe(false);
-
-    expect(transcriptSpy).not.toHaveBeenCalled();
-    expect(readdirSpy.mock.calls.some(([p]) => String(p).startsWith(claude))).toBe(false);
-  } finally {
-    await closeChat(ws);
-    transcriptSpy.mockRestore();
-    readdirSpy.mockRestore();
-    Bun.spawnSync([zmxPath(), "kill", name, "--force"], { env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
-    for (const [k, v] of Object.entries(prev)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    rmSync(zDir, { recursive: true, force: true });
-    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -253,5 +169,136 @@ test("unqueue that can't empty the box sends the text back and says to open the 
       { type: "unqueued", id: "u3", text: "first queued message\nsecond one,\nwith two lines" },
       { type: "error", id: "u3", error: "Claude's input box still holds the text. Open the terminal." },
     ]);
+  });
+});
+
+// An Antigravity session to blimpd (its kind is remembered as antigravity, its conversation id in the memo), running
+// `cat` in a zmx session of its own, with agy's folder and Claude's in folders of their own. agy's log for the
+// conversation starts with a prompt and a reply. Claude's transcripts are watched: none may be read.
+type Agy = { ws: any; sent: any[]; name: string; sid: string; blimp: string; agy: string; pid: number; log: (sid: string) => string };
+async function agySession(suffix: string, run: (a: Agy) => Promise<void>, o: { drafts?: boolean; screen?: () => string } = {}) {
+  const zDir = mkdtempSync("/tmp/bz-agy-");
+  chmodSync(zDir, 0o700);
+  const root = mkdtempSync(join(tmpdir(), "blimp-chat-agy-"));
+  const blimp = join(root, "blimp");
+  const claude = join(root, "claude");
+  const agy = join(root, "antigravity");
+  const work = join(root, "work");
+  for (const d of [blimp, join(claude, "projects", "-tmp"), agy, work]) mkdirSync(d, { recursive: true });
+  const name = `blimpunit-agy${suffix}-${process.pid}`;
+  const sid = crypto.randomUUID();
+  const log = (id: string) => join(agy, "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
+  mkdirSync(join(agy, "brain", sid, ".system_generated", "logs"), { recursive: true });
+  writeFileSync(log(sid), [agyStep(0, "USER_INPUT", { content: "<USER_REQUEST>\nHello there\n</USER_REQUEST>" }), agyStep(1, "PLANNER_RESPONSE", { content: "Hi." })].join(""));
+  // A Claude transcript under the same id: it must not be what's read.
+  writeFileSync(join(claude, "projects", "-tmp", `${sid}.jsonl`), JSON.stringify({ type: "user", uuid: "c1", timestamp: new Date().toISOString(), message: { role: "user", content: "wrong transcript" } }) + "\n");
+  writeFileSync(join(blimp, "session-kinds.json"), JSON.stringify({ [name]: "antigravity" }));
+  writeFileSync(join(blimp, "session-conversations.json"), JSON.stringify({ [name]: sid }));
+  const keys = ["ZMX_DIR", "BLIMPD_SOCKET", "CLAUDE_CONFIG_DIR", "ANTIGRAVITY_APP_DATA_DIR"] as const;
+  const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  Object.assign(process.env, { ZMX_DIR: zDir, BLIMPD_SOCKET: join(blimp, "blimpd.sock"), CLAUDE_CONFIG_DIR: claude, ANTIGRAVITY_APP_DATA_DIR: agy });
+  const transcriptSpy = spyOn(sessions, "transcriptPath");
+  const readdirSpy = spyOn(fs, "readdirSync");
+  const sent: any[] = [];
+  const ws: any = { data: chatData(name, o.drafts), send: (raw: string) => sent.push(JSON.parse(raw)), close() {} };
+  if (o.screen) ws.data.screen = async () => o.screen!();
+  try {
+    Bun.spawnSync([zmxPath(), "attach", name, "cat"], { cwd: work, env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    const pid = Number(/name=\S+\tpid=(\d+)/.exec(Bun.spawnSync([zmxPath(), "list"], { env: zmxEnv() }).stdout.toString())![1]);
+    await run({ ws, sent, name, sid, blimp, agy, pid, log });
+    expect(transcriptSpy).not.toHaveBeenCalled();
+    expect(readdirSpy.mock.calls.some(([p]) => String(p).startsWith(claude))).toBe(false);
+  } finally {
+    await closeChat(ws);
+    transcriptSpy.mockRestore();
+    readdirSpy.mockRestore();
+    Bun.spawnSync([zmxPath(), "kill", name, "--force"], { env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(zDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+// One line of agy's log, as agy 1.5.28 writes it (made-up content).
+const agyStep = (step: number, type: string, o: object = {}) =>
+  JSON.stringify({ step_index: step, source: type === "USER_INPUT" ? "USER_EXPLICIT" : "MODEL", type, status: "DONE", created_at: "2026-12-01T10:00:00Z", ...o }) + "\n";
+
+test("an Antigravity session's chat is agy's log: its history, then its new steps as they are logged", async () => {
+  let reads = 0;
+  await agySession(
+    "log",
+    async ({ ws, sent, sid, log }) => {
+      ws.data.hot = Date.now() + 60_000; // as if a message was just typed: a Claude session's screen would be read now
+      await openChat(ws);
+      expect(sent).toEqual([
+        {
+          type: "history",
+          messages: [
+            { id: "s0", at: Date.parse("2026-12-01T10:00:00Z"), role: "user", text: "Hello there" },
+            { id: "s1", at: Date.parse("2026-12-01T10:00:00Z"), role: "assistant", text: "Hi." },
+          ],
+        },
+      ]);
+      appendFileSync(log(sid), agyStep(2, "PLANNER_RESPONSE", { tool_calls: [{ name: "run_command", args: { CommandLine: "ls" } }] }));
+      await until(() => sent.length === 2, "the call");
+      appendFileSync(log(sid), agyStep(3, "GENERIC", { content: "Created At: x\nCommand exited with code 0." }));
+      await until(() => sent.length === 3, "its result");
+      expect(sent.slice(1).map((m) => [m.type, m.messages.map((x: any) => [x.id, x.summary, x.output])])).toEqual([
+        ["append", [["s2c0", "Ran `ls`", undefined]]],
+        ["append", [["s2c0", "Ran `ls`", "Command exited with code 0."]]],
+      ]);
+      // Its screen is never read: no draft, no queued.
+      await Bun.sleep(300);
+      expect(reads).toBe(0);
+      expect(sent.some((m) => m.type === "draft" || m.type === "queued")).toBe(false);
+    },
+    { drafts: true, screen: () => (reads++, "") },
+  );
+});
+
+test("a message to an Antigravity session is typed as one paste and Enter, its lines kept", async () => {
+  await agySession("send", async ({ ws, sent }) => {
+    await openChat(ws);
+    const keys = fakeClient(ws);
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "m1", text: "first line\nsecond line" }));
+    expect(keys).toEqual(["\x1b[200~first line\nsecond line\x1b[201~\r"]);
+    expect(sent.at(-1)).toEqual({ type: "ack", id: "m1" });
+  });
+});
+
+test("a new agy conversation with no log yet is an empty chat, then its steps once the log is written", async () => {
+  await agySession("fresh", async ({ ws, sent, name, blimp, log }) => {
+    await openChat(ws);
+    // agy's hook names a new conversation, which has logged nothing yet.
+    const sid2 = crypto.randomUUID();
+    mkdirSync(join(blimp, "status"), { recursive: true });
+    writeFileSync(join(blimp, "status", `${name}.json`), JSON.stringify({ state: "working", at: Date.now() + 5000, sessionId: sid2 }));
+    await until(() => sent.some((m) => m.type === "reset"), "the reset", 3000);
+    await until(() => sent.at(-1)?.type === "history", "the new history");
+    expect(sent.at(-1)).toEqual({ type: "history", messages: [] });
+    mkdirSync(join(log(sid2), ".."), { recursive: true });
+    writeFileSync(log(sid2), agyStep(0, "USER_INPUT", { content: "<USER_REQUEST>\nNew start\n</USER_REQUEST>" }));
+    await until(() => sent.at(-1)?.type === "append", "the first step", 3000);
+    expect(sent.at(-1).messages.map((m: any) => m.text)).toEqual(["New start"]);
+  });
+});
+
+test("while agy waits on an approval, a message is refused in its words and nothing is typed", async () => {
+  await agySession("wait", async ({ ws, sent, sid, agy, pid }) => {
+    // agy's own log says a command approval is on screen, and its conversation is RUNNING: the session waits.
+    mkdirSync(join(agy, "log"), { recursive: true });
+    writeFileSync(join(agy, "log", "cli-20261201_100000.log"), logText(agyLog.start(pid), agyLog.surfaceBash(5)));
+    const db = new Database(join(agy, "conversation_summaries.db"));
+    db.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT, status TEXT, last_modified_time TEXT, parent_conversation_id TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0, killed INTEGER DEFAULT 0)");
+    db.prepare("INSERT INTO conversation_summaries (conversation_id, title, preview, workspace_uris, status, last_modified_time) VALUES (?, '', '', '[]', 'CASCADE_RUN_STATUS_RUNNING', '2026-12-01 10:00:00.000+00:00')").run(sid);
+    db.close();
+    await openChat(ws);
+    const keys = fakeClient(ws);
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "m1", text: "yes" }));
+    expect(keys).toEqual([]);
+    expect(sent.at(-1)).toEqual({ type: "error", id: "m1", error: "Antigravity is asking something. Answer it first." });
   });
 });
