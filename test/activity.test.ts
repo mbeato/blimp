@@ -189,6 +189,53 @@ describe("fold", () => {
     expect(job(a, id)).toMatchObject({ status: "done", endedAt: at("2026-12-01T10:09:00Z") });
   });
 
+  test("an ended agent resumed via SendMessage flips back to running, keeps its seen history, and ignores failed sends", () => {
+    const id = "ad5a2f3a8a77f6dcd";
+    const sendResult = (iso: string, opts: { success?: boolean; is_error?: boolean } = {}) =>
+      JSON.stringify({
+        type: "user",
+        isSidechain: false,
+        timestamp: iso,
+        message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_send", ...(opts.is_error && { is_error: true }), content: "Resuming agent" }] },
+        toolUseResult: {
+          success: opts.success ?? true,
+          message: "Resuming agent ad5a2f3",
+          resumedAgentId: id,
+          revivedAgentId: id,
+          pin: { id, name: id, ref: "5314d1" },
+        },
+      });
+    const note = `<task-notification>\n<task-id>${id}</task-id>\n<output-file>${tasks}/${id}.output</output-file>\n<status>completed</status>\n<summary>Agent "Build fix" finished</summary>\n<result>Done.</result>\n<usage><subagent_tokens>1000</subagent_tokens><tool_uses>4</tool_uses><duration_ms>60000</duration_ms></usage>\n</task-notification>`;
+    const queued = (iso: string) => JSON.stringify({ type: "queue-operation", operation: "enqueue", timestamp: iso, sessionId: SID, content: note });
+    const attached = (iso: string) => JSON.stringify({ type: "attachment", isSidechain: false, timestamp: iso, attachment: { type: "queued_command", prompt: note } });
+
+    const a = newActivity();
+    fold(a, [{ type: "start", at: at("2026-12-01T10:00:00Z"), id, kind: "agent", label: "Build fix" }]);
+    fold(a, lineEvents(queued("2026-12-01T10:01:00Z")));
+    expect(job(a, id)).toMatchObject({ status: "done", endedAt: at("2026-12-01T10:01:00Z") });
+
+    // Failed SendMessage (success: false or is_error: true) does not flip the ended agent back to running.
+    fold(a, lineEvents(sendResult("2026-12-01T10:02:00Z", { success: false })));
+    fold(a, lineEvents(sendResult("2026-12-01T10:02:30Z", { is_error: true })));
+    expect(job(a, id)).toMatchObject({ status: "done", endedAt: at("2026-12-01T10:01:00Z") });
+
+    // Successful SendMessage resumes the agent immediately, before any new <task-notification>.
+    fold(a, lineEvents(sendResult("2026-12-01T10:03:00Z")));
+    expect(job(a, id)).toMatchObject({ id, kind: "agent", label: "Build fix", status: "running", startedAt: at("2026-12-01T10:00:00Z") });
+    expect(job(a, id)).not.toHaveProperty("endedAt");
+    expect(job(a, id)).not.toHaveProperty("exit");
+
+    // A stale duplicate attachment for the earlier turn arriving after the resume is still ignored.
+    fold(a, lineEvents(attached("2026-12-01T10:03:10Z")));
+    expect(job(a, id)).toMatchObject({ status: "running" });
+    expect(job(a, id)).not.toHaveProperty("endedAt");
+
+    // Resuming an agent whose start wasn't in the scanned history inserts it as running.
+    const b = newActivity();
+    fold(b, lineEvents(sendResult("2026-12-01T10:04:00Z")));
+    expect(job(b, id)).toEqual({ id, kind: "agent", label: "Agent", status: "running", startedAt: at("2026-12-01T10:04:00Z") });
+  });
+
   test("one notification can end several jobs; ids that never started are ignored", () => {
     const a = newActivity();
     fold(a, [{ type: "start", at: 1, id: "bjnvayqae", kind: "bash", label: "x" }, { type: "start", at: 2, id: "b3at273kr", kind: "bash", label: "y" }]);

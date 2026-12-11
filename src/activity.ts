@@ -27,6 +27,7 @@ export type Git = { cwd: string; branch?: string };
 export type ActivityEvent =
   | { type: "call"; id: string; name: string; label?: string } // a Bash or Monitor call: its result names the job
   | { type: "start"; at: number; id: string; kind: JobKind; call?: string; label?: string; outputFile?: string }
+  | { type: "resume"; at: number; id: string } // a SendMessage resuming an earlier background agent
   // status running: an agent waiting on background work of its own, so not done after all.
   // usage: the notification's <usage> (an agent's tokens, tool uses and time so far), which tells its ends apart.
   | { type: "end"; at: number; ids: string[]; status: JobStatus; summary: string; result?: string; exit?: number; outputFile?: string; usage?: string }
@@ -129,6 +130,8 @@ function started(r: any, block: any): ActivityEvent | undefined {
   if (u.status === "async_launched" && typeof u.taskId === "string" && (u.taskType === "local_workflow" || u.taskId.startsWith("w")))
     return { type: "start", at, id: u.taskId, kind: "workflow", call, label: str(u.summary) || str(u.workflowName) };
   if (typeof u.taskId === "string" && ("timeoutMs" in u || "persistent" in u)) return { type: "start", at, id: u.taskId, kind: "monitor", call };
+  if (!block?.is_error && typeof u.resumedAgentId === "string" && u.resumedAgentId && u.success !== false)
+    return { type: "resume", at, id: u.resumedAgentId };
 }
 
 // What a parsed line says. Only the main thread counts: a subagent's work is its own.
@@ -184,7 +187,7 @@ export function lineEvents(line: string): ActivityEvent[] {
   const interesting =
     line.includes('"type":"assistant"') || line.includes("<task-notification>") || line.includes('"compact_boundary"') ||
     (line.includes('"type":"user"') && !line.includes('"tool_use_id"')) || // a prompt (a tool's result isn't one)
-    (line.includes('"toolUseResult"') && (line.includes('"backgroundTaskId"') || line.includes('"async_launched"') || line.includes('"taskId"')));
+    (line.includes('"toolUseResult"') && (line.includes('"backgroundTaskId"') || line.includes('"async_launched"') || line.includes('"taskId"') || line.includes('"resumedAgentId"')));
   if (!interesting) return [];
   try {
     return recordEvents(JSON.parse(line));
@@ -204,6 +207,16 @@ export function fold(a: Activity, events: ActivityEvent[]) {
       a.jobs.set(e.id, { id: e.id, kind: e.kind, label: label(name), startedAt: e.at, status: "running", ...(e.outputFile && { outputFile: e.outputFile }) });
       if (e.outputFile) a.tasks = dirname(e.outputFile);
       prune(a, e.at);
+    } else if (e.type === "resume") {
+      const j = a.jobs.get(e.id);
+      if (j) {
+        j.status = "running";
+        delete j.endedAt;
+        delete j.exit;
+      } else {
+        a.jobs.set(e.id, { id: e.id, kind: "agent", label: "Agent", status: "running", startedAt: e.at });
+        prune(a, e.at);
+      }
     } else if (e.type === "end") {
       // The same notification comes as a queue entry and again as a user line or attachment, minutes
       // later if Claude was busy, after newer ones: the first one says when it ended. A new one for the
