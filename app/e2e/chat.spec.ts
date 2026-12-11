@@ -421,6 +421,17 @@ test("text that shrinks and then grows before the next frame doesn't let go of t
   );
   expect(await fromEnd()).toBeLessThanOrEqual(1);
   await expect(chat.getByRole("button", { name: /Jump to latest/ })).toHaveCount(0);
+  // The same between two frames (WebKit sends the scroll's event before the list is measured again): the list is
+  // already moved up when the row gets taller. Its text changed height, so that isn't a scroll up.
+  await list.evaluate((el) => {
+    const first = el.querySelector(".chat-items")!.firstElementChild as HTMLElement;
+    first.style.height = "100px";
+    void el.scrollTop;
+    first.style.height = "1300px";
+  });
+  await page.waitForTimeout(300);
+  expect(await fromEnd()).toBeLessThanOrEqual(1);
+  await expect(chat.getByRole("button", { name: /Jump to latest/ })).toHaveCount(0);
 });
 
 test("a code block's Copy copies its code, and a reply copies as plain text or as Markdown", async ({ page, context }) => {
