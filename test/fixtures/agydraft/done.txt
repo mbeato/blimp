@@ -1,0 +1,12 @@
+> Without any tools, write a short note on why bread rises, with a heading and a list.
+
+▸ Thought for 9s, 1.2k tokens
+
+  Why Bread Rises
+
+  Bread rises because yeast eats the sugars in the dough and breathes out carbon dioxide.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                                     Gemini 4 Neon · high
