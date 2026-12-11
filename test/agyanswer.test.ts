@@ -149,3 +149,41 @@ describe("a question", () => {
     expect([...a.keys, ...b.keys]).toEqual([]);
   });
 });
+
+describe("deny (No, and why)", () => {
+  // A session that waits until the Esc has been typed, then works.
+  const afterEsc = (prompt: any, keys: string[], stays = false): AgyIO => ({
+    find: async () => session(prompt, !stays && keys.includes("\x1b") ? "working" : "waiting"),
+    screen: async () => fixture("approval.txt"),
+    current: () => prompt,
+  });
+
+  test("on an approval: Esc, then once agy no longer asks, the reason as a message", async () => {
+    const { t, keys } = fakeTypist();
+    await agyAnswer(t, "n1", { type: "deny", at: 7, text: "use printf in out/ instead" }, afterEsc(approvalPrompt, keys));
+    expect(keys).toEqual(["\x1b", "\x1b[200~use printf in out/ instead\x1b[201~", "\r"]);
+  });
+
+  test("still asking after the Esc: the reason isn't typed (its Enter would pick a row)", async () => {
+    const { t, keys } = fakeTypist();
+    await expect(agyAnswer(t, "n2", { type: "deny", at: 7, text: "no" }, afterEsc(approvalPrompt, keys, true))).rejects.toThrow(
+      "Antigravity still asks something after Esc. Send your reason once it's answered.",
+    );
+    expect(keys).toEqual(["\x1b"]);
+  }, 10_000);
+
+  test("on a question, without text or at, or another wait: refused, nothing typed", async () => {
+    const q = { kind: "question" as const, answerable: true, at: 7, questions: [{ question: "Which?", multiSelect: false, options: [{ label: "a" }] }] };
+    const cases: [object, any, string][] = [
+      [{ type: "deny", at: 7, text: "no" }, q, "Antigravity's question has no No. Dismiss it, then send your reason as a message."],
+      [{ type: "deny", at: 7, text: "  " }, approvalPrompt, "text must be some text, at most 100 000 characters"],
+      [{ type: "deny", text: "no" }, approvalPrompt, "a deny needs the prompt's at"],
+      [{ type: "deny", at: 8, text: "no" }, approvalPrompt, "the question changed"],
+    ];
+    for (const [i, [m, prompt, error]] of cases.entries()) {
+      const { t, keys } = fakeTypist();
+      await expect(agyAnswer(t, `n${i + 3}`, m, afterEsc(prompt, keys))).rejects.toThrow(error);
+      expect(keys).toEqual([]);
+    }
+  });
+});

@@ -19,8 +19,8 @@ const DENY_WAIT = 5000;
 export async function answer(t: Typist, id: string, m: any): Promise<void> {
   const name = t.name;
   if (wasTyped(name, id)) return;
-  // An Antigravity session's approvals and questions, and Dismiss on them, are typed as agy takes them.
-  if ((m.type === "answer" || (m.type === "interrupt" && m.at !== undefined)) && (await findSession(name))?.harness === "antigravity")
+  // An Antigravity session's approvals and questions, Dismiss and a deny on them, are typed as agy takes them.
+  if ((m.type === "answer" || m.type === "deny" || (m.type === "interrupt" && m.at !== undefined)) && (await findSession(name))?.harness === "antigravity")
     return agyAnswer(t, id, m);
   if (m.type === "answer" && m.answers !== undefined) {
     // Every question of a dialog: blimpd types it step by step, each after the screen shows its place.

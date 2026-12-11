@@ -7,7 +7,8 @@
 import { antigravityPending } from "./antigravity";
 import { agyTranscriptPath } from "./agychat";
 import { type AgyExpect, agyAnswerSteps, agyPendingCall, agyPrompt, agyScreenMeets, agySkipSteps } from "./agyprompt";
-import { choiceLabel, type Prompt } from "./prompt";
+import { HttpError } from "./files";
+import { choiceLabel, cleanText, type Prompt } from "./prompt";
 import { type Session, zmxOutput } from "./sessions";
 import { findSession, typed, type Typist } from "./typing";
 
@@ -53,10 +54,37 @@ async function onScreen(x: AgyIO, name: string, e: AgyExpect, of: number) {
   }
 }
 
+// How long a deny waits after its Esc for agy to stop asking (it cancels the turn at once).
+const DENY_WAIT = 5000;
+
 // Types m into an Antigravity session once per id, or throws why not.
 export async function agyAnswer(t: Typist, id: string, m: any, x: AgyIO = io): Promise<void> {
   const name = t.name;
+  if (m.type === "deny") {
+    if (typeof m.text !== "string" || m.text.length > 100_000 || !cleanText(m.text).trim()) throw new HttpError(400, "text must be some text, at most 100 000 characters");
+    if (typeof m.at !== "number") throw new HttpError(400, "a deny needs the prompt's at");
+  }
   const first = await waitingOn(x, name, m.at);
+  if (m.type === "deny") {
+    // No, and why: only for an approval. Esc refuses it (agy cancels its turn), then once agy no longer asks, the
+    // reason goes in as a message. A question has no "no": Dismiss skips it.
+    if (first.p.kind !== "permission") throw new Error("Antigravity's question has no No. Dismiss it, then send your reason as a message.");
+    const text = cleanText(m.text);
+    return typed(
+      t,
+      id,
+      async () => (await waitingOn(x, name, m.at), ["\x1b", "\x1b[200~" + text + "\x1b[201~", "\r"]),
+      async (i) => {
+        for (const end = Date.now() + DENY_WAIT; ; await Bun.sleep(100)) {
+          const s = await x.find(name);
+          if (!s) throw new Error("the session ended");
+          if (s.state !== "waiting") return;
+          // Before the paste: still asking after the wait means the Esc didn't take, and its Enter would pick a row.
+          if (i === 2 || Date.now() > end) throw new Error("Antigravity still asks something after Esc. Send your reason once it's answered.");
+        }
+      },
+    );
+  }
   if (m.type === "interrupt") {
     // Dismiss. An approval: Esc refuses it (agy stops the turn). A question: Esc skips the one on screen, so one per
     // question left, each after its question shows.
