@@ -19,6 +19,8 @@ struct PromptBar: View {
     var answered = false
     /// The folder Claude works in, under a permission's command.
     var folder: String? = nil
+    /// The agent name for copy ("Claude", "Antigravity", …).
+    var agent: String = "Claude"
     /// No, and why: Esc on this prompt, then the words typed as a message. Returns why it didn't go, nil once
     /// typed. nil: not offered.
     var onDeny: (@MainActor (String, Prompt) async -> String?)? = nil
@@ -49,7 +51,7 @@ struct PromptBar: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Circle().fill(.orange).frame(width: 8, height: 8)
-                Text("Claude is waiting").font(.footnote).foregroundStyle(.secondary)
+                Text("\(agent) is waiting").font(.footnote).foregroundStyle(.secondary)
                 Spacer()
                 status
                 if let onDismiss {
@@ -94,7 +96,7 @@ struct PromptBar: View {
             ChoicesGate(prompt: prompt) {
                 buttons
                 if let onDeny, PromptChoices.deniable(prompt) {
-                    DenyField(plan: PromptChoices.isPlan(prompt), busy: busy) { text in await onDeny(text, prompt) }
+                    DenyField(plan: PromptChoices.isPlan(prompt), busy: busy, agent: agent) { text in await onDeny(text, prompt) }
                         .id(prompt.at)
                 }
             }
@@ -166,7 +168,7 @@ struct PromptBar: View {
         case .trust:
             trust
         case .other:
-            Text("Claude is asking something.").font(.callout)
+            Text("\(agent) is asking something.").font(.callout)
         }
     }
 
@@ -213,7 +215,7 @@ struct PromptBar: View {
 
     /// ExitPlanMode: the plan Claude wants to go ahead with, as Markdown.
     @ViewBuilder private var plan: some View {
-        Text("Claude's plan").font(.callout.weight(.semibold))
+        Text("\(agent)'s plan").font(.callout.weight(.semibold))
         if let text = prompt.plan, !text.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(MarkdownBlock.parse(text).enumerated()), id: \.offset) { _, block in
@@ -268,6 +270,7 @@ struct ChoicesGate<Content: View>: View {
 private struct DenyField: View {
     let plan: Bool
     let busy: Bool
+    let agent: String
     /// nil once blimpd typed it, else why not.
     let send: @MainActor (String) async -> String?
     @State private var open = false
@@ -277,9 +280,10 @@ private struct DenyField: View {
     @State private var failure: String? = nil
     @FocusState private var focused: Bool
 
-    init(plan: Bool, busy: Bool, send: @escaping @MainActor (String) async -> String?) {
+    init(plan: Bool, busy: Bool, agent: String = "Claude", send: @escaping @MainActor (String) async -> String?) {
         self.plan = plan
         self.busy = busy
+        self.agent = agent
         self.send = send
     }
 
@@ -300,7 +304,7 @@ private struct DenyField: View {
                         .accessibilityIdentifier("denySend")
                 }
                 if sent {
-                    Text("Sent. Claude reads it once the prompt is gone.").font(.caption).foregroundStyle(.secondary)
+                    Text("Sent. \(agent) reads it once the prompt is gone.").font(.caption).foregroundStyle(.secondary)
                 } else if let failure {
                     Text(failure).font(.caption).foregroundStyle(.red)
                 }
@@ -309,7 +313,7 @@ private struct DenyField: View {
             Button {
                 open = true
             } label: {
-                Label(plan ? "No, tell Claude what to change…" : "No, and tell Claude why…", systemImage: "text.bubble")
+                Label(plan ? "No, tell \(agent) what to change…" : "No, and tell \(agent) why…", systemImage: "text.bubble")
                     .font(.callout)
             }
             .buttonStyle(.borderless)

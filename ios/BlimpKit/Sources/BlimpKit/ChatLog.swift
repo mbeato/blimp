@@ -37,7 +37,7 @@ public struct ChatLog: Equatable, Sendable {
             index = [:]
         case .unreadable:
             readable = false
-        case .ack, .failed, .other:
+        case .ack, .failed, .draft, .queued, .unqueued, .meta, .other:
             break
         }
     }

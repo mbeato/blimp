@@ -92,6 +92,75 @@ public enum RunStatus: Equatable, Sendable {
     }
 }
 
+/// A message delivered from another session (either `[from <name>]` / `blimpd send` or Claude Code's
+/// `<teammate-message>` wrapper): folded in the chat instead of showing as a user bubble.
+public struct PeerMessage: Sendable, Equatable {
+    public let from: String
+    public let body: String
+
+    public init(from: String, body: String) {
+        self.from = from
+        self.body = body
+    }
+
+    public static func parse(_ text: String) -> PeerMessage? {
+        if let bracket = parseBracket(text) { return bracket }
+        return parseTeammate(text)
+    }
+
+    // Matches `[from <name>]\n<body>`, `[from <name>] <body>`, and blimpd send's
+    // `[from blimp session <name>; reply with: ...]\n<body>`.
+    private static func parseBracket(_ text: String) -> PeerMessage? {
+        guard text.hasPrefix("[from ") else { return nil }
+        let afterPrefix = text.index(text.startIndex, offsetBy: 6)
+        guard let close = text[afterPrefix...].firstIndex(of: "]") else { return nil }
+        let header = text[afterPrefix..<close]
+        guard !header.contains("\n") else { return nil }
+        let afterClose = text.index(after: close)
+        guard afterClose < text.endIndex, text[afterClose] == "\n" || text[afterClose] == " " else { return nil }
+        var sender = header.trimmingCharacters(in: .whitespaces)
+        if sender.hasPrefix("blimp session ") {
+            let rest = sender.dropFirst("blimp session ".count)
+            sender = String(rest.split(separator: ";", maxSplits: 1).first ?? rest).trimmingCharacters(in: .whitespaces)
+        }
+        guard !sender.isEmpty else { return nil }
+        let body = text[text.index(after: afterClose)...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return nil }
+        return PeerMessage(from: sender, body: body)
+    }
+
+    // Matches Claude Code's teammate wrapper (app/src/lib/chatrows.ts peerMessage):
+    // `Another Claude session sent a message:` + `<teammate-message ...>...</teammate-message>`.
+    private static func parseTeammate(_ text: String) -> PeerMessage? {
+        let trimmed = text.drop(while: { $0.isWhitespace })
+        guard trimmed.hasPrefix("Another Claude session sent a message:") else { return nil }
+        guard let openTag = trimmed.range(of: "<teammate-message") else { return nil }
+        let afterTag = openTag.upperBound
+        guard afterTag < trimmed.endIndex, trimmed[afterTag].isWhitespace || trimmed[afterTag] == ">" else { return nil }
+        guard let tagEnd = trimmed[afterTag...].firstIndex(of: ">") else { return nil }
+        let attrs = trimmed[afterTag..<tagEnd]
+        let contentStart = trimmed.index(after: tagEnd)
+        let contentEnd = trimmed[contentStart...].range(of: "</teammate-message>")?.lowerBound ?? trimmed.endIndex
+        let inner = trimmed[contentStart..<contentEnd].trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var sender = "another session"
+        if let attr = attrs.range(of: "teammate_id=\""),
+           attr.lowerBound == attrs.startIndex || attrs[attrs.index(before: attr.lowerBound)].isWhitespace {
+            let idStart = attr.upperBound
+            if let idEnd = attrs[idStart...].firstIndex(of: "\"") {
+                let id = String(attrs[idStart..<idEnd])
+                if !id.isEmpty { sender = id }
+            }
+        }
+        if let data = inner.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let result = obj["result"] as? String {
+            return PeerMessage(from: sender, body: result)
+        }
+        return PeerMessage(from: sender, body: inner)
+    }
+}
+
 /// When each chat was last on screen on this phone, for "since you left" (ChatModel.lastShown).
 public enum LastShown {
     /// A chat not on screen for this long is forgotten.

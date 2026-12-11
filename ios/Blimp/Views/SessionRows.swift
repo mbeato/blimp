@@ -46,7 +46,7 @@ struct RowMenu: ViewModifier {
     @ViewBuilder private var swipe: some View {
         switch item {
         case .running(let s):
-            if s.state == .working && s.isClaude { stop(s) }
+            if s.state == .working && s.isChatCapable { stop(s) }
             if s.unread == true, let id = s.sessionId { markRead(id) }
             Button("End", systemImage: "xmark.circle") { actions.pendingEnd = s }
                 .tint(.gray)
@@ -60,9 +60,9 @@ struct RowMenu: ViewModifier {
         switch item {
         case .running(let s):
             ForEach(notes(s), id: \.self) { Text($0) }
-            if s.state == .working && s.isClaude { stop(s) }
+            if s.state == .working && s.isChatCapable { stop(s) }
             if s.unread == true, let id = s.sessionId { markRead(id) }
-            if s.isClaude {
+            if s.supportsHandoff {
                 Button("Continue in new session", systemImage: "arrow.turn.down.right") {
                     Task { await actions.handoff(s, api: store.api) }
                 }
@@ -136,7 +136,7 @@ private struct EndConfirmation: ViewModifier {
     func body(content: Content) -> some View {
         content
             .confirmationDialog(
-                "End this session? Claude's conversation is kept and can be resumed.",
+                "End this session? \(pending?.agentName ?? "Claude")'s conversation is kept and can be resumed.",
                 isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                 titleVisibility: .visible,
                 presenting: pending

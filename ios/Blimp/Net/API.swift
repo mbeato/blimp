@@ -221,10 +221,10 @@ struct API {
         try await call("GET", "/fs/file", query: [URLQueryItem(name: "path", value: path)])
     }
 
-    func socketURL(_ path: String) -> URL {
+    func socketURL(_ path: String, query: [URLQueryItem] = []) -> URL {
         var c = components(path)
         c.scheme = c.scheme?.lowercased() == "https" ? "wss" : "ws"
-        c.queryItems = [URLQueryItem(name: "token", value: server.token)]
+        c.queryItems = [URLQueryItem(name: "token", value: server.token)] + query
         return c.url!
     }
 

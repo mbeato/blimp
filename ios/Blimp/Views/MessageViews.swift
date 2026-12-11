@@ -14,7 +14,12 @@ struct MessageRow: View {
 
     var body: some View {
         switch message.role {
-        case .user: UserBubble(text: message.text ?? "")
+        case .user:
+            if let text = message.text, let peer = PeerMessage.parse(text) {
+                PeerNoticeRow(title: "Message from \(peer.from)", body: peer.body)
+            } else {
+                UserBubble(text: message.text ?? "")
+            }
         case .assistant: AssistantText(text: message.text ?? "", fold: fold, runs: runs)
         case .tool: EmptyView()
         case .compacted:
@@ -26,7 +31,101 @@ struct MessageRow: View {
         case .shell: ShellRun(command: message.input ?? "", output: message.output)
         case .visual: VisualCard(message: message)
         case .file: SentFile(message: message)
+        case .notice: NoticeRow(message: message)
         }
+    }
+}
+
+/// A non-chat line from the server: peer/background-task notice (folded), model/tool switch divider, or error note.
+private struct NoticeRow: View {
+    let message: ChatMessage
+
+    var body: some View {
+        switch message.kind {
+        case "peer":
+            PeerNoticeRow(title: message.text ?? "Message from another session", body: message.body ?? "")
+        case "switch":
+            HStack(spacing: 8) {
+                Rectangle().fill(.quaternary).frame(height: 1)
+                Text(message.text ?? "")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+                Rectangle().fill(.quaternary).frame(height: 1)
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("message.notice.switch")
+        default:
+            Text(message.text ?? "")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityIdentifier("message.notice")
+        }
+    }
+}
+
+/// A message from another session (or a background task update): one folded line showing title, line count,
+/// and chevron; tapping expands its Markdown body.
+private struct PeerNoticeRow: View {
+    let title: String
+    private let content: String
+    @State private var open = false
+
+    init(title: String, body: String) {
+        self.title = title
+        self.content = body
+    }
+
+    private var lineCount: Int {
+        content.split(separator: "\n", omittingEmptySubsequences: true).filter { !$0.allSatisfy(\.isWhitespace) }.count
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                open.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(title)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if lineCount > 0 {
+                        Text(lineCount == 1 ? "1 line" : "\(lineCount) lines")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: open ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open && !content.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(MarkdownBlock.parse(content).enumerated()), id: \.offset) { _, block in
+                        BlockView(block: block)
+                    }
+                }
+                .font(.callout)
+                .textSelection(.enabled)
+                .tint(.blue)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+        .accessibilityIdentifier("message.peer")
     }
 }
 

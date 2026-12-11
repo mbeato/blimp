@@ -36,6 +36,16 @@ final class ChatModel {
     private var inputId: String?
     private var answerId: String?
     private var stopId: String?
+    private var unqueueId: String?
+    /// Live preview of a reply being written (blimpd `?draft=1`).
+    private(set) var liveDraft = ""
+    /// Messages held queued while the agent finishes its current reply.
+    private(set) var queued: [String] = []
+    /// Effort level and cumulative USD cost reported by blimpd (`meta` event).
+    private(set) var effort: String?
+    private(set) var cost: Double?
+    /// When the next reconnect attempt will fire, while waiting out backoff.
+    private(set) var retryAt: Date?
     /// An answer or a Dismiss went through in this visit: the chat offers the next session waiting.
     private(set) var answeredHere = false
     /// When this phone last had the chat on screen before this visit (ms; nil for never), and whether it had a
@@ -61,6 +71,8 @@ final class ChatModel {
     @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
     /// Called with each new reply from Claude as it arrives (by `append`, never from a history), to read it aloud.
     @ObservationIgnored var onReply: ((ChatMessage) -> Void)?
+    /// Called with queued text pulled back from the session (`unqueue`), so the view can put it into the input box.
+    @ObservationIgnored var onUnqueued: ((String) -> Void)?
 
     static let notSent = "Not sent. Check the connection."
     static let questionChanged = "The question changed. Check it and answer again."
@@ -123,15 +135,18 @@ final class ChatModel {
     /// Claude Code was just started in it and asks whether to trust its folder: no conversation until it's answered.
     var trusting: Bool { prompt?.kind == .trust }
     /// Claude Code was just started in it and hasn't said which conversation it is yet.
-    var starting: Bool { session?.kind == "claude" && session?.sessionId == nil && !trusting }
-    /// blimpd can't show or type into it (not Claude, or no transcript): only the Mac can.
-    var macOnly: Bool { !starting && !trusting && (!log.readable || session?.isClaude == false) }
+    /// Antigravity sessions open immediately (their conversation id is assigned on the first prompt).
+    var starting: Bool { session?.isChatCapable == true && session?.isAntigravity == false && session?.sessionId == nil && !trusting }
+    /// blimpd can't show or type into it (not chat-capable, or no transcript): only the Mac can.
+    var macOnly: Bool { !starting && !trusting && (!log.readable || (session != nil && session?.isChatCapable == false)) }
+    var agentName: String { (session ?? lastSeen)?.agentName ?? "Claude" }
     var canResume: Bool { (session ?? lastSeen)?.sessionId != nil }
     var sendingText: Bool { inputId != nil }
     var answering: Bool { answerId != nil }
     /// This prompt's answer went through: no second press while the session still shows it.
     var answered: Bool { prompt != nil && prompt?.at == answeredAt }
     var stopping: Bool { stopId != nil }
+    var unqueuing: Bool { unqueueId != nil }
 
     /// Opens the chat socket (again, after close()). The screen calls it on appear: a new visit.
     func open() {
@@ -147,7 +162,7 @@ final class ChatModel {
         guard socket == nil, !socketEnded, let api = store.api else { return }
         noChat = false
         let s = Socket(
-            url: api.socketURL("/sessions/\(name)/chat"),
+            url: api.socketURL("/sessions/\(name)/chat", query: [URLQueryItem(name: "draft", value: "1")]),
             onMessage: { [weak self] data in self?.received(data) },
             onState: { [weak self] state in self?.update(state) })
         socket = s
@@ -189,6 +204,9 @@ final class ChatModel {
     /// The session is over: no more reconnecting, and what's still waiting for a reply gets none.
     private func endChat() {
         socketEnded = true
+        retryAt = nil
+        liveDraft = ""
+        queued = []
         socket?.stop()
         socket = nil
         for id in Array(replies.keys) { reply(id, .ended) }
@@ -210,9 +228,9 @@ final class ChatModel {
         switch await request(.input(id: id, text: text, files: files), id: id, wait: Attach.patience(files: files.count)) {
         case .ack: return true
         case .ended: break
-        // blimpd types nothing while Claude asks something: Enter would confirm its highlighted choice.
-        case .failed(let error) where error == "Claude is asking something. Answer it first.":
-            lastError = "Answer Claude's question first."
+        // blimpd types nothing while the agent asks something: Enter would confirm its highlighted choice.
+        case .failed(let error) where error == "Claude is asking something. Answer it first." || error.contains("is asking something"):
+            lastError = "Answer \(agentName)'s question first."
         case .failed(let error): lastError = "Not sent: \(error)"
         case .notSent, .timeout: lastError = Self.notSent
         }
@@ -276,6 +294,20 @@ final class ChatModel {
         }
     }
 
+    /// Takes queued messages back from the session's input box into the phone's input box.
+    func unqueue() async {
+        guard unqueueId == nil else { return }
+        let id = UUID().uuidString
+        lastError = nil
+        unqueueId = id
+        defer { unqueueId = nil }
+        switch await request(.unqueue(id: id), id: id) {
+        case .ack, .ended: break
+        case .failed(let error): lastError = "Not sent: \(error)"
+        case .notSent, .timeout: lastError = Self.notSent
+        }
+    }
+
     /// Dismiss: Esc on the prompt that was on screen, as on the Mac (a question is declined, a permission
     /// refused). blimpd presses it only while that prompt is still up, so it never stops Claude's work instead.
     func dismiss(_ shown: Prompt) async {
@@ -306,7 +338,7 @@ final class ChatModel {
         let end = Date.now.addingTimeInterval(5)
         while working, Date.now < end { try? await Task.sleep(for: .milliseconds(100)) }
         guard !working else {
-            lastError = "Claude didn't stop. Nothing was sent."
+            lastError = "\(agentName) didn't stop. Nothing was sent."
             return false
         }
         return await type(text)
@@ -380,6 +412,16 @@ final class ChatModel {
         switch event {
         case .ack(let id): reply(id, .ack)
         case .failed(let id, let error): reply(id, .failed(error))
+        case .draft(let text):
+            liveDraft = text
+        case .queued(let list):
+            queued = list
+        case .unqueued(let id, let text):
+            if id == unqueueId { lastError = nil }
+            if !text.isEmpty { onUnqueued?(text) }
+        case .meta(let e, let c):
+            if let e { effort = e }
+            if let c { cost = c }
         default:
             // An append repeats a message when it grows (a tool's output): only a first sighting is new.
             var newReplies: [ChatMessage] = []
@@ -387,11 +429,24 @@ final class ChatModel {
                 newReplies = messages.filter { m in
                     m.role == .assistant && !(m.text ?? "").isEmpty && !log.messages.contains { $0.id == m.id }
                 }
+                if messages.contains(where: { $0.role == .assistant }) {
+                    liveDraft = ""
+                }
             }
             log.apply(event)
-            if case .history = event {
+            switch event {
+            case .history:
+                liveDraft = ""
+                queued = []
                 loaded = true
                 histories += 1
+            case .reset:
+                liveDraft = ""
+                queued = []
+                effort = nil
+                cost = nil
+            default:
+                break
             }
             if let onReply { newReplies.forEach(onReply) }
         }
@@ -400,9 +455,13 @@ final class ChatModel {
     private func update(_ state: SocketState) {
         switch state {
         case .connecting:
-            break
+            retryAt = nil
         case .open:
             reconnecting = false
+            retryAt = nil
+        case .waiting(let until):
+            reconnecting = true
+            retryAt = until
         case .closed(code: 4000):
             endChat()
         case .closed(code: 404):
@@ -413,13 +472,17 @@ final class ChatModel {
             } else {
                 socket?.stop()
                 socket = nil
+                retryAt = nil
                 noChat = true
             }
         case .closed(code: 401):
             socket = nil  // the token was refused; the events socket sends the app back to Pair
             reconnecting = true
+            retryAt = nil
         case .closed:
             reconnecting = true
+            liveDraft = ""
+            queued = []
         }
     }
 

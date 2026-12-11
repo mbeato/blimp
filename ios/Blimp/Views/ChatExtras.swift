@@ -22,6 +22,7 @@ struct RunControls: View {
 
     var body: some View {
         let status = chat.runStatus(command)
+        let agent = chat.agentName
         HStack(spacing: 10) {
             switch status {
             case .ready:
@@ -32,7 +33,7 @@ struct RunControls: View {
                     .accessibilityIdentifier("runButton")
             case .ended(let run, let exit):
                 Text(status.words ?? "").foregroundStyle(exit == 0 ? Color.secondary : Color.red)
-                Button("Send result to Claude") { Task { await chat.sendResult(of: run) } }
+                Button("Send result to \(agent)") { Task { await chat.sendResult(of: run) } }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
@@ -60,13 +61,14 @@ struct RunConfirm: Identifiable {
 struct RunConfirmSheet: View {
     let command: String
     let folder: String
+    var agent: String = "Claude"
     let onRun: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                Text("It runs on your server, in \(folder). Claude gets its result only if you send it.")
+                Text("It runs on your server, in \(folder). \(agent) gets its result only if you send it.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 ScrollView {

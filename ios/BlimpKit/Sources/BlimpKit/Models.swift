@@ -68,12 +68,12 @@ public struct Prompt: Codable, Sendable, Equatable {
         }
     }
 
-    /// What the phone reads aloud.
-    public var spoken: String {
+    /// What the phone reads aloud, naming `agent` ("Claude", "Antigravity", …).
+    public func spoken(agent: String) -> String {
         switch kind {
         case .permission:
-            var head = "Claude wants to continue"
-            if let s = summary, let said = Prompt.spokenSummary(s) { head = "Claude wants to " + said }
+            var head = "\(agent) wants to continue"
+            if let s = summary, let said = Prompt.spokenSummary(s) { head = "\(agent) wants to " + said }
             return (head + ". " + Prompt.askAloud(choices.map(PromptChoices.label(for:)))).trimmingCharacters(in: .whitespaces)
         case .question:
             return (questions ?? []).map { q in
@@ -82,11 +82,15 @@ public struct Prompt: Codable, Sendable, Equatable {
             }.joined(separator: " ")
         case .trust:
             let name = folder.map { " " + URL(fileURLWithPath: $0).lastPathComponent } ?? ""
-            return "Claude Code asks if you trust the folder\(name). Yes or no?"
+            let who = agent == "Claude" ? "Claude Code" : agent
+            return "\(who) asks if you trust the folder\(name). Yes or no?"
         case .other:
-            return "Claude is asking something. Open it on the Mac."
+            return "\(agent) is asking something. Open it on the Mac."
         }
     }
+
+    /// What the phone reads aloud.
+    public var spoken: String { spoken(agent: "Claude") }
 
     private static func say(_ s: String) -> String { SpokenText.from(markdown: s) }
 
@@ -128,6 +132,17 @@ public struct Prompt: Codable, Sendable, Equatable {
         case 2: return short[0] + " or " + short[1] + "?"
         default: return short.dropLast().joined(separator: ", ") + ", or " + short[short.count - 1] + "?"
         }
+    }
+}
+
+/// The small model/harness badge blimpd sends for a session (0.3+).
+public struct SessionPill: Codable, Sendable, Equatable {
+    public let harness: String
+    public let text: String
+
+    public init(harness: String, text: String) {
+        self.harness = harness
+        self.text = text
     }
 }
 
@@ -173,10 +188,31 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     public var job: AssistantJob? = nil
     /// Its last turn stopped on a usage limit: when the limit resets, if known.
     public var limit: Limit? = nil
+    /// Whether blimpd can serve this session over the chat socket (0.3+; nil from an older blimpd).
+    public var chat: Bool? = nil
+    /// The session's harness ("claude", "glm", "antigravity", "codex", "shell", "run", "custom").
+    public var harness: String? = nil
+    /// The compact badge text and harness blimpd computes for this session.
+    public var pill: SessionPill? = nil
+    /// The active model id, if known.
+    public var model: String? = nil
 
     public var id: String { name }
     /// blimpd can show a session as chat only when Claude Code runs in it.
     public var isClaude: Bool { sessionId != nil }
+    /// Whether this session runs Antigravity.
+    public var isAntigravity: Bool { harness == "antigravity" || kind == "antigravity" }
+    /// Whether this session can be shown and used as a chat (Claude, GLM, Antigravity, or server-marked `chat`).
+    public var isChatCapable: Bool { chat == true || isClaude || isAntigravity || kind == "claude" || kind.hasPrefix("claude-") }
+    /// Whether "Continue in new session" handoff is supported (Claude only, not Antigravity).
+    public var supportsHandoff: Bool { isClaude && !isAntigravity }
+    /// The agent name used in chat copy ("Antigravity", "Codex", "Claude", …).
+    public var agentName: String {
+        if isAntigravity { return "Antigravity" }
+        if harness == "codex" || kind == "codex" { return "Codex" }
+        if harness == "claude" || harness == "glm" || kind == "claude" || kind.hasPrefix("claude-") || isClaude { return "Claude" }
+        return label ?? "Claude"
+    }
     /// Milliseconds: the latest thing that happened in it.
     public var activity: Double { max(updatedAt ?? 0, stateSince ?? 0, created * 1000) }
 }
@@ -185,6 +221,7 @@ extension Session {
     private enum CodingKeys: String, CodingKey {
         case name, created, dir, kind, label, sessionId, title, updatedAt, state, stateSince, prompt, unread, note
         case jobs, context, git, handoff, parent, runnable, runnableAt, run, work, assistant, job, limit
+        case chat, harness, pill, model
     }
 
     // The fields before blimpd 0.3 as the synthesized decoding had them; the newer ones each on their own.
@@ -216,6 +253,10 @@ extension Session {
         assistant = try? c.decodeIfPresent(Bool.self, forKey: .assistant)
         job = try? c.decodeIfPresent(AssistantJob.self, forKey: .job)
         limit = try? c.decodeIfPresent(Limit.self, forKey: .limit)
+        chat = try? c.decodeIfPresent(Bool.self, forKey: .chat)
+        harness = try? c.decodeIfPresent(String.self, forKey: .harness)
+        pill = try? c.decodeIfPresent(SessionPill.self, forKey: .pill)
+        model = try? c.decodeIfPresent(String.self, forKey: .model)
     }
 }
 
@@ -252,6 +293,8 @@ public struct Job: Codable, Sendable, Equatable, Identifiable {
     public var exit: Int? = nil
     /// A running command's or Monitor's last output line, at most 10 s old.
     public var lastLine: String? = nil
+    /// Short summary of what a finished job did, if available.
+    public var summary: String? = nil
 }
 
 /// On a session the assistant started or messaged (blimpd's jobs.ts): why, in a few words, and when it last acted on
@@ -352,7 +395,7 @@ public struct Note: Codable, Sendable, Equatable {
 }
 
 public enum ChatRole: String, Codable, Sendable, Equatable {
-    case user, assistant, tool, compacted, shell, visual, file
+    case user, assistant, tool, compacted, shell, visual, file, notice
     public init(from decoder: Decoder) throws {
         self = ChatRole(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .tool
     }
@@ -377,23 +420,57 @@ public struct ChatMessage: Codable, Sendable, Equatable, Identifiable {
     /// true for a picture Claude Code attached. Its `name` is the file's name; `gone` once it is no longer kept.
     public var file: String? = nil
     public var image: Bool? = nil
+    /// A notice's (role notice): its kind ("error", "peer", "switch") and optional Markdown body (for "peer").
+    public var kind: String? = nil
+    public var body: String? = nil
 }
 
 public enum ChatEvent: Sendable, Equatable {
     case history([ChatMessage]), append([ChatMessage]), reset, unreadable
-    case ack(id: String), failed(id: String, error: String), other
+    case ack(id: String), failed(id: String, error: String)
+    case draft(String), queued([String]), unqueued(id: String, text: String)
+    case meta(effort: String?, cost: Double?)
+    case other
 
-    private struct Wire: Decodable { let type: String; let messages: [ChatMessage]?; let id: String?; let error: String? }
+    private struct TypeOnly: Decodable { let type: String }
+    private struct MessagesWire: Decodable { let messages: [ChatMessage]? }
+    private struct IdWire: Decodable { let id: String? }
+    private struct ErrorWire: Decodable { let id: String?; let error: String? }
+    private struct DraftWire: Decodable { let text: String? }
+    private struct QueuedWire: Decodable { let messages: [String]? }
+    private struct UnqueuedWire: Decodable { let id: String?; let text: String? }
+    private struct MetaWire: Decodable { let effort: String?; let cost: Double? }
 
     public static func decode(_ data: Data) -> ChatEvent {
-        guard let w = try? JSONDecoder().decode(Wire.self, from: data) else { return .other }
-        switch w.type {
-        case "history": return .history(w.messages ?? [])
-        case "append": return .append(w.messages ?? [])
+        let dec = JSONDecoder()
+        guard let t = try? dec.decode(TypeOnly.self, from: data) else { return .other }
+        switch t.type {
+        case "history":
+            guard let w = try? dec.decode(MessagesWire.self, from: data) else { return .other }
+            return .history(w.messages ?? [])
+        case "append":
+            guard let w = try? dec.decode(MessagesWire.self, from: data) else { return .other }
+            return .append(w.messages ?? [])
         case "reset": return .reset
         case "unreadable": return .unreadable
-        case "ack": return w.id.map { .ack(id: $0) } ?? .other
-        case "error": return .failed(id: w.id ?? "", error: w.error ?? "")
+        case "ack":
+            guard let id = (try? dec.decode(IdWire.self, from: data))?.id else { return .other }
+            return .ack(id: id)
+        case "error":
+            guard let w = try? dec.decode(ErrorWire.self, from: data) else { return .other }
+            return .failed(id: w.id ?? "", error: w.error ?? "")
+        case "draft":
+            guard let w = try? dec.decode(DraftWire.self, from: data) else { return .other }
+            return .draft(w.text ?? "")
+        case "queued":
+            guard let w = try? dec.decode(QueuedWire.self, from: data) else { return .other }
+            return .queued(w.messages ?? [])
+        case "unqueued":
+            guard let w = try? dec.decode(UnqueuedWire.self, from: data), let id = w.id else { return .other }
+            return .unqueued(id: id, text: w.text ?? "")
+        case "meta":
+            guard let w = try? dec.decode(MetaWire.self, from: data) else { return .other }
+            return .meta(effort: w.effort, cost: w.cost)
         default: return .other
         }
     }
@@ -437,11 +514,13 @@ public enum ChatCommand: Encodable, Sendable, Equatable {
     case dismiss(id: String, at: Double)
     /// Every question of a dialog at once; `labels` are each question's picked options as shown.
     case answers(id: String, at: Double, answers: [QuestionAnswer], labels: [[String]])
+    /// Pulls queued messages back out of the agent's input box so they can be edited.
+    case unqueue(id: String)
 
     /// What blimpd's ack or error names.
     public var id: String {
         switch self {
-        case let .input(id, _, _), let .answer(id, _, _, _), let .interrupt(id), let .dismiss(id, _), let .answers(id, _, _, _): id
+        case let .input(id, _, _), let .answer(id, _, _, _), let .interrupt(id), let .dismiss(id, _), let .answers(id, _, _, _), let .unqueue(id): id
         }
     }
 
@@ -464,6 +543,8 @@ public enum ChatCommand: Encodable, Sendable, Equatable {
         case let .answers(id, at, answers, labels):
             try c.encode("answer", forKey: .type); try c.encode(id, forKey: .id); try c.encode(at, forKey: .at)
             try c.encode(answers, forKey: .answers); try c.encode(labels, forKey: .labels)
+        case let .unqueue(id):
+            try c.encode("unqueue", forKey: .type); try c.encode(id, forKey: .id)
         }
     }
 }

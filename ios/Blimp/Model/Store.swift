@@ -215,6 +215,8 @@ final class Store {
                 self?.serverHome = health.home
                 await WidgetShare.update(api: api) { self?.server == api.server }
             }
+        case .waiting:
+            break
         case .closed(code: 401):
             connection = .unauthorized
         case .closed:

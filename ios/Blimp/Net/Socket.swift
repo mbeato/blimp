@@ -9,6 +9,7 @@ import Network
 
 enum SocketState: Equatable, Sendable {
     case connecting, open
+    case waiting(until: Date)
     case closed(code: Int)
 }
 
@@ -150,7 +151,9 @@ final class Socket {
             let code = status == 401 || status == 404 ? status ?? 0 : t.closeCode.rawValue
             onState(.closed(code: code))
             if code == 4000 || code == 401 { loop = nil; return }
-            try? await Task.sleep(for: .seconds(Backoff.delay(attempt: attempt)))
+            let delay = Backoff.delay(attempt: attempt)
+            onState(.waiting(until: Date().addingTimeInterval(delay)))
+            try? await Task.sleep(for: .seconds(delay))
             // stopped or replaced by reconnectNow() while it waited, which also reset attempt
             if Task.isCancelled { return }
             attempt += 1

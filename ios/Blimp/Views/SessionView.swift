@@ -138,6 +138,9 @@ private struct ChatContent: View {
             .onChange(of: showsWorking) {
                 if atBottom { proxy.scrollTo(Self.bottom, anchor: .bottom) }
             }
+            .onChange(of: model.liveDraft) { _, text in
+                if !text.isEmpty, atBottom { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+            }
             .overlay { empty }
             .safeAreaInset(edge: .top, spacing: 0) { top }
             .overlay(alignment: .top) {
@@ -174,7 +177,7 @@ private struct ChatContent: View {
                 if let meter = ContextText.meter(model.session?.context) {
                     Menu {
                         Section(meter.label) {
-                            if canAct {
+                            if canHandoff {
                                 Button("Continue in New Session", systemImage: "arrow.forward.circle") { Task { await model.handOff() } }
                                     .disabled(model.session?.handoff?.state == .writing)
                             }
@@ -223,7 +226,7 @@ private struct ChatContent: View {
             voiceNote = nil
             guard let prompt, !promptsSeen.contains(prompt) else { return }
             promptsSeen.append(prompt)
-            if readAloud { Speaker.shared.say(prompt.spoken, id: Self.promptId) }
+            if readAloud { Speaker.shared.say(prompt.spoken(agent: agent), id: Self.promptId) }
         }
         .onChange(of: store.sessions) { _, sessions in noticeOthers(sessions) }
         // Leaving the app or locking the phone stops the mic; the words stay in the box, unsent. Not on
@@ -233,7 +236,7 @@ private struct ChatContent: View {
             if phase == .background, onScreen, !lock.locked { ChatModel.markShown(model.name) }
         }
         .sheet(item: $confirming) { c in
-            RunConfirmSheet(command: c.command, folder: runFolder) { Task { await model.run(c.command) } }
+            RunConfirmSheet(command: c.command, folder: runFolder, agent: agent) { Task { await model.run(c.command) } }
         }
         .task(id: banner) {
             guard banner != nil else { return }
@@ -261,12 +264,27 @@ private struct ChatContent: View {
                     .modifier(BeingRead(reading: Speaker.shared.speakingId == message.id))
             }
         }
+        if !model.liveDraft.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.liveDraft)
+                    .font(.callout)
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("Writing…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityIdentifier("message.draft")
+        }
         if !typable { workingRow }
     }
 
     /// Over the top of the chat: Reconnecting.
     @ViewBuilder private var top: some View {
-        if model.reconnecting && !model.ended { ReconnectingBar() }
+        if model.reconnecting && !model.ended {
+            ReconnectingBar(retryAt: model.retryAt) { model.reconnectNow() }
+        }
     }
 
     /// What sits under the chat: the end of it, a pointer to the Mac, or the prompt and the input box.
@@ -285,7 +303,7 @@ private struct ChatContent: View {
         } else if model.noChat {
             Text("This server's blimpd can't show chats yet. Update it (see the README).").foregroundStyle(.secondary)
         } else if model.starting && startStuck {
-            Text("Claude hasn't started. It may be waiting on a screen only the Mac can answer, like trusting this folder or signing in. Open it on the Mac.")
+            Text("\(agent) hasn't started. It may be waiting on a screen only the Mac can answer, like trusting this folder or signing in. Open it on the Mac.")
                 .foregroundStyle(.secondary)
         } else if model.starting {
             ProgressView()
@@ -297,7 +315,7 @@ private struct ChatContent: View {
                     PromptBar(prompt: prompt, busy: model.answering || model.answered || model.stopping,
                               highlight: guess?.prompt == prompt ? guess?.pick : nil,
                               maxHeight: max(320, screenHeight * 0.6),
-                              sending: model.answering, answered: model.answered, folder: model.session?.git?.cwd, onDeny: { text, shown in await RowActions.deny(name: model.name, shown, text, api: store.api) },
+                              sending: model.answering, answered: model.answered, folder: model.session?.git?.cwd, agent: agent, onDeny: { text, shown in await RowActions.deny(name: model.name, shown, text, api: store.api) },
                               onDismiss: prompt.kind == .trust ? nil : { Task { await model.dismiss(prompt) } }) { pick, shown in
                         guess = nil
                         Task { await model.answer(pick, to: shown) }
@@ -306,10 +324,15 @@ private struct ChatContent: View {
                     }
                     Divider()
                 } else if model.waitingUnknown {
-                    Text("Claude is waiting. Open it on the Mac to answer.").font(.callout).foregroundStyle(.secondary)
+                    Text("\(agent) is waiting. Open it on the Mac to answer.").font(.callout).foregroundStyle(.secondary)
                     Divider()
                 }
                 workingRow
+                if !model.queued.isEmpty {
+                    QueuedStrip(messages: model.queued, busy: model.unqueuing) {
+                        Task { await model.unqueue() }
+                    }
+                }
                 chip
                 if model.session.flatMap(HandoffText.words) == "Writing handoff" {
                     Text("Writing handoff…").font(.caption).foregroundStyle(.secondary)
@@ -320,6 +343,10 @@ private struct ChatContent: View {
                     Text(voiceNote).font(.caption).foregroundStyle(.secondary)
                 }
                 errorLine
+                let runningJobs = (model.session?.jobs ?? []).filter { $0.status == .running }
+                if !runningJobs.isEmpty {
+                    RunningJobsStrip(jobs: runningJobs)
+                }
                 InputBar(
                     text: $draft, sending: model.sendingText || model.redirecting || sendingFiles, listening: micOn || micStopping, onSend: send,
                     onMicDown: micDown, onMicUp: micUp,
@@ -335,14 +362,17 @@ private struct ChatContent: View {
     /// The input box shows (controls' last case), and so does Stop on the working row.
     private var typable: Bool { !model.ended && !model.noChat && !model.starting && !model.macOnly }
 
-    /// Claude runs in it and the phone can type into it: Run, a handoff.
-    private var canAct: Bool { typable && model.session?.isClaude == true }
+    private var agent: String { model.agentName }
+    /// A chat-capable session runs in it and the phone can type into it: Stop, Run.
+    private var canAct: Bool { typable && model.session?.isChatCapable == true }
+    /// Continue in New Session handoff (Claude only, not Antigravity).
+    private var canHandoff: Bool { typable && model.session?.supportsHandoff == true }
 
     /// In the scroll where the phone can't type into the session (no Stop); pinned above the box where it can.
     @ViewBuilder private var workingRow: some View {
         if showsWorking {
-            let onStop: (() -> Void)? = typable ? { Task { await model.stop() } } : nil
-            let redirect = typable && model.working && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let onStop: (() -> Void)? = canAct ? { Task { await model.stop() } } : nil
+            let redirect = canAct && model.working && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let onRedirect: (() -> Void)? = redirect ? { stopAndSend() } : nil
             WorkingRow(waiting: !model.working, step: model.log.latestStep, stopping: model.stopping || model.redirecting,
                        onStop: onStop, onStopAndSend: onRedirect)
@@ -415,7 +445,7 @@ private struct ChatContent: View {
     }
 
     @ViewBuilder private var empty: some View {
-        if model.log.shown.isEmpty && !showsWorking && !model.ended && !model.macOnly && !model.noChat && !model.starting {
+        if model.log.shown.isEmpty && model.liveDraft.isEmpty && !showsWorking && !model.ended && !model.macOnly && !model.noChat && !model.starting {
             if !model.loaded {
                 ProgressView()
             } else {
@@ -467,6 +497,9 @@ private struct ChatContent: View {
             guard UserDefaults.standard.bool(forKey: key) else { return }
             Speaker.shared.say(SpokenText.from(markdown: message.text ?? ""), id: message.id)
         }
+        model.onUnqueued = { text in
+            draft = draft.isEmpty ? text : draft + "\n" + text
+        }
     }
 
     /// Only the session on screen speaks or listens. Gone while you can see it: on screen until now. Not when
@@ -476,6 +509,7 @@ private struct ChatContent: View {
         onScreen = false
         if scenePhase == .active, !lock.locked { ChatModel.markShown(model.name) }
         model.onReply = nil
+        model.onUnqueued = nil
         Speaker.shared.stop()
         if micOn { micUp(.keep) }
     }
@@ -537,7 +571,7 @@ private struct ChatContent: View {
                 // Claude asked something that isn't what the words answer (it came up while listening, or
                 // the phone can't answer it): typing now would land on its prompt. Keep the words, send nothing.
                 draft = words
-                if !heard.isEmpty { voiceNote = "Claude asked something. Nothing was sent." }
+                if !heard.isEmpty { voiceNote = "\(agent) asked something. Nothing was sent." }
             } else if let asked {
                 draft = base
                 if !heard.isEmpty { answerByVoice(heard, to: asked) }
@@ -621,12 +655,114 @@ private struct ChipButton: View {
 }
 
 private struct ReconnectingBar: View {
+    let retryAt: Date?
+    let onTryNow: () -> Void
+
     var body: some View {
-        Text("Reconnecting…")
-            .font(.footnote)
-            .frame(maxWidth: .infinity)
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let secs = retryAt.map { Int($0.timeIntervalSince(context.date).rounded(.up)) } ?? 0
+            HStack(spacing: 8) {
+                Text("Reconnecting…")
+                    .font(.footnote)
+                if secs > 0 {
+                    Text("Trying again in \(secs)s")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Button("Try now", action: onTryNow)
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("reconnectTryNow")
+            }
+            .padding(.horizontal)
             .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
             .background(.bar)
+        }
+    }
+}
+
+/// Messages held queued while the agent finishes its current reply; Edit pulls them back into the input box.
+private struct QueuedStrip: View {
+    let messages: [String]
+    let busy: Bool
+    let onEdit: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "clock")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text("Queued, sends when this reply ends")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button("Edit", action: onEdit)
+                    .font(.caption.weight(.semibold))
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
+                    .accessibilityIdentifier("unqueueButton")
+            }
+            ForEach(Array(messages.enumerated()), id: \.offset) { _, text in
+                Text(text)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(.tertiary, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    )
+            }
+        }
+        .accessibilityIdentifier("queuedStrip")
+    }
+}
+
+/// Active background jobs running for this session, with live elapsed duration.
+private struct RunningJobsStrip: View {
+    let jobs: [Job]
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let now = context.date.timeIntervalSince1970 * 1000
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(jobs) { job in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.mini)
+                            Text(JobsText.kindWord(job.kind))
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text(job.label)
+                                .font(.caption)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text(JobsText.duration(now - job.startedAt))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        if let line = job.lastLine, !line.isEmpty {
+                            Text(line)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .accessibilityIdentifier("runningJobsStrip")
     }
 }
 
