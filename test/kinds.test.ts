@@ -436,3 +436,48 @@ test("a custom kind may say it runs Claude Code as a built-in kind: its sessions
   }
   rmSync(f);
 });
+
+test("launchFor passes --model with --resume when overrideModelOnResume is true and honors claude-glm model override", async () => {
+  const bin = join(home, "bin-override");
+  process.env.SHELL = loginShellWith(bin);
+  program(bin, "claude");
+  program(bin, "agy");
+  program(bin, "claude-router");
+  const customKinds = join(home, "override-kinds.json");
+  writeFileSync(
+    customKinds,
+    JSON.stringify({
+      kinds: [
+        { id: "claude-router", label: "Router", command: ["claude-router"], kind: "claude" },
+        { id: "agy-fast", label: "AGY Fast", command: ["agy", "--model", "gemini-4-carbon"] },
+      ],
+    }),
+  );
+  const zaiHome = mkdtempSync(join(tmpdir(), "blimp-zai-override-"));
+  mkdirSync(join(zaiHome, ".config", "zai"), { recursive: true });
+  writeFileSync(join(zaiHome, ".config", "zai", "key"), "zai-unit-key-0123456789");
+  try {
+    const claude = await launchFor("claude", "conv-1", home, customKinds, () => false, { model: "sonnet", overrideModelOnResume: true });
+    expect(claude.args).toContain("--model");
+    expect(claude.args).toContain("sonnet");
+    expect(claude.args).toContain("--resume");
+    expect(claude.args).toContain("conv-1");
+
+    const agy = await launchFor("antigravity", "agy-1", home, customKinds, () => false, { model: "gemini-4-neon", overrideModelOnResume: true });
+    expect(agy.args).toEqual(["agy", "--model", "gemini-4-neon", "--resume", "agy-1"]);
+
+    const glm = await launchFor("claude-glm", "conv-1", zaiHome, customKinds, () => false, { model: "GLM-5.3-Flash", overrideModelOnResume: true });
+    expect(glm.script).toContain("ANTHROPIC_MODEL='GLM-5.3-Flash'");
+    expect(glm.args).toContain("--resume");
+    expect(glm.args).toContain("conv-1");
+
+    const customClaude = await launchFor("claude-router", "conv-1", home, customKinds, () => false, { model: "sonnet", overrideModelOnResume: true });
+    expect(customClaude.args).toEqual(["blimp", "claude-router", "--model", "sonnet", "--resume", "conv-1"]);
+
+    const customAgySame = await launchFor("agy-fast", "agy-1", home, customKinds, () => false, { model: "gemini-4-carbon", overrideModelOnResume: true });
+    expect(customAgySame.args).toEqual(["blimp", "agy", "--model", "gemini-4-carbon", "--resume", "agy-1"]);
+  } finally {
+    rmSync(zaiHome, { recursive: true, force: true });
+    rmSync(customKinds, { force: true });
+  }
+});

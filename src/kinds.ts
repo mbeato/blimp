@@ -183,14 +183,20 @@ export function listKinds(have: Set<string>, home = homedir(), file = kindsFile(
 // there's a Chrome to run and npx to run that MCP with (browser: whether the first holds; a parameter for tests):
 // Claude Code gets the config file with both then (browser/mcp.json), else the one with blimp's only.
 // opts: a model and an effort for a new Claude Code session, and its own worktree and the worker profile
-// (worker.ts; POST /sessions checked them all). Not on a resume: whether they beat the conversation's own model
-// wasn't checked.
-export type LaunchOptions = { model?: string; effort?: string; worktree?: string; worker?: boolean };
+// (worker.ts; POST /sessions checked them all). Not on a resume unless overrideModelOnResume is set.
+export type LaunchOptions = { model?: string; effort?: string; worktree?: string; worker?: boolean; overrideModelOnResume?: boolean };
 export async function launchFor(id: string, resume?: string, home = homedir(), file = kindsFile(), browser = browserReady, opts: LaunchOptions = {}): Promise<Launch> {
   const have = await installed(file);
   const resumeArgs = resume ? ["--resume", resume] : [];
+  const allowModel = !resume || !!opts.overrideModelOnResume;
   const picked =
-    id === "claude" && !resume ? [...(opts.model ? ["--model", opts.model] : []), ...(opts.effort ? ["--effort", opts.effort] : []), ...workerArgs(opts)] : [];
+    id === "claude"
+      ? [
+          ...(allowModel && opts.model ? ["--model", opts.model] : []),
+          ...(!resume && opts.effort ? ["--effort", opts.effort] : []),
+          ...(!resume ? workerArgs(opts) : []),
+        ]
+      : [];
   const browserMcp = have.has("npx") && browser();
   const claudeArgs = ["claude", "--mcp-config", browserMcp ? browserMcpConfigPath() : mcpConfigPath(), ...picked, ...resumeArgs];
   // The login shell found nothing at all, so it couldn't tell: Claude Code is tried anyway, as
@@ -207,7 +213,7 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
   if (id === "shell") return { args: [] };
   if (id === "claude") return { script: 'exec claude "$@"', args: claudeArgs };
   if (id === "antigravity") {
-    const modelArgs = opts.model && !resume ? ["--model", opts.model] : [];
+    const modelArgs = allowModel && opts.model ? ["--model", opts.model] : [];
     return { script: 'exec agy "$@"', args: ["agy", ...modelArgs, ...resumeArgs] };
   }
   if (id === "codex") {
@@ -230,7 +236,7 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
     // after it: a profile's own ANTHROPIC_BASE_URL can't send the Z.ai key elsewhere. The key itself
     // comes in the environment (never on a command line) under a name no profile sets.
     const { glm } = readKindsFile(file);
-    const model = glm.model || "GLM-5.3";
+    const model = (allowModel && opts.model) || glm.model || "GLM-5.3";
     const set = {
       ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic",
       ANTHROPIC_MODEL: model,
@@ -251,7 +257,9 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
   const customKinds = readKindsFile(file).kinds;
   const custom = customKinds.find((k) => k.id === id)!;
   const canResume = isClaudeKind(id, customKinds) || isAntigravityKind(id, customKinds);
-  return { script: 'exec "$@"', args: ["blimp", ...custom.command, ...(canResume ? resumeArgs : [])], env: custom.env };
+  const customModelArgs =
+    canResume && allowModel && opts.model && customKindModel(custom.command) !== opts.model ? ["--model", opts.model] : [];
+  return { script: 'exec "$@"', args: ["blimp", ...custom.command, ...customModelArgs, ...(canResume ? resumeArgs : [])], env: custom.env };
 }
 
 // True when a custom kind runs the Antigravity CLI (`agy`).

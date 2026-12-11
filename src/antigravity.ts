@@ -106,9 +106,12 @@ const MODEL_CACHE_MAX = 500;
 const SAFE_ID = /^[A-Za-z0-9_.-]+$/;
 const modelCache = new Map<string, string | undefined>();
 
-function scanModel(text: string): string | undefined {
+function scanLastModel(text: string): { planner?: string; fallback?: string } {
+  let planner: string | undefined;
   let fallback: string | undefined;
-  for (const line of text.split("\n")) {
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
     if (!line.includes('"model"')) continue;
     let o: any;
     try {
@@ -118,10 +121,13 @@ function scanModel(text: string): string | undefined {
     }
     const model = typeof o?.model === "string" ? o.model.trim() : "";
     if (!model) continue;
-    if (o.type === "PLANNER_RESPONSE") return model;
+    if (o.type === "PLANNER_RESPONSE") {
+      planner = model;
+      break;
+    }
     fallback ??= model;
   }
-  return fallback;
+  return { planner, fallback };
 }
 
 export function antigravityModel(conversationId: string, dir = antigravityDir()): string | undefined {
@@ -138,12 +144,47 @@ export function antigravityModel(conversationId: string, dir = antigravityDir())
   if (modelCache.has(key)) return modelCache.get(key);
 
   let found: string | undefined;
+  let fallback: string | undefined;
   try {
     const fd = openSync(file, "r");
     try {
-      const buf = Buffer.alloc(Math.min(MODEL_CHUNK, st.size));
-      const n = readSync(fd, buf, 0, buf.length, 0);
-      if (n > 0) found = scanModel(buf.subarray(0, n).toString("utf8"));
+      let end = st.size;
+      let tail = "";
+      while (end > 0) {
+        const start = Math.max(0, end - MODEL_CHUNK);
+        const len = end - start;
+        const buf = Buffer.alloc(len);
+        const n = readSync(fd, buf, 0, len, start);
+        if (n <= 0) break;
+        const chunk = buf.subarray(0, n).toString("utf8") + tail;
+        let complete: string;
+        if (start > 0) {
+          const firstNl = chunk.indexOf("\n");
+          if (firstNl < 0) {
+            tail = chunk;
+            end = start;
+            continue;
+          }
+          tail = chunk.slice(0, firstNl);
+          complete = chunk.slice(firstNl + 1);
+        } else {
+          tail = "";
+          complete = chunk;
+        }
+        const res = scanLastModel(complete);
+        if (res.planner) {
+          found = res.planner;
+          break;
+        }
+        fallback ??= res.fallback;
+        end = start;
+      }
+      if (!found && tail) {
+        const res = scanLastModel(tail);
+        found = res.planner ?? fallback ?? res.fallback;
+      } else {
+        found ??= fallback;
+      }
     } finally {
       closeSync(fd);
     }
@@ -160,6 +201,8 @@ export function antigravityModelLabel(model: string | undefined): string | undef
   const id = model?.trim().replace(/^models\//i, "");
   if (!id) return undefined;
   if (/(?:^|[^a-z])neon(?:$|[^a-z])/i.test(id)) return "Neon";
+  if (/(?:^|[^a-z])hydrogen(?:$|[^a-z])/i.test(id)) return "Hydrogen";
+  if (/(?:^|[^a-z])carbon(?:$|[^a-z])/i.test(id)) return "Carbon";
   if (/(?:^|[^a-z])flash[-_ ]?lite(?:$|[^a-z])/i.test(id)) return "Flash Lite";
   if (/(?:^|[^a-z])flash(?:$|[^a-z])/i.test(id)) return "Flash";
   if (/(?:^|[^a-z])pro(?:$|[^a-z])/i.test(id)) return "Pro";

@@ -143,7 +143,7 @@ describe("antigravityModelLabel", () => {
 });
 
 describe("antigravityModel", () => {
-  test("prefers PLANNER_RESPONSE model, falls back to any line with model, caches by mtime/size, and stops at 64 KB", () => {
+  test("prefers PLANNER_RESPONSE model, falls back to any line with model, caches by mtime/size, and scans past 64 KB", () => {
     const dir = join(root, "agy-model");
     writeTranscript(dir, "c-planner", [
       { type: "USER_INPUT", model: "default-hint", content: "hi" },
@@ -154,13 +154,20 @@ describe("antigravityModel", () => {
     writeTranscript(dir, "c-fallback", [{ type: "METADATA", model: "gemini-3-flash" }]);
     expect(antigravityModel("c-fallback", dir)).toBe("gemini-3-flash");
 
-    // Beyond 64 KB is ignored
+    // Scanning from the tail finds models even after a >64 KB earlier line
     const bigPad = "x".repeat(66 * 1024);
     writeTranscript(dir, "c-far", [
       { type: "USER_INPUT", text: bigPad },
       { type: "PLANNER_RESPONSE", model: "gemini-3-pro" },
     ]);
-    expect(antigravityModel("c-far", dir)).toBeUndefined();
+    expect(antigravityModel("c-far", dir)).toBe("gemini-3-pro");
+
+    // Multi-chunk backward scan finds an earlier PLANNER_RESPONSE when the last >64 KB has no model
+    writeTranscript(dir, "c-early", [
+      { type: "PLANNER_RESPONSE", model: "gemini-3-pro" },
+      { type: "GENERIC", content: bigPad },
+    ]);
+    expect(antigravityModel("c-early", dir)).toBe("gemini-3-pro");
 
     // Cache hit avoids re-reading when stat is unchanged; invalidated when file changes
     const openSpy = spyOn(fs, "openSync");
@@ -193,6 +200,25 @@ describe("antigravityModel", () => {
       expect(antigravityModel(`evict-${i}`, dir)).toBe("gemini-3-flash");
     }
     expect(antigravityModel("evict-0", dir)).toBe("gemini-3-flash");
+  });
+
+  test("antigravityModel returns the latest PLANNER_RESPONSE model even past 64 KB", () => {
+    const dir = mkdtempSync(join(tmpdir(), "blimp-agy-model-"));
+    const id = "conv-switch-1";
+    const logDir = join(dir, "brain", id, ".system_generated", "logs");
+    mkdirSync(logDir, { recursive: true });
+    const pad = "x".repeat(70 * 1024);
+    const lines = [
+      JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", model: "gemini-4-carbon-medium", content: pad }),
+      JSON.stringify({ step_index: 2, type: "GENERIC", content: "tool output" }),
+      JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", model: "gemini-4-neon-high", content: "done" }),
+    ];
+    writeFileSync(join(logDir, "transcript.jsonl"), lines.join("\n") + "\n");
+    try {
+      expect(antigravityModel(id, dir)).toBe("gemini-4-neon-high");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

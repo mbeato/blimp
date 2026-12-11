@@ -137,9 +137,22 @@ export function replyEvent(line: string): { asked: true } | { reply: string; cwd
   if (text.trim()) return { reply: text, ...(typeof r.cwd === "string" && { cwd: r.cwd }) };
 }
 
+export function agyReplyEvent(line: string): { asked: true } | { reply: string; cwd?: string } | undefined {
+  const mark = line.includes(MARK);
+  if (!mark && !line.includes('"PLANNER_RESPONSE"')) return;
+  let r: any;
+  try {
+    r = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (mark && r?.type === "USER_INPUT" && typeof r.content === "string" && r.content.includes(MARK)) return { asked: true };
+  if (r?.type === "PLANNER_RESPONSE" && typeof r.content === "string" && r.content.trim()) return { reply: r.content };
+}
+
 // The complete lines added to a transcript since offset (at most about CHUNK bytes, unless one line is
 // longer), and the offset after them. An unfinished last line is read next time.
-function newLines(file: string, offset: number): { lines: string[]; offset: number } {
+export function readNewLines(file: string, offset: number): { lines: string[]; offset: number } {
   const size = statSync(file).size;
   if (size <= offset) return { lines: [], offset: Math.min(offset, size) };
   const fd = openSync(file, "r");
@@ -211,7 +224,7 @@ export async function handoffTick(deps: Deps = real, file = handoffsFile()) {
       if (!f || f.key !== key) follows.set(p, (f = { key, offset: h.offset, asked: false }));
       let found: string | undefined;
       try {
-        for (let read = newLines(h.transcript, f.offset); read.lines.length && !found; read = newLines(h.transcript, f.offset)) {
+        for (let read = readNewLines(h.transcript, f.offset); read.lines.length && !found; read = readNewLines(h.transcript, f.offset)) {
           f.offset = read.offset;
           for (const line of read.lines) {
             const e = replyEvent(line);

@@ -34,9 +34,12 @@ export type VisualMessage = { id: string; at: number; role: "visual"; title: str
 // A file you sent with a message, from blimp's uploads folder (uploads.ts): a picture Claude Code attached, or a
 // file whose path went in the message (a video). gone: it is no longer kept.
 export type FileMessage = { id: string; at: number; role: "file"; file: string; name: string; image?: true; summary: string; gone?: true };
-// A line the chat shows that nobody typed or wrote as a reply (an Antigravity session's): why a reply failed
-// (kind "error"), or a message from another session (kind "peer", its text in body). Apps that don't know it drop it.
-export type NoticeMessage = { id: string; at: number; role: "notice"; kind: "error" | "peer"; text: string; body?: string };
+// A line the chat shows that nobody typed or wrote as a reply (an Antigravity session's, or a model switch):
+// why a reply failed (kind "error"), a message from another session (kind "peer", its text in body), or a
+// model/tool switch divider (kind "switch", optional handoff file or inline inPlace flag). Apps that don't know it drop it.
+export type NoticeMessage =
+  | { id: string; at: number; role: "notice"; kind: "error" | "peer"; text: string; body?: string }
+  | { id: string; at: number; role: "notice"; kind: "switch"; text: string; file?: string; inPlace?: true };
 export type ChatMessage =
   | { id: string; at: number; role: "user"; text: string }
   | { id: string; at: number; role: "assistant"; text: string; model?: string; durationMs?: number }

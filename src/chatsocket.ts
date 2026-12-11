@@ -17,6 +17,8 @@ import { boxText, draftFrom, queuedFrom, sameStart } from "./draft";
 import { cleanText } from "./prompt";
 import { isClaudeKind, readKindsFile } from "./kinds";
 import { chatable, claudeDir, type Session, transcriptPath, zmxOutput } from "./sessions";
+import { isSwapping, isSwitching, switchRevision } from "./switcher";
+import { prefixMessages, readThreadHistory, threadSegmentCount } from "./threads";
 import { Asking, findSession, forget, release, typed, type Typist, typist, wasTyped } from "./typing";
 import { isUpload, MAX_FILES } from "./uploads";
 import { readPrices } from "./usage/prices";
@@ -46,6 +48,10 @@ export type ChatData = {
   subagents?: Map<string, SubagentScan>; // incremental cost scans per Claude subagent transcript
   hot?: number; // read the screen until this time, though the status doesn't say working yet
   screen?: (name: string) => Promise<string>; // the session's screen as text; a test's stand-in
+  find?: (name: string) => Promise<Session | undefined>; // session lookup; a test's stand-in
+  threadsFile?: string; // persisted thread history path; a test's stand-in
+  switchRev?: number; // last loaded switchRevision(name)
+  segCount?: number; // prior thread segment count for ID prefixing
 };
 
 export const chatData = (name: string, drafts = false): ChatData => ({ kind: "chat", name, ticks: 0, typist: typist(name), ...(drafts && { drafts }) });
@@ -126,7 +132,7 @@ async function unqueue(d: ChatData, id: string): Promise<string> {
       d.typist,
       id,
       async () => {
-        const now = await find(d.name);
+        const now = await (d.find ?? find)(d.name);
         if (now?.state === "waiting") throw asking(now);
         const s = await screen();
         if (!queuedFrom(s).length) throw new Error("nothing is queued any more");
@@ -283,7 +289,7 @@ function sendMeta(ws: ServerWebSocket<ChatData>) {
   send(ws, { type: "meta", ...d.meta });
 }
 
-// The current conversation from the start: the last 200 messages.
+// The current conversation from the start: the last 200 messages (stitched across model/tool switches).
 async function loadHistory(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
   const s = d.session!;
@@ -296,17 +302,26 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
   d.logged = undefined;
   d.meta = undefined;
   d.subagents = undefined;
-  if (!served(s)) return send(ws, { type: "unreadable" });
+  const segCount = threadSegmentCount(d.name, d.threadsFile);
+  d.segCount = segCount;
+  d.switchRev = switchRevision(d.name);
+  if (!served(s) && !(isChat(s) && segCount > 0)) return send(ws, { type: "unreadable" });
   d.file = s.sessionId ? logFile(s, s.sessionId) : undefined;
   if (!d.file) {
-    // A new session has no transcript until its first message: an empty chat, then tick appends.
+    // A new session has no transcript until its first message: send any stitched prior segments, then tick appends.
     d.fresh = true;
-    return send(ws, { type: "history", messages: [] });
+    const messages =
+      segCount > 0 ? await readThreadHistory(d.name, [], s.cwd ?? s.dir, HISTORY, d.threadsFile, () => !!d.closed) : [];
+    if (d.closed) return;
+    return send(ws, { type: "history", messages });
   }
   d.scan = scanFor(s);
   try {
-    const messages = await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed);
-    noteLogged(d, messages);
+    const liveMsgs = await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed);
+    if (d.closed) return;
+    const messages = await readThreadHistory(d.name, liveMsgs, s.cwd ?? s.dir, HISTORY, d.threadsFile, () => !!d.closed);
+    if (d.closed) return;
+    noteLogged(d, liveMsgs);
     send(ws, { type: "history", messages });
     sendMeta(ws);
   } catch {
@@ -322,16 +337,23 @@ async function tick(ws: ServerWebSocket<ChatData>) {
   d.busy = true;
   try {
     if (d.ticks++ % 4 === 0) {
-      const s = await find(d.name);
+      const s = await (d.find ?? find)(d.name);
       if (d.closed) return;
       if (!s) {
+        if (isSwapping(d.name)) return;
         d.closed = true;
         forget(d.name);
         return ws.close(4000, "ended");
       }
-      const changed = s.sessionId !== d.session?.sessionId;
+      if (isSwapping(d.name)) return;
+      const prev = d.session;
+      const changed =
+        !!prev && (s.sessionId !== prev.sessionId || s.harness !== prev.harness || switchRevision(d.name) !== d.switchRev);
       d.session = s;
-      if (changed) {
+      if (!prev) {
+        if (served(s) || (isChat(s) && threadSegmentCount(d.name, d.threadsFile) > 0)) await loadHistory(ws);
+        else send(ws, isChat(s) && s.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
+      } else if (changed) {
         send(ws, { type: "reset" });
         await loadHistory(ws);
       } else if (isChat(s) && s.sessionId && !d.scan) {
@@ -343,13 +365,14 @@ async function tick(ws: ServerWebSocket<ChatData>) {
         } else if (file && existsSync(file)) await loadHistory(ws); // it wasn't readable when the socket opened
       }
     }
-    if (d.file && d.scan) {
-      const add: ChatMessage[] = readAppended(d.file, d.scan);
-      noteLogged(d, add);
+    if (d.file && d.scan && !isSwapping(d.name)) {
+      const rawAdd: ChatMessage[] = readAppended(d.file, d.scan);
+      noteLogged(d, rawAdd);
+      const add = prefixMessages(rawAdd, d.segCount ?? 0);
       if (add.length) send(ws, { type: "append", messages: add });
       sendMeta(ws);
     }
-    await sendScreen(ws);
+    if (!isSwapping(d.name)) await sendScreen(ws);
   } catch {
   } finally {
     d.busy = false;
@@ -364,13 +387,18 @@ export function openChat(ws: ServerWebSocket<ChatData>) {
 async function start(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
   try {
-    d.session = await find(d.name);
+    d.session = await (d.find ?? find)(d.name);
     if (d.closed) return;
     if (!d.session) {
+      if (isSwapping(d.name)) {
+        d.timer = setInterval(() => tick(ws), 250);
+        return;
+      }
       d.closed = true;
       return ws.close(4000, "ended");
     }
-    if (served(d.session)) await loadHistory(ws);
+    const segCount = threadSegmentCount(d.name, d.threadsFile);
+    if (served(d.session) || (isChat(d.session) && segCount > 0)) await loadHistory(ws);
     // Claude asks whether to trust its folder before it has a conversation: an empty one, like a new session's.
     else send(ws, isChat(d.session) && d.session.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
     if (d.closed) return; // closed while the history was read
@@ -406,9 +434,12 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
   const d = ws.data;
   try {
     await d.opened;
+    if (isSwitching(d.name) && (m.type === "input" || m.type === "answer")) {
+      return fail("Switching models — try again in a moment");
+    }
     if (!d.session || !served(d.session)) {
       // Before Claude has a conversation, the one thing to answer is its folder trust question.
-      const current = m.type !== "interrupt" ? await find(d.name) : undefined;
+      const current = m.type !== "interrupt" ? await (d.find ?? find)(d.name) : undefined;
       const trust = !!current && isChat(current) && current.prompt?.kind === "trust";
       if (trust && m.type === "input") return fail("Claude is asking something. Answer it first.");
       if (!trust || m.type !== "answer") return fail("open this session on the Mac");
@@ -435,7 +466,7 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
         d.typist,
         id,
         async () => {
-          const s = await find(d.name);
+          const s = await (d.find ?? find)(d.name);
           if (s?.state === "waiting") throw asking(s);
           d.typist.out = "";
           return [...(files as string[]).map((f) => "\x1b[200~" + f + " \x1b[201~"), "\x1b[200~" + text + "\x1b[201~\r"];
@@ -443,7 +474,7 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
         async (part) => {
           // agy shows no [Image #n] mark to wait for.
           if (PICTURE.test(files[part - 1] as string) && !isAgy(d.session!)) marks = await attached(d.typist, marks);
-          const s = await find(d.name);
+          const s = await (d.find ?? find)(d.name);
           if (s?.state === "waiting") throw asking(s);
         },
       );

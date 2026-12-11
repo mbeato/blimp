@@ -1,0 +1,578 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HttpError } from "../src/files";
+import { agyReplyEvent, handoffText, readNewLines } from "../src/handoff";
+import { type Session } from "../src/sessions";
+import {
+  allSwappingSnapshots,
+  cancelSwitch,
+  isSwapping,
+  isSwitching,
+  resetSwitcherForTests,
+  startSwitch,
+  swappingSnapshot,
+  switchRevision,
+  switchStrategy,
+  switchView,
+  type SwitchDeps,
+} from "../src/switcher";
+import { readThreads } from "../src/threads";
+
+const dirs: string[] = [];
+function tempDir(prefix = "blimp-sw-"): string {
+  const d = mkdtempSync(join(tmpdir(), prefix));
+  dirs.push(d);
+  return d;
+}
+
+function makeFakeBinDir(root: string): { bin: string; shell: string } {
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const name of ["claude", "agy"]) {
+    const p = join(bin, name);
+    writeFileSync(p, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  }
+  const shell = join(root, "fake-shell.sh");
+  writeFileSync(
+    shell,
+    `#!/bin/sh
+PATH="${bin}:$PATH"
+export PATH
+shift
+exec /bin/sh "$@"
+`,
+    { mode: 0o755 },
+  );
+  return { bin, shell };
+}
+
+function baseSession(overrides: Partial<Session> = {}): Session {
+  return {
+    name: "proj-100000",
+    pid: 1234,
+    clients: 0,
+    created: 1700000000,
+    dir: "/tmp/proj",
+    cmd: "claude",
+    kind: "claude",
+    harness: "claude",
+    chat: true,
+    pill: { harness: "claude", text: "Claude · Opus" },
+    sessionId: "11111111-1111-1111-1111-111111111111",
+    title: "Fix login flow",
+    status: "idle",
+    state: "done",
+    unread: false,
+    model: "claude-opus-5-5",
+    ...overrides,
+  };
+}
+
+const until = async (fn: () => boolean, what: string, ms = 3000) => {
+  for (const end = Date.now() + ms; !fn(); await Bun.sleep(10)) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+  }
+};
+
+afterEach(() => {
+  resetSwitcherForTests();
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+
+describe("agyReplyEvent and readNewLines", () => {
+  test("recognizes USER_INPUT handoff prompt and PLANNER_RESPONSE reply", () => {
+    const prompt = handoffText(new Date("2026-12-11T10:00:00Z"));
+    expect(agyReplyEvent(JSON.stringify({ step_index: 1, type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>` }))).toEqual({ asked: true });
+    expect(agyReplyEvent(JSON.stringify({ step_index: 2, type: "USER_INPUT", content: prompt }))).toEqual({ asked: true });
+    expect(agyReplyEvent(JSON.stringify({ step_index: 3, type: "USER_INPUT", content: "hello" }))).toBeUndefined();
+    expect(agyReplyEvent(JSON.stringify({ step_index: 4, type: "SYSTEM_MESSAGE", content: prompt }))).toBeUndefined();
+    expect(agyReplyEvent(JSON.stringify({ step_index: 5, type: "GENERIC", content: prompt }))).toBeUndefined();
+    expect(agyReplyEvent(JSON.stringify({ step_index: 6, type: "PLANNER_RESPONSE", content: "notes/2026-12-11/HANDOFF-a.md" }))).toEqual({
+      reply: "notes/2026-12-11/HANDOFF-a.md",
+    });
+    expect(agyReplyEvent(JSON.stringify({ step_index: 7, type: "PLANNER_RESPONSE", content: "  ", tool_calls: [{ name: "write_file" }] }))).toBeUndefined();
+    expect(agyReplyEvent("{bad json")).toBeUndefined();
+  });
+
+  test("readNewLines reads only complete lines and returns updated byte offset", () => {
+    const dir = tempDir();
+    const file = join(dir, "log.jsonl");
+    writeFileSync(file, '{"a":1}\n{"b":');
+    const r1 = readNewLines(file, 0);
+    expect(r1.lines).toEqual(['{"a":1}']);
+    appendFileSync(file, '2}\n');
+    const r2 = readNewLines(file, r1.offset);
+    expect(r2.lines).toEqual(['{"b":2}']);
+    expect(readNewLines(file, r2.offset).lines).toEqual([]);
+  });
+});
+
+describe("switchStrategy", () => {
+  test("selects direct for empty chat, in-place for same harness, handoff for cross-harness", () => {
+    expect(switchStrategy({ kind: "claude", harness: "claude", empty: true }, { kind: "antigravity", harness: "antigravity" })).toBe("direct");
+    expect(switchStrategy({ kind: "claude", harness: "claude", empty: true }, { kind: "claude", harness: "claude" })).toBe("direct");
+
+    expect(switchStrategy({ kind: "claude", harness: "claude", empty: false }, { kind: "claude", harness: "claude" })).toBe("in-place");
+    expect(switchStrategy({ kind: "claude", harness: "claude", empty: false }, { kind: "claude-glm", harness: "glm" })).toBe("in-place");
+    expect(switchStrategy({ kind: "claude-glm", harness: "glm", empty: false }, { kind: "claude", harness: "claude" })).toBe("in-place");
+    expect(switchStrategy({ kind: "antigravity", harness: "antigravity", empty: false }, { kind: "antigravity", harness: "antigravity" })).toBe("in-place");
+
+    expect(switchStrategy({ kind: "claude", harness: "claude", empty: false }, { kind: "antigravity", harness: "antigravity" })).toBe("handoff");
+    expect(switchStrategy({ kind: "claude-glm", harness: "glm", empty: false }, { kind: "antigravity", harness: "antigravity" })).toBe("handoff");
+    expect(switchStrategy({ kind: "antigravity", harness: "antigravity", empty: false }, { kind: "claude", harness: "claude" })).toBe("handoff");
+    expect(switchStrategy({ kind: "claude", harness: "claude", empty: false }, { kind: "antigravity", harness: "antigravity" }, true)).toBe("direct");
+  });
+});
+
+describe("switcher state machine", () => {
+  function setupEnv(opts: { agy?: boolean; empty?: boolean; kind?: string; harness?: "claude" | "glm" | "antigravity"; model?: string; sessionId?: string } = {}) {
+    const root = tempDir("blimp-sw-env-");
+    const home = join(root, "home");
+    const proj = join(root, "proj");
+    const claude = join(root, "claude");
+    const agy = join(root, "agy");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(proj, { recursive: true });
+    mkdirSync(join(claude, "projects", "p"), { recursive: true });
+    mkdirSync(join(agy, "brain"), { recursive: true });
+    mkdirSync(join(home, ".config", "zai"), { recursive: true });
+    writeFileSync(join(home, ".config", "zai", "key"), "zai-test-key-0123456789");
+
+    const kindsPath = join(root, "kinds.json");
+    const threadsPath = join(root, "threads.json");
+    const sid = opts.sessionId === "" ? undefined : (opts.sessionId ?? "11111111-1111-1111-1111-111111111111");
+    let transcript: string | undefined;
+    if (sid && !opts.agy) {
+      transcript = join(claude, "projects", "p", `${sid}.jsonl`);
+      writeFileSync(
+        transcript,
+        opts.empty
+          ? ""
+          : [
+              JSON.stringify({ type: "user", uuid: "u1", timestamp: "2026-12-11T10:00:00Z", message: { content: "hi" } }),
+              JSON.stringify({ type: "assistant", uuid: "a1", timestamp: "2026-12-11T10:00:02Z", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "hello" }] } }),
+            ].join("\n") + "\n",
+      );
+    } else if (sid && opts.agy) {
+      const logDir = join(agy, "brain", sid, ".system_generated", "logs");
+      mkdirSync(logDir, { recursive: true });
+      transcript = join(logDir, "transcript_full.jsonl");
+      writeFileSync(
+        transcript,
+        opts.empty
+          ? ""
+          : [
+              JSON.stringify({ step_index: 0, type: "USER_INPUT", created_at: "2026-12-11T10:00:00Z", content: "<USER_REQUEST>\nhi\n</USER_REQUEST>" }),
+              JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", created_at: "2026-12-11T10:00:02Z", model: "gemini-4-neon-high", content: "hello" }),
+            ].join("\n") + "\n",
+      );
+    }
+
+    const harness = opts.harness ?? (opts.agy ? "antigravity" : "claude");
+    const kind = opts.kind ?? (opts.agy ? "antigravity" : "claude");
+    let session: Session | undefined = baseSession({
+      dir: proj,
+      kind,
+      harness,
+      model: opts.model ?? (opts.agy ? "gemini-4-neon-high" : "claude-opus-5-5"),
+      pill: { harness, text: opts.agy ? "AGY · Neon" : "Claude · Opus" },
+      sessionId: sid,
+      transcript: opts.agy ? undefined : transcript,
+    });
+
+    const kills: { name: string; opts?: { preserveThread?: boolean } }[] = [];
+    const starts: { dir: string; opts: any }[] = [];
+    const typed: { name: string; text: string; enter: boolean }[] = [];
+    const interrupts: string[] = [];
+    let changes = 0;
+
+    const deps: SwitchDeps = {
+      find: async () => session,
+      installed: async () => new Set(["claude", "agy"]),
+      home,
+      kindsFile: kindsPath,
+      claudeDir: claude,
+      agyDir: agy,
+      threadsFile: threadsPath,
+      launchFor: async (k, resume, h, f, _b, lo) => {
+        if (k === "antigravity") {
+          return {
+            script: 'exec agy "$@"',
+            args: ["agy", ...((!resume || lo?.overrideModelOnResume) && lo?.model ? ["--model", lo.model] : []), ...(resume ? ["--resume", resume] : [])],
+          };
+        }
+        if (k === "claude-glm") {
+          const m = ((!resume || lo?.overrideModelOnResume) && lo?.model) || "GLM-5.3";
+          return {
+            script: `export ANTHROPIC_MODEL='${m}'; exec claude "$@"`,
+            args: ["claude", ...(resume ? ["--resume", resume] : [])],
+            env: { BLIMP_ZAI_TOKEN: "zai-test-key-0123456789" },
+          };
+        }
+        return {
+          script: 'exec claude "$@"',
+          args: ["claude", ...((!resume || lo?.overrideModelOnResume) && lo?.model ? ["--model", lo.model] : []), ...(resume ? ["--resume", resume] : [])],
+        };
+      },
+      killSession: async (n, o) => {
+        kills.push({ name: n, opts: o });
+        expect(isSwapping(n)).toBe(true);
+        expect(swappingSnapshot(n)?.name).toBe(n);
+        expect(allSwappingSnapshots().map((s) => s.name)).toContain(n);
+      },
+      startSession: async (d, o) => {
+        starts.push({ dir: d, opts: o });
+        expect(isSwapping(o.name)).toBe(true);
+        return o.name;
+      },
+      typeInto: async (n, text, o) => {
+        typed.push({ name: n, text, enter: o.enter });
+      },
+      interrupt: async (n) => {
+        interrupts.push(n);
+      },
+      pollIntervalMs: 15,
+      handoffTimeoutMs: 500,
+      onChange: () => {
+        changes++;
+      },
+    };
+
+    return {
+      root,
+      home,
+      proj,
+      claude,
+      agy,
+      threadsPath,
+      transcript,
+      sid,
+      getSession: () => session,
+      setSession: (s: Session | undefined) => {
+        session = s;
+      },
+      kills,
+      starts,
+      typed,
+      interrupts,
+      getChanges: () => changes,
+      deps,
+    };
+  }
+
+  test("same-harness Claude Opus -> Sonnet switches in place with --resume and --model", async () => {
+    const env = setupEnv();
+    const res = await startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env.deps);
+    expect(res).toEqual({
+      state: "swapping",
+      targetKind: "claude",
+      targetModel: "sonnet",
+      targetLabel: "Claude · Sonnet",
+      mode: "in-place",
+    });
+    expect(env.typed).toEqual([]);
+    expect(env.kills).toEqual([{ name: "proj-100000", opts: { preserveThread: true } }]);
+    expect(env.starts).toHaveLength(1);
+    expect(env.starts[0].opts).toMatchObject({
+      name: "proj-100000",
+      exact: true,
+      kind: "claude",
+      resume: env.sid,
+    });
+    expect(env.starts[0].opts.run.args).toEqual(["claude", "--model", "sonnet", "--resume", env.sid]);
+    expect(isSwapping("proj-100000")).toBe(false);
+    expect(isSwitching("proj-100000")).toBe(false);
+    expect(switchView("proj-100000")).toBeUndefined();
+    expect(switchRevision("proj-100000")).toBe(1);
+    expect(env.getChanges()).toBeGreaterThanOrEqual(2);
+
+    const th = readThreads(env.threadsPath)["proj-100000"];
+    expect(th.title).toBe("Fix login flow");
+    expect(th.segments).toEqual([]);
+    expect(th.notices).toHaveLength(1);
+    expect(th.notices![0].text).toBe("Switched to Claude · Sonnet");
+  });
+
+  test("same-harness Claude -> GLM resumes same sessionId with ANTHROPIC_MODEL and no handoff", async () => {
+    const env = setupEnv();
+    await startSwitch("proj-100000", { kind: "claude-glm", model: "GLM-5.3-Flash" }, env.deps);
+    expect(env.typed).toEqual([]);
+    expect(env.starts[0].opts.kind).toBe("claude-glm");
+    expect(env.starts[0].opts.resume).toBe(env.sid);
+    expect(env.starts[0].opts.run.script).toContain("ANTHROPIC_MODEL='GLM-5.3-Flash'");
+    expect(env.starts[0].opts.run.args).toContain("--resume");
+    expect(env.starts[0].opts.run.args).toContain(env.sid);
+    expect(readThreads(env.threadsPath)["proj-100000"].notices?.[0].text).toBe("Switched to GLM 5.3-Flash");
+  });
+
+  test("same-harness Antigravity Neon -> Hydrogen switches in place via agy --model --resume", async () => {
+    const env = setupEnv({ agy: true });
+    await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-hydrogen" }, env.deps);
+    expect(env.typed).toEqual([]);
+    expect(env.starts[0].opts.kind).toBe("antigravity");
+    expect(env.starts[0].opts.resume).toBe(env.sid);
+    expect(env.starts[0].opts.run.args).toEqual(["agy", "--model", "gemini-4-hydrogen", "--resume", env.sid]);
+    expect(readThreads(env.threadsPath)["proj-100000"].notices?.[0].text).toBe("Switched to AGY · Hydrogen");
+  });
+
+  test("same-harness without sessionId falls back to direct start without --resume", async () => {
+    const env = setupEnv({ sessionId: "" });
+    const res = await startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env.deps);
+    expect((res as any).mode).toBe("direct");
+    expect(env.starts[0].opts.resume).toBeUndefined();
+    expect(env.starts[0].opts.run.args).toEqual(["claude", "--model", "sonnet"]);
+    expect(readThreads(env.threadsPath)["proj-100000"]).toBeUndefined();
+  });
+
+  test("cross-harness Claude -> Antigravity writes handoff, saves ThreadSegment, and starts agy with --prompt-interactive", async () => {
+    const env = setupEnv();
+    const res = await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, env.deps);
+    expect(res).toEqual({
+      state: "writing",
+      targetKind: "antigravity",
+      targetModel: "gemini-4-neon",
+      targetLabel: "AGY · Neon",
+      mode: "handoff",
+    });
+    expect(isSwitching("proj-100000")).toBe(true);
+    expect(isSwapping("proj-100000")).toBe(false);
+    expect(env.typed).toHaveLength(1);
+    expect(env.typed[0].enter).toBe(true);
+    expect(env.typed[0].text).toContain("Write a handoff so a fresh session can continue this work");
+
+    const notesDir = join(env.proj, "notes", "2026-12-11");
+    mkdirSync(notesDir, { recursive: true });
+    const handoffFile = join(notesDir, "HANDOFF-login.md");
+    writeFileSync(handoffFile, "# Handoff\n");
+
+    // A reply from before asked does not trigger swap; once asked + reply arrives, swap runs.
+    appendFileSync(
+      env.transcript!,
+      [
+        JSON.stringify({ type: "assistant", uuid: "pre", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "notes/2026-12-11/HANDOFF-login.md" }] } }),
+        JSON.stringify({ type: "user", uuid: "u2", message: { content: env.typed[0].text } }),
+        JSON.stringify({ type: "assistant", uuid: "a2", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "notes/2026-12-11/HANDOFF-login.md" }] } }),
+      ].join("\n") + "\n",
+    );
+
+    await until(() => switchRevision("proj-100000") === 1, "cross-harness swap completion");
+    expect(isSwitching("proj-100000")).toBe(false);
+    expect(env.kills).toEqual([{ name: "proj-100000", opts: { preserveThread: true } }]);
+    expect(env.starts).toHaveLength(1);
+    expect(env.starts[0].opts.kind).toBe("antigravity");
+    expect(env.starts[0].opts.resume).toBeUndefined();
+    expect(env.starts[0].opts.run.args).toEqual([
+      "agy",
+      "--model",
+      "gemini-4-neon",
+      "--prompt-interactive=Read notes/2026-12-11/HANDOFF-login.md and do it",
+    ]);
+
+    const rec = readThreads(env.threadsPath)["proj-100000"];
+    expect(rec.title).toBe("Fix login flow");
+    expect(rec.segments).toHaveLength(1);
+    expect(rec.segments[0]).toMatchObject({
+      kind: "claude",
+      harness: "claude",
+      model: "claude-opus-5-5",
+      label: "Claude · Opus",
+      sessionId: env.sid,
+      logFile: env.transcript,
+      switchedTo: "AGY · Neon",
+      handoffFile: "notes/2026-12-11/HANDOFF-login.md",
+    });
+  });
+
+  test("cross-harness Antigravity -> Claude watches agy transcript and passes -- <prompt> to claude", async () => {
+    const env = setupEnv({ agy: true });
+    const res = await startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env.deps);
+    expect((res as any).state).toBe("writing");
+
+    const notesDir = join(env.proj, "notes", "2026-12-11");
+    mkdirSync(notesDir, { recursive: true });
+    writeFileSync(join(notesDir, "HANDOFF-agy.md"), "# From agy\n");
+    appendFileSync(
+      env.transcript!,
+      [
+        JSON.stringify({ step_index: 2, type: "USER_INPUT", content: `<USER_REQUEST>\n${env.typed[0].text}\n</USER_REQUEST>` }),
+        JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", model: "gemini-4-neon-high", content: "notes/2026-12-11/HANDOFF-agy.md" }),
+      ].join("\n") + "\n",
+    );
+
+    await until(() => switchRevision("proj-100000") === 1, "agy -> claude swap completion");
+    expect(env.starts[0].opts.kind).toBe("claude");
+    expect(env.starts[0].opts.run.args).toEqual(["claude", "--model", "sonnet", "--", "Read notes/2026-12-11/HANDOFF-agy.md and do it"]);
+    const rec = readThreads(env.threadsPath)["proj-100000"];
+    expect(rec.segments[0]).toMatchObject({
+      kind: "antigravity",
+      harness: "antigravity",
+      logFile: env.transcript,
+      switchedTo: "Claude · Sonnet",
+      handoffFile: "notes/2026-12-11/HANDOFF-agy.md",
+    });
+  });
+
+  test("empty chat cross-harness skips handoff and switches directly without recording segment", async () => {
+    const env = setupEnv({ empty: true });
+    const res = await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, env.deps);
+    expect(res).toEqual({
+      state: "swapping",
+      targetKind: "antigravity",
+      targetModel: "gemini-4-neon",
+      targetLabel: "AGY · Neon",
+      mode: "direct",
+    });
+    expect(env.typed).toEqual([]);
+    expect(env.starts[0].opts.run.args).toEqual(["agy", "--model", "gemini-4-neon"]);
+    expect(readThreads(env.threadsPath)["proj-100000"]).toBeUndefined();
+  });
+
+  test("validates 400 on worker/non-chat/bad target, 409 on working/waiting/overlapping, and returns unchanged", async () => {
+    const env = setupEnv();
+    expect(await startSwitch("proj-100000", { kind: "claude", model: "opus" }, env.deps)).toEqual({ status: "unchanged" });
+
+    env.setSession(baseSession({ dir: env.proj, state: "working" }));
+    await expect(startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env.deps)).rejects.toMatchObject({ status: 409 });
+
+    env.setSession(baseSession({ dir: env.proj, state: "waiting", prompt: { kind: "other", answerable: false, at: 1000 } }));
+    await expect(startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env.deps)).rejects.toMatchObject({ status: 409 });
+
+    env.setSession(baseSession({ dir: env.proj, worker: true }));
+    await expect(startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env.deps)).rejects.toMatchObject({ status: 400 });
+
+    env.setSession(baseSession({ dir: env.proj, kind: "shell", harness: "shell", chat: undefined }));
+    await expect(startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env.deps)).rejects.toMatchObject({ status: 400 });
+
+    env.setSession(undefined);
+    await expect(startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env.deps)).rejects.toMatchObject({ status: 404 });
+
+    // Overlapping switch during writing
+    const env2 = setupEnv();
+    await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, env2.deps);
+    await expect(startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env2.deps)).rejects.toMatchObject({ status: 409 });
+  });
+
+  test("cancelSwitch interrupts during writing, clears state, and rejects 409 while swapping", async () => {
+    const env = setupEnv();
+    await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, env.deps);
+    await cancelSwitch("proj-100000", env.deps);
+    expect(env.interrupts).toEqual(["proj-100000"]);
+    expect(isSwitching("proj-100000")).toBe(false);
+    expect(switchView("proj-100000")).toBeUndefined();
+    expect(env.kills).toEqual([]);
+    await expect(cancelSwitch("proj-100000", env.deps)).rejects.toMatchObject({ status: 404 });
+
+    // Reject 409 while swapping
+    const env2 = setupEnv();
+    let seen409 = false;
+    env2.deps.startSession = async (d, o) => {
+      try {
+        await cancelSwitch(o.name, env2.deps);
+      } catch (e) {
+        seen409 = e instanceof HttpError && e.status === 409;
+      }
+      return o.name;
+    };
+    await startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env2.deps);
+    expect(seen409).toBe(true);
+  });
+
+  test("handoff failure (limit stop or timeout) sets failed state without killing session, and skipHandoff retries directly", async () => {
+    const env = setupEnv();
+    await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, env.deps);
+    env.setSession(baseSession({ dir: env.proj, transcript: env.transcript, limit: {} }));
+    await until(() => switchView("proj-100000")?.state === "failed", "failed on limit");
+    expect(env.kills).toEqual([]);
+    expect(isSwitching("proj-100000")).toBe(false);
+    expect(switchView("proj-100000")?.error).toContain("limit");
+
+    // Now retry with skipHandoff: true
+    env.setSession(baseSession({ dir: env.proj, transcript: env.transcript }));
+    const res = await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon", skipHandoff: true }, env.deps);
+    expect((res as any).mode).toBe("direct");
+    expect(env.kills).toHaveLength(1);
+    expect(env.starts[0].opts.run.args).toEqual(["agy", "--model", "gemini-4-neon"]);
+    const rec = readThreads(env.threadsPath)["proj-100000"];
+    expect(rec.segments).toHaveLength(1);
+    expect(rec.segments[0].handoffFile).toBeUndefined();
+  });
+
+  test("launch failure after killSession attempts automatic resume recovery of previous session", async () => {
+    const env = setupEnv();
+    let calls = 0;
+    env.deps.startSession = async (d, o) => {
+      calls++;
+      if (calls === 1) throw new Error("agy crashed on startup");
+      env.starts.push({ dir: d, opts: o });
+      return o.name;
+    };
+
+    const res = await startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env.deps);
+    expect(calls).toBe(2);
+    expect(env.starts).toHaveLength(1);
+    expect(env.starts[0].opts).toMatchObject({
+      name: "proj-100000",
+      exact: true,
+      kind: "claude",
+      resume: env.sid,
+    });
+    expect(isSwapping("proj-100000")).toBe(false);
+    expect((res as any).state).toBe("failed");
+    expect(switchView("proj-100000")).toMatchObject({
+      state: "failed",
+      error: "Couldn't start Claude · Sonnet — restored previous session",
+    });
+    // Cancel clears the failed banner
+    await cancelSwitch("proj-100000", env.deps);
+    expect(switchView("proj-100000")).toBeUndefined();
+  });
+
+  test("handoff timeout and reply without handoff file fail cleanly without killing session", async () => {
+    // Timeout failure
+    const env1 = setupEnv();
+    let t = 1000;
+    env1.deps.now = () => t;
+    env1.deps.handoffTimeoutMs = 200;
+    await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, env1.deps);
+    t = 1300;
+    await until(() => switchView("proj-100000")?.state === "failed", "timeout failure");
+    expect(switchView("proj-100000")?.error).toBe("No handoff file came back");
+    expect(env1.kills).toEqual([]);
+
+    // Reply without handoff file when turn finishes
+    const env2 = setupEnv();
+    await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, env2.deps);
+    appendFileSync(
+      env2.transcript!,
+      [
+        JSON.stringify({ type: "user", uuid: "u2", message: { content: env2.typed[0].text } }),
+        JSON.stringify({ type: "assistant", uuid: "a2", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "I could not write a file." }] } }),
+      ].join("\n") + "\n",
+    );
+    await until(() => switchView("proj-100000")?.state === "failed", "done without file failure");
+    expect(switchView("proj-100000")?.error).toBe("No handoff file came back");
+    expect(env2.kills).toEqual([]);
+  });
+
+  test("launch failure where recovery also fails reports saved handoff file path", async () => {
+    const env = setupEnv();
+    env.deps.startSession = async () => {
+      throw new Error("zmx down");
+    };
+    await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, env.deps);
+    const notesDir = join(env.proj, "notes", "2026-12-11");
+    mkdirSync(notesDir, { recursive: true });
+    writeFileSync(join(notesDir, "HANDOFF-saved.md"), "# saved\n");
+    appendFileSync(
+      env.transcript!,
+      [
+        JSON.stringify({ type: "user", uuid: "u2", message: { content: env.typed[0].text } }),
+        JSON.stringify({ type: "assistant", uuid: "a2", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "notes/2026-12-11/HANDOFF-saved.md" }] } }),
+      ].join("\n") + "\n",
+    );
+    await until(() => switchView("proj-100000")?.state === "failed", "double failure with saved handoff path");
+    expect(switchView("proj-100000")?.error).toContain("notes/2026-12-11/HANDOFF-saved.md");
+  });
+});

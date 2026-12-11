@@ -22,6 +22,7 @@ import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
 import { saveJob } from "./jobs";
 import { isValidMarkerKey, parseMarker, removeMarker, setMarker } from "./markers";
+import { listSwitchModels } from "./models";
 import { markSent, messagesOn, readRelayKey } from "./messages/store";
 import { startMessages, theTexter } from "./messages/texter";
 import { addOpened, readOpened } from "./opened";
@@ -59,6 +60,7 @@ import {
   zmxListAsync,
 } from "./sessions";
 import { cleanUploads, saveUpload } from "./uploads";
+import { cancelSwitch, isSwapping, isSwitching, startSwitch } from "./switcher";
 import { openUsage } from "./usage/db";
 import { readPrices } from "./usage/prices";
 import { ensureScan, startUsage } from "./usage/service";
@@ -281,6 +283,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     }
   }
   if (path === "/kinds" && get) return Response.json(listKinds(await installed()));
+  if (path === "/models" && get) return Response.json({ groups: listSwitchModels(await installed()) });
   // Keys go in, never out: GET /keys only says whether there is one.
   if (path === "/keys" && get) return Response.json({ zai: !!zaiKey() });
   if (path === "/keys/zai" && req.method === "PUT") {
@@ -334,6 +337,25 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   const handoff = path.match(/^\/sessions\/([^/]+)\/handoff$/);
   if (handoff && req.method === "POST") return Response.json(await askHandoff(decodeURIComponent(handoff[1])), { status: 202 });
 
+  // Switch a chat session's model or tool in place (switcher.ts).
+  const sw = path.match(/^\/sessions\/([^/]+)\/switch$/);
+  if (sw && req.method === "POST") {
+    const name = decodeURIComponent(sw[1]);
+    const b = (await req.json()) as any;
+    if (!b || typeof b !== "object" || Array.isArray(b)) throw new HttpError(400, "expected switch target");
+    const res = await startSwitch(
+      name,
+      { kind: b.kind, model: b.model, skipHandoff: b.skipHandoff },
+      { onChange: () => publishSessionsNow(server) },
+    );
+    return Response.json(res, { status: "status" in res ? 200 : 202 });
+  }
+  if (sw && req.method === "DELETE") {
+    const name = decodeURIComponent(sw[1]);
+    await cancelSwitch(name, { onChange: () => publishSessionsNow(server) });
+    return new Response(null, { status: 204 });
+  }
+
   // The return card: what a Claude session is for, what's done, in progress, stuck and next (recaps.ts). min: 404
   // unless it has had that many prompts.
   const recapOf = path.match(/^\/sessions\/([^/]+)\/recap$/);
@@ -349,8 +371,8 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   const attach = path.match(/^\/sessions\/([^/]+)\/attach$/);
   if (attach && get) {
     const name = decodeURIComponent(attach[1]);
-    // `zmx attach` would create a missing session, so check first.
-    if (!(await sessionExists(name))) throw new HttpError(404, `no session named ${name}`);
+    // `zmx attach` would create a missing session, so check first (or hold open while swapping).
+    if (!isSafeName(name) || (!isSwapping(name) && !(await sessionExists(name)))) throw new HttpError(404, `no session named ${name}`);
     const data: AttachData = { kind: "attach", name, ...termSize(q.get("cols"), q.get("rows")) };
     if (upgrade(data)) return;
     throw new HttpError(400, "expected a WebSocket");
@@ -359,7 +381,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   const chat = path.match(/^\/sessions\/([^/]+)\/chat$/);
   if (chat && get) {
     const name = decodeURIComponent(chat[1]);
-    if (!isSafeName(name) || !(await sessionExists(name))) throw new HttpError(404, `no session named ${name}`);
+    if (!isSafeName(name) || (!isSwapping(name) && !(await sessionExists(name)))) throw new HttpError(404, `no session named ${name}`);
     // ?draft=1: the Mac's chat, which shows the reply as it's written (chatsocket.ts).
     if (upgrade(chatData(name, q.get("draft") === "1"))) return;
     throw new HttpError(400, "expected a WebSocket");
@@ -375,6 +397,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (!b || typeof b !== "object" || Array.isArray(b)) throw new HttpError(400, "expected an answer");
     if (b.id !== undefined && (typeof b.id !== "string" || !b.id || b.id.length > 100)) throw new HttpError(400, "id must be a string of 1 to 100 characters");
     if (!isSafeName(name)) throw new HttpError(404, `no session named ${name}`);
+    if (isSwitching(name)) throw new HttpError(409, "Switching models — try again in a moment");
     if (b.stop !== true && b.deny !== true && !Number.isInteger(b.pick) && !Array.isArray(b.answers))
       throw new HttpError(400, "expected an answer: pick, answers, stop or deny");
     const id: string = b.id ?? randomUUID();

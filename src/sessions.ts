@@ -50,6 +50,8 @@ import { agyPendingCall, agyPrompt } from "./agyprompt";
 import { agyTranscriptPath } from "./agychat";
 import { readRun, type Run } from "./runs";
 import { isUnread, readSeen, type Seen } from "./seen";
+import { allSwappingSnapshots, clearSwitch, swappingSnapshot, switchView, type SwitchView } from "./switcher";
+import { forgetThread, readThreads, threadsFile } from "./threads";
 import { type Work, withWork } from "./work";
 import { isWorker, readWorkers, rememberWorker, type Workers } from "./worker";
 
@@ -101,6 +103,8 @@ export type Session = ZmxSession & {
   work?: Work;
   // Its last turn stopped on a usage limit (limitStop), and when the limit resets (ms) if the message said.
   limit?: { until?: number };
+  // In-chat model/tool switch state (switcher.ts), when writing, swapping, or failed.
+  switch?: SwitchView;
 };
 
 export type State = "working" | "waiting" | "done" | "unknown";
@@ -410,11 +414,13 @@ export function listSessions(
   markersPath = markersFile(),
   kindsPath = kindsFile(),
   workers: Workers = readWorkers(),
+  threadsPath = threadsFile(),
 ): Session[] {
   const memo = readJson(memoFile);
   const convMemo = readConversationsMemo(convMemoFile);
   const { kinds: custom, glm } = readKindsFile(kindsPath); // for the labels and pills, once per list
   const markers = readMarkers(markersPath);
+  const threads = readThreads(threadsPath);
   const rows: Session[] = parseZmxList(zmxOut).map((z) => {
     const info = readJson(join(dir, "sessions", `${z.pid}.json`));
     const hook = isSafeName(z.name) ? readJson(join(statusDir, `${z.name}.json`)) : {};
@@ -434,9 +440,11 @@ export function listSessions(
     const isAgy = isAntigravityKind(kind, custom);
     const hookFresh = typeof hook.at === "number" && hook.at >= z.created * 1000;
     const hookSessionId = hookFresh && typeof hook.sessionId === "string" && hook.sessionId ? (hook.sessionId as string) : undefined;
-    const sessionId: string | undefined = isAgy ? (hookSessionId ?? convMemo[z.name]) : info.sessionId;
+    const sessionId: string | undefined = isAgy
+      ? (hookSessionId ?? convMemo[z.name])
+      : (info.sessionId ?? hookSessionId ?? convMemo[z.name]);
 
-    const file = !isAgy && info.sessionId ? transcriptPath(dir, info.sessionId) : undefined;
+    const file = !isAgy && sessionId ? transcriptPath(dir, sessionId) : undefined;
     const scan = file ? transcriptTitles(file) : undefined;
     const agy = isAgy && sessionId ? antigravitySummary(sessionId, agyDir) : undefined;
 
@@ -498,6 +506,14 @@ export function listSessions(
     const listed = sessionDir(info.cwd, z.dir || agy?.dirs[0] || "");
     const cwd = info.cwd ? realDir(info.cwd) : undefined;
 
+    const rawTitle = isAgy ? agy?.title || z.name : pickTitle(scan, sessionId ? names[sessionId]?.name : undefined);
+    const sw = switchView(z.name);
+    const savedTitle = threads[z.name]?.title ?? (sw?.state === "swapping" ? swappingSnapshot(z.name)?.title : undefined);
+    const title =
+      savedTitle && (!rawTitle || rawTitle === z.name || rawTitle === "(new session)" || rawTitle.startsWith("Read notes/"))
+        ? savedTitle
+        : rawTitle;
+
     return {
       ...z,
       kind,
@@ -512,7 +528,7 @@ export function listSessions(
       ...(cwd && cwd !== listed && { cwd }),
       sessionId,
       ...(file && { transcript: file }),
-      title: isAgy ? agy?.title || z.name : pickTitle(scan, sessionId ? names[sessionId]?.name : undefined),
+      title,
       status: info.status ?? "",
       waitingFor: info.waitingFor,
       updatedAt,
@@ -530,8 +546,15 @@ export function listSessions(
       ...(jobs[z.name] && { job: { reason: jobs[z.name].reason, at: jobs[z.name].at } }),
       ...(run && runFields(run)),
       ...(limit && { limit }),
+      ...(sw && { switch: sw }),
     };
   });
+  const present = new Set(rows.map((r) => r.name));
+  for (const snap of allSwappingSnapshots()) {
+    if (present.has(snap.name)) continue;
+    const sw = switchView(snap.name) ?? snap.switch;
+    rows.push({ ...snap, state: "working", ...(sw && { switch: sw }) });
+  }
   return work ? withWork(rows) : rows;
 }
 
@@ -701,9 +724,13 @@ async function start(dir: string, { name: custom, exact, kind = "claude", run = 
 
 // Ends a session: zmx closes its terminal, which ends Claude or the shell in it. Claude's
 // conversation is saved as it goes, so it can still be resumed.
-export async function killSession(name: string): Promise<void> {
+export async function killSession(name: string, opts?: { preserveThread?: boolean }): Promise<void> {
   const p = Bun.spawn([zmxPath(), "kill", name], { env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   if ((await p.exited) !== 0) throw new Error(`zmx couldn't end ${name}`);
+  if (!opts?.preserveThread) {
+    forgetThread(name);
+    clearSwitch(name);
+  }
   // zmx kill returns before the session is gone from the list; wait, so the next list agrees.
   for (const end = Date.now() + 3000; Date.now() < end; await Bun.sleep(25))
     if (!parseZmxList(await zmxListAsync()).some((s) => s.name === name)) return;

@@ -3,6 +3,7 @@
 
 import type { ServerWebSocket, Subprocess } from "bun";
 import { sessionExists, zmxEnv, zmxPath } from "./sessions";
+import { isSwapping } from "./switcher";
 
 export type AttachData = { kind: "attach"; name: string; cols: number; rows: number; proc?: Subprocess; closed?: boolean };
 
@@ -41,10 +42,43 @@ export function followSize(name: string, f: (cols: number, rows: number) => void
 // session prints. Past this, drop it: the app reconnects and zmx redraws the screen.
 export const MAX_BUFFERED = 8 << 20;
 
+export const exitCloseCode = (alive: boolean, swapping: boolean): { code: number; reason: string } =>
+  swapping ? { code: 1012, reason: "switching" } : alive ? { code: 4001, reason: "detached" } : { code: 4000, reason: "ended" };
+
 // Output goes out as soon as the PTY gives it to us: no batching or timers, they'd add typing lag.
 export function openAttach(ws: ServerWebSocket<AttachData>) {
   const d = ws.data;
   setSize(d.name, d.cols, d.rows);
+  if (isSwapping(d.name)) {
+    void waitAndAttach(ws);
+    return;
+  }
+  spawnAttach(ws);
+}
+
+async function waitAndAttach(ws: ServerWebSocket<AttachData>) {
+  const d = ws.data;
+  for (const end = Date.now() + 10_000; isSwapping(d.name) && Date.now() < end && !d.closed; ) {
+    await Bun.sleep(25);
+  }
+  if (d.closed) return;
+  if (isSwapping(d.name)) {
+    d.closed = true;
+    ws.close(1012, "switching");
+    return;
+  }
+  const alive = await sessionExists(d.name).catch(() => false);
+  if (d.closed) return;
+  if (!alive) {
+    d.closed = true;
+    ws.close(4000, "ended");
+    return;
+  }
+  spawnAttach(ws);
+}
+
+function spawnAttach(ws: ServerWebSocket<AttachData>) {
+  const d = ws.data;
   let proc: Subprocess;
   try {
     proc = Bun.spawn([zmxPath(), "attach", d.name], {
@@ -69,15 +103,17 @@ export function openAttach(ws: ServerWebSocket<AttachData>) {
     return;
   }
   d.proc = proc;
-  // The zmx client exits when the session ends or the user detaches (ctrl+\). The app needs to know
-  // which: an ended session is gone, a detached one can be attached again.
+  // The zmx client exits when the session ends, switches models (1012), or the user detaches (ctrl+\).
+  // The app needs to know which: an ended session is gone, a detached one can be attached again, switching reconnects.
   proc.exited.then(async () => {
     proc.terminal?.close();
     if (d.closed) return;
-    const alive = await sessionExists(d.name).catch(() => false);
+    const swappingNow = isSwapping(d.name);
+    const alive = swappingNow ? true : await sessionExists(d.name).catch(() => false);
     if (d.closed) return;
     d.closed = true;
-    ws.close(alive ? 4001 : 4000, alive ? "detached" : "ended");
+    const { code, reason } = exitCloseCode(alive, swappingNow || isSwapping(d.name));
+    ws.close(code, reason);
   });
 }
 
