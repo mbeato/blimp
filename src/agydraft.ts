@@ -45,8 +45,10 @@ function inputBox(screen: string) {
   const rules = lines.flatMap((l, i) => (l.startsWith("─") ? [i] : []));
   if (rules.length < 2) return;
   const [b1, b2] = rules.slice(-2);
-  // The box's own rules: one "> " line (and its continuation lines) between them.
-  if (!/^>( |$)/.test(lines[b1 + 1] ?? "")) return;
+  // The box's own rules: as wide as each other, a "> " line (and its continuation lines) between them, only the
+  // footer under them. Not a rule between two past prompts and the one over an approval or a question.
+  if (lines[b1].length !== lines[b2].length || !/^>( |$)/.test(lines[b1 + 1] ?? "")) return;
+  if (lines.slice(b2 + 1).filter((l) => l.trim()).length > 2) return;
   return { lines, b1, b2, cols: lines[b1].length };
 }
 

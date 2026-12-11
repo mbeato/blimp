@@ -65,3 +65,13 @@ describe("agyBoxText", () => {
     expect(agyBoxText(approval)).toBe("");
   });
 });
+
+test("an approval or a question on screen has no input box: nothing in it, nothing queued", () => {
+  // The rule between two past prompts is shorter than the screen; the one over the dialog has no box under it.
+  const past = ["> An earlier message", "", "  An earlier reply.", "", "─".repeat(60), "> Make a file called out.txt that says hello", ""].join("\n");
+  for (const s of [past + approval, past + question]) {
+    expect(agyBoxText(s)).toBe("");
+    expect(agyQueuedFrom(s)).toEqual([]);
+    expect(agyDraftFrom(s)).toBeUndefined();
+  }
+});
