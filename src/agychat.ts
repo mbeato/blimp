@@ -5,7 +5,8 @@
 //   PLANNER_RESPONSE   a reply: its text (Markdown), its thinking (not shown), its tool calls
 //   GENERIC            a tool's result: a reply with K calls at step N is followed by their results at N+1 … N+K
 //   CHECKPOINT         a compaction
-//   SYSTEM_MESSAGE, ERROR_MESSAGE   agy's notes to the model, not shown
+//   ERROR_MESSAGE      why a reply failed: a notice (a PLANNER_RESPONSE with an error and no text too)
+//   SYSTEM_MESSAGE     agy's notes to the model, not shown; except a message from another conversation: a notice
 // Tool calls take the names the apps already know where there is one (run_command reads as Claude's Bash, read_file
 // as Read…); agy's other tools keep their own names, with plain words of their own.
 
@@ -80,6 +81,39 @@ function typedText(c: string): string {
   return (c.startsWith(open) && close >= open.length - 1 ? c.slice(open.length, close) : c).trim();
 }
 
+// Why a reply failed, in a person's words: agy's safety filter, else its error's first line without web addresses or
+// network ones, cut to 200 characters.
+export function errorWords(error: string): string {
+  if (/content safety filter|blocked by Gemini's filters/i.test(error)) return "Gemini blocked this reply (safety filter)";
+  const first = (error.split("\n").find((l) => l.trim()) ?? "")
+    .replace(/https?:\/\/[^\s"']+/g, "")
+    .replace(/\[[0-9a-fA-F:.]+\](?::\d+)?/g, "")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return "Antigravity error: " + Array.from(first).slice(0, 200).join("");
+}
+
+// An error notice, unless the last one said the same (agy can log one failure twice: the reply's error and its own line).
+function errorNotice(id: string, at: number, error: string, s: ChatScan): ChatMessage[] {
+  const text = errorWords(error);
+  if (s.notice === text) return [];
+  s.notice = text;
+  return [{ id, at, role: "notice", kind: "error", text }];
+}
+
+// A message from another conversation, as agy hands it to the model: "[Message] … sender=<conversation id>
+// priority=… content=<text>" inside its SYSTEM_MESSAGE wrapper. A background task's news (sender=<id>/task-N) isn't one.
+function peerBody(content: string): string | undefined {
+  const inner = content.slice(content.indexOf("<SYSTEM_MESSAGE>\n") + "<SYSTEM_MESSAGE>\n".length);
+  const m = /^\[Message\] [^\n]*?\bsender=([^\s/]+) [^\n]*?\bcontent=([\s\S]*)$/.exec(inner);
+  if (!content.includes("<SYSTEM_MESSAGE>\n") || !m) return;
+  return m[2].replace(/\n<\/SYSTEM_MESSAGE>\s*$/, "").trim();
+}
+
+// What agy logs for a command you declined, and what the chat says instead of agy's instructions to the model.
+const DECLINED = /user denied permission to run command/;
+
 // A result's text without the "Created At:" and "Completed At:" lines agy starts it with.
 const resultText = (c: string) => c.replace(/^(?:(?:Created|Completed) At: [^\n]*(?:\n|$))+/, "");
 
@@ -97,13 +131,23 @@ export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
   switch (r.type) {
     case "USER_INPUT": {
       const text = typedText(str(r.content));
+      if (text) s.notice = undefined;
       return text ? [{ id, at, role: "user", text }] : [];
+    }
+    case "ERROR_MESSAGE":
+      return str(r.error).trim() ? errorNotice(id, at, str(r.error), s) : [];
+    case "SYSTEM_MESSAGE": {
+      const body = peerBody(str(r.content));
+      return body ? [{ id, at, role: "notice", kind: "peer", text: "Message from another session", body }] : [];
     }
     case "CHECKPOINT":
       return [{ id, at, role: "compacted" }];
     case "PLANNER_RESPONSE": {
       const out: ChatMessage[] = [];
-      if (str(r.content).trim()) out.push({ id, at, role: "assistant", text: r.content });
+      if (str(r.content).trim()) {
+        s.notice = undefined;
+        out.push({ id, at, role: "assistant", text: r.content });
+      } else if (str(r.error).trim()) out.push(...errorNotice(id, at, str(r.error), s));
       if (!Array.isArray(r.tool_calls)) return out;
       r.tool_calls.forEach((c: any, i: number) => {
         const name = str(c?.name);
@@ -126,7 +170,7 @@ export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
       const t = s.tools.get(String(step));
       if (!t) return [];
       s.tools.delete(String(step));
-      t.output = cap([str(r.error), resultText(str(r.content))].filter((x) => x.trim()).join("\n"));
+      t.output = DECLINED.test(str(r.error)) ? "You declined this command" : cap([str(r.error), resultText(str(r.content))].filter((x) => x.trim()).join("\n"));
       if (r.status === "ERROR" || r.status === "CANCELED" || str(r.error)) t.error = true;
       return [{ ...t }];
     }

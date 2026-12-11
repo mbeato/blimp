@@ -16,6 +16,9 @@ export type VisualMessage = { id: string; at: number; role: "visual"; title: str
 // A file you sent with a message, from blimp's uploads folder (uploads.ts): a picture Claude Code attached, or a
 // file whose path went in the message (a video). gone: it is no longer kept.
 export type FileMessage = { id: string; at: number; role: "file"; file: string; name: string; image?: true; summary: string; gone?: true };
+// A line the chat shows that nobody typed or wrote as a reply (an Antigravity session's): why a reply failed
+// (kind "error"), or a message from another session (kind "peer", its text in body). Apps that don't know it drop it.
+export type NoticeMessage = { id: string; at: number; role: "notice"; kind: "error" | "peer"; text: string; body?: string };
 export type ChatMessage =
   | { id: string; at: number; role: "user"; text: string }
   | { id: string; at: number; role: "assistant"; text: string }
@@ -23,7 +26,8 @@ export type ChatMessage =
   | ToolMessage
   | ShellMessage
   | VisualMessage
-  | FileMessage;
+  | FileMessage
+  | NoticeMessage;
 
 // tools: tool_use id -> its message, so a later result can fill it in (then it's dropped).
 // shells: the same for ! commands, by the command's entry (its output's entry is a child of it).
@@ -34,6 +38,7 @@ export type ChatScan = {
   tools: Map<string, ToolMessage>;
   shells: Map<string, ShellMessage>;
   parse?: (line: string, s: ChatScan) => ChatMessage[];
+  notice?: string; // an Antigravity log's last error notice, until a message comes: the same error again isn't shown twice
 };
 export const newScan = (dir: string): ChatScan => ({ offset: 0, dir, tools: new Map(), shells: new Map() });
 

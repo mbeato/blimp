@@ -35,10 +35,9 @@ describe("agyMessagesFromLine", () => {
     expect(agyMessagesFromLine(reply(4, { content: "", thinking: "hmm" }), s)).toEqual([]);
   });
 
-  test("system lines are not shown; a compaction is the one 'Session compacted' line", () => {
+  test("agy's system notes are not shown; a compaction is the one 'Session compacted' line", () => {
     const s = newAgyScan(DIR);
     expect(agyMessagesFromLine(line({ step_index: 1, source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE", content: "The following is a <SYSTEM_MESSAGE> …" }), s)).toEqual([]);
-    expect(agyMessagesFromLine(line({ step_index: 2, source: "SYSTEM", type: "ERROR_MESSAGE", error: "API error" }), s)).toEqual([]);
     expect(agyMessagesFromLine(line({ step_index: 3, source: "SYSTEM", type: "CHECKPOINT", content: "# Resuming from a compaction\n…" }), s)).toEqual([{ id: "s3", at, role: "compacted" }]);
   });
 
@@ -134,6 +133,59 @@ describe("agyMessagesFromLine", () => {
     expect(m.at).toBe(Date.parse("2026-12-01T10:00:05Z"));
     const [none] = agyMessagesFromLine(line({ step_index: 1, type: "USER_INPUT", created_at: "", content: "hi" }), s);
     expect(none.at).toBe(0);
+  });
+});
+
+describe("errors and messages from other conversations", () => {
+  test("a reply agy's safety filter blocked is one notice in a person's words", () => {
+    const s = newAgyScan(DIR);
+    const blocked = "A response attempt was blocked by content safety filters: This request was blocked by Gemini's filters.";
+    expect(agyMessagesFromLine(line({ step_index: 3, source: "SYSTEM", type: "ERROR_MESSAGE", error: blocked, content: "Error: " + blocked }), s)).toEqual([
+      { id: "s3", at, role: "notice", kind: "error", text: "Gemini blocked this reply (safety filter)" },
+    ]);
+  });
+
+  test("any other error: its first line, without addresses, cut", () => {
+    const s = newAgyScan(DIR);
+    const e = 'API error (attempt 1): request failed: Post "https://example.invalid/v1/models:streamGenerateContent?alt=sse": read tcp [2001:db8::1]:51234->[2001:db8::2]:443: connection reset by 10.0.0.7:443\nmore detail';
+    expect(agyMessagesFromLine(line({ step_index: 4, source: "SYSTEM", type: "ERROR_MESSAGE", error: e }), s)).toEqual([
+      { id: "s4", at, role: "notice", kind: "error", text: 'Antigravity error: API error (attempt 1): request failed: Post "": read tcp ->: connection reset by' },
+    ]);
+    const long = "x".repeat(400);
+    const [m] = agyMessagesFromLine(line({ step_index: 5, source: "SYSTEM", type: "ERROR_MESSAGE", error: long }), s) as any[];
+    expect(m.text.length).toBe("Antigravity error: ".length + 200);
+  });
+
+  test("a reply with an error and no text is a notice; the same error again right after is not shown twice", () => {
+    const s = newAgyScan(DIR);
+    const e = "transport error (Unavailable, HTTP 503): The service is currently unavailable.";
+    expect(agyMessagesFromLine(reply(6, { content: "", error: e }), s)).toEqual([{ id: "s6", at, role: "notice", kind: "error", text: "Antigravity error: " + e }]);
+    expect(agyMessagesFromLine(line({ step_index: 7, source: "SYSTEM", type: "ERROR_MESSAGE", error: "API error (attempt 2): " + e }), s)).toHaveLength(1);
+    const t = newAgyScan(DIR);
+    agyMessagesFromLine(reply(1, { content: "", error: e }), t);
+    expect(agyMessagesFromLine(reply(2, { content: "", error: e }), t)).toEqual([]);
+    // A reply with text and an error shows its text.
+    expect(agyMessagesFromLine(reply(8, { content: "Partial answer.", error: e }), newAgyScan(DIR))).toEqual([{ id: "s8", at, role: "assistant", text: "Partial answer." }]);
+  });
+
+  test("a command you declined reads as declined, not agy's instructions to the model", () => {
+    const s = newAgyScan(DIR);
+    const [cmd] = agyMessagesFromLine(call("run_command", { CommandLine: "printf x > y" }), s);
+    const err = 'permission check failed for unsandboxed "printf x > y": user denied permission to run command:\nprintf x > y\nDo not attempt to circumvent this denial.';
+    expect(agyMessagesFromLine(result(5, "Encountered error in step execution: " + err, { status: "ERROR", error: err }), s)).toEqual([{ ...cmd, output: "You declined this command", error: true }]);
+  });
+
+  test("a message from another conversation is a folded notice; a background task's news and hook text are not shown", () => {
+    const s = newAgyScan(DIR);
+    const wrap = (inner: string) => `The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n${inner}\n</SYSTEM_MESSAGE>`;
+    const peer = wrap("[Message] timestamp=2026-12-01T10:00:00Z sender=0000aaaa-1111-2222-3333-444455556666 priority=MESSAGE_PRIORITY_HIGH content=The review is done.\nTwo small fixes.");
+    expect(agyMessagesFromLine(line({ step_index: 9, source: "SYSTEM", type: "SYSTEM_MESSAGE", content: peer }), s)).toEqual([
+      { id: "s9", at, role: "notice", kind: "peer", text: "Message from another session", body: "The review is done.\nTwo small fixes." },
+    ]);
+    const task = wrap('[Message] timestamp=2026-12-01T10:00:00Z sender=0000aaaa-1111-2222-3333-444455556666/task-16 priority=MESSAGE_PRIORITY_HIGH content=Task id "x/task-16" finished');
+    expect(agyMessagesFromLine(line({ step_index: 10, source: "SYSTEM", type: "SYSTEM_MESSAGE", content: task }), s)).toEqual([]);
+    const hook = wrap("The following system message was injected by a PreInvocation hook:\nnotes");
+    expect(agyMessagesFromLine(line({ step_index: 11, source: "SYSTEM_SDK", type: "SYSTEM_MESSAGE", content: hook }), s)).toEqual([]);
   });
 });
 
