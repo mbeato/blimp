@@ -1012,11 +1012,11 @@ h2 {
   container: chat / inline-size;
   /* Light faint text a step darker in the chat, so it passes 4.5:1 (theme.css). */
   --fg-faint: var(--chat-faint);
-  --rail: 24px;
+  --rail: 20px;
   --col: 1fr;
   --margin: 152px;
-  --gap: 16px;
-  --pad-l: 24px;
+  --gap: 12px;
+  --pad-l: 20px;
   --pad-r: 20px;
 }
 
@@ -1032,13 +1032,19 @@ h2 {
   align-items: start;
 }
 
+/* Your words, a reply and the box start at the pane's left edge, over the rail: no empty band down the left. Only
+   a row with a mark on the rail (a step, live work, a question) is set in, after its mark. */
 .chat-r > * {
-  grid-column: 2;
+  grid-column: 1 / 3;
   min-width: 0;
 }
 
 .chat-r > .chat-rail {
   grid-column: 1;
+}
+
+.chat-r > .chat-rail ~ * {
+  grid-column: 2;
 }
 
 .chat-r > .chat-c3 {
@@ -1048,7 +1054,7 @@ h2 {
 .chat-r > .chat-span,
 .chat-day > .chat-sep,
 .chat-r > .chat-notice {
-  grid-column: 2 / 4;
+  grid-column: 1 / 4;
 }
 
 .chat-scroll {
@@ -2374,7 +2380,7 @@ button.chat-card:hover {
   .chat-r > .chat-span,
   .chat-day > .chat-sep,
   .chat-r > .chat-notice {
-    grid-column: 2;
+    grid-column: 1 / 3;
   }
   .chat-reply {
     position: relative;
@@ -2398,7 +2404,7 @@ button.chat-card:hover {
     bottom: -14px;
   }
   .chat-r > .chat-jump {
-    grid-column: 2;
+    grid-column: 1 / 3;
     justify-self: end;
     margin-right: 12px;
   }
@@ -5059,9 +5065,42 @@ button.sb-item:hover .sb-pr {
   margin-left: auto;
 }
 
-/* Show, then the range: together at the right, the head's gap between them. */
-.usage-head .usage-choice + .usage-choice {
-  margin-left: 0;
+/* With no Show switch (an older blimpd), the range menu goes to the right itself. */
+.usage-server + .usage-range {
+  margin-left: auto;
+}
+
+/* The range: a menu, and with Custom its From and To dates. Fields as the Settings window's, the tracks' height. */
+.usage-range,
+.usage-date input {
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-input);
+  font-size: 12px;
+}
+
+.usage-date {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+.usage-date input {
+  color: var(--fg);
+}
+
+/* A range by dates, in words, over the headline numbers. */
+.usage-body > .usage-when {
+  margin: 0 0 -8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-dim);
 }
 
 .usage-body {

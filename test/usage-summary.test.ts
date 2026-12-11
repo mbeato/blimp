@@ -243,3 +243,83 @@ test("hours: only for today, 24 local hours with cost and tokens by account and 
   expect(west.hours![3].byAccount.B).toBeCloseTo(3, 9);
   expect(summarize(db, opts({ days: 7 })).hours).toBeUndefined();
 });
+
+// A range by dates (from and to, local days, both inclusive). NOW is 2026-11-19; the first day is 2026-11-01.
+const dated = () =>
+  filled([
+    { at: Date.UTC(2026, 10, 1, 12), input: M }, // the first day
+    { at: Date.UTC(2026, 10, 5, 12), input: M, replies: 2 }, // in the 3 days before Nov 8 to 10
+    { at: Date.UTC(2026, 10, 8, 12), input: M, replies: 3 },
+    { at: Date.UTC(2026, 10, 10, 9, 10), output: M, account: "B" },
+    { at: Date.UTC(2026, 10, 11, 9, 0), input: M, replies: 7 }, // the day after: out
+    { at: NOW, input: M, replies: 11 },
+  ]);
+const dates = (from: string, to: string, o: Partial<Parameters<typeof summarize>[1]> = {}) => ({ from, to, tz: 0, now: NOW, prices: { extra: {} }, emails: new Map<string, string>(), ...o });
+
+test("dates: a range in the middle of the data has its days, its totals, and the same number of days before it", () => {
+  const v = summarize(dated(), dates("2026-11-08", "2026-11-10"));
+  expect(v.days.map((d) => d.day)).toEqual(["2026-11-08", "2026-11-09", "2026-11-10"]);
+  expect(v.totals).toMatchObject({ replies: 4, input: M, output: M });
+  expect(v.totals.cost).toBeCloseTo(4 + 20, 9);
+  expect(v.accounts.map((a) => a.id)).toEqual(["B", "A"]);
+  expect(v.range).toEqual({ from: "2026-11-08", to: "2026-11-10" });
+  // Nov 5 to 7.
+  expect(v.previous).toMatchObject({ replies: 2, input: M });
+  expect(v.hours).toBeUndefined();
+  expect(v.firstDay).toBe("2026-11-01");
+});
+
+test("dates: the days before are cut at the first day, and absent when the range starts there", () => {
+  // Nov 3 to 6: the 4 before are Oct 30 to Nov 2, cut to Nov 1 and 2.
+  expect(summarize(dated(), dates("2026-11-03", "2026-11-06")).previous).toMatchObject({ replies: 1, input: M });
+  expect(summarize(dated(), dates("2026-11-01", "2026-11-06")).previous).toBeUndefined();
+});
+
+test("dates: a past day alone has its 24 hours, for that day and no other", () => {
+  const v = summarize(dated(), dates("2026-11-10", "2026-11-10"));
+  expect(v.days.map((d) => d.day)).toEqual(["2026-11-10"]);
+  expect(v.range).toEqual({ from: "2026-11-10", to: "2026-11-10" });
+  expect(v.hours!.map((h) => h.hour)).toEqual(Array.from({ length: 24 }, (_, i) => i));
+  expect(v.hours![9].byAccount).toEqual({ B: expect.any(Number) });
+  expect(v.hours![9].tokensByAccount).toEqual({ B: M }); // not Nov 11's 09:00 row
+  expect(v.hours!.filter((h) => Object.keys(h.byAccount).length)).toHaveLength(1);
+  expect(v.previous).toMatchObject({ replies: 0 }); // Nov 9: nothing
+  // At tz 60 a 23:30 UTC row on Nov 9 is 00:30 on Nov 10.
+  const late = filled([{ at: Date.UTC(2026, 10, 1, 12) }, { at: Date.UTC(2026, 10, 9, 23, 30), input: M }]);
+  expect(summarize(late, dates("2026-11-10", "2026-11-10", { tz: 60 })).hours![0].tokensByAccount).toEqual({ A: M });
+  expect(summarize(late, dates("2026-11-10", "2026-11-10")).totals.input).toBe(0);
+});
+
+test("dates: from before the first day is cut to it; to after today is cut to today", () => {
+  const v = summarize(dated(), dates("2026-10-01", "2026-12-31"));
+  expect(v.days[0].day).toBe("2026-11-01");
+  expect(v.days.at(-1)!.day).toBe("2026-11-19");
+  expect(v.days).toHaveLength(19);
+  expect(v.range).toEqual({ from: "2026-11-01", to: "2026-11-19" });
+  expect(v.totals.replies).toBe(1 + 2 + 3 + 1 + 7 + 11);
+  expect(v.previous).toBeUndefined();
+  // To after today: the same number of days before as are shown. Nov 18 and 19, so Nov 16 and 17.
+  expect(summarize(dated(), dates("2026-11-18", "2026-11-30")).range).toEqual({ from: "2026-11-18", to: "2026-11-19" });
+  // Today alone, asked by dates: its hours.
+  expect(summarize(dated(), dates("2026-11-19", "2026-11-25")).hours![12].tokensByAccount).toEqual({ A: M });
+});
+
+test("dates: a range with nothing left after cutting is no days and zero totals", () => {
+  for (const [from, to] of [
+    ["2026-10-01", "2026-10-10"], // before the first day
+    ["2026-11-25", "2026-11-30"], // after today
+    ["2026-10-31", "2026-10-31"],
+  ]) {
+    const v = summarize(dated(), dates(from, to));
+    expect(v).toEqual({ scanning: false, firstDay: "2026-11-01", totals: zero, days: [], accounts: [], models: [], projects: [], unpriced: [] });
+  }
+  // No replies at all: today is the only day there could be.
+  expect(summarize(filled([]), dates("2026-11-01", "2026-11-10")).days).toEqual([]);
+  expect(summarize(filled([]), dates("2026-11-01", "2026-11-19")).days.map((d) => d.day)).toEqual(["2026-11-19"]);
+});
+
+test("days: the range shown is named too", () => {
+  expect(summarize(dated(), opts({ days: 7 })).range).toEqual({ from: "2026-11-13", to: "2026-11-19" });
+  expect(summarize(dated(), opts({ days: 3660 })).range).toEqual({ from: "2026-11-01", to: "2026-11-19" });
+  expect(summarize(dated(), opts({ days: 1 })).range).toEqual({ from: "2026-11-19", to: "2026-11-19" });
+});

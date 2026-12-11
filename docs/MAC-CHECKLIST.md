@@ -350,7 +350,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **The chat stays a left-anchored column.**
   Do: make the window wide (or full screen) with one split, then narrow the split step by step to its smallest.
-  Expect: wide, the text fills the window's width with times at the far right, no wide empty space on either side and nothing centred; the message box lines up with the text's left edge. Narrower, the times go first, then the rail and gaps get smaller; nothing overlaps or is cut off. Your messages, steps, the question card and the box all keep the same left edge.
+  Expect: wide, the text fills the window's width with times at the far right, no wide empty space on either side and nothing centred; the message box lines up with the text's left edge. Narrower, the times go first, then the rail and gaps get smaller; nothing overlaps or is cut off. Your messages, a reply and the box start at the pane's left edge with no empty band down the left; only a steps line, live work and the question card are set in, after their mark.
 
 - [ ] **Light and dark.**
   Do: switch Settings > Theme between Light and Dark with a conversation on screen that has steps, a code block, a table and a question card.
@@ -366,7 +366,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **Jump to latest.**
   Do: in a long conversation, scroll up while Claude works and replies.
-  Expect: the chat stays where you are while new messages come; "Jump to latest" shows at the bottom right with how many came ("2 new"). A click goes to the end, and from there the chat follows new messages again.
+  Expect: the chat stays where you are while new messages come; "Jump to latest" shows at the bottom right with how many came ("2 new"). A click goes to the end, and from there the chat follows new messages again. Any scroll up, even a small one while a reply is coming, lets go of the end and nothing snaps you back; scrolled back down to the end, it follows again. Sending a message from further up goes to the end and stays there.
 
 - [ ] **The live end.**
   Do: send something that makes Claude write a reply while it runs a command, then send two more messages while it works.
@@ -501,19 +501,23 @@ These need a server whose blimpd counts usage, with `blimpd install-statusline` 
   Expect: the bar shows the server, branch, sessions and numbers of the tab in front. After the switch it names the new account; its meters show its last numbers, or none until it has replied.
 
 - [ ] **The Usage window.**
-  Do: choose Server > Usage…. Click Today, 7 days, 30 days and All, then By account and By model. Scroll the window.
-  Expect: the head says "Usage" and the server's name, with the range at the right; it stays put while the rest scrolls. 30 days is raised first. Then a card per account and one for Codex: the name, "in use" or how old the numbers are, and for each window its percent, a meter and when it resets. Then one strip of four numbers, each with a line under it: Cost "at API prices" and how it compares with the days before, Tokens with the share read from cache, Replies with the helpers' share of cost, Per day with the busiest day. Each range changes them, the chart and the table. No number is cut off at 30 days or All. Everything reads in both themes.
+  Do: choose Server > Usage…. Pick Today, 7 days, 30 days and All in the Range menu, then By account and By model. Scroll the window.
+  Expect: the head says "Usage" and the server's name, with the Range menu at the right; it stays put while the rest scrolls. 30 days is chosen first. Then a card per account and one for Codex: the name, "in use" or how old the numbers are, and for each window its percent, a meter and when it resets. Then one strip of four numbers, each with a line under it: Cost "at API prices" and how it compares with the days before, Tokens with the share read from cache, Replies with the helpers' share of cost, Per day with the busiest day. Each range changes them, the chart and the table. No number is cut off at 30 days or All. Everything reads in both themes.
+
+- [ ] **A range by dates.**
+  Do: in the Range menu pick Yesterday, then This month, then Last month, then Custom. In Custom, pick a From a week ago and a To three days ago; then pick a To before the From. Look in both themes. Then run `blimpd usage --from <a week ago> --to <three days ago>` on the server.
+  Expect: the menu has Today, Yesterday, 7 days, 30 days, This month, Last month, All and Custom, in that order, on one line with Show. Each dates range shows its days in words over the four numbers ("Dec 1 – Dec 10", one day "Dec 9"). Yesterday is "Cost per hour" with 24 bars and no paler bar, compared with "the day before", and nothing in the window says "today". This month starts on the 1st; Last month is the whole of the month before (December in January). Custom shows From and To, starting as the range that was showing; neither lets you pick past today or before the first day with a reply. A To before the From moves the From to match. Each date change loads the numbers again. The dates fields read well in both themes. The numbers match `blimpd usage` for the same dates, whose totals line names them. Against a server with an older blimpd, a dates range says blimpd there is too old to pick dates, and Today, 7 days, 30 days and All still work.
 
 - [ ] **Cost or tokens.**
   Do: at 30 days, click Tokens in the head, then Today, then Models and Projects in the table. Click Cost.
-  Expect: Show (Cost, Tokens) sits left of the range, both at the right, on one line. Cost is raised first. By tokens the card says "Tokens per day" ("Tokens per hour" on Today), the axis, hover box and legend say tokens (1.2B, 500M), and the fourth number is tokens per day (per hour) with the busiest by tokens; the other three numbers don't change. The table is most tokens first ("Everything else" last), each row's bar and Share are its share of the tokens, and a model with no price has a bar and a share but its Cost still says "no price". The dots match the chart's colours. Cost puts everything back. Against a server with an older blimpd, Show is not there.
+  Expect: Show (Cost, Tokens) sits left of the Range menu, both at the right, on one line. Cost is raised first. By tokens the card says "Tokens per day" ("Tokens per hour" on Today), the axis, hover box and legend say tokens (1.2B, 500M), and the fourth number is tokens per day (per hour) with the busiest by tokens; the other three numbers don't change. The table is most tokens first ("Everything else" last), each row's bar and Share are its share of the tokens, and a model with no price has a bar and a share but its Cost still says "no price". The dots match the chart's colours. Cost puts everything back. Against a server with an older blimpd, Show is not there.
 
 - [ ] **The chart.**
   Do: at 30 days, look at the chart. Move the pointer slowly across the bars, from the first to the last, then out of the chart.
   Expect: grid lines with their values on the left, the top line a round number at or above the busiest day; dates under the first and last bars and about every week between. Today's bar is a little paler. Under the pointer, the day gets a light band and a box beside it, to the right in the left half and to the left in the right half, never cut off by the card: the date ("Mon Nov 16", "so far" for today), the total, and a line per account or model with its cost, most first. Moving between bars never flickers. The legend under the chart has each colour's name and its cost. The colours are easy to tell apart in both themes.
 
 - [ ] **Today by the hour.**
-  Do: click Today.
+  Do: pick Today in the Range menu.
   Expect: "Cost per hour" with 24 bars, 00 to 23, dates 00, 06, 12 and 18 under them, and this hour's bar paler. The hover box says the hour ("14:00"). The fourth number is Per hour with the busiest hour.
 
 - [ ] **The tabs.**

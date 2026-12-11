@@ -63,7 +63,7 @@ import { openUsage } from "./usage/db";
 import { readPrices } from "./usage/prices";
 import { ensureScan, startUsage } from "./usage/service";
 import { readLimits, statuslineInstalled } from "./usage/statusline";
-import { nowView, summarize } from "./usage/summary";
+import { isDay, nowView, summarize } from "./usage/summary";
 import { visualResponse } from "./visuals/http";
 import { cleanVisuals, makeVisual, visualKey } from "./visuals/store";
 import { widgetKey, widgetSummary } from "./widget";
@@ -71,6 +71,20 @@ import { awaitWorktree, checkWorker, writeWorkerSettings } from "./worker";
 import { type AttachData, attachMessage, closeAttach, openAttach, termSize } from "./terminal";
 
 // GET /usage's and /usage/now's tz: minutes east of UTC, as the apps' clocks say.
+// GET /usage's range: from and to, local days both in ("2026-12-01"), else the last `days` days. Dates win.
+function usageRange(q: URLSearchParams): { days: number } | { from: string; to: string } {
+  const from = q.get("from");
+  const to = q.get("to");
+  if (from === null && to === null) {
+    const days = Number(q.get("days") ?? 30);
+    if (!Number.isInteger(days) || days < 1 || days > 3660) throw new HttpError(400, "days must be a whole number from 1 to 3660");
+    return { days };
+  }
+  if (!isDay(from) || !isDay(to)) throw new HttpError(400, "from and to must both be dates, like 2026-12-01");
+  if (from > to) throw new HttpError(400, "from must not be after to");
+  return { from, to };
+}
+
 function usageTz(q: URLSearchParams): number {
   const tz = Number(q.get("tz") ?? 0);
   if (!Number.isInteger(tz) || tz < -840 || tz > 840) throw new HttpError(400, "tz must be minutes east of UTC, a whole number from -840 to 840");
@@ -399,8 +413,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   // Usage (usage/): tokens and cost at API prices by day, account, model and project, and for the bottom bar
   // the limits and today's cost. Read only here: the scan, a child process (usage/service.ts), writes.
   if (path === "/usage" && get) {
-    const days = Number(q.get("days") ?? 30);
-    if (!Number.isInteger(days) || days < 1 || days > 3660) throw new HttpError(400, "days must be a whole number from 1 to 3660");
+    const range = usageRange(q);
     const tz = usageTz(q);
     ensureScan();
     const emails = new Map(listSaved().filter((a) => a.email).map((a) => [a.id, a.email]));
@@ -408,7 +421,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (record?.email && !emails.has(record.id)) emails.set(record.id, record.email);
     const db = openUsage(undefined, true);
     try {
-      return Response.json(summarize(db, { days, tz, now: Date.now(), prices: readPrices(), emails }));
+      return Response.json(summarize(db, { ...range, tz, now: Date.now(), prices: readPrices(), emails }));
     } finally {
       db?.close();
     }

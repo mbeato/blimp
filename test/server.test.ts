@@ -205,6 +205,21 @@ describe("usage", () => {
     expect(statSync(join(tmp, "usage", "usage.db")).mode & 0o777).toBe(0o600);
   }, 30_000);
 
+  test("GET /usage by dates: from and to must be real dates, from not after to; with days too, the dates win", async () => {
+    for (const p of ["/usage?from=2026-12-01", "/usage?to=2026-12-01", "/usage?from=2026-02-30&to=2026-03-01", "/usage?from=2026-12-1&to=2026-12-10", "/usage?from=x&to=2026-12-10", "/usage?from=2026-12-10&to=2026-12-01"]) {
+      const r = await api(p);
+      expect(r.status).toBe(400);
+      expect(await r.text()).toMatch(/from|to/);
+    }
+    // No replies: dates before today are no days at all; a range up to today is today alone.
+    expect(await (await api("/usage?from=2020-01-01&to=2020-01-31&tz=60")).json()).toMatchObject({ scanning: false, days: [] });
+    const today = new Date(Date.now() + 60 * 60_000).toISOString().slice(0, 10);
+    const v = await (await api(`/usage?from=2020-01-01&to=2099-12-31&tz=60&days=0`)).json();
+    expect(v.days.map((d: { day: string }) => d.day)).toEqual([today]);
+    expect(v.range).toEqual({ from: today, to: today });
+    expect(v.hours).toHaveLength(24);
+  });
+
   test("GET /usage/now: no account, no Codex limit, nothing today, no status line step", async () => {
     const r = await api("/usage/now?tz=60");
     expect(r.status).toBe(200);

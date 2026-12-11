@@ -1,17 +1,19 @@
-// `blimpd usage [--days N]` (docs/superpowers/specs/2026-11-19-usage-design.md, "API"): asks the running
+// `blimpd usage [--days N | --from <date> [--to <date>]]` (docs/superpowers/specs/2026-11-19-usage-design.md, "API"): asks the running
 // blimpd for GET /usage and /usage/now and prints the limits, then the totals, then by account, by model
 // and by project. Plain lines for a terminal 100 wide. Cost is at API prices, and says so.
 
 import { getJson } from "../client";
-import type { NowView, Sum, UsageView, Window } from "./summary";
+import { isDay, type NowView, type Sum, type UsageView, type Window } from "./summary";
 
-const USAGE = "usage: blimpd usage [--days N]";
+const USAGE = "usage: blimpd usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]]";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const TOP = 10;
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const clock = (t: number) => `${pad(new Date(t).getHours())}:${pad(new Date(t).getMinutes())}`;
 const date = (t: number) => `${MONTHS[new Date(t).getMonth()]} ${new Date(t).getDate()}`;
+const dayName = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${Number(day.slice(8, 10))}`;
+const daysName = (r: { from: string; to: string }) => (r.from === r.to ? dayName(r.from) : `${dayName(r.from)} – ${dayName(r.to)}`);
 
 // The same words the app uses.
 const UNITS: [string, number][] = [["K", 1e3], ["M", 1e6], ["B", 1e9]];
@@ -56,8 +58,10 @@ function table(title: string, list: (Sum & { priced?: boolean })[], name: (x: an
   ];
 }
 
-export function usageText(view: UsageView, now: NowView, at: number): string {
+// `asked`: the dates asked for, when they were. A blimpd from before dates answers with days and no range.
+export function usageText(view: UsageView, now: NowView, at: number, asked?: { from: string; to: string }): string {
   if (view.scanning) return "blimpd is counting your history. Try again in a few minutes.";
+  if (asked && !view.range && view.days.length) return "The running blimpd is too old to pick dates. Restart it, then try again.";
   const lines: string[] = [];
   for (const a of now.accounts) {
     const windows = [...(a.fiveHour ? [windowText("5h", a.fiveHour, at)] : []), ...(a.sevenDay ? [windowText("week", a.sevenDay, at)] : [])];
@@ -70,7 +74,7 @@ export function usageText(view: UsageView, now: NowView, at: number): string {
 
   const t = view.totals;
   const n = view.days.length;
-  lines.push(`Last ${n} day${n === 1 ? "" : "s"} at API prices: ${money(t.cost)}`);
+  lines.push(`${asked ? daysName(view.range ?? asked) : `Last ${n} day${n === 1 ? "" : "s"}`} at API prices: ${money(t.cost)}`);
   lines.push(`Tokens: ${tokens(t.input + t.output + t.cacheRead + t.cacheWrite)} (in ${tokens(t.input)}, out ${tokens(t.output)}, cached ${tokens(t.cacheRead + t.cacheWrite)}). Replies: ${t.replies.toLocaleString("en-US")}.`);
   if (view.note) lines.push(view.note);
   lines.push(...table("By account", view.accounts, accountName));
@@ -79,20 +83,37 @@ export function usageText(view: UsageView, now: NowView, at: number): string {
   return lines.join("\n");
 }
 
+// --days N, or --from a date and --to a date (up to today without it). Each once; --days not with dates.
+function parse(args: string[]): { days: number } | { from: string; to: string } | undefined {
+  const flags = new Map<string, string>();
+  for (let i = 0; i < args.length; i += 2) {
+    if (!["--days", "--from", "--to"].includes(args[i]) || flags.has(args[i]) || args[i + 1] === undefined) return;
+    flags.set(args[i], args[i + 1]);
+  }
+  const days = flags.get("--days");
+  const from = flags.get("--from");
+  if (days !== undefined) {
+    const n = Number(days);
+    return flags.size === 1 && Number.isInteger(n) && n >= 1 && n <= 3660 ? { days: n } : undefined;
+  }
+  if (from === undefined) return flags.has("--to") ? undefined : { days: 30 };
+  const d = new Date();
+  const to = flags.get("--to") ?? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return isDay(from) && isDay(to) ? { from, to } : undefined;
+}
+
 export async function runUsage(args: string[]): Promise<number> {
-  let days = 30;
-  if (args.length) {
-    const n = Number(args[1]);
-    if (args[0] !== "--days" || args.length !== 2 || !Number.isInteger(n) || n < 1 || n > 3660) {
-      console.error(USAGE);
-      return 1;
-    }
-    days = n;
+  const range = parse(args);
+  if (!range) {
+    console.error(USAGE);
+    return 1;
   }
   const tz = -new Date().getTimezoneOffset();
+  const asked = "from" in range ? range : undefined;
   try {
-    const [view, now] = await Promise.all([getJson<UsageView>(`/usage?days=${days}&tz=${tz}`), getJson<NowView>(`/usage/now?tz=${tz}`)]);
-    console.log(usageText(view, now, Date.now()));
+    const query = "from" in range ? `from=${range.from}&to=${range.to}` : `days=${range.days}`;
+    const [view, now] = await Promise.all([getJson<UsageView>(`/usage?${query}&tz=${tz}`), getJson<NowView>(`/usage/now?tz=${tz}`)]);
+    console.log(usageText(view, now, Date.now(), asked));
     return 0;
   } catch (e) {
     console.error(`blimpd usage: ${(e as Error).message}`);
