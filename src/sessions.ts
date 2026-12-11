@@ -23,7 +23,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
-import { ANTIGRAVITY_TRUST_NOTE, antigravityDir, antigravityPending, antigravityPendingText, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
+import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
 import { type Handoffs, type HandoffView, handoffLinks, readHandoffs } from "./handoff";
 import { type Jobs, readJobs } from "./jobs";
@@ -46,6 +46,8 @@ import { type Marker, markersFile, promoteMarker, readMarkers, shownMarker } fro
 import { type Names, shownNames } from "./names";
 import { type Notes, type ShownNote, shownNote, shownNotes } from "./notes";
 import { type Prompt, trustPrompt, withScreenOptions } from "./prompt";
+import { agyPendingCall, agyPrompt } from "./agyprompt";
+import { agyTranscriptPath } from "./agychat";
 import { readRun, type Run } from "./runs";
 import { isUnread, readSeen, type Seen } from "./seen";
 import { type Work, withWork } from "./work";
@@ -346,6 +348,28 @@ function promptFor(name: string, hook: any): Prompt | undefined {
   return done;
 }
 
+// What a waiting Antigravity session asks (agyprompt.ts): its call from the conversation log and its choices from the
+// screen. at is when this wait (this session at this step) was first seen: the same for the whole wait, another for
+// the next. The screen is read until a prompt comes of it, for at most 2 s (agy can log the wait before it draws it);
+// then the wait keeps what it got, and none means the terminal card.
+const agyAsks = new Map<string, { at: number; prompt?: Prompt; done?: boolean }>();
+function agyPromptFor(name: string, pending: AntigravityPending, sessionId: string, agyDir: string): (Prompt & { at: number }) | undefined {
+  const key = `${name}\0${pending.kind}\0${pending.step}`;
+  let a = agyAsks.get(key);
+  if (!a) {
+    if (agyAsks.size > 200) agyAsks.clear();
+    agyAsks.set(key, (a = { at: Date.now() }));
+  }
+  if (!a.done) {
+    const file = agyTranscriptPath(sessionId, agyDir);
+    const r = Bun.spawnSync([zmxPath(), "history", name], { env: zmxEnv(), stdout: "pipe", stderr: "ignore", ...ZMX_LIMIT });
+    const screen = r.exitedDueToTimeout ? "" : r.stdout.toString().split("\n").slice(-60).join("\n");
+    a.prompt = agyPrompt(pending, file ? agyPendingCall(file, pending.step) : undefined, screen);
+    a.done = !!a.prompt || Date.now() > a.at + 2000;
+  }
+  return a.prompt && { ...a.prompt, at: a.at };
+}
+
 // Claude's folder trust question (prompt.ts) comes before its status file and any hook, so for a Claude
 // session without a sessionId yet the screen is read instead, at most once a second.
 const trustScreens = new Map<string, { read: number; prompt?: Prompt }>();
@@ -434,7 +458,8 @@ export function listSessions(
     // Only the hook knows what's asked. Claude's own status file may be the newer of the two, so
     // don't require the hook to be what set the state, only that both say waiting.
     const asked = !trust && st.state === "waiting" && hook.state === "waiting" && hookFresh ? promptFor(z.name, hook) : undefined;
-    const prompt = trust ? { ...trust, at: z.created * 1000 } : asked && { ...asked, at: hook.at as number };
+    const agyAsk = agyWait && !agyTrust && sessionId ? agyPromptFor(z.name, agyWait, sessionId, agyDir) : undefined;
+    const prompt = trust ? { ...trust, at: z.created * 1000 } : asked ? { ...asked, at: hook.at as number } : agyAsk;
     // A run is listed with its Claude session's folder (it may run in a worktree of it), titled by its command.
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
     const act = file && activity ? sessionActivity(file, effectiveKind(kind, custom), Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;

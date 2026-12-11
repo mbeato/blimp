@@ -1,0 +1,14 @@
+? Which colours do you like?
+
+Question
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Which colours do you like?
+
+  1. [x] red
+  2. [ ] blue
+> 3. [x] green
+  4. Write-in...
+
+  ↑/↓ Navigate · space Toggle · enter Submit · esc Skip
+esc to cancel                                                                                       Gemini 4 Neon · high

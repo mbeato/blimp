@@ -1,0 +1,261 @@
+// What a waiting Antigravity session asks, as a Prompt the chat shows as a card (docs/DESIGN.md, Antigravity), and
+// the keys that answer it. agy's own log says it waits and at which step (antigravity.ts: antigravityPending); the
+// call that waits is already in its conversation log (the reply at step N with tool_calls[i] waits at N + 1 + i);
+// its screen shows the choices and their digits (agy 1.5.28, probed 2026-12-11):
+//
+//   Requesting permission for:                 Question 1/2: Which fruit?
+//      printf hello > out.txt
+//                                              > 1. apple                 (a multi-select row: "1. [ ] red")
+//   Run this command?                            2. pear
+//   > 1. Yes, run command                        3. Write-in...           (opens "Your answer:", a text field)
+//     2. Yes, and always allow in this conversation for commands that start with '…'
+//     3. Yes, and always allow for commands that start with '…' (Persist to settings.json)
+//     4. No, cancel
+//
+// A bare digit answers an approval at once. On a question a digit picks a single-choice row and goes on (the last
+// question submits them all), or ticks a multi-select row; Enter takes a multi-select question or a typed answer and
+// goes on (the last submits); Esc skips a question. Only a command's approval and the questions are answerable; the
+// row that persists a grant to settings.json is never offered. Anything that doesn't look like this: undefined, and
+// the chat sends you to the terminal.
+
+import { closeSync, openSync, readSync, statSync } from "node:fs";
+import type { AntigravityPending } from "./antigravity";
+import { redact } from "./activity";
+import { cleanText, type Prompt, type Question, riskyCommand } from "./prompt";
+
+export type AgyCall = { name: string; args: any };
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+
+// How much of the log's end is read for the call that waits: the call was written just before the wait began.
+const TAIL = 256 * 1024;
+
+// The call that waits at `step`: the reply at N with tool_calls[i], N + 1 + i === step. Reads only the log's tail.
+export function agyPendingCall(file: string, step: number): AgyCall | undefined {
+  let text: string;
+  try {
+    const size = statSync(file).size;
+    const start = Math.max(0, size - TAIL);
+    const fd = openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(size - start);
+      const n = readSync(fd, buf, 0, buf.length, start);
+      text = buf.toString("utf8", 0, n);
+    } finally {
+      closeSync(fd);
+    }
+    if (start > 0) text = text.slice(text.indexOf("\n") + 1); // the first line is only part of one
+  } catch {
+    return;
+  }
+  let found: AgyCall | undefined;
+  for (const line of text.split("\n")) {
+    let r: any;
+    try {
+      r = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (r?.type !== "PLANNER_RESPONSE" || typeof r.step_index !== "number" || !Array.isArray(r.tool_calls)) continue;
+    const c = r.tool_calls[step - r.step_index - 1];
+    if (step > r.step_index && c && typeof c.name === "string") found = { name: c.name, args: c.args ?? {} };
+  }
+  return found;
+}
+
+type Row = { n: number; label: string; ticked?: boolean };
+const ROW = /^([> ]) (\d+)\. (.*)$/;
+const BOX = /^\[( |x)\] (.*)$/;
+
+// The numbered rows from line `from` on, to the first blank line after them; a wrapped row's lines joined. The
+// line of the row with ">" before it is the cursor.
+function rows(lines: string[], from: number, ticks: boolean): { rows: Row[]; cursor?: number; end: number } {
+  const out: Row[] = [];
+  let cursor: number | undefined;
+  let i = from;
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    const m = ROW.exec(l);
+    if (m) {
+      const box = ticks ? BOX.exec(m[3]) : null;
+      out.push({ n: Number(m[2]), label: box ? box[2] : m[3], ...(box && { ticked: box[1] === "x" }) });
+      if (m[1] === ">") cursor = Number(m[2]);
+    } else if (!l.trim()) {
+      if (out.length) break;
+    } else if (out.length) out[out.length - 1].label += " " + l.trim();
+    else return { rows: [], end: i };
+  }
+  for (const r of out) r.label = squash(r.label);
+  return { rows: out, ...(cursor !== undefined && { cursor }), end: i };
+}
+
+const screenLines = (screen: string) => screen.split("\n").map((l) => l.trimEnd());
+// Nothing after line i is a rule: the dialog is the last thing on the screen (no input box drawn under it).
+const last = (lines: string[], i: number) => !lines.slice(i + 1).some((l) => l.startsWith("─"));
+
+// A command approval on screen: the command (wrapped lines joined) and the rows.
+export function parseAgyApproval(screen: string): { command: string; rows: { n: number; label: string }[] } | undefined {
+  const lines = screenLines(screen);
+  const q = lines.findLastIndex((l) => l === "Run this command?");
+  if (q < 0 || !last(lines, q)) return;
+  const from = lines.slice(0, q).findLastIndex((l) => l === "Requesting permission for:");
+  if (from < 0) return;
+  const command = squash(lines.slice(from + 1, q).join(" "));
+  const r = rows(lines, q + 1, false);
+  if (!command || !r.rows.length) return;
+  return { command, rows: r.rows.map(({ n, label }) => ({ n, label })) };
+}
+
+// A question on screen: which one of how many, its rows (a multi-select row's tick), the cursor, and whether the
+// write-in field is open, with what's typed in it.
+export function parseAgyQuestion(
+  screen: string,
+): { q: number; of: number; rows: Row[]; cursor?: number; writing?: boolean; answer?: string } | undefined {
+  const lines = screenLines(screen);
+  const at = lines.findLastIndex((l) => /^Question \d+\/\d+: /.test(l));
+  if (at < 0 || !last(lines, at)) return;
+  const [, q, of] = /^Question (\d+)\/(\d+): /.exec(lines[at])!;
+  const first = lines.findIndex((l, i) => i > at && ROW.test(l));
+  if (first < 0) return;
+  const r = rows(lines, first, true);
+  if (!r.rows.length) return;
+  const field = lines.findIndex((l, i) => i > r.end && l === "  Your answer:");
+  const out = { q: Number(q), of: Number(of), rows: r.rows, ...(r.cursor !== undefined && { cursor: r.cursor }) };
+  if (field < 0) return out;
+  const typed: string[] = [];
+  for (let i = field + 1; i < lines.length && lines[i].trim(); i++) typed.push(lines[i]);
+  return { ...out, writing: true, answer: squash(typed.join(" ")) };
+}
+
+const RUN = "Yes, run command";
+const ALWAYS = "Yes, and always allow in this conversation";
+const NO = "No, cancel";
+const PERSIST = "Persist to settings.json";
+const WRITE_IN = "Write-in...";
+
+// The options a question's call gives: strings, or { label, description }.
+const options = (q: any): Question["options"] =>
+  (Array.isArray(q?.options) ? q.options : []).map((o: any) =>
+    typeof o === "string" ? { label: o } : { label: str(o?.label), ...(typeof o?.description === "string" && { description: o.description }) },
+  );
+
+// The rows a question shows for its options: each option's label, then Write-in.
+const sameRows = (rows: Row[], opts: Question["options"]) =>
+  rows.length === opts.length + 1 &&
+  rows.every((r, i) => r.n === i + 1) &&
+  opts.every((o, i) => squash(o.label) !== "" && rows[i].label.startsWith(squash(o.label))) &&
+  rows[opts.length].label === WRITE_IN;
+
+// The Prompt the chat shows, or undefined for "send them to the terminal".
+export function agyPrompt(p: AntigravityPending, call: AgyCall | undefined, screen: string): Prompt | undefined {
+  if (p.kind === "approval") {
+    if (p.tool !== "Bash" || call?.name !== "run_command") return;
+    const command = str(call.args?.CommandLine);
+    const a = parseAgyApproval(screen);
+    if (!a || !command || a.command !== squash(command)) return;
+    const row = (start: string) => a.rows.find((r) => r.label.startsWith(start) && !r.label.includes(PERSIST));
+    const picked = [row(RUN), row(ALWAYS), row(NO)];
+    if (picked.some((r) => !r || r.n < 1 || r.n > 9)) return;
+    const input = Array.from(redact(command)).slice(0, 2000).join("");
+    return {
+      kind: "permission",
+      tool: "Bash",
+      summary: squash(str(call.args?.toolSummary)) || "Run a command",
+      input,
+      options: [RUN, ALWAYS, NO],
+      keys: picked.map((r) => String(r!.n)),
+      answerable: true,
+      ...(riskyCommand(command) && { risky: true }),
+    };
+  }
+  if (call?.name !== "ask_question" || !Array.isArray(call.args?.questions)) return;
+  const questions: Question[] = call.args.questions.map((q: any) => ({ question: str(q?.question), multiSelect: q?.is_multi_select === true, options: options(q) }));
+  const shown = parseAgyQuestion(screen);
+  // Every option and Write-in one digit, the screen at a question this call has, with these rows.
+  const answerable =
+    questions.length >= 1 &&
+    questions.length <= 9 &&
+    questions.every((q) => q.options.length >= 1 && q.options.length <= 8) &&
+    !!shown &&
+    !shown.writing &&
+    shown.of === questions.length &&
+    shown.q >= 1 &&
+    shown.q <= questions.length &&
+    sameRows(shown.rows, questions[shown.q - 1].options);
+  return { kind: "question", questions, answerable };
+}
+
+// What the screen must show before a step: question q (1-based) of the dialog, the write-in field open or not,
+// exactly these rows ticked, the field holding this text.
+export type AgyExpect = { q: number; writing: boolean; ticked?: number[]; answer?: string };
+export type AgyStep = { expect: AgyExpect; keys: string };
+
+export function agyScreenMeets(screen: string, e: AgyExpect, of: number): boolean {
+  const s = parseAgyQuestion(screen);
+  if (!s || s.q !== e.q || s.of !== of || !!s.writing !== e.writing) return false;
+  if (e.ticked) {
+    const ticked = s.rows.filter((r) => r.ticked).map((r) => r.n);
+    if (ticked.length !== e.ticked.length || !e.ticked.every((n) => ticked.includes(n))) return false;
+  }
+  return e.answer === undefined || (s.answer ?? "") === squash(e.answer);
+}
+
+const MAX_TEXT = 2000;
+const oneLine = (text: string) => cleanText(text).replace(/\s+/g, " ").trim();
+
+// The keys for `answers` (one per question), or why not. `labels`: per question, the labels of the options picked
+// as the card showed them; a question whose options changed is refused.
+export function agyAnswerSteps(p: Prompt, answers: unknown, labels: unknown): { steps: AgyStep[] } | { error: string } {
+  if (p.kind !== "question" || !p.answerable) return { error: "the question changed" };
+  const qs = p.questions;
+  if (!Array.isArray(answers) || answers.length !== qs.length || !Array.isArray(labels) || labels.length !== qs.length) return { error: "the question changed" };
+  const steps: AgyStep[] = [];
+  for (const [i, question] of qs.entries()) {
+    const q = i + 1;
+    const a = answers[i] as any;
+    const n = question.options.length;
+    const picks: unknown = a?.picks ?? [];
+    const text = typeof a?.text === "string" ? oneLine(a.text) : undefined;
+    if (!Array.isArray(picks) || !picks.every((k) => Number.isInteger(k) && k >= 0 && k < n) || new Set(picks).size !== picks.length)
+      return { error: "that answer doesn't fit the question" };
+    if (a?.text !== undefined && (typeof a.text !== "string" || !text || a.text.length > MAX_TEXT)) return { error: "a typed answer must be some text, at most 2000 characters" };
+    const shown = labels[i];
+    if (!Array.isArray(shown) || shown.length !== picks.length || picks.some((k, j) => question.options[k].label !== shown[j])) return { error: "the question changed" };
+    // Write-in (options + 1) opens the field; the paste goes in it; Enter takes it and goes on.
+    const typed = (ticked?: number[]) => [
+      { expect: { q, writing: false, ...(ticked && { ticked }) }, keys: String(n + 1) },
+      { expect: { q, writing: true, answer: "" }, keys: `\x1b[200~${text}\x1b[201~` },
+      { expect: { q, writing: true, answer: text! }, keys: "\r" },
+    ];
+    if (!question.multiSelect) {
+      if (picks.length + (text ? 1 : 0) !== 1) return { error: "pick one option or type an answer" };
+      if (text) steps.push(...typed());
+      else steps.push({ expect: { q, writing: false }, keys: String(picks[0] + 1) });
+    } else {
+      if (!picks.length && !text) return { error: "pick at least one option or type an answer" };
+      const ticked: number[] = [];
+      for (const k of picks) {
+        steps.push({ expect: { q, writing: false, ticked: [...ticked] }, keys: String(k + 1) });
+        ticked.push(k + 1);
+      }
+      if (text) steps.push(...typed([...ticked]));
+      else steps.push({ expect: { q, writing: false, ticked: [...ticked] }, keys: "\r" });
+    }
+  }
+  // Only these keys: digits, Enter, and a paste of cleaned text.
+  const safe = (k: string) => /^[1-9]$|^\r$/.test(k) || /^\x1b\[200~[^\x00-\x1f\x7f-\x9f]+\x1b\[201~$/.test(k);
+  if (!steps.every((s) => safe(s.keys))) return { error: "the question changed" };
+  return { steps };
+}
+
+// Dismiss on a question: Esc skips the question on screen (an open write-in field goes back to the rows first), so
+// one Esc per question left, each after its question shows; the last one submits what was answered. undefined when
+// no question is on screen.
+export function agySkipSteps(screen: string): AgyStep[] | undefined {
+  const s = parseAgyQuestion(screen);
+  if (!s) return;
+  const steps: AgyStep[] = s.writing ? [{ expect: { q: s.q, writing: true }, keys: "\x1b" }] : [];
+  for (let q = s.q; q <= s.of; q++) steps.push({ expect: { q, writing: false }, keys: "\x1b" });
+  return steps;
+}

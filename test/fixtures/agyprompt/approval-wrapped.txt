@@ -1,0 +1,19 @@
+● Ran (find . -name '*.log' -newer stamp -print | xargs wc -l | sort -n | tail -20) (ctrl+o to expand)
+
+Command
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Requesting permission for:
+   find . -name '*.log' -newer stamp -print | xargs wc -l | sort -n | tail -20 && echo counted all of the
+   log files
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow for commands that start with 'find . -name '*.log' -newer stamp -print | xargs wc -l'
+     (Persist to settings.json)
+  3. Yes, and always allow in this conversation for commands that start with 'find . -name '*.log' -newer stamp
+     -print | xargs wc -l'
+  4. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                                                                       Gemini 4 Neon · high
