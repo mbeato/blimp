@@ -725,13 +725,15 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
       expect(await list()).toMatchObject({ state: "working", stateSince: hookAt });
       expect((await list()).note).toBeUndefined();
 
-      // The approval is on screen: waiting, since the conversation's last change, and a note without the command.
+      // The approval is on screen: waiting since blimpd first saw it, and a note without the command. No prompt: this
+      // session's screen shows no approval blimpd can read.
       appendFileSync(log, logText(agyLog.surfaceBash(15)));
-      expect(await list()).toMatchObject({
-        state: "waiting",
-        stateSince: Date.parse("2026-12-10T22:09:25.147Z"),
-        note: { status: "question", text: "Wants to run a command", at: Date.parse("2026-12-10T22:09:25.147Z") },
-      });
+      const before = Date.now();
+      const waiting = await list();
+      expect(waiting).toMatchObject({ state: "waiting", note: { status: "question", text: "Wants to run a command" } });
+      expect(waiting.stateSince).toBeGreaterThanOrEqual(before);
+      expect(waiting.note!.at).toBe(waiting.stateSince!);
+      expect((await list()).stateSince).toBe(waiting.stateSince);
       expect((await list()).prompt).toBeUndefined();
 
       // Approved: working again (the hook), then done once the conversation is IDLE.
@@ -901,16 +903,18 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
       const pending = { kind: "question" as const, step: 9 };
       // Not drawn yet: a question card that can't be answered, read again next time.
       const first = agyPromptFor("ask-1", pending, sid, agyDir, () => screen, 1_000);
-      expect(first).toMatchObject({ kind: "question", answerable: false, at: 1_000 });
+      expect(first).toMatchObject({ at: 1_000, prompt: { kind: "question", answerable: false, at: 1_000 } });
       screen = drawn;
-      expect(agyPromptFor("ask-1", pending, sid, agyDir, () => screen, 1_500)).toMatchObject({ kind: "question", answerable: true, at: 1_000 });
+      expect(agyPromptFor("ask-1", pending, sid, agyDir, () => screen, 1_500).prompt).toMatchObject({ kind: "question", answerable: true, at: 1_000 });
       // Answerable once: kept for the wait, the screen no longer read.
-      expect(agyPromptFor("ask-1", pending, sid, agyDir, () => "", 1_800)).toMatchObject({ answerable: true });
+      expect(agyPromptFor("ask-1", pending, sid, agyDir, () => "", 1_800).prompt).toMatchObject({ answerable: true });
       // Still not drawn after 2 s: it stays not answerable for the wait.
       const late = "> Ask me a drink\n⣾  Working...";
       agyPromptFor("ask-2", pending, sid, agyDir, () => late, 10_000);
-      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => late, 12_100)).toMatchObject({ answerable: false });
-      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => drawn, 12_200)).toMatchObject({ answerable: false });
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => late, 12_100).prompt).toMatchObject({ answerable: false });
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => drawn, 12_200).prompt).toMatchObject({ answerable: false });
+      // A screen that is no approval or question at all: no prompt, but the wait's start is known.
+      expect(agyPromptFor("ask-3", { kind: "approval", tool: "Bash", step: 9 }, sid, agyDir, () => late, 20_000)).toEqual({ at: 20_000 });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

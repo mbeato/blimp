@@ -365,7 +365,7 @@ export function agyPromptFor(
   agyDir: string,
   screen = agyScreen,
   now = Date.now(),
-): (Prompt & { at: number }) | undefined {
+): { at: number; prompt?: Prompt & { at: number } } {
   const key = `${name}\0${pending.kind}\0${pending.step}`;
   let a = agyAsks.get(key);
   if (!a) {
@@ -377,7 +377,7 @@ export function agyPromptFor(
     a.prompt = agyPrompt(pending, file ? agyPendingCall(file, pending.step) : undefined, screen(name));
     a.done = (!!a.prompt && (a.prompt.kind !== "question" || a.prompt.answerable)) || now > a.at + 2000;
   }
-  return a.prompt && { ...a.prompt, at: a.at };
+  return { at: a.at, ...(a.prompt && { prompt: { ...a.prompt, at: a.at } }) };
 }
 
 // Claude's folder trust question (prompt.ts) comes before its status file and any hook, so for a Claude
@@ -469,7 +469,10 @@ export function listSessions(
     // don't require the hook to be what set the state, only that both say waiting.
     const asked = !trust && st.state === "waiting" && hook.state === "waiting" && hookFresh ? promptFor(z.name, hook) : undefined;
     const agyAsk = agyWait && !agyTrust && sessionId ? agyPromptFor(z.name, agyWait, sessionId, agyDir) : undefined;
-    const prompt = trust ? { ...trust, at: z.created * 1000 } : asked ? { ...asked, at: hook.at as number } : agyAsk;
+    // The wait began when blimpd first saw it, the same moment as its prompt's at: a notification keyed on the wait
+    // (push/rule.ts) is the same one before and after the card's choices are read off the screen.
+    if (agyAsk) st = { state: "waiting", stateSince: agyAsk.at };
+    const prompt = trust ? { ...trust, at: z.created * 1000 } : asked ? { ...asked, at: hook.at as number } : agyAsk?.prompt;
     // A run is listed with its Claude session's folder (it may run in a worktree of it), titled by its command.
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
     const act = file && activity ? sessionActivity(file, effectiveKind(kind, custom), Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;
