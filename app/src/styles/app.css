@@ -1425,12 +1425,6 @@ h2 {
   font-size: 1em;
 }
 
-.chat-reply:hover > .chat-msg.assistant:not(.draft) {
-  border-radius: 6px;
-  background: var(--hover);
-  box-shadow: 0 0 0 10px var(--hover);
-}
-
 /* A session named in the chat: its state mark, then its name. A click opens it. */
 .chat-sess {
   display: inline-flex;
