@@ -2,9 +2,12 @@
 // into it, for the phone. Each socket keeps one zmx client attached while it's open, at the size
 // the session is shown at elsewhere: a client per message, or one of another size, upsets Claude's
 // screen (the probe in the phone spec). How keys are typed is in typing.ts, shared with blimpd's own messages;
-// how answers are typed is in answer.ts, shared with POST /sessions/<name>/answer.
+// how answers are typed is in answer.ts, shared with POST /sessions/<name>/answer. An Antigravity session's
+// conversation is read from agy's own log (agychat.ts); its screen isn't read (no draft, no queued).
 
 import type { ServerWebSocket } from "bun";
+import { agyTranscriptPath, newAgyScan } from "./agychat";
+import { ANTIGRAVITY_TRUST_NOTE, ANTIGRAVITY_TRUST_REFUSAL } from "./antigravity";
 import { type ChatMessage, type ChatScan, newScan, readAppended, readLast } from "./chat";
 import { answer } from "./answer";
 import { boxText, draftFrom, queuedFrom, sameStart } from "./draft";
@@ -62,7 +65,7 @@ function noteLogged(d: ChatData, messages: ChatMessage[]) {
 // The same read gives the messages Claude Code holds queued, sent when they changed; [] clears them.
 async function sendScreen(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
-  if (!d.drafts) return;
+  if (!d.drafts || (d.session && isAgy(d.session))) return;
   let text = "";
   let queued: string[] = [];
   if (d.scan && (d.session?.state === "working" || Date.now() < (d.hot ?? 0) || d.draft || d.queued?.length)) {
@@ -159,8 +162,22 @@ const send = (ws: ServerWebSocket<ChatData>, m: object) => ws.data.closed || ws.
 
 const find = findSession;
 
-const isClaudeChat = (s: Session) =>
+// A session whose conversation the socket serves: Claude's (or GLM's) transcript, or agy's log.
+const isChat = (s: Session) =>
   s.harness !== undefined ? chatable(s.harness) : isClaudeKind(s.kind, readKindsFile().kinds);
+const isAgy = (s: Session) => s.harness === "antigravity";
+
+// Where the conversation is logged (undefined until it is), and a scan that reads that log.
+const logFile = (s: Session, id: string) => (isAgy(s) ? agyTranscriptPath(id) : transcriptPath(claudeDir(), id));
+const scanFor = (s: Session) => (isAgy(s) ? newAgyScan : newScan)(s.cwd ?? s.dir);
+
+// Refused while the session asks something, in words that name it; agy's folder trust question says what to do.
+const asking = (s?: Session) =>
+  s && isAgy(s) && s.note?.text === ANTIGRAVITY_TRUST_NOTE ? new Error(ANTIGRAVITY_TRUST_REFUSAL) : new Asking(s && isAgy(s) ? "Antigravity" : "Claude");
+
+// A session the socket can serve now. An agy session's conversation is named by its hook at its first prompt: until
+// then it is an empty chat that takes that prompt (a new id is then a reset and its history, as for any session).
+const served = (s: Session) => isChat(s) && (!!s.sessionId || isAgy(s));
 
 // The current conversation from the start: the last 200 messages.
 async function loadHistory(ws: ServerWebSocket<ChatData>) {
@@ -173,14 +190,14 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
   d.draft = undefined;
   d.queued = undefined;
   d.logged = undefined;
-  if (!isClaudeChat(s) || !s.sessionId) return send(ws, { type: "unreadable" });
-  d.file = transcriptPath(claudeDir(), s.sessionId);
+  if (!served(s)) return send(ws, { type: "unreadable" });
+  d.file = s.sessionId ? logFile(s, s.sessionId) : undefined;
   if (!d.file) {
     // A new session has no transcript until its first message: an empty chat, then tick appends.
     d.fresh = true;
     return send(ws, { type: "history", messages: [] });
   }
-  d.scan = newScan(s.cwd ?? s.dir);
+  d.scan = scanFor(s);
   try {
     const messages = await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed);
     noteLogged(d, messages);
@@ -210,11 +227,11 @@ async function tick(ws: ServerWebSocket<ChatData>) {
       if (changed) {
         send(ws, { type: "reset" });
         await loadHistory(ws);
-      } else if (isClaudeChat(s) && s.sessionId && !d.scan) {
-        const file = transcriptPath(claudeDir(), s.sessionId);
+      } else if (isChat(s) && s.sessionId && !d.scan) {
+        const file = logFile(s, s.sessionId);
         if (file && d.fresh) {
           d.file = file; // the first message was written: all of it is new
-          d.scan = newScan(s.cwd ?? s.dir);
+          d.scan = scanFor(s);
           d.fresh = false;
         } else if (file && existsSync(file)) await loadHistory(ws); // it wasn't readable when the socket opened
       }
@@ -245,9 +262,9 @@ async function start(ws: ServerWebSocket<ChatData>) {
       d.closed = true;
       return ws.close(4000, "ended");
     }
-    if (isClaudeChat(d.session) && d.session.sessionId) await loadHistory(ws);
+    if (served(d.session)) await loadHistory(ws);
     // Claude asks whether to trust its folder before it has a conversation: an empty one, like a new session's.
-    else send(ws, isClaudeChat(d.session) && d.session.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
+    else send(ws, isChat(d.session) && d.session.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
     if (d.closed) return; // closed while the history was read
     d.timer = setInterval(() => tick(ws), 250);
   } catch {
@@ -281,10 +298,10 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
   const d = ws.data;
   try {
     await d.opened;
-    if (!d.session || !isClaudeChat(d.session) || !d.session.sessionId) {
+    if (!d.session || !served(d.session)) {
       // Before Claude has a conversation, the one thing to answer is its folder trust question.
       const current = m.type !== "interrupt" ? await find(d.name) : undefined;
-      const trust = !!current && isClaudeChat(current) && current.prompt?.kind === "trust";
+      const trust = !!current && isChat(current) && current.prompt?.kind === "trust";
       if (trust && m.type === "input") return fail("Claude is asking something. Answer it first.");
       if (!trust || m.type !== "answer") return fail("open this session on the Mac");
     }
@@ -310,13 +327,16 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
         d.typist,
         id,
         async () => {
-          if ((await find(d.name))?.state === "waiting") throw new Asking();
+          const s = await find(d.name);
+          if (s?.state === "waiting") throw asking(s);
           d.typist.out = "";
           return [...(files as string[]).map((f) => "\x1b[200~" + f + " \x1b[201~"), "\x1b[200~" + text + "\x1b[201~\r"];
         },
         async (part) => {
-          if (PICTURE.test(files[part - 1] as string)) marks = await attached(d.typist, marks);
-          if ((await find(d.name))?.state === "waiting") throw new Asking();
+          // agy shows no [Image #n] mark to wait for.
+          if (PICTURE.test(files[part - 1] as string) && !isAgy(d.session!)) marks = await attached(d.typist, marks);
+          const s = await find(d.name);
+          if (s?.state === "waiting") throw asking(s);
         },
       );
       // The reply can start before the status says working: the preview looks now.

@@ -14,6 +14,7 @@ import {
   antigravityPending,
   antigravityPendingText,
   antigravityRecentFolders,
+  antigravityTrusts,
   antigravitySummary,
   conversationsMemoFile,
   forgetConversation,
@@ -575,5 +576,38 @@ describe("antigravityLogFile and antigravityPending", () => {
     } finally {
       alloc.mockRestore();
     }
+  });
+});
+
+describe("antigravityTrusts", () => {
+  // agy 1.5.28 asks whether to trust a folder unless that very folder (its real path) is in trustedWorkspaces;
+  // a folder inside a trusted one, or above it, is asked about (probed 2026-12-11).
+  const dir = join(root, "trust-agy");
+  const work = join(root, "trust-work");
+  mkdirSync(join(work, "inside"), { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(work, join(root, "trust-link"));
+  const settings = (o: unknown) => writeFileSync(join(dir, "settings.json"), typeof o === "string" ? o : JSON.stringify(o));
+
+  test("a folder in the list is trusted, through a link too; one inside it or above it is not", () => {
+    settings({ trustedWorkspaces: [join(root, "elsewhere"), work, 7], permissions: {} });
+    expect(antigravityTrusts(work, dir)).toBe(true);
+    expect(antigravityTrusts(join(root, "trust-link"), dir)).toBe(true);
+    expect(antigravityTrusts(join(work, "inside"), dir)).toBe(false);
+    expect(antigravityTrusts(root, dir)).toBe(false);
+  });
+
+  test("a settings file with no list: nothing is trusted yet", () => {
+    settings({ permissions: {} });
+    expect(antigravityTrusts(work, dir)).toBe(false);
+  });
+
+  test("no settings file, or one that can't be read, says nothing either way", () => {
+    rmSync(join(dir, "settings.json"), { force: true });
+    expect(antigravityTrusts(work, dir)).toBeUndefined();
+    settings("{ not json");
+    expect(antigravityTrusts(work, dir)).toBeUndefined();
+    settings({ trustedWorkspaces: "x" });
+    expect(antigravityTrusts(work, dir)).toBeUndefined();
   });
 });

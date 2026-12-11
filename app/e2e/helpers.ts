@@ -1,8 +1,9 @@
 // Shared by the specs: zmx sessions named blimpe2e-*, and the app opened against the test blimpd.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, type Page } from "@playwright/test";
 
 // Every session a test makes starts with this, and only those are ever killed.
@@ -152,6 +153,83 @@ export const ran = (command: string, output = "") => {
     { type: "user", uuid: crypto.randomUUID(), timestamp, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: output }] } },
   ];
 };
+// A zmx session that looks like Antigravity to blimpd: it runs cat under a command line that says agy (blimpd takes
+// such a session for agy), and agy's hook file, as the owner's plugin writes it, names its conversation. Returns the
+// conversation's log, which the test can append to, and the session's pid. lines: agy's own log lines (agyAsked…).
+// named: false for a new session whose first prompt hasn't come (agyNamed names it later). trusted: false leaves the
+// folder out of agy's trusted folders, so agy asks whether to trust it.
+export function fakeAgy(name: string, dir: string, lines: object[] = [], o: { named?: boolean; trusted?: boolean } = {}) {
+  agyTrust(dir, o.trusted !== false);
+  startSession(name, dir, ["sh", "-c", "exec cat", "agy"]);
+  const pid = Number(execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8" }).match(new RegExp(`name=${name}\\tpid=(\\d+)`))![1]);
+  const sid = crypto.randomUUID();
+  if (o.named !== false) agyNamed(name, sid);
+  const logs = join(agyDir(), "brain", sid, ".system_generated", "logs");
+  mkdirSync(logs, { recursive: true });
+  const file = join(logs, "transcript_full.jsonl");
+  writeFileSync(file, lines.map((l) => JSON.stringify(l) + "\n").join(""));
+  return { file, sid, pid };
+}
+// The test blimpd's agy folder (its ANTIGRAVITY_APP_DATA_DIR, e2e/setup.ts).
+const agyDir = () => join(dirname(e2e().statusDir), "antigravity");
+// agy's hook, as the owner's plugin runs it at a prompt: it names the session's conversation.
+export function agyNamed(name: string, sid: string, state = "done") {
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  writeFileSync(join(statusDir, `${name}.json`), JSON.stringify({ state, at: Date.now(), sessionId: sid, event: "Stop" }));
+}
+// Puts a folder in agy's trusted folders (its settings.json), or takes it out, as agy keeps them: real paths.
+function agyTrust(dir: string, yes: boolean) {
+  const file = join(agyDir(), "settings.json");
+  let list: string[] = [];
+  try {
+    list = JSON.parse(readFileSync(file, "utf8")).trustedWorkspaces ?? [];
+  } catch {}
+  const real = realpathSync(dir);
+  list = list.filter((d) => d !== real);
+  mkdirSync(agyDir(), { recursive: true });
+  writeFileSync(file, JSON.stringify({ trustedWorkspaces: yes ? [...list, real] : list }, null, 2));
+}
+// Lines of agy's conversation log as agy 1.5.28 writes them (made-up content). step: its step_index, which is what
+// blimpd's agychat.ts makes each message's id from; a reply with calls at step N has their results at N+1 ….
+const agyLine = (step: number, type: string, o: object) => ({
+  step_index: step,
+  source: type === "USER_INPUT" ? "USER_EXPLICIT" : "MODEL",
+  type,
+  status: "DONE",
+  created_at: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+  ...o,
+});
+export const agyAsked = (step: number, text: string) =>
+  agyLine(step, "USER_INPUT", { content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: now.\n</ADDITIONAL_METADATA>` });
+export const agySaid = (step: number, text: string) => agyLine(step, "PLANNER_RESPONSE", { model: "gemini-4-neon-high", content: text });
+export const agyCalls = (step: number, calls: { name: string; args: object; output: string }[]) => [
+  agyLine(step, "PLANNER_RESPONSE", { model: "gemini-4-neon-high", tool_calls: calls.map(({ name, args }) => ({ name, args })) }),
+  ...calls.map((c, i) => agyLine(step + 1 + i, "GENERIC", { content: `Created At: 2026-12-01T11:00:00+01:00\nCompleted At: 2026-12-01T11:00:01+01:00\n${c.output}` })),
+];
+// The session waits on a command approval, as blimpd reads it: agy's own log (the process's pid on its first line)
+// shows the approval, and its conversation is RUNNING in agy's index.
+export function agyWaiting(pid: number, sid: string) {
+  const logs = join(agyDir(), "log");
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(
+    join(logs, `cli-20261201_${String(pid % 1_000_000).padStart(6, "0")}.log`),
+    [
+      `I1201 10:00:00.000000      32 server.go:3342] Starting language server process with pid ${pid}`,
+      `I1201 10:00:05.000000    3082 tool_confirmation_manager.go:278] Surfacing tool confirmation: "Bash" at step 9`,
+      "",
+    ].join("\n"),
+  );
+  const db = new DatabaseSync(join(agyDir(), "conversation_summaries.db"));
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT, status TEXT, last_modified_time TEXT, parent_conversation_id TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0, killed INTEGER DEFAULT 0)",
+  );
+  db.prepare("INSERT OR REPLACE INTO conversation_summaries (conversation_id, title, preview, workspace_uris, status, last_modified_time) VALUES (?, '', '', '[]', 'CASCADE_RUN_STATUS_RUNNING', ?)").run(
+    sid,
+    new Date().toISOString().replace("T", " ").replace("Z", "+00:00"),
+  );
+  db.close();
+}
 // A session waits on what Claude asks: its status file written by blimpd's own `hook` (src/hooks.ts), from
 // the hook input Claude Code would send, so the prompt is the one promptFromHook makes of it.
 export function waiting(name: string, hook: object) {
