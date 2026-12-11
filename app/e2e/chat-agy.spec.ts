@@ -3,14 +3,16 @@
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { agyAsked, agyCalls, agySaid, agyWaiting, e2e, fakeAgy, fixtureDir, frontChat, frontTab, frontTerm, killSession, openApp, screenText } from "./helpers";
+import { agyAsked, agyCalls, agyNamed, agySaid, agyWaiting, e2e, fakeAgy, fixtureDir, frontChat, frontTab, frontTerm, killSession, openApp, screenText } from "./helpers";
 
 const reading = `blimpe2e-agychat-${process.pid}`;
 const sending = `blimpe2e-agysend-${process.pid}`;
 const working = `blimpe2e-agywork-${process.pid}`;
 const asking = `blimpe2e-agyask-${process.pid}`;
+const starting = `blimpe2e-agynew-${process.pid}`;
+const trusting = `blimpe2e-agytrust-${process.pid}`;
 
-test.afterAll(() => [reading, sending, working, asking].forEach(killSession));
+test.afterAll(() => [reading, sending, working, asking, starting, trusting].forEach(killSession));
 
 const hello = [
   agyAsked(0, "What is in this folder?"),
@@ -90,4 +92,42 @@ test("an Antigravity session that waits on an approval offers the terminal, with
   await card.getByRole("button", { name: "Open terminal" }).click();
   await expect(frontTerm(page).locator(".xterm")).toBeVisible();
   await expect(frontTab(page).locator(".chat:visible")).toHaveCount(0);
+});
+
+test("a new Antigravity session takes its first message from the chat", async ({ page }) => {
+  const dir = fixtureDir("agychat");
+  // No conversation yet: agy names it with its hook at the first prompt.
+  const { file, sid } = fakeAgy(starting, dir, [], { named: false });
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: starting, view: "chat" });
+  const chat = frontChat(page);
+  const box = chat.getByLabel("Message");
+  await expect(chat.locator(".chat-status")).toHaveCount(0);
+  await box.fill("Say hello");
+  await box.press("Enter");
+  await expect(chat.locator(".chat-msg.user.pending")).toHaveText("Say hello");
+  await expect(chat.locator(".chat-msg.user.failed")).toHaveCount(0);
+  // agy took it: its log has the prompt, and its hook names the conversation.
+  writeFileSync(file, JSON.stringify(agyAsked(0, "Say hello")) + "\n");
+  agyNamed(starting, sid, "working");
+  await expect(chat.locator(".chat-msg.user:not(.pending)")).toHaveText("Say hello");
+  await expect(chat.locator(".chat-msg.user")).toHaveCount(1);
+  appendFileSync(file, JSON.stringify(agySaid(1, "Hello.")) + "\n");
+  await expect(chat.locator(".chat-msg.assistant")).toHaveText("Hello.");
+  await expect(chat.locator(".chat-msg.user")).toHaveCount(1);
+  await frontTab(page).locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
+  await expect.poll(() => screenText(frontTerm(page))).toContain("Say hello");
+});
+
+test("an Antigravity session asking whether to trust its folder offers the terminal and takes no message", async ({ page }) => {
+  const dir = fixtureDir("agytrust");
+  fakeAgy(trusting, dir, [], { named: false, trusted: false });
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: trusting, view: "chat" });
+  const chat = frontChat(page);
+  const card = chat.locator(".prompt-card.other");
+  await expect(card).toContainText("This needs the terminal.");
+  await expect(card).toContainText("Asks whether to trust this folder");
+  await expect(chat.getByLabel("Message")).toHaveAttribute("placeholder", "Answer the question above first");
+  await expect(chat.getByRole("button", { name: "Send" })).toBeDisabled();
 });

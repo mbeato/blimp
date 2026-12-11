@@ -2,7 +2,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import * as fs from "node:fs";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chatData, chatMessage, closeChat, openChat } from "../src/chatsocket";
@@ -175,11 +175,18 @@ test("unqueue that can't empty the box sends the text back and says to open the 
 // An Antigravity session to blimpd (its kind is remembered as antigravity, its conversation id in the memo), running
 // `cat` in a zmx session of its own, with agy's folder and Claude's in folders of their own. agy's log for the
 // conversation starts with a prompt and a reply. Claude's transcripts are watched: none may be read.
+// fresh: agy's hook hasn't named the conversation yet (a new session before its first prompt). trusted: the session's
+// folder is in agy's trusted folders (settings.json), so agy isn't asking whether to trust it; false: only the folder
+// above it and one inside it are.
 type Agy = { ws: any; sent: any[]; name: string; sid: string; blimp: string; agy: string; pid: number; log: (sid: string) => string };
-async function agySession(suffix: string, run: (a: Agy) => Promise<void>, o: { drafts?: boolean; screen?: () => string } = {}) {
+async function agySession(
+  suffix: string,
+  run: (a: Agy) => Promise<void>,
+  o: { drafts?: boolean; screen?: () => string; fresh?: boolean; trusted?: boolean } = {},
+) {
   const zDir = mkdtempSync("/tmp/bz-agy-");
   chmodSync(zDir, 0o700);
-  const root = mkdtempSync(join(tmpdir(), "blimp-chat-agy-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "blimp-chat-agy-")));
   const blimp = join(root, "blimp");
   const claude = join(root, "claude");
   const agy = join(root, "antigravity");
@@ -193,7 +200,9 @@ async function agySession(suffix: string, run: (a: Agy) => Promise<void>, o: { d
   // A Claude transcript under the same id: it must not be what's read.
   writeFileSync(join(claude, "projects", "-tmp", `${sid}.jsonl`), JSON.stringify({ type: "user", uuid: "c1", timestamp: new Date().toISOString(), message: { role: "user", content: "wrong transcript" } }) + "\n");
   writeFileSync(join(blimp, "session-kinds.json"), JSON.stringify({ [name]: "antigravity" }));
-  writeFileSync(join(blimp, "session-conversations.json"), JSON.stringify({ [name]: sid }));
+  writeFileSync(join(blimp, "session-conversations.json"), JSON.stringify(o.fresh ? {} : { [name]: sid }));
+  const trusted = o.trusted === false ? [root, join(work, "inside")] : [join(root, "elsewhere"), work];
+  writeFileSync(join(agy, "settings.json"), JSON.stringify({ trustedWorkspaces: trusted }, null, 2));
   const keys = ["ZMX_DIR", "BLIMPD_SOCKET", "CLAUDE_CONFIG_DIR", "ANTIGRAVITY_APP_DATA_DIR"] as const;
   const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   Object.assign(process.env, { ZMX_DIR: zDir, BLIMPD_SOCKET: join(blimp, "blimpd.sock"), CLAUDE_CONFIG_DIR: claude, ANTIGRAVITY_APP_DATA_DIR: agy });
@@ -301,4 +310,48 @@ test("while agy waits on an approval, a message is refused in its words and noth
     expect(keys).toEqual([]);
     expect(sent.at(-1)).toEqual({ type: "error", id: "m1", error: "Antigravity is asking something. Answer it first." });
   });
+});
+
+test("a new agy session, before agy names its conversation, is an empty chat that takes its first message", async () => {
+  await agySession(
+    "first",
+    async ({ ws, sent, name, sid, blimp }) => {
+      await openChat(ws);
+      expect(sent).toEqual([{ type: "history", messages: [] }]);
+      const keys = fakeClient(ws);
+      await chatMessage(ws, JSON.stringify({ type: "input", id: "m1", text: "Hello there" }));
+      expect(keys).toEqual(["\x1b[200~Hello there\x1b[201~\r"]);
+      expect(sent.at(-1)).toEqual({ type: "ack", id: "m1" });
+      // agy's hook names the conversation (its log has the prompt and a reply): the chat shows it.
+      mkdirSync(join(blimp, "status"), { recursive: true });
+      writeFileSync(join(blimp, "status", `${name}.json`), JSON.stringify({ state: "working", at: Date.now() + 5000, sessionId: sid }));
+      await until(() => sent.at(-1)?.type === "history" && sent.at(-1).messages.length > 0, "the conversation", 3000);
+      expect(sent.slice(-2)).toEqual([
+        { type: "reset" },
+        {
+          type: "history",
+          messages: [
+            { id: "s0", at: Date.parse("2026-12-01T10:00:00Z"), role: "user", text: "Hello there" },
+            { id: "s1", at: Date.parse("2026-12-01T10:00:00Z"), role: "assistant", text: "Hi." },
+          ],
+        },
+      ]);
+    },
+    { fresh: true },
+  );
+});
+
+test("while agy asks whether to trust its folder, a message is refused in words that say so, and nothing is typed", async () => {
+  await agySession(
+    "trust",
+    async ({ ws, sent }) => {
+      await openChat(ws);
+      expect(sent).toEqual([{ type: "history", messages: [] }]);
+      const keys = fakeClient(ws);
+      await chatMessage(ws, JSON.stringify({ type: "input", id: "m1", text: "Hello there" }));
+      expect(keys).toEqual([]);
+      expect(sent.at(-1)).toEqual({ type: "error", id: "m1", error: "Antigravity is asking whether to trust this folder. Answer it in the terminal." });
+    },
+    { fresh: true, trusted: false },
+  );
 });

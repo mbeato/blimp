@@ -1,7 +1,7 @@
 // Shared by the specs: zmx sessions named blimpe2e-*, and the app opened against the test blimpd.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Page } from "@playwright/test";
@@ -156,13 +156,14 @@ export const ran = (command: string, output = "") => {
 // A zmx session that looks like Antigravity to blimpd: it runs cat under a command line that says agy (blimpd takes
 // such a session for agy), and agy's hook file, as the owner's plugin writes it, names its conversation. Returns the
 // conversation's log, which the test can append to, and the session's pid. lines: agy's own log lines (agyAsked…).
-export function fakeAgy(name: string, dir: string, lines: object[] = []) {
+// named: false for a new session whose first prompt hasn't come (agyNamed names it later). trusted: false leaves the
+// folder out of agy's trusted folders, so agy asks whether to trust it.
+export function fakeAgy(name: string, dir: string, lines: object[] = [], o: { named?: boolean; trusted?: boolean } = {}) {
+  agyTrust(dir, o.trusted !== false);
   startSession(name, dir, ["sh", "-c", "exec cat", "agy"]);
   const pid = Number(execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8" }).match(new RegExp(`name=${name}\\tpid=(\\d+)`))![1]);
   const sid = crypto.randomUUID();
-  const { statusDir } = e2e();
-  mkdirSync(statusDir, { recursive: true });
-  writeFileSync(join(statusDir, `${name}.json`), JSON.stringify({ state: "done", at: Date.now(), sessionId: sid, event: "Stop" }));
+  if (o.named !== false) agyNamed(name, sid);
   const logs = join(agyDir(), "brain", sid, ".system_generated", "logs");
   mkdirSync(logs, { recursive: true });
   const file = join(logs, "transcript_full.jsonl");
@@ -171,6 +172,24 @@ export function fakeAgy(name: string, dir: string, lines: object[] = []) {
 }
 // The test blimpd's agy folder (its ANTIGRAVITY_APP_DATA_DIR, e2e/setup.ts).
 const agyDir = () => join(dirname(e2e().statusDir), "antigravity");
+// agy's hook, as the owner's plugin runs it at a prompt: it names the session's conversation.
+export function agyNamed(name: string, sid: string, state = "done") {
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  writeFileSync(join(statusDir, `${name}.json`), JSON.stringify({ state, at: Date.now(), sessionId: sid, event: "Stop" }));
+}
+// Puts a folder in agy's trusted folders (its settings.json), or takes it out, as agy keeps them: real paths.
+function agyTrust(dir: string, yes: boolean) {
+  const file = join(agyDir(), "settings.json");
+  let list: string[] = [];
+  try {
+    list = JSON.parse(readFileSync(file, "utf8")).trustedWorkspaces ?? [];
+  } catch {}
+  const real = realpathSync(dir);
+  list = list.filter((d) => d !== real);
+  mkdirSync(agyDir(), { recursive: true });
+  writeFileSync(file, JSON.stringify({ trustedWorkspaces: yes ? [...list, real] : list }, null, 2));
+}
 // Lines of agy's conversation log as agy 1.5.28 writes them (made-up content). step: its step_index, which is what
 // blimpd's agychat.ts makes each message's id from; a reply with calls at step N has their results at N+1 ….
 const agyLine = (step: number, type: string, o: object) => ({

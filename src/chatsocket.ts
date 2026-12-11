@@ -7,6 +7,7 @@
 
 import type { ServerWebSocket } from "bun";
 import { agyTranscriptPath, newAgyScan } from "./agychat";
+import { ANTIGRAVITY_TRUST_NOTE, ANTIGRAVITY_TRUST_REFUSAL } from "./antigravity";
 import { type ChatMessage, type ChatScan, newScan, readAppended, readLast } from "./chat";
 import { answer } from "./answer";
 import { boxText, draftFrom, queuedFrom, sameStart } from "./draft";
@@ -170,8 +171,13 @@ const isAgy = (s: Session) => s.harness === "antigravity";
 const logFile = (s: Session, id: string) => (isAgy(s) ? agyTranscriptPath(id) : transcriptPath(claudeDir(), id));
 const scanFor = (s: Session) => (isAgy(s) ? newAgyScan : newScan)(s.cwd ?? s.dir);
 
-// Refused while the session asks something, in words that name it.
-const asking = (s?: Session) => new Asking(s && isAgy(s) ? "Antigravity" : "Claude");
+// Refused while the session asks something, in words that name it; agy's folder trust question says what to do.
+const asking = (s?: Session) =>
+  s && isAgy(s) && s.note?.text === ANTIGRAVITY_TRUST_NOTE ? new Error(ANTIGRAVITY_TRUST_REFUSAL) : new Asking(s && isAgy(s) ? "Antigravity" : "Claude");
+
+// A session the socket can serve now. An agy session's conversation is named by its hook at its first prompt: until
+// then it is an empty chat that takes that prompt (a new id is then a reset and its history, as for any session).
+const served = (s: Session) => isChat(s) && (!!s.sessionId || isAgy(s));
 
 // The current conversation from the start: the last 200 messages.
 async function loadHistory(ws: ServerWebSocket<ChatData>) {
@@ -184,8 +190,8 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
   d.draft = undefined;
   d.queued = undefined;
   d.logged = undefined;
-  if (!isChat(s) || !s.sessionId) return send(ws, { type: "unreadable" });
-  d.file = logFile(s, s.sessionId);
+  if (!served(s)) return send(ws, { type: "unreadable" });
+  d.file = s.sessionId ? logFile(s, s.sessionId) : undefined;
   if (!d.file) {
     // A new session has no transcript until its first message: an empty chat, then tick appends.
     d.fresh = true;
@@ -256,7 +262,7 @@ async function start(ws: ServerWebSocket<ChatData>) {
       d.closed = true;
       return ws.close(4000, "ended");
     }
-    if (isChat(d.session) && d.session.sessionId) await loadHistory(ws);
+    if (served(d.session)) await loadHistory(ws);
     // Claude asks whether to trust its folder before it has a conversation: an empty one, like a new session's.
     else send(ws, isChat(d.session) && d.session.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
     if (d.closed) return; // closed while the history was read
@@ -292,7 +298,7 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
   const d = ws.data;
   try {
     await d.opened;
-    if (!d.session || !isChat(d.session) || !d.session.sessionId) {
+    if (!d.session || !served(d.session)) {
       // Before Claude has a conversation, the one thing to answer is its folder trust question.
       const current = m.type !== "interrupt" ? await find(d.name) : undefined;
       const trust = !!current && isChat(current) && current.prompt?.kind === "trust";
