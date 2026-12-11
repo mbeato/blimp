@@ -1,0 +1,115 @@
+// Answering what a waiting Antigravity session asks (agyprompt.ts makes the card), for answer.ts: the same messages
+// (`answer` with `pick`/`label` or `answers`/`labels`, and Dismiss as `interrupt` with `at`), checked the same way
+// (the same wait, the same labels), then typed only after agy's screen shows the place each key belongs. An approval
+// is one bare digit, typed after the screen shows the same command and rows the card was made from. Anything not where
+// it should be stops the answer: "the question changed", or the screen's own "stopped: …" message.
+
+import { antigravityPending } from "./antigravity";
+import { agyTranscriptPath } from "./agychat";
+import { type AgyExpect, agyAnswerSteps, agyPendingCall, agyPrompt, agyScreenMeets, agySkipSteps } from "./agyprompt";
+import { choiceLabel, type Prompt } from "./prompt";
+import { type Session, zmxOutput } from "./sessions";
+import { findSession, typed, type Typist } from "./typing";
+
+// What answering reads: the session (its prompt and its wait), and its screen. A test's stand-ins replace them.
+export type AgyIO = {
+  find: (name: string) => Promise<Session | undefined>;
+  screen: (name: string) => Promise<string>;
+  // The prompt agy's screen and logs make now, for the approval's last check.
+  current: (s: Session, screen: string) => Prompt | undefined;
+};
+
+const io: AgyIO = {
+  find: findSession,
+  screen: async (name) => (await zmxOutput("history", name)).split("\n").slice(-120).join("\n"),
+  current: (s, screen) => {
+    const pending = antigravityPending(s.pid, s.created);
+    const file = s.sessionId ? agyTranscriptPath(s.sessionId) : undefined;
+    return pending && agyPrompt(pending, file && pending ? agyPendingCall(file, pending.step) : undefined, screen);
+  },
+};
+
+const changed = () => new Error("the question changed");
+
+// The prompt of the wait that began at `at`, if the session still waits on it.
+async function waitingOn(x: AgyIO, name: string, at: unknown): Promise<{ s: Session; p: Prompt }> {
+  const s = await x.find(name);
+  if (!s) throw new Error("the session ended");
+  if (s.state !== "waiting" || !s.prompt || s.prompt.at !== at) throw changed();
+  return { s, p: s.prompt };
+}
+
+// Waits (up to 3 s) for agy's screen to show where the next keys belong. Otherwise the answer stops there.
+async function onScreen(x: AgyIO, name: string, e: AgyExpect, of: number) {
+  const end = Date.now() + 3000;
+  for (;;) {
+    const screen = await x.screen(name);
+    if (agyScreenMeets(screen, e, of)) return;
+    if (Date.now() > end) {
+      console.error(`answer for ${name} stopped before question ${e.q} (${JSON.stringify(e)}); the screen's end:\n${screen.split("\n").slice(-30).join("\n")}`);
+      throw new Error(`stopped: Antigravity's screen didn't show question ${e.q} as expected. Finish it in the terminal.`);
+    }
+    await Bun.sleep(100);
+  }
+}
+
+// Types m into an Antigravity session once per id, or throws why not.
+export async function agyAnswer(t: Typist, id: string, m: any, x: AgyIO = io): Promise<void> {
+  const name = t.name;
+  const first = await waitingOn(x, name, m.at);
+  if (m.type === "interrupt") {
+    // Dismiss. An approval: Esc refuses it (agy stops the turn). A question: Esc skips the one on screen, so one per
+    // question left, each after its question shows.
+    if (first.p.kind !== "question") return typed(t, id, async () => (await waitingOn(x, name, m.at), ["\x1b"]));
+    let steps: { expect: AgyExpect; keys: string }[] = [];
+    const of = first.p.questions.length;
+    return typed(
+      t,
+      id,
+      async () => {
+        await waitingOn(x, name, m.at);
+        const s = agySkipSteps(await x.screen(name));
+        if (!s?.length) throw changed();
+        steps = s;
+        await onScreen(x, name, steps[0].expect, of);
+        return steps.map((st) => st.keys);
+      },
+      (i) => onScreen(x, name, steps[i].expect, of),
+    );
+  }
+  if (first.p.kind === "permission") {
+    return typed(t, id, async () => {
+      const { s, p } = await waitingOn(x, name, m.at);
+      if (p.kind !== "permission" || typeof m.label !== "string" || choiceLabel(p, m.pick) !== m.label) throw changed();
+      const key = p.keys[m.pick];
+      if (!/^[1-9]$/.test(key ?? "")) throw changed();
+      // Right before the key: the screen still shows this command, with this choice at this digit.
+      const now = x.current(s, await x.screen(name));
+      if (now?.kind !== "permission" || now.input !== p.input || now.keys[m.pick] !== key || now.options[m.pick] !== p.options[m.pick]) throw changed();
+      return [key];
+    });
+  }
+  if (first.p.kind !== "question") throw changed();
+  // A question: `answers` for the whole dialog, or `pick` for one single-choice question.
+  let steps: { expect: AgyExpect; keys: string }[] = [];
+  let of = 0;
+  return typed(
+    t,
+    id,
+    async () => {
+      const { p } = await waitingOn(x, name, m.at);
+      if (p.kind !== "question") throw changed();
+      const single = p.questions.length === 1 && !p.questions[0].multiSelect;
+      if (m.answers === undefined && (!single || typeof m.label !== "string")) throw changed();
+      const answers = m.answers ?? [{ picks: [m.pick] }];
+      const labels = m.answers === undefined ? [[m.label]] : m.labels;
+      const r = agyAnswerSteps(p, answers, labels);
+      if ("error" in r) throw new Error(r.error);
+      steps = r.steps;
+      of = p.questions.length;
+      await onScreen(x, name, steps[0].expect, of);
+      return steps.map((st) => st.keys);
+    },
+    (i) => onScreen(x, name, steps[i].expect, of),
+  );
+}

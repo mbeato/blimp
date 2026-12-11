@@ -4,6 +4,7 @@
 // answered on the Mac first, is refused and nothing is typed. The keys go through the session's one
 // typing queue (typing.ts), so they never interleave with a message or another answer.
 
+import { agyAnswer } from "./agyanswer";
 import { HttpError } from "./files";
 import { answerKeys, answerSteps, choiceLabel, cleanText, type Expect, type Prompt, parseDialog, parseTrust, screenMeets, trustSteps } from "./prompt";
 import { zmxOutput } from "./sessions";
@@ -18,6 +19,9 @@ const DENY_WAIT = 5000;
 export async function answer(t: Typist, id: string, m: any): Promise<void> {
   const name = t.name;
   if (wasTyped(name, id)) return;
+  // An Antigravity session's approvals and questions, and Dismiss on them, are typed as agy takes them.
+  if ((m.type === "answer" || (m.type === "interrupt" && m.at !== undefined)) && (await findSession(name))?.harness === "antigravity")
+    return agyAnswer(t, id, m);
   if (m.type === "answer" && m.answers !== undefined) {
     // Every question of a dialog: blimpd types it step by step, each after the screen shows its place.
     let steps: { expect: Expect }[] = [];
