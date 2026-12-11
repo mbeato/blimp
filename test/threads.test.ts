@@ -8,8 +8,11 @@ import {
   pruneThreads,
   readThreadHistory,
   readThreads,
+  recordInPlaceNotice,
   recordInPlaceSwitch,
   recordSegment,
+  setThreadEffort,
+  threadEffort,
   threadTitle,
 } from "../src/threads";
 
@@ -119,6 +122,58 @@ describe("threads persistence and stitching", () => {
       );
       const out = await readThreadHistory("s2", [{ id: "m1", at: 2000, role: "user", text: "hi" }], dir, 200, file);
       expect(out.map((m) => m.id)).toEqual(["seg-0-switch", "s1:m1"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("persists, validates, preserves, and clears threadEffort and supports effort inline notices", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "blimp-effort-"));
+    const file = join(dir, "threads.json");
+    try {
+      // Clearing when no record exists is a no-op and creates no entry.
+      setThreadEffort("s-none", undefined, "Title", file);
+      expect(threadEffort("s-none", file)).toBeUndefined();
+      expect(readThreads(file)["s-none"]).toBeUndefined();
+
+      // Persists effort with timestamp and title.
+      setThreadEffort("s1", { level: "high", at: 1000 }, "Task 1", file);
+      expect(threadEffort("s1", file)).toEqual({ level: "high", at: 1000 });
+      expect(threadTitle("s1", file)).toBe("Task 1");
+
+      // Preserves effort across recordInPlaceNotice / recordInPlaceSwitch / recordSegment.
+      recordInPlaceNotice("s1", "Effort set to High", 1000, undefined, file);
+      recordInPlaceSwitch("s1", "Claude · Sonnet", 1500, undefined, file);
+      expect(threadEffort("s1", file)).toEqual({ level: "high", at: 1000 });
+      expect(readThreads(file)["s1"].notices?.map((n) => n.text)).toEqual(["Effort set to High", "Switched to Claude · Sonnet"]);
+
+      recordSegment("s1", { kind: "claude", harness: "claude", label: "Claude · Sonnet", endedAt: 2000, switchedTo: "AGY · Neon" }, undefined, file);
+      expect(threadEffort("s1", file)).toEqual({ level: "high", at: 1000 });
+
+      // Clears effort while preserving title, segments, and notices.
+      setThreadEffort("s1", undefined, undefined, file);
+      expect(threadEffort("s1", file)).toBeUndefined();
+      expect(readThreads(file)["s1"].title).toBe("Task 1");
+      expect(readThreads(file)["s1"].segments).toHaveLength(1);
+      expect(readThreads(file)["s1"].notices).toHaveLength(2);
+
+      // readThreads ignores malformed effort entries when reading from disk.
+      writeFileSync(
+        file,
+        JSON.stringify({
+          bad1: { segments: [], effort: "high" },
+          bad2: { segments: [], effort: { level: "", at: 1000 } },
+          bad3: { segments: [], effort: { level: "high", at: "not-a-number" } },
+          bad4: { segments: [], effort: { level: 123, at: 1000 } },
+          good: { segments: [], effort: { level: "xhigh", at: 5000 } },
+        }),
+      );
+      const loaded = readThreads(file);
+      expect(loaded.bad1.effort).toBeUndefined();
+      expect(loaded.bad2.effort).toBeUndefined();
+      expect(loaded.bad3.effort).toBeUndefined();
+      expect(loaded.bad4.effort).toBeUndefined();
+      expect(loaded.good.effort).toEqual({ level: "xhigh", at: 5000 });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

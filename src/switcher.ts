@@ -8,7 +8,17 @@ import { newScan, readLast } from "./chat";
 import { HttpError } from "./files";
 import { agyReplyEvent, handoffText, namedFile, readNewLines, replyEvent } from "./handoff";
 import { installed, launchFor, type Launch, type LaunchOptions } from "./kinds";
-import { resolveSwitchTarget, sameTargetModel, type SwitchHarness } from "./models";
+import {
+  clampEffort,
+  type EffortLevel,
+  effortShortLabel,
+  effortsForHarness,
+  isValidEffort,
+  isValidModelId,
+  resolveSwitchTarget,
+  sameTargetModel,
+  type SwitchHarness,
+} from "./models";
 import { cleanText } from "./prompt";
 import {
   blimpDir,
@@ -23,8 +33,9 @@ import {
   transcriptPath,
   zmxListAsync,
 } from "./sessions";
-import { recordInPlaceSwitch, recordSegment, threadSegmentCount } from "./threads";
+import { recordInPlaceNotice, recordInPlaceSwitch, recordSegment, setThreadEffort, threadEffort, threadSegmentCount } from "./threads";
 import { Asking, release, typeInto, typist } from "./typing";
+import { agyFamily } from "./usage/scan";
 
 export type SwitchState = "writing" | "swapping" | "failed";
 export type SwitchMode = "in-place" | "handoff" | "direct";
@@ -33,6 +44,7 @@ export type SwitchView = {
   state: SwitchState;
   targetKind: string;
   targetModel?: string;
+  targetEffort?: EffortLevel;
   targetLabel: string;
   mode: SwitchMode;
   error?: string;
@@ -206,13 +218,23 @@ function withPrompt(run: Launch, targetHarness: SwitchHarness, prompt: string): 
   return run;
 }
 
+function normalizedCurrentModel(s: Session, target: { kind: string; harness: SwitchHarness; model?: string }): string | undefined {
+  const raw = s.model?.trim();
+  if (raw) {
+    const candidate = target.harness === "antigravity" ? agyFamily(raw) : raw;
+    if (isValidModelId(candidate)) return candidate;
+  }
+  return target.model;
+}
+
 type SwapContext = {
   name: string;
   session: Session;
   dir: string;
   title?: string;
   logFile?: string;
-  target: { kind: string; harness: SwitchHarness; model?: string; label: string };
+  target: { kind: string; harness: SwitchHarness; model?: string; effort?: EffortLevel; label: string };
+  effortOnly?: boolean;
   mode: SwitchMode;
   empty: boolean;
   targetRun: Launch;
@@ -224,16 +246,19 @@ type SwapContext = {
 };
 
 async function performSwap(ctx: SwapContext): Promise<SwitchView> {
-  const { name, session: s, dir, title, logFile, target, mode, empty, targetRun, handoffFile, deps } = ctx;
+  const { name, session: s, dir, title, logFile, target, effortOnly, mode, empty, targetRun, handoffFile, deps } = ctx;
   const swappingView: SwitchView = {
     state: "swapping",
     targetKind: target.kind,
     ...(target.model && { targetModel: target.model }),
+    ...(target.effort && { targetEffort: target.effort }),
     targetLabel: target.label,
     mode,
   };
+  const prevEffort = threadEffort(name, deps.threadsFile)?.level ?? s.effort;
   const snapshot: Session = {
     ...s,
+    ...(prevEffort && { effort: prevEffort }),
     state: "working",
     switch: swappingView,
   };
@@ -247,6 +272,7 @@ async function performSwap(ctx: SwapContext): Promise<SwitchView> {
       state: "failed",
       targetKind: target.kind,
       ...(target.model && { targetModel: target.model }),
+      ...(target.effort && { targetEffort: target.effort }),
       targetLabel: target.label,
       mode,
       error: (e as Error).message || String(e),
@@ -287,6 +313,7 @@ async function performSwap(ctx: SwapContext): Promise<SwitchView> {
       state: "failed",
       targetKind: target.kind,
       ...(target.model && { targetModel: target.model }),
+      ...(target.effort && { targetEffort: target.effort }),
       targetLabel: target.label,
       mode,
       error: recovered
@@ -302,7 +329,11 @@ async function performSwap(ctx: SwapContext): Promise<SwitchView> {
 
   const endedAt = deps.now();
   if (mode === "in-place") {
-    recordInPlaceSwitch(name, target.label, endedAt, title, deps.threadsFile);
+    if (effortOnly && target.effort) {
+      recordInPlaceNotice(name, `Effort set to ${effortShortLabel(target.effort)}`, endedAt, title, deps.threadsFile);
+    } else {
+      recordInPlaceSwitch(name, target.label, endedAt, title, deps.threadsFile);
+    }
   } else if (!empty) {
     const segHarness: SwitchHarness = s.harness === "glm" || s.harness === "antigravity" ? s.harness : "claude";
     recordSegment(
@@ -322,6 +353,7 @@ async function performSwap(ctx: SwapContext): Promise<SwitchView> {
       deps.threadsFile,
     );
   }
+  setThreadEffort(name, target.effort ? { level: target.effort, at: endedAt } : undefined, title, deps.threadsFile);
 
   active.delete(name);
   bumpRevision(name);
@@ -331,11 +363,14 @@ async function performSwap(ctx: SwapContext): Promise<SwitchView> {
 
 export async function startSwitch(
   name: string,
-  body: { kind: string; model?: string; skipHandoff?: boolean },
+  body: { kind?: string; model?: string; effort?: string; currentEffort?: string; skipHandoff?: boolean },
   deps: SwitchDeps = {},
 ): Promise<{ status: "unchanged" } | SwitchView> {
   if (!isSafeName(name)) throw new HttpError(404, `no session named ${name}`);
+  if (body.kind !== undefined && typeof body.kind !== "string") throw new HttpError(400, "target kind is required");
   if (body.model !== undefined && typeof body.model !== "string") throw new HttpError(400, "invalid model name");
+  if (body.effort !== undefined && !isValidEffort(body.effort)) throw new HttpError(400, "invalid effort level");
+  if (body.currentEffort !== undefined && typeof body.currentEffort !== "string") throw new HttpError(400, "invalid effort level");
   if (body.skipHandoff !== undefined && typeof body.skipHandoff !== "boolean") {
     throw new HttpError(400, "skipHandoff must be true or false");
   }
@@ -354,7 +389,7 @@ export async function startSwitch(
 
 async function runStartSwitch(
   name: string,
-  body: { kind: string; model?: string; skipHandoff?: boolean },
+  body: { kind?: string; model?: string; effort?: string; currentEffort?: string; skipHandoff?: boolean },
   deps: SwitchDeps,
   cur: ActiveSwitch | undefined,
 ): Promise<{ status: "unchanged" } | SwitchView> {
@@ -381,9 +416,17 @@ async function runStartSwitch(
   if (s.state === "waiting" || s.prompt) throw new HttpError(409, "Answer the prompt first");
 
   const have = await getInstalled();
-  const target = resolveSwitchTarget(body.kind, body.model, have, deps.home, deps.kindsFile);
+  const targetKind = body.kind ?? (body.effort !== undefined ? s.kind : "");
+  const resolved = resolveSwitchTarget(targetKind, body.model, have, deps.home, deps.kindsFile);
+  if (body.effort !== undefined && effortsForHarness(resolved.harness).length === 0) {
+    throw new HttpError(400, `${resolved.label} doesn't support effort`);
+  }
 
-  if (sameTargetModel({ kind: s.kind, harness: s.harness, model: s.model }, target)) {
+  const sameModel = sameTargetModel({ kind: s.kind, harness: s.harness, model: s.model }, resolved);
+  const rawCurrentEffort = threadEffort(name, deps.threadsFile)?.level ?? body.currentEffort;
+  const currentEffort = clampEffort(rawCurrentEffort, resolved.harness);
+
+  if (sameModel && (!body.effort || body.effort === currentEffort)) {
     if (cur?.view.state === "failed") {
       active.delete(name);
       deps.onChange?.();
@@ -391,14 +434,40 @@ async function runStartSwitch(
     return { status: "unchanged" };
   }
 
+  const effortOnly = sameModel && body.effort !== undefined;
+  const target: SwapContext["target"] = effortOnly
+    ? (() => {
+        const eff = body.effort as EffortLevel;
+        const model = normalizedCurrentModel(s, resolved);
+        return {
+          kind: resolved.kind,
+          harness: resolved.harness,
+          ...(model && { model }),
+          effort: eff,
+          label: `${effortShortLabel(eff)} effort`,
+        };
+      })()
+    : (() => {
+        const carried = clampEffort(body.effort ?? rawCurrentEffort, resolved.harness);
+        return {
+          ...resolved,
+          ...(carried && { effort: carried }),
+        };
+      })();
+
   const dir = s.cwd ?? s.dir;
   const title = preservedTitle(s);
   const logFile = resolveLogFile(s, cDir, aDir, findClaudeLog, findAgyLog);
   const empty = await isChatEmpty(name, s, logFile, deps.threadsFile);
 
-  let mode = switchStrategy({ kind: s.kind, harness: s.harness, empty }, target, !!body.skipHandoff);
-  if (mode === "in-place" && !s.sessionId) mode = "direct";
-  if (mode === "handoff" && (!logFile || !existsSync(logFile))) mode = "direct";
+  let mode: SwitchMode;
+  if (effortOnly) {
+    mode = s.sessionId ? "in-place" : "direct";
+  } else {
+    mode = switchStrategy({ kind: s.kind, harness: s.harness, empty }, target, !!body.skipHandoff);
+    if (mode === "in-place" && !s.sessionId) mode = "direct";
+    if (mode === "handoff" && (!logFile || !existsSync(logFile))) mode = "direct";
+  }
 
   const swapDeps = {
     launchFor: launch,
@@ -415,6 +484,7 @@ async function runStartSwitch(
     const resume = mode === "in-place" ? s.sessionId : undefined;
     const targetRun = await launch(target.kind, resume, deps.home, deps.kindsFile, undefined, {
       ...(target.model && { model: target.model }),
+      ...(target.effort && { effort: target.effort }),
       ...(mode === "in-place" && { overrideModelOnResume: true }),
     });
     return performSwap({
@@ -424,6 +494,7 @@ async function runStartSwitch(
       title,
       logFile,
       target,
+      effortOnly,
       mode,
       empty,
       targetRun,
@@ -434,6 +505,7 @@ async function runStartSwitch(
   // Cross-harness handoff: pre-flight target launch before prompting current session.
   await launch(target.kind, undefined, deps.home, deps.kindsFile, undefined, {
     ...(target.model && { model: target.model }),
+    ...(target.effort && { effort: target.effort }),
   });
 
   const at = now();
@@ -454,6 +526,7 @@ async function runStartSwitch(
     state: "writing",
     targetKind: target.kind,
     ...(target.model && { targetModel: target.model }),
+    ...(target.effort && { targetEffort: target.effort }),
     targetLabel: target.label,
     mode: "handoff",
   };
@@ -477,6 +550,7 @@ async function runStartSwitch(
         state: "failed",
         targetKind: target.kind,
         ...(target.model && { targetModel: target.model }),
+        ...(target.effort && { targetEffort: target.effort }),
         targetLabel: target.label,
         mode: "handoff",
         error,
@@ -541,6 +615,7 @@ async function runStartSwitch(
       try {
         targetRun = await launch(target.kind, undefined, deps.home, deps.kindsFile, undefined, {
           ...(target.model && { model: target.model }),
+          ...(target.effort && { effort: target.effort }),
         });
       } catch (e) {
         failWriting((e as Error).message || String(e));

@@ -22,10 +22,16 @@ export type ThreadNotice = {
   text: string;
 };
 
+export type ThreadEffort = {
+  level: string;
+  at: number;
+};
+
 export type ThreadRecord = {
   title?: string;
   segments: ThreadSegment[];
   notices?: ThreadNotice[];
+  effort?: ThreadEffort;
 };
 
 export type ThreadsFile = Record<string, ThreadRecord>;
@@ -39,10 +45,22 @@ export function readThreads(file = threadsFile()): ThreadsFile {
     if (!raw || typeof raw !== "object") return out;
     for (const [name, rec] of Object.entries(raw)) {
       if (!rec || typeof rec !== "object" || !Array.isArray((rec as any).segments)) continue;
+      const eff = (rec as any).effort;
+      const validEffort =
+        eff &&
+        typeof eff === "object" &&
+        !Array.isArray(eff) &&
+        typeof eff.level === "string" &&
+        eff.level.trim().length > 0 &&
+        typeof eff.at === "number" &&
+        Number.isFinite(eff.at)
+          ? { level: eff.level, at: eff.at }
+          : undefined;
       out[name] = {
         ...(typeof (rec as any).title === "string" && { title: (rec as any).title }),
         segments: (rec as any).segments,
         ...(Array.isArray((rec as any).notices) && (rec as any).notices.length > 0 && { notices: (rec as any).notices }),
+        ...(validEffort && { effort: validEffort }),
       };
     }
   } catch {}
@@ -64,22 +82,67 @@ export function recordSegment(name: string, seg: ThreadSegment, title?: string, 
     ...(existing.title ? { title: existing.title } : title ? { title } : {}),
     segments: [...existing.segments, seg],
     ...(existing.notices?.length && { notices: existing.notices }),
+    ...(existing.effort && { effort: existing.effort }),
   };
   all[name] = next;
   saveThreads(all, file);
   return next;
 }
 
-export function recordInPlaceSwitch(name: string, switchedTo: string, at = Date.now(), title?: string, file = threadsFile()): ThreadRecord {
+export function recordInPlaceSwitch(
+  name: string,
+  switchedTo: string,
+  at = Date.now(),
+  title?: string,
+  file = threadsFile(),
+  customText?: string,
+): ThreadRecord {
   const all = readThreads(file);
   const existing = all[name] ?? { segments: [] };
-  const notices = [...(existing.notices ?? []), { id: `sw-${at}-${Math.random().toString(36).slice(2, 6)}`, at, text: `Switched to ${switchedTo}` }];
+  const text = customText ?? `Switched to ${switchedTo}`;
+  const notices = [...(existing.notices ?? []), { id: `sw-${at}-${Math.random().toString(36).slice(2, 6)}`, at, text }];
   const next: ThreadRecord = {
     ...(existing.title ? { title: existing.title } : title ? { title } : {}),
     segments: existing.segments,
     notices,
+    ...(existing.effort && { effort: existing.effort }),
   };
   all[name] = next;
+  saveThreads(all, file);
+  return next;
+}
+
+export function recordInPlaceNotice(name: string, text: string, at = Date.now(), title?: string, file = threadsFile()): ThreadRecord {
+  return recordInPlaceSwitch(name, "", at, title, file, text);
+}
+
+export function threadEffort(name: string, file = threadsFile()): { level: string; at: number } | undefined {
+  return readThreads(file)[name]?.effort;
+}
+
+export function setThreadEffort(
+  name: string,
+  effort: { level: string; at: number } | undefined,
+  title?: string,
+  file = threadsFile(),
+): ThreadRecord {
+  const all = readThreads(file);
+  const existing = all[name];
+  if (!effort && !existing) {
+    return { ...(title && { title }), segments: [] };
+  }
+  const base = existing ?? { segments: [] };
+  const next: ThreadRecord = {
+    ...(base.title ? { title: base.title } : title ? { title } : {}),
+    segments: base.segments,
+    ...(base.notices?.length && { notices: base.notices }),
+    ...(effort && { effort }),
+  };
+  if (!next.title && !next.segments.length && !next.notices?.length && !next.effort) {
+    delete all[name];
+  } else {
+    all[name] = next;
+  }
   saveThreads(all, file);
   return next;
 }

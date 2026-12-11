@@ -2,7 +2,17 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isValidModelId, listSwitchModels, resolveSwitchTarget } from "../src/models";
+import {
+  clampEffort,
+  EFFORT_LEVELS,
+  effortMap,
+  effortShortLabel,
+  effortsForHarness,
+  isValidEffort,
+  isValidModelId,
+  listSwitchModels,
+  resolveSwitchTarget,
+} from "../src/models";
 
 describe("models catalog", () => {
   test("lists only installed chat-capable harnesses with expected model options", () => {
@@ -64,5 +74,32 @@ describe("models catalog", () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+
+  test("effort helpers validate, map, clamp, and label effort levels by harness", () => {
+    expect(EFFORT_LEVELS).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    for (const e of EFFORT_LEVELS) expect(isValidEffort(e)).toBe(true);
+    for (const bad of ["HIGH", "none", "", "extreme", 1, null, undefined]) expect(isValidEffort(bad)).toBe(false);
+
+    expect(effortsForHarness("claude")).toEqual(EFFORT_LEVELS);
+    expect(effortsForHarness("antigravity")).toEqual(EFFORT_LEVELS);
+    expect(effortsForHarness("glm")).toEqual([]);
+    expect(effortMap()).toEqual({
+      claude: ["low", "medium", "high", "xhigh", "max"],
+      antigravity: ["low", "medium", "high", "xhigh", "max"],
+      glm: [],
+    });
+
+    expect(clampEffort("HIGH", "claude")).toBe("high");
+    expect(clampEffort(" xhigh ", "antigravity")).toBe("xhigh");
+    expect(clampEffort("none", "claude")).toBe("low");
+    expect(clampEffort("none", "antigravity")).toBe("low");
+    expect(clampEffort("high", "glm")).toBeUndefined();
+    expect(clampEffort("none", "glm")).toBeUndefined();
+    expect(clampEffort("", "claude")).toBeUndefined();
+    expect(clampEffort("bogus", "claude")).toBeUndefined();
+    expect(clampEffort(undefined, "claude")).toBeUndefined();
+
+    expect(EFFORT_LEVELS.map(effortShortLabel)).toEqual(["Low", "Medium", "High", "Extra high", "Max"]);
   });
 });

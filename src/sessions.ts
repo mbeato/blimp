@@ -82,6 +82,7 @@ export type Session = ZmxSession & {
   jobs?: Job[];
   context?: { used: number; limit: number };
   model?: string;
+  effort?: string;
   git?: Git;
   // The folder Claude is really in, only when it isn't dir: a session Claude moved into its own worktree.
   cwd?: string;
@@ -509,6 +510,7 @@ export function listSessions(
     const rawTitle = isAgy ? agy?.title || z.name : pickTitle(scan, sessionId ? names[sessionId]?.name : undefined);
     const sw = switchView(z.name);
     const savedTitle = threads[z.name]?.title ?? (sw?.state === "swapping" ? swappingSnapshot(z.name)?.title : undefined);
+    const savedEffort = threads[z.name]?.effort?.level ?? (sw?.state === "swapping" ? swappingSnapshot(z.name)?.effort : undefined);
     const title =
       savedTitle && (!rawTitle || rawTitle === z.name || rawTitle === "(new session)" || rawTitle.startsWith("Read notes/"))
         ? savedTitle
@@ -540,6 +542,7 @@ export function listSessions(
       ...(agyTrust && { note: { status: "question" as const, text: ANTIGRAVITY_TRUST_NOTE, at: z.created * 1000 } }),
       ...act,
       ...(isAgy && agyModel && { model: agyModel }),
+      ...(savedEffort && { effort: savedEffort }),
       ...handoffLinks(handoffs, z.name, z.created),
       ...(z.name === ASSISTANT && { assistant: true as const }),
       ...(isWorker(workers, z.name, z.created) && { worker: true as const }),
@@ -553,7 +556,8 @@ export function listSessions(
   for (const snap of allSwappingSnapshots()) {
     if (present.has(snap.name)) continue;
     const sw = switchView(snap.name) ?? snap.switch;
-    rows.push({ ...snap, state: "working", ...(sw && { switch: sw }) });
+    const savedEffort = threads[snap.name]?.effort?.level ?? snap.effort;
+    rows.push({ ...snap, state: "working", ...(savedEffort && { effort: savedEffort }), ...(sw && { switch: sw }) });
   }
   return work ? withWork(rows) : rows;
 }

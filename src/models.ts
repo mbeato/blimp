@@ -15,6 +15,42 @@ import {
 
 export type SwitchHarness = "claude" | "glm" | "antigravity";
 
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
+const EFFORT_LABELS: Record<EffortLevel, string> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+export function isValidEffort(e: unknown): e is EffortLevel {
+  return typeof e === "string" && (EFFORT_LEVELS as readonly string[]).includes(e);
+}
+
+export function effortsForHarness(h: SwitchHarness): readonly EffortLevel[] {
+  return h === "claude" || h === "antigravity" ? EFFORT_LEVELS : [];
+}
+
+export function effortMap(): Record<SwitchHarness, EffortLevel[]> {
+  return { claude: [...EFFORT_LEVELS], antigravity: [...EFFORT_LEVELS], glm: [] };
+}
+
+export function clampEffort(effort: string | undefined, harness: SwitchHarness): EffortLevel | undefined {
+  const allowed = effortsForHarness(harness);
+  if (!allowed.length || typeof effort !== "string") return undefined;
+  const norm = effort.trim().toLowerCase();
+  if (!norm) return undefined;
+  if (norm === "none") return allowed.includes("low") ? "low" : undefined;
+  return (allowed as readonly string[]).includes(norm) ? (norm as EffortLevel) : undefined;
+}
+
+export function effortShortLabel(effort: EffortLevel): string {
+  return EFFORT_LABELS[effort];
+}
+
 export type SwitchModelOption = {
   kind: string;
   model?: string;

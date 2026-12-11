@@ -6,7 +6,7 @@ import { chatData, chatMessage, closeChat, openChat } from "../src/chatsocket";
 import { killSession, listSessions, type Session, zmxEnv, zmxPath } from "../src/sessions";
 import { resetSwitcherForTests, startSwitch, type SwitchDeps, switchRevision } from "../src/switcher";
 import { exitCloseCode } from "../src/terminal";
-import { readThreads, recordSegment } from "../src/threads";
+import { readThreads, recordSegment, setThreadEffort } from "../src/threads";
 
 const until = async (fn: () => boolean | Promise<boolean>, what: string, ms = 5000) => {
   for (const end = Date.now() + ms; !(await fn()); await Bun.sleep(20)) {
@@ -100,6 +100,11 @@ describe("sessions + switcher + threads integration", () => {
       );
       expect(agyRows[0].title).toBe("Keep My Title");
 
+      // listSessions attaches effort from threads.json and preserves it on swapping snapshots
+      setThreadEffort("sess-a", { level: "xhigh", at: 2000 });
+      const withEff = listSessions(claude, zmxOut, join(blimp, "status"), join(blimp, "memo.json"), {}, { since: 0, seen: {} }, {}, false, false, {}, {}, agy, join(blimp, "conv.json"), join(blimp, "markers.json"), join(blimp, "kinds.json"), {});
+      expect(withEff[0].effort).toBe("xhigh");
+
       // While swapping, listSessions includes swapping snapshot even when zmxOut is empty
       let releaseSwap!: () => void;
       const swapGate = new Promise<void>((r) => (releaseSwap = r));
@@ -122,10 +127,12 @@ describe("sessions + switcher + threads integration", () => {
       const during = listSessions(claude, "", join(blimp, "status"), join(blimp, "memo.json"), {}, { since: 0, seen: {} }, {}, false, false, {}, {}, agy);
       expect(during[0].name).toBe("sess-a");
       expect(during[0].state).toBe("working");
+      expect(during[0].effort).toBe("xhigh");
       expect(during[0].switch).toEqual({
         state: "swapping",
         targetKind: "claude",
         targetModel: "sonnet",
+        targetEffort: "xhigh",
         targetLabel: "Claude · Sonnet",
         mode: "in-place",
       });
@@ -327,6 +334,130 @@ describe("sessions + switcher + threads integration", () => {
       else process.env.CLAUDE_CONFIG_DIR = prevClaude;
     }
   });
+
+  test("chatsocket immediately sends saved effort in meta frame (with or without scan) and yields to newer reply effort", async () => {
+    const root = temp("blimp-cs-eff-");
+    const blimp = join(root, "blimp");
+    const claude = join(root, "claude");
+    const agy = join(root, "agy");
+    const proj = join(root, "proj");
+    mkdirSync(blimp, { recursive: true });
+    mkdirSync(join(claude, "projects", "p"), { recursive: true });
+    mkdirSync(agy, { recursive: true });
+    mkdirSync(proj, { recursive: true });
+
+    const prevSock = process.env.BLIMPD_SOCKET;
+    const prevClaude = process.env.CLAUDE_CONFIG_DIR;
+    const prevAgy = process.env.ANTIGRAVITY_APP_DATA_DIR;
+    process.env.BLIMPD_SOCKET = join(blimp, "blimpd.sock");
+    process.env.CLAUDE_CONFIG_DIR = claude;
+    process.env.ANTIGRAVITY_APP_DATA_DIR = agy;
+
+    const threadsFile = join(blimp, "threads.json");
+    const t0 = Date.parse("2026-12-11T10:00:00Z");
+
+    // 1. Fresh/empty Antigravity chat (d.scan absent) with saved threadEffort emits meta immediately after history.
+    const freshName = `blimpunit-fresh-eff-${process.pid}`;
+    setThreadEffort(freshName, { level: "high", at: t0 }, "Fresh", threadsFile);
+    const freshSent: any[] = [];
+    const freshWs: any = {
+      data: {
+        ...chatData(freshName, true),
+        threadsFile,
+        find: async (): Promise<Session> => ({
+          name: freshName,
+          pid: 100,
+          clients: 0,
+          created: 1700000000,
+          dir: proj,
+          cmd: "agy",
+          kind: "antigravity",
+          harness: "antigravity",
+          chat: true,
+          pill: { harness: "antigravity", text: "AGY" },
+          title: "Fresh",
+          status: "idle",
+          state: "done",
+          unread: false,
+        }),
+      },
+      send: (raw: string) => freshSent.push(JSON.parse(raw)),
+      close() {},
+    };
+
+    // 2. Existing Claude chat whose transcript has an older reply (effort: "low" at t0), newer saved effort ("xhigh" at t0 + 5000),
+    //    and then a newer assistant reply (effort: "medium" at t0 + 10000) that overrides saved effort.
+    const claudeName = `blimpunit-cl-eff-${process.pid}`;
+    const sid = "77777777-7777-7777-7777-777777777777";
+    const log = join(claude, "projects", "p", `${sid}.jsonl`);
+    writeFileSync(
+      log,
+      [
+        JSON.stringify({ type: "user", uuid: "u1", timestamp: new Date(t0 - 1000).toISOString(), message: { content: "hi" } }),
+        JSON.stringify({ type: "assistant", uuid: "a1", effort: "low", timestamp: new Date(t0).toISOString(), message: { model: "claude-opus-5-5", content: [{ type: "text", text: "reply 1" }] } }),
+      ].join("\n") + "\n",
+    );
+    setThreadEffort(claudeName, { level: "xhigh", at: t0 + 5000 }, "Claude", threadsFile);
+    const claudeSent: any[] = [];
+    const claudeWs: any = {
+      data: {
+        ...chatData(claudeName, true),
+        threadsFile,
+        find: async (): Promise<Session> => ({
+          name: claudeName,
+          pid: 101,
+          clients: 0,
+          created: 1700000000,
+          dir: proj,
+          cmd: "claude",
+          kind: "claude",
+          harness: "claude",
+          chat: true,
+          pill: { harness: "claude", text: "Claude · Opus" },
+          sessionId: sid,
+          transcript: log,
+          title: "Claude",
+          status: "idle",
+          state: "done",
+          unread: false,
+        }),
+      },
+      send: (raw: string) => claudeSent.push(JSON.parse(raw)),
+      close() {},
+    };
+
+    try {
+      await openChat(freshWs);
+      expect(freshSent[0]).toEqual({ type: "history", messages: [] });
+      expect(freshSent[1]).toEqual({ type: "meta", effort: "high" });
+
+      await openChat(claudeWs);
+      expect(claudeSent[0]?.type).toBe("history");
+      expect(claudeSent[1]).toEqual({ type: "meta", effort: "xhigh" });
+
+      appendFileSync(
+        log,
+        JSON.stringify({
+          type: "assistant",
+          uuid: "a2",
+          effort: "medium",
+          timestamp: new Date(t0 + 10_000).toISOString(),
+          message: { model: "claude-opus-5-5", content: [{ type: "text", text: "reply 2" }] },
+        }) + "\n",
+      );
+      await until(() => claudeSent.filter((m) => m.type === "meta").length >= 2, "meta yields to newer reply effort");
+      expect(claudeSent.filter((m) => m.type === "meta").at(-1)).toEqual({ type: "meta", effort: "medium" });
+    } finally {
+      await closeChat(freshWs);
+      await closeChat(claudeWs);
+      if (prevAgy === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+      else process.env.ANTIGRAVITY_APP_DATA_DIR = prevAgy;
+      if (prevSock === undefined) delete process.env.BLIMPD_SOCKET;
+      else process.env.BLIMPD_SOCKET = prevSock;
+      if (prevClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = prevClaude;
+    }
+  });
 });
 
 describe("blimpd HTTP + WebSocket switch routes", () => {
@@ -429,11 +560,16 @@ exec cat
     rmSync(zDir, { recursive: true, force: true });
   }, 20000);
 
-  test("GET /models returns installed switch groups", async () => {
+  test("GET /models returns installed switch groups and efforts map", async () => {
     const r = await api("/models");
     expect(r.status).toBe(200);
-    const body = (await r.json()) as { groups: { harness: string; options: any[] }[] };
+    const body = (await r.json()) as { groups: { harness: string; options: any[] }[]; efforts: Record<string, string[]> };
     expect(body.groups.map((g) => g.harness)).toEqual(["claude", "antigravity", "glm"]);
+    expect(body.efforts).toEqual({
+      claude: ["low", "medium", "high", "xhigh", "max"],
+      antigravity: ["low", "medium", "high", "xhigh", "max"],
+      glm: [],
+    });
   });
 
   test("switch validation (400/404), in-place switch + chat reload + terminal 1012, and cancel/answer 409", async () => {
@@ -498,20 +634,50 @@ exec cat
     expect(unchanged.status).toBe(200);
     expect(await unchanged.json()).toEqual({ status: "unchanged" });
 
-    // Open terminal attach + chat WebSocket before switching
+    // Open terminal attach + chat WebSocket (with ?draft=1) before switching
     const term = await openSocket(`/sessions/${name}/attach?cols=80&rows=24`);
-    const chat = await openSocket(`/sessions/${name}/chat`);
+    const chat = await openSocket(`/sessions/${name}/chat?draft=1`);
     await until(() => chat.messages.some((m) => m.type === "history"), "initial chat history");
+
+    // Effort-only switch via HTTP (omits kind & model): switches in place, sends meta effort immediately, records notice
+    const effRes = await api(`/sessions/${name}/switch`, { method: "POST", body: JSON.stringify({ effort: "high" }) });
+    expect(effRes.status).toBe(202);
+    expect(await effRes.json()).toMatchObject({ state: "swapping", targetKind: "claude", targetEffort: "high", mode: "in-place" });
+
+    await until(() => !!term.closed, "terminal close during effort swap");
+    expect(term.closed).toEqual({ code: 1012, reason: "switching" });
+
+    await until(() => chat.messages.some((m) => m.type === "reset"), "chat reset after effort switch");
+    await until(() => chat.messages.filter((m) => m.type === "history").length >= 2, "chat reload after effort switch");
+    await until(() => chat.messages.some((m) => m.type === "meta" && m.effort === "high"), "meta frame with saved effort");
+    const histEff = chat.messages.filter((m) => m.type === "history").at(-1);
+    expect(histEff.messages.some((m: any) => m.role === "notice" && m.kind === "switch" && m.inPlace && m.text === "Effort set to High")).toBe(true);
+
+    // Repeating same effort returns 200 unchanged; requesting effort on GLM returns 400
+    expect((await api(`/sessions/${name}/switch`, { method: "POST", body: JSON.stringify({ effort: "high" }) })).status).toBe(200);
+    expect((await api(`/sessions/${name}/switch`, { method: "POST", body: JSON.stringify({ kind: "claude-glm", model: "GLM-5.3", effort: "high" }) })).status).toBe(400);
+
+    // Re-link new pid to transcript before model switch
+    await until(async () => {
+      const rows = (await (await api("/sessions")).json()) as any[];
+      const row = rows.find((s) => s.name === name);
+      if (!row || row.pid <= 0) return false;
+      expect(row.effort).toBe("high");
+      writeFileSync(join(claudeDir, "sessions", `${row.pid}.json`), JSON.stringify({ sessionId: sid, cwd: projDir, status: "idle" }));
+      return true;
+    }, "re-linked new pid after effort switch");
+
+    const term2 = await openSocket(`/sessions/${name}/attach?cols=80&rows=24`);
 
     // In-place switch Claude Opus -> Sonnet: terminal closes with 1012 switching, chat stays open & reloads with inline notice
     const swRes = await api(`/sessions/${name}/switch`, { method: "POST", body: JSON.stringify({ kind: "claude", model: "sonnet" }) });
     expect(swRes.status).toBe(202);
 
-    await until(() => !!term.closed, "terminal close during swap");
-    expect(term.closed).toEqual({ code: 1012, reason: "switching" });
+    await until(() => !!term2.closed, "terminal close during swap");
+    expect(term2.closed).toEqual({ code: 1012, reason: "switching" });
 
-    await until(() => chat.messages.some((m) => m.type === "reset"), "chat reset after in-place switch");
-    await until(() => chat.messages.filter((m) => m.type === "history").length >= 2, "chat stitched reload");
+    await until(() => chat.messages.filter((m) => m.type === "reset").length >= 2, "chat reset after in-place switch");
+    await until(() => chat.messages.filter((m) => m.type === "history").length >= 3, "chat stitched reload");
     const hist2 = chat.messages.filter((m) => m.type === "history").at(-1);
     expect(hist2.messages.some((m: any) => m.role === "notice" && m.kind === "switch" && m.inPlace && m.text === "Switched to Claude · Sonnet")).toBe(true);
 
@@ -551,10 +717,11 @@ exec cat
       body: JSON.stringify({ kind: "antigravity", model: "gemini-4-neon", skipHandoff: true }),
     });
     expect(skip.status).toBe(202);
-    await until(() => chat.messages.filter((m) => m.type === "history").length >= 3, "chat stitched reload after cross-harness switch");
+    await until(() => chat.messages.filter((m) => m.type === "history").length >= 4, "chat stitched reload after cross-harness switch");
     const hist3 = chat.messages.filter((m) => m.type === "history").at(-1);
     expect(hist3.messages.some((m: any) => m.role === "notice" && m.kind === "switch" && m.text === "Switched to AGY · Neon" && !m.inPlace)).toBe(true);
     expect(readThreads(join(tmp, "threads.json"))[name]?.segments).toHaveLength(1);
+    expect(readThreads(join(tmp, "threads.json"))[name]?.effort?.level).toBe("high");
 
     const killRes = await api(`/sessions/${name}`, { method: "DELETE" });
     expect(killRes.status).toBe(204);

@@ -193,7 +193,7 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
     id === "claude"
       ? [
           ...(allowModel && opts.model ? ["--model", opts.model] : []),
-          ...(!resume && opts.effort ? ["--effort", opts.effort] : []),
+          ...(allowModel && opts.effort ? ["--effort", opts.effort] : []),
           ...(!resume ? workerArgs(opts) : []),
         ]
       : [];
@@ -214,7 +214,8 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
   if (id === "claude") return { script: 'exec claude "$@"', args: claudeArgs };
   if (id === "antigravity") {
     const modelArgs = allowModel && opts.model ? ["--model", opts.model] : [];
-    return { script: 'exec agy "$@"', args: ["agy", ...modelArgs, ...resumeArgs] };
+    const effortArgs = allowModel && opts.effort ? ["--effort", opts.effort] : [];
+    return { script: 'exec agy "$@"', args: ["agy", ...modelArgs, ...effortArgs, ...resumeArgs] };
   }
   if (id === "codex") {
     // Codex takes MCP servers as config overrides; values are TOML, which JSON strings and arrays are.
@@ -259,7 +260,13 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
   const canResume = isClaudeKind(id, customKinds) || isAntigravityKind(id, customKinds);
   const customModelArgs =
     canResume && allowModel && opts.model && customKindModel(custom.command) !== opts.model ? ["--model", opts.model] : [];
-  return { script: 'exec "$@"', args: ["blimp", ...custom.command, ...customModelArgs, ...(canResume ? resumeArgs : [])], env: custom.env };
+  const hasEffort = custom.command.some((a) => a === "--effort" || a.startsWith("--effort="));
+  const customEffortArgs = canResume && allowModel && opts.effort && !hasEffort ? ["--effort", opts.effort] : [];
+  return {
+    script: 'exec "$@"',
+    args: ["blimp", ...custom.command, ...customModelArgs, ...customEffortArgs, ...(canResume ? resumeArgs : [])],
+    env: custom.env,
+  };
 }
 
 // True when a custom kind runs the Antigravity CLI (`agy`).

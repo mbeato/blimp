@@ -18,7 +18,7 @@ import { cleanText } from "./prompt";
 import { isClaudeKind, readKindsFile } from "./kinds";
 import { chatable, claudeDir, type Session, transcriptPath, zmxOutput } from "./sessions";
 import { isSwapping, isSwitching, switchRevision } from "./switcher";
-import { prefixMessages, readThreadHistory, threadSegmentCount } from "./threads";
+import { prefixMessages, readThreadHistory, threadEffort, threadSegmentCount } from "./threads";
 import { Asking, findSession, forget, release, typed, type Typist, typist, wasTyped } from "./typing";
 import { isUpload, MAX_FILES } from "./uploads";
 import { readPrices } from "./usage/prices";
@@ -43,6 +43,7 @@ export type ChatData = {
   drafts?: boolean;
   draft?: string; // the text last sent, "" or undefined for none
   logged?: string; // the text of the current turn's latest assistant message
+  lastReplyAt?: number; // timestamp (ms) of the latest assistant message in the active segment
   queued?: string[]; // the queued messages last sent (draft.ts queuedFrom)
   meta?: { effort?: string; cost?: number }; // the session meta last sent (?draft=1)
   subagents?: Map<string, SubagentScan>; // incremental cost scans per Claude subagent transcript
@@ -69,7 +70,10 @@ const readScreen = async (name: string) => (await zmxOutput("history", name)).sp
 function noteLogged(d: ChatData, messages: ChatMessage[]) {
   for (const m of messages) {
     if (m.role === "user") d.logged = undefined;
-    else if (m.role === "assistant") d.logged = m.text;
+    else if (m.role === "assistant") {
+      d.logged = m.text;
+      if (m.at > (d.lastReplyAt ?? 0)) d.lastReplyAt = m.at;
+    }
   }
 }
 
@@ -273,10 +277,16 @@ export function subagentsCost(transcriptFile: string, scan: ChatScan, state: Map
 
 function sendMeta(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
-  if (!d.drafts || !d.scan || d.closed) return;
-  const effort = d.scan.effort;
-  const mainCost = d.scan.cost;
-  const subCost = d.file && !(d.session && isAgy(d.session)) ? subagentsCost(d.file, d.scan, (d.subagents ??= new Map())) : undefined;
+  if (!d.drafts || d.closed) return;
+  const saved = threadEffort(d.name, d.threadsFile);
+  const useSaved = !!saved && (!d.lastReplyAt || saved.at >= d.lastReplyAt);
+  const rawEffort = useSaved ? saved.level : (d.scan?.effort ?? saved?.level);
+  const effort = d.session?.harness === "glm" ? undefined : rawEffort;
+  const mainCost = d.scan?.cost;
+  const subCost =
+    d.scan && d.file && !(d.session && isAgy(d.session))
+      ? subagentsCost(d.file, d.scan, (d.subagents ??= new Map()))
+      : undefined;
   const cost = mainCost !== undefined || subCost !== undefined ? (mainCost ?? 0) + (subCost ?? 0) : undefined;
   if (!effort && cost === undefined) return;
   const prev = d.meta;
@@ -300,6 +310,7 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
   d.draft = undefined;
   d.queued = undefined;
   d.logged = undefined;
+  d.lastReplyAt = undefined;
   d.meta = undefined;
   d.subagents = undefined;
   const segCount = threadSegmentCount(d.name, d.threadsFile);
@@ -313,7 +324,9 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
     const messages =
       segCount > 0 ? await readThreadHistory(d.name, [], s.cwd ?? s.dir, HISTORY, d.threadsFile, () => !!d.closed) : [];
     if (d.closed) return;
-    return send(ws, { type: "history", messages });
+    send(ws, { type: "history", messages });
+    sendMeta(ws);
+    return;
   }
   d.scan = scanFor(s);
   try {
@@ -370,6 +383,8 @@ async function tick(ws: ServerWebSocket<ChatData>) {
       noteLogged(d, rawAdd);
       const add = prefixMessages(rawAdd, d.segCount ?? 0);
       if (add.length) send(ws, { type: "append", messages: add });
+      sendMeta(ws);
+    } else if (d.fresh && !isSwapping(d.name)) {
       sendMeta(ws);
     }
     if (!isSwapping(d.name)) await sendScreen(ws);

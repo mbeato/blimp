@@ -18,7 +18,7 @@ import {
   switchView,
   type SwitchDeps,
 } from "../src/switcher";
-import { readThreads } from "../src/threads";
+import { readThreads, setThreadEffort, threadEffort } from "../src/threads";
 
 const dirs: string[] = [];
 function tempDir(prefix = "blimp-sw-"): string {
@@ -200,7 +200,12 @@ describe("switcher state machine", () => {
         if (k === "antigravity") {
           return {
             script: 'exec agy "$@"',
-            args: ["agy", ...((!resume || lo?.overrideModelOnResume) && lo?.model ? ["--model", lo.model] : []), ...(resume ? ["--resume", resume] : [])],
+            args: [
+              "agy",
+              ...((!resume || lo?.overrideModelOnResume) && lo?.model ? ["--model", lo.model] : []),
+              ...((!resume || lo?.overrideModelOnResume) && lo?.effort ? ["--effort", lo.effort] : []),
+              ...(resume ? ["--resume", resume] : []),
+            ],
           };
         }
         if (k === "claude-glm") {
@@ -213,7 +218,12 @@ describe("switcher state machine", () => {
         }
         return {
           script: 'exec claude "$@"',
-          args: ["claude", ...((!resume || lo?.overrideModelOnResume) && lo?.model ? ["--model", lo.model] : []), ...(resume ? ["--resume", resume] : [])],
+          args: [
+            "claude",
+            ...((!resume || lo?.overrideModelOnResume) && lo?.model ? ["--model", lo.model] : []),
+            ...((!resume || lo?.overrideModelOnResume) && lo?.effort ? ["--effort", lo.effort] : []),
+            ...(resume ? ["--resume", resume] : []),
+          ],
         };
       },
       killSession: async (n, o) => {
@@ -574,5 +584,162 @@ describe("switcher state machine", () => {
     );
     await until(() => switchView("proj-100000")?.state === "failed", "double failure with saved handoff path");
     expect(switchView("proj-100000")?.error).toContain("notes/2026-12-11/HANDOFF-saved.md");
+  });
+
+  test("effort-only switch on Claude and Antigravity passes normalized model + --effort + --resume, records notice, detects unchanged, and rejects invalid/GLM", async () => {
+    // Claude effort-only switch (kind omitted)
+    const envC = setupEnv();
+    let clock = 5000;
+    envC.deps.now = () => clock;
+    const resC = await startSwitch("proj-100000", { effort: "high" }, envC.deps);
+    expect(resC).toEqual({
+      state: "swapping",
+      targetKind: "claude",
+      targetModel: "claude-opus-5-5",
+      targetEffort: "high",
+      targetLabel: "High effort",
+      mode: "in-place",
+    });
+    expect(envC.starts[0].opts.run.args).toEqual(["claude", "--model", "claude-opus-5-5", "--effort", "high", "--resume", envC.sid]);
+    expect(threadEffort("proj-100000", envC.threadsPath)).toEqual({ level: "high", at: 5000 });
+    expect(readThreads(envC.threadsPath)["proj-100000"].notices?.map((n) => n.text)).toEqual(["Effort set to High"]);
+
+    // Unchanged when requesting same effort again (with or without kind/model)
+    expect(await startSwitch("proj-100000", { effort: "high" }, envC.deps)).toEqual({ status: "unchanged" });
+    expect(await startSwitch("proj-100000", { kind: "claude", model: "opus", effort: "high" }, envC.deps)).toEqual({ status: "unchanged" });
+
+    // Switching to xhigh records "Effort set to Extra high"
+    clock = 6000;
+    await startSwitch("proj-100000", { effort: "xhigh" }, envC.deps);
+    expect(threadEffort("proj-100000", envC.threadsPath)).toEqual({ level: "xhigh", at: 6000 });
+    expect(readThreads(envC.threadsPath)["proj-100000"].notices?.map((n) => n.text)).toEqual(["Effort set to High", "Effort set to Extra high"]);
+
+    // Antigravity effort-only switch normalizes gemini-4-carbon-low -> gemini-4-carbon and passes both --model and --effort with --resume
+    const envA = setupEnv({ agy: true, model: "gemini-4-carbon-low" });
+    envA.deps.now = () => 7000;
+    const resA = await startSwitch("proj-100000", { effort: "high" }, envA.deps);
+    expect(resA).toMatchObject({
+      state: "swapping",
+      targetKind: "antigravity",
+      targetModel: "gemini-4-carbon",
+      targetEffort: "high",
+      mode: "in-place",
+    });
+    expect(envA.starts[0].opts.run.args).toEqual(["agy", "--model", "gemini-4-carbon", "--effort", "high", "--resume", envA.sid]);
+    expect(threadEffort("proj-100000", envA.threadsPath)).toEqual({ level: "high", at: 7000 });
+    expect(readThreads(envA.threadsPath)["proj-100000"].notices?.map((n) => n.text)).toEqual(["Effort set to High"]);
+
+    // Effort-only on empty chat with sessionId still runs in-place; without sessionId runs direct
+    const envEmptyWithSid = setupEnv({ agy: true, empty: true, model: "gemini-4-carbon-low" });
+    const resEmptySid = await startSwitch("proj-100000", { effort: "medium" }, envEmptyWithSid.deps);
+    expect((resEmptySid as any).mode).toBe("in-place");
+    expect(envEmptyWithSid.starts[0].opts.run.args).toEqual(["agy", "--model", "gemini-4-carbon", "--effort", "medium", "--resume", envEmptyWithSid.sid]);
+
+    const envNoSid = setupEnv({ sessionId: "" });
+    const resNoSid = await startSwitch("proj-100000", { effort: "low" }, envNoSid.deps);
+    expect((resNoSid as any).mode).toBe("direct");
+    expect(envNoSid.starts[0].opts.run.args).toEqual(["claude", "--model", "claude-opus-5-5", "--effort", "low"]);
+    expect(threadEffort("proj-100000", envNoSid.threadsPath)?.level).toBe("low");
+
+    // currentEffort unchanged detection when no saved threadEffort exists yet
+    const envCur = setupEnv();
+    expect(await startSwitch("proj-100000", { kind: "claude", model: "opus", effort: "medium", currentEffort: "medium" }, envCur.deps)).toEqual({
+      status: "unchanged",
+    });
+
+    // Rejects invalid effort & effort on GLM
+    await expect(startSwitch("proj-100000", { effort: "extreme" }, envC.deps)).rejects.toMatchObject({ status: 400, message: "invalid effort level" });
+    await expect(startSwitch("proj-100000", { effort: "HIGH" }, envC.deps)).rejects.toMatchObject({ status: 400, message: "invalid effort level" });
+    await expect(startSwitch("proj-100000", { kind: "claude-glm", model: "GLM-5.3", effort: "high" }, envC.deps)).rejects.toMatchObject({
+      status: 400,
+      message: "GLM 5.3 doesn't support effort",
+    });
+
+    const envG = setupEnv({ kind: "claude-glm", harness: "glm", model: "GLM-5.3" });
+    await expect(startSwitch("proj-100000", { effort: "high" }, envG.deps)).rejects.toMatchObject({ status: 400 });
+  });
+
+  test("carries effort across same-harness and cross-harness handoff switches, and clears stale effort when switching into GLM", async () => {
+    // Same-harness model switch carries threadEffort and updates timestamp
+    const env1 = setupEnv();
+    setThreadEffort("proj-100000", { level: "xhigh", at: 1000 }, "Fix login flow", env1.threadsPath);
+    env1.deps.now = () => 2000;
+    const r1 = await startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, env1.deps);
+    expect(r1).toMatchObject({ targetKind: "claude", targetModel: "sonnet", targetEffort: "xhigh", mode: "in-place" });
+    expect(env1.starts[0].opts.run.args).toEqual(["claude", "--model", "sonnet", "--effort", "xhigh", "--resume", env1.sid]);
+    expect(threadEffort("proj-100000", env1.threadsPath)).toEqual({ level: "xhigh", at: 2000 });
+    expect(readThreads(env1.threadsPath)["proj-100000"].notices?.map((n) => n.text)).toEqual(["Switched to Claude · Sonnet"]);
+
+    // Switching into GLM omits --effort and clears saved threadEffort
+    env1.setSession(baseSession({ dir: env1.proj, model: "claude-sonnet-5-5", transcript: env1.transcript }));
+    env1.deps.now = () => 3000;
+    await startSwitch("proj-100000", { kind: "claude-glm", model: "GLM-5.3" }, env1.deps);
+    expect(env1.starts[1].opts.run.args).not.toContain("--effort");
+    expect(threadEffort("proj-100000", env1.threadsPath)).toBeUndefined();
+    expect(readThreads(env1.threadsPath)["proj-100000"].notices).toHaveLength(2);
+
+    // Cross-harness Claude -> Antigravity handoff carries currentEffort through pre-flight and final launchFor
+    const env2 = setupEnv();
+    const launchCalls: { kind: string; opts: any }[] = [];
+    const origLaunch = env2.deps.launchFor!;
+    env2.deps.launchFor = async (k, r, h, f, b, lo) => {
+      launchCalls.push({ kind: k, opts: lo });
+      return origLaunch(k, r, h, f, b, lo);
+    };
+    env2.deps.now = () => 4000;
+    const revBefore = switchRevision("proj-100000");
+    const r2 = await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon", currentEffort: "medium" }, env2.deps);
+    expect(r2).toMatchObject({ state: "writing", targetKind: "antigravity", targetModel: "gemini-4-neon", targetEffort: "medium", mode: "handoff" });
+    expect(launchCalls[0]).toEqual({ kind: "antigravity", opts: { model: "gemini-4-neon", effort: "medium" } });
+
+    const notesDir = join(env2.proj, "notes", "2026-12-11");
+    mkdirSync(notesDir, { recursive: true });
+    writeFileSync(join(notesDir, "HANDOFF-eff.md"), "# Handoff\n");
+    appendFileSync(
+      env2.transcript!,
+      [
+        JSON.stringify({ type: "user", uuid: "u2", message: { content: env2.typed[0].text } }),
+        JSON.stringify({ type: "assistant", uuid: "a2", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "notes/2026-12-11/HANDOFF-eff.md" }] } }),
+      ].join("\n") + "\n",
+    );
+    await until(() => switchRevision("proj-100000") === revBefore + 1, "handoff with carried effort");
+    expect(launchCalls[1]).toEqual({ kind: "antigravity", opts: { model: "gemini-4-neon", effort: "medium" } });
+    expect(env2.starts[0].opts.run.args).toEqual([
+      "agy",
+      "--model",
+      "gemini-4-neon",
+      "--effort",
+      "medium",
+      "--prompt-interactive=Read notes/2026-12-11/HANDOFF-eff.md and do it",
+    ]);
+    expect(threadEffort("proj-100000", env2.threadsPath)).toEqual({ level: "medium", at: 4000 });
+
+    // Cross-harness Antigravity -> Claude handoff carries saved threadEffort
+    const env3 = setupEnv({ agy: true });
+    setThreadEffort("proj-100000", { level: "max", at: 4500 }, "Fix login flow", env3.threadsPath);
+    env3.deps.now = () => 5000;
+    const revBefore3 = switchRevision("proj-100000");
+    await startSwitch("proj-100000", { kind: "claude", model: "opus" }, env3.deps);
+    const notesDir3 = join(env3.proj, "notes", "2026-12-11");
+    mkdirSync(notesDir3, { recursive: true });
+    writeFileSync(join(notesDir3, "HANDOFF-eff2.md"), "# From agy\n");
+    appendFileSync(
+      env3.transcript!,
+      [
+        JSON.stringify({ step_index: 2, type: "USER_INPUT", content: `<USER_REQUEST>\n${env3.typed[0].text}\n</USER_REQUEST>` }),
+        JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", model: "gemini-4-neon-high", content: "notes/2026-12-11/HANDOFF-eff2.md" }),
+      ].join("\n") + "\n",
+    );
+    await until(() => switchRevision("proj-100000") === revBefore3 + 1, "agy -> claude handoff with carried effort");
+    expect(env3.starts[0].opts.run.args).toEqual([
+      "claude",
+      "--model",
+      "opus",
+      "--effort",
+      "max",
+      "--",
+      "Read notes/2026-12-11/HANDOFF-eff2.md and do it",
+    ]);
+    expect(threadEffort("proj-100000", env3.threadsPath)).toEqual({ level: "max", at: 5000 });
   });
 });

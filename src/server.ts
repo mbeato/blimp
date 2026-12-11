@@ -22,7 +22,7 @@ import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
 import { saveJob } from "./jobs";
 import { isValidMarkerKey, parseMarker, removeMarker, setMarker } from "./markers";
-import { listSwitchModels } from "./models";
+import { effortMap, listSwitchModels } from "./models";
 import { markSent, messagesOn, readRelayKey } from "./messages/store";
 import { startMessages, theTexter } from "./messages/texter";
 import { addOpened, readOpened } from "./opened";
@@ -283,7 +283,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     }
   }
   if (path === "/kinds" && get) return Response.json(listKinds(await installed()));
-  if (path === "/models" && get) return Response.json({ groups: listSwitchModels(await installed()) });
+  if (path === "/models" && get) return Response.json({ groups: listSwitchModels(await installed()), efforts: effortMap() });
   // Keys go in, never out: GET /keys only says whether there is one.
   if (path === "/keys" && get) return Response.json({ zai: !!zaiKey() });
   if (path === "/keys/zai" && req.method === "PUT") {
@@ -345,7 +345,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (!b || typeof b !== "object" || Array.isArray(b)) throw new HttpError(400, "expected switch target");
     const res = await startSwitch(
       name,
-      { kind: b.kind, model: b.model, skipHandoff: b.skipHandoff },
+      { kind: b.kind, model: b.model, effort: b.effort, currentEffort: b.currentEffort, skipHandoff: b.skipHandoff },
       { onChange: () => publishSessionsNow(server) },
     );
     return Response.json(res, { status: "status" in res ? 200 : 202 });
