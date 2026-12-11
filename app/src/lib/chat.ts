@@ -15,7 +15,9 @@ export type ChatMessage =
   | ToolMessage
   | { id: string; at: number; role: "shell"; input: string; output?: string }
   | { id: string; at: number; role: "visual"; title: string; visual: string; summary: string; gone?: true }
-  | { id: string; at: number; role: "file"; file: string; name: string; image?: true; summary: string; gone?: true };
+  | { id: string; at: number; role: "file"; file: string; name: string; image?: true; summary: string; gone?: true }
+  // A line nobody typed (an Antigravity session's): why a reply failed, or a message from another session (its body).
+  | { id: string; at: number; role: "notice"; kind: "error" | "peer"; text: string; body?: string };
 
 // A message you sent that the log hasn't shown yet. sent: blimpd typed it. failed: it said why not.
 export type Outgoing = { id: string; text: string; files: string[]; state: "sending" | "sent" | "failed"; error?: string };
@@ -116,7 +118,7 @@ export type Answer =
   | { at: number; pick: number; label: string }
   | { at: number; answers: { picks?: number[]; text?: string }[]; labels: string[][] };
 
-const ROLES = new Set(["user", "assistant", "compacted", "tool", "shell", "visual", "file"]);
+const ROLES = new Set(["user", "assistant", "compacted", "tool", "shell", "visual", "file", "notice"]);
 // A role this app doesn't know yet (a newer blimpd's) is left out, as the phone hides one.
 const known = (list: unknown[]): ChatMessage[] =>
   list.filter((m): m is ChatMessage => !!m && typeof (m as any).id === "string" && ROLES.has((m as any).role));

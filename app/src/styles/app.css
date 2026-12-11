@@ -2144,6 +2144,12 @@ button.chat-card:hover {
 }
 
 /* Why an answer, a stop or an attachment didn't go: above the box until the next message, or its ×. */
+/* An Antigravity session's error line in the conversation: quiet, as the notice over the box. */
+.chat-msg.notice {
+  font-size: 0.857em;
+  color: var(--fg-dim);
+}
+
 .chat-notice-row {
   flex: none;
   padding: 4px var(--pad-r) 0 var(--pad-l);

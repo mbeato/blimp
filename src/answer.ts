@@ -106,7 +106,7 @@ async function answered(name: string) {
     const s = await findSession(name);
     if (!s) throw new Error("the session ended");
     if (s.state !== "waiting") return;
-    if (Date.now() > end) throw new Error("Claude still asks something after Esc. Send your reason once it's answered.");
+    if (Date.now() > end) throw new Error(`${s.harness === "antigravity" ? "Antigravity" : "Claude"} still asks something after Esc. Send your reason once it's answered.`);
     await Bun.sleep(100);
   }
 }

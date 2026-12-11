@@ -157,10 +157,17 @@ export const ran = (command: string, output = "") => {
 // such a session for agy), and agy's hook file, as the owner's plugin writes it, names its conversation. Returns the
 // conversation's log, which the test can append to, and the session's pid. lines: agy's own log lines (agyAsked…).
 // named: false for a new session whose first prompt hasn't come (agyNamed names it later). trusted: false leaves the
-// folder out of agy's trusted folders, so agy asks whether to trust it.
-export function fakeAgy(name: string, dir: string, lines: object[] = [], o: { named?: boolean; trusted?: boolean } = {}) {
+// folder out of agy's trusted folders, so agy asks whether to trust it. screen: what the session prints first, as if agy
+// drew it (a hand-written screen: an approval, a question, a reply being written); cat then echoes what is typed.
+export function fakeAgy(name: string, dir: string, lines: object[] = [], o: { named?: boolean; trusted?: boolean; screen?: string } = {}) {
   agyTrust(dir, o.trusted !== false);
-  startSession(name, dir, ["sh", "-c", "exec cat", "agy"]);
+  let script = "exec cat";
+  if (o.screen !== undefined) {
+    const shown = join(dirname(e2e().statusDir), `${name}.screen.txt`);
+    writeFileSync(shown, o.screen);
+    script = `cat '${shown}'; exec cat`;
+  }
+  startSession(name, dir, ["sh", "-c", script, "agy"]);
   const pid = Number(execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8" }).match(new RegExp(`name=${name}\\tpid=(\\d+)`))![1]);
   const sid = crypto.randomUUID();
   if (o.named !== false) agyNamed(name, sid);
@@ -203,30 +210,40 @@ const agyLine = (step: number, type: string, o: object) => ({
 export const agyAsked = (step: number, text: string) =>
   agyLine(step, "USER_INPUT", { content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: now.\n</ADDITIONAL_METADATA>` });
 export const agySaid = (step: number, text: string) => agyLine(step, "PLANNER_RESPONSE", { model: "gemini-4-neon-high", content: text });
+export const agyCall = (step: number, name: string, args: object) => agyLine(step, "PLANNER_RESPONSE", { model: "gemini-4-neon-high", tool_calls: [{ name, args }] });
+export const agyError = (step: number, error: string) => agyLine(step, "ERROR_MESSAGE", { source: "SYSTEM", error });
 export const agyCalls = (step: number, calls: { name: string; args: object; output: string }[]) => [
   agyLine(step, "PLANNER_RESPONSE", { model: "gemini-4-neon-high", tool_calls: calls.map(({ name, args }) => ({ name, args })) }),
   ...calls.map((c, i) => agyLine(step + 1 + i, "GENERIC", { content: `Created At: 2026-12-01T11:00:00+01:00\nCompleted At: 2026-12-01T11:00:01+01:00\n${c.output}` })),
 ];
 // The session waits on a command approval, as blimpd reads it: agy's own log (the process's pid on its first line)
 // shows the approval, and its conversation is RUNNING in agy's index.
-export function agyWaiting(pid: number, sid: string) {
+// what: a command approval, or a question (agy's ask_question), at step 9.
+export function agyWaiting(pid: number, sid: string, what: "approval" | "question" = "approval") {
   const logs = join(agyDir(), "log");
   mkdirSync(logs, { recursive: true });
   writeFileSync(
     join(logs, `cli-20261201_${String(pid % 1_000_000).padStart(6, "0")}.log`),
     [
       `I1201 10:00:00.000000      32 server.go:3342] Starting language server process with pid ${pid}`,
-      `I1201 10:00:05.000000    3082 tool_confirmation_manager.go:278] Surfacing tool confirmation: "Bash" at step 9`,
+      what === "approval"
+        ? `I1201 10:00:05.000000    3082 tool_confirmation_manager.go:278] Surfacing tool confirmation: "Bash" at step 9`
+        : `I1201 10:00:05.000000    3082 conversation_manager.go:2243] Surfacing ask_question at step 9`,
       "",
     ].join("\n"),
   );
+  agyConversation(sid, "CASCADE_RUN_STATUS_RUNNING", Date.now());
+}
+// The conversation's row in agy's index: its status, and when it last changed.
+export function agyConversation(sid: string, status: string, at: number) {
   const db = new DatabaseSync(join(agyDir(), "conversation_summaries.db"));
   db.exec(
     "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT, status TEXT, last_modified_time TEXT, parent_conversation_id TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0, killed INTEGER DEFAULT 0)",
   );
-  db.prepare("INSERT OR REPLACE INTO conversation_summaries (conversation_id, title, preview, workspace_uris, status, last_modified_time) VALUES (?, '', '', '[]', 'CASCADE_RUN_STATUS_RUNNING', ?)").run(
+  db.prepare("INSERT OR REPLACE INTO conversation_summaries (conversation_id, title, preview, workspace_uris, status, last_modified_time) VALUES (?, '', '', '[]', ?, ?)").run(
     sid,
-    new Date().toISOString().replace("T", " ").replace("Z", "+00:00"),
+    status,
+    new Date(at).toISOString().replace("T", " ").replace("Z", "+00:00"),
   );
   db.close();
 }

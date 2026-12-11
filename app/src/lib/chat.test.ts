@@ -197,3 +197,15 @@ test("unqueue goes out with an id, only on an open socket, and the text that com
   expect(back).toEqual(["first\nsecond"]);
   c.close();
 });
+
+test("an Antigravity session's notice lines are kept; a role this app doesn't know is left out", () => {
+  FakeSocket.all = [];
+  const c = new ChatClient(() => "ws://x/chat", () => {}, { WebSocket: FakeSocket as any, id: () => "m1" });
+  const ws = FakeSocket.all[0];
+  ws.open();
+  const error = { id: "s3", at: 1, role: "notice", kind: "error", text: "Gemini blocked this reply (safety filter)" };
+  const peer = { id: "s4", at: 2, role: "notice", kind: "peer", text: "Message from another session", body: "Done." };
+  ws.frame({ type: "history", messages: [error, peer, { id: "s5", at: 3, role: "something-new" }] });
+  expect(c.state.messages).toEqual([error, peer] as any);
+  c.close();
+});

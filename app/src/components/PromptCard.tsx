@@ -11,6 +11,15 @@ import { MarkdownText } from "./ChatMessageView";
 // at, or other options under the same at) is a new card.
 // After an answer the buttons stay off, so one click is one answer, until that new card, a notice (it wasn't
 // typed), the socket dropping (an answer isn't kept for a socket that isn't open), or 10 s with nothing changed.
+// An Antigravity approval's choices (blimpd's agyprompt.ts names them as agy's screen does), in plain words. The
+// answer still carries agy's own label.
+const AGY_CHOICES: Record<string, string> = {
+  "Yes, run command": "Run",
+  "Yes, and always allow in this conversation": "Always run in this conversation",
+  "No, cancel": "Don't run",
+};
+const choiceWords = (label: string) => AGY_CHOICES[label] ?? label;
+
 export function PromptCard(props: {
   prompt: Prompt;
   ready: boolean;
@@ -83,7 +92,7 @@ export function PromptCard(props: {
         <div className="prompt-options">
           {(p.options ?? []).map((o, i) => (
             <button key={i} className={"prompt-btn" + (i === 0 ? " primary" : "")} disabled={off} onClick={() => answer({ at, pick: i, label: o })}>
-              {o}
+              {choiceWords(o)}
             </button>
           ))}
         </div>
@@ -105,7 +114,7 @@ export function PromptCard(props: {
         <div className="prompt-options">
           {(p.options ?? []).map((o, i) => (
             <button key={i} className={"prompt-btn" + (i === 0 ? " primary" : "")} disabled={off} onClick={() => answer({ at, pick: i, label: o })}>
-              {o}
+              {choiceWords(o)}
             </button>
           ))}
         </div>
