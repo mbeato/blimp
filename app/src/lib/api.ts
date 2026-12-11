@@ -24,10 +24,12 @@ export type Marker = { kind: "color"; value: MarkerColor } | { kind: "icon"; val
 export type SwitchHarness = "claude" | "glm" | "antigravity";
 export type SwitchState = "writing" | "swapping" | "failed";
 export type SwitchMode = "in-place" | "handoff" | "direct";
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
 export type SwitchView = {
   state: SwitchState;
   targetKind: string;
   targetModel?: string;
+  targetEffort?: EffortLevel;
   targetLabel: string;
   mode: SwitchMode;
   error?: string;
@@ -52,6 +54,7 @@ export type Session = {
   pill?: Pill; // older blimpd: absent
   marker?: Marker; // older blimpd, or unset: absent
   model?: string; // older blimpd, or none: absent
+  effort?: string; // older blimpd, or none: absent
   label?: string; // the small label rows show for kinds other than Claude Code and a shell
   pid: number;
   clients: number;
@@ -249,10 +252,13 @@ export class Api {
   }
 
   models() {
-    return this.json<{ groups: SwitchModelGroup[] }>("/models");
+    return this.json<{ groups: SwitchModelGroup[]; efforts?: Record<SwitchHarness, EffortLevel[]> }>("/models");
   }
 
-  switchSession(name: string, body: { kind: string; model?: string; skipHandoff?: boolean }) {
+  switchSession(
+    name: string,
+    body: { kind?: string; model?: string; effort?: EffortLevel; currentEffort?: string; skipHandoff?: boolean },
+  ) {
     return this.post<SwitchView | { status: "unchanged" }>(`/sessions/${encodeURIComponent(name)}/switch`, body);
   }
 

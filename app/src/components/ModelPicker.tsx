@@ -4,7 +4,7 @@ import { errorText, type ServerLink } from "../lib/connection";
 
 const CLAUDE_FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
 
-function currentSwitchHarness(session: Pick<Session, "kind" | "harness">): SwitchHarness {
+export function currentSwitchHarness(session: Pick<Session, "kind" | "harness">): SwitchHarness {
   if (session.harness === "antigravity" || session.harness === "glm" || session.harness === "claude") return session.harness;
   if (session.kind === "antigravity") return "antigravity";
   if (session.kind === "claude-glm") return "glm";
@@ -55,6 +55,7 @@ export function ModelPicker(props: {
   session: Session;
   label: string;
   hasMessages: boolean;
+  currentEffort?: string;
   onSwitched?: () => void;
 }) {
   const { link, session, label, hasMessages } = props;
@@ -162,6 +163,7 @@ export function ModelPicker(props: {
       await api.switchSession(session.name, {
         kind: opt.kind,
         ...(opt.model !== undefined && { model: opt.model }),
+        ...(props.currentEffort && { currentEffort: props.currentEffort }),
       });
       setOpen(false);
       props.onSwitched?.();

@@ -16,6 +16,7 @@ import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCa
 import { ChatMention, buildMentionItems, type MentionItem } from "./ChatMention";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { Icon } from "./ChatIcons";
+import { EffortPicker } from "./EffortPicker";
 import { ModelPicker } from "./ModelPicker";
 import { PromptCard } from "./PromptCard";
 
@@ -238,6 +239,8 @@ export function ChatView(props: {
   switchingRef.current = switching;
   const [switchBusy, setSwitchBusy] = useState(false);
   useEffect(() => setSwitchBusy(false), [session.name, sw?.state]);
+  const activeEffort = session.harness === "glm" ? undefined : (state.effort ?? session.effort);
+  const canPickEffort = Boolean(session.chat && !session.worker && session.harness !== "glm");
 
   const live = state.phase === "live";
   // While Claude asks something the card answers it; blimpd would refuse a message. An Antigravity session that
@@ -265,6 +268,8 @@ export function ChatView(props: {
       await props.link.api.switchSession(session.name, {
         kind: sw.targetKind,
         ...(sw.targetModel !== undefined && { model: sw.targetModel }),
+        ...(sw.targetEffort !== undefined && { effort: sw.targetEffort }),
+        ...(activeEffort && { currentEffort: activeEffort }),
         ...(sw.mode === "handoff" && { skipHandoff: true }),
       });
     } catch (e) {
@@ -456,7 +461,7 @@ export function ChatView(props: {
   const today = Date.now();
   // What the box's line says about the session: its model, effort, context, and session cost, when blimpd says.
   const model = session.pill?.text ?? session.label;
-  const effort = effortLabel(state.effort);
+  const effort = effortLabel(activeEffort);
   const ctx = session.context && session.context.limit > 0 ? Math.min(100, Math.round((session.context.used / session.context.limit) * 100)) : null;
   const cost = state.cost !== undefined && state.cost > 0 ? `${money(state.cost)} this session` : null;
   const fresh = away ? newMessages(state.messages, awayAt) : 0;
@@ -764,20 +769,29 @@ export function ChatView(props: {
                 <span className="chat-ctx">
                   {(model || (session.chat && !session.worker && sw)) &&
                     (session.chat && !session.worker ? (
-                      <ModelPicker link={props.link} session={session} label={model ?? session.kind} hasMessages={state.messages.length > 0} />
+                      <ModelPicker
+                        link={props.link}
+                        session={session}
+                        label={model ?? session.kind}
+                        hasMessages={state.messages.length > 0}
+                        currentEffort={activeEffort}
+                      />
                     ) : (
                       <span className="chat-ctx-model">{model}</span>
                     ))}
-                  <span className="chat-ctx-meta">
-                    {effort && <span className="chat-ctx-effort">{effort}</span>}
-                    {ctx !== null && (
-                      <span className="chat-meter" title={`${ctx}% of ${agentName(session)}'s context is used`}>
-                        <i style={{ ["--used" as string]: `${ctx}%` }} />
-                        {ctx}% context
-                      </span>
-                    )}
-                    {cost && <span className="chat-ctx-cost">{cost}</span>}
-                  </span>
+                  {canPickEffort && <EffortPicker link={props.link} session={session} currentEffort={activeEffort} />}
+                  {((!canPickEffort && effort) || ctx !== null || cost) && (
+                    <span className="chat-ctx-meta">
+                      {!canPickEffort && effort && <span className="chat-ctx-effort">{effort}</span>}
+                      {ctx !== null && (
+                        <span className="chat-meter" title={`${ctx}% of ${agentName(session)}'s context is used`}>
+                          <i style={{ ["--used" as string]: `${ctx}%` }} />
+                          {ctx}% context
+                        </span>
+                      )}
+                      {cost && <span className="chat-ctx-cost">{cost}</span>}
+                    </span>
+                  )}
                 </span>
                 {session.state === "working" && !asked && (
                   <button type="button" className="chat-stop" aria-label="Stop" title={`Stop ${agentName(session)}`} onClick={() => client.current?.stop()}>

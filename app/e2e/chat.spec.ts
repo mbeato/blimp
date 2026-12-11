@@ -3,7 +3,7 @@
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { asked, e2e, elicitationHook, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, sessionRow, startSession, waiting } from "./helpers";
+import { agyAsked, agySaid, asked, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, sessionRow, startSession, waiting } from "./helpers";
 
 const name = `blimpe2e-chat-${process.pid}`;
 const shell = `blimpe2e-chatsh-${process.pid}`;
@@ -30,6 +30,11 @@ const switchPickerSess = `blimpe2e-chatswpick-${process.pid}`;
 const switchSameSess = `blimpe2e-chatswsame-${process.pid}`;
 const switchCrossSess = `blimpe2e-chatswcross-${process.pid}`;
 const switchFailSess = `blimpe2e-chatswfail-${process.pid}`;
+const effortPickerSess = `blimpe2e-chateffpick-${process.pid}`;
+const effortAgySess = `blimpe2e-chateffagy-${process.pid}`;
+const effortGlmSess = `blimpe2e-chateffglm-${process.pid}`;
+const effortSwitchSess = `blimpe2e-chateffsw-${process.pid}`;
+const effortCarrySess = `blimpe2e-chateffcarry-${process.pid}`;
 
 test.afterAll(() =>
   [
@@ -58,6 +63,11 @@ test.afterAll(() =>
     switchSameSess,
     switchCrossSess,
     switchFailSess,
+    effortPickerSess,
+    effortAgySess,
+    effortGlmSess,
+    effortSwitchSess,
+    effortCarrySess,
   ].forEach(killSession),
 );
 test.afterEach(() => notWaiting(name));
@@ -1518,4 +1528,335 @@ test("failed handoff banner offers Switch without handoff and Cancel", async ({ 
   await bar.getByRole("button", { name: "Cancel" }).click();
   await expect.poll(() => deletes).toBe(1);
   await expect(chat.locator(".chat-switch-bar")).toHaveCount(0);
+});
+
+const EFFORT_MAP = {
+  claude: ["low", "medium", "high", "xhigh", "max"],
+  antigravity: ["low", "medium", "high", "xhigh", "max"],
+  glm: [],
+};
+
+test("effort picker renders on Claude and Antigravity chats, hides on GLM, and disables when working or prompting", async ({ page }) => {
+  // 1. Brand-new Claude chat: shows "Effort" beside ModelPicker and disables while working/prompting.
+  const claudeDir = fixtureDir("chat-effort-claude");
+  fakeClaude(effortPickerSess, claudeDir, []);
+
+  await page.route(/\/models$/, (route) => route.fulfill({ json: { groups: MODEL_GROUPS, efforts: EFFORT_MAP } }));
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir: claudeDir, session: effortPickerSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const tools = chat.locator(".chat-box-tools");
+  const modelBtn = tools.locator(".model-picker-btn");
+  const effortBtn = tools.locator(".effort-picker-btn");
+  await expect(modelBtn).toBeVisible();
+  await expect(effortBtn).toBeVisible();
+  await expect(effortBtn).toHaveText("Effort");
+
+  await effortBtn.click();
+  const menu = chat.locator(".effort-menu");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem")).toHaveText(["Low", "Medium", "High", "Extra high", "Max"]);
+  await expect(menu.locator('[aria-current="true"]')).toHaveCount(0);
+
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+
+  // Also closes on outside click.
+  await effortBtn.click();
+  await expect(menu).toBeVisible();
+  await chat.getByLabel("Message").click();
+  await expect(menu).toHaveCount(0);
+
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  const status = join(statusDir, `${effortPickerSess}.json`);
+  try {
+    writeFileSync(status, JSON.stringify({ state: "working", at: Date.now() }));
+    await expect(effortBtn).toBeDisabled({ timeout: 5000 });
+    await expect(effortBtn).toHaveAttribute("title", "Wait for the reply to finish");
+
+    rmSync(status, { force: true });
+    await expect(effortBtn).toBeEnabled({ timeout: 5000 });
+
+    waiting(effortPickerSess, permissionHook("Bash", { command: "ls" }));
+    await expect(effortBtn).toBeDisabled({ timeout: 5000 });
+    await expect(effortBtn).toHaveAttribute("title", "Answer the prompt first");
+  } finally {
+    rmSync(status, { force: true });
+    notWaiting(effortPickerSess);
+  }
+
+  // 2. Antigravity chat (also verifying fallback when /models omits `efforts`): renders beside model picker with active effort checked.
+  const agyDir = fixtureDir("chat-effort-agy");
+  fakeAgy(effortAgySess, agyDir, [agyAsked(0, "Hello"), agySaid(1, "Hi.")]);
+  await page.route(/\/models$/, (route) => route.fulfill({ json: { groups: MODEL_GROUPS } }));
+  await openApp(page, { dir: agyDir, session: effortAgySess, view: "chat" });
+
+  const agyChat = frontChat(page);
+  const agyEffortBtn = agyChat.locator(".chat-box-tools .effort-picker-btn");
+  await expect(agyChat.locator(".chat-box-tools .model-picker-btn")).toBeVisible();
+  await expect(agyEffortBtn).toHaveText("High effort");
+
+  await agyEffortBtn.click();
+  const agyMenu = agyChat.locator(".effort-menu");
+  await expect(agyMenu).toBeVisible();
+  await expect(agyMenu.locator(".model-opt-label")).toHaveText(["Low", "Medium", "High", "Extra high", "Max"]);
+  const highOpt = agyMenu.getByRole("menuitem", { name: "High", exact: true });
+  await expect(highOpt).toHaveAttribute("aria-current", "true");
+  await expect(highOpt.locator(".model-opt-check")).toHaveText("✓");
+  await highOpt.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(agyMenu.getByRole("menuitem", { name: "Extra high", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(highOpt).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(agyMenu).toHaveCount(0);
+
+  // 3. GLM session: effort picker and effort text are hidden.
+  const glmDir = fixtureDir("chat-effort-glm");
+  const t0 = Date.now() - 20_000;
+  fakeClaude(effortGlmSess, glmDir, [
+    { ...asked("Hi"), timestamp: new Date(t0).toISOString() },
+    { type: "assistant", uuid: crypto.randomUUID(), effort: "high", timestamp: new Date(t0 + 1000).toISOString(), message: { model: "GLM-5.3", content: [{ type: "text", text: "Hello from GLM." }] } },
+  ]);
+  await page.routeWebSocket(/\/events/, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "sessions" && Array.isArray(parsed.sessions)) {
+            const sessions = parsed.sessions.map((s: any) =>
+              s.name === effortGlmSess
+                ? { ...s, kind: "claude-glm", harness: "glm", pill: { harness: "glm", text: "GLM 5.3" } }
+                : s,
+            );
+            ws.send(JSON.stringify({ ...parsed, sessions }));
+            return;
+          }
+        } catch {}
+      }
+      ws.send(msg);
+    });
+  });
+
+  await openApp(page, { dir: glmDir, session: effortGlmSess, view: "chat" });
+  const glmChat = frontChat(page);
+  await expect(glmChat.locator(".model-picker-btn")).toHaveText("GLM 5.3");
+  await expect(glmChat.locator(".effort-picker-btn")).toHaveCount(0);
+  await expect(glmChat.locator(".chat-ctx-effort")).toHaveCount(0);
+});
+
+test("effort picker sends switch request, updates label on meta frame, and shows inline notice", async ({ page }) => {
+  const dir = fixtureDir("chat-effort-switch");
+  const t0 = Date.now() - 20_000;
+  fakeClaude(effortSwitchSess, dir, [
+    { ...asked("Explain this"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      effort: "medium",
+      timestamp: new Date(t0 + 1000).toISOString(),
+      message: { model: "claude-opus-5-5", usage: { input_tokens: 100, output_tokens: 50 }, content: [{ type: "text", text: "At medium effort." }] },
+    },
+  ]);
+
+  let patch: Record<string, unknown> | null = null;
+  let lastSessions: any[] = [];
+  let eventsWs: { send: (data: string) => void } | null = null;
+  let chatWs: { send: (data: string) => void } | null = null;
+  const switchBodies: any[] = [];
+
+  const applyPatch = (sessions: any[]) =>
+    patch ? sessions.map((s) => (s.name === effortSwitchSess ? { ...s, ...patch } : s)) : sessions;
+
+  await page.route(/\/models$/, (route) => route.fulfill({ json: { groups: MODEL_GROUPS, efforts: EFFORT_MAP } }));
+  let failNextSwitch = false;
+  await page.route(new RegExp(`/sessions/${effortSwitchSess}/switch$`), async (route) => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.continue();
+    if (failNextSwitch) {
+      failNextSwitch = false;
+      await route.fulfill({ status: 409, json: { error: "Wait for the reply to finish" } });
+      return;
+    }
+    const body = req.postDataJSON();
+    switchBodies.push(body);
+    await route.fulfill({
+      status: 202,
+      json: { state: "swapping", targetKind: body.kind, targetEffort: body.effort, targetLabel: "High effort", mode: "in-place" },
+    });
+    patch = { effort: "high" };
+    if (eventsWs && lastSessions.length) {
+      eventsWs.send(JSON.stringify({ type: "sessions", sessions: applyPatch(lastSessions) }));
+    }
+    chatWs?.send(
+      JSON.stringify({
+        type: "append",
+        messages: [{ id: "sw-eff-1", at: Date.now(), role: "notice", kind: "switch", text: "Effort set to High", inPlace: true }],
+      }),
+    );
+    chatWs?.send(JSON.stringify({ type: "meta", effort: "high" }));
+  });
+
+  await page.routeWebSocket(/\/events/, (ws) => {
+    eventsWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "sessions" && Array.isArray(parsed.sessions)) {
+            lastSessions = parsed.sessions;
+            ws.send(JSON.stringify({ ...parsed, sessions: applyPatch(parsed.sessions) }));
+            return;
+          }
+        } catch {}
+      }
+      ws.send(msg);
+    });
+  });
+
+  await page.routeWebSocket(new RegExp(`/sessions/${effortSwitchSess}/chat`), (ws) => {
+    chatWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => ws.send(msg));
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: effortSwitchSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const effortBtn = chat.locator(".effort-picker-btn");
+  await expect(effortBtn).toHaveText("Medium effort");
+
+  // Clicking the already-active effort closes the menu without posting.
+  await effortBtn.click();
+  const menu = chat.locator(".effort-menu");
+  const medOpt = menu.getByRole("menuitem", { name: "Medium", exact: true });
+  await expect(medOpt).toHaveAttribute("aria-current", "true");
+  await expect(medOpt.locator(".model-opt-check")).toHaveText("✓");
+  await medOpt.click();
+  await expect(menu).toHaveCount(0);
+  expect(switchBodies).toHaveLength(0);
+
+  // Picking High sends POST /switch with { kind, effort, currentEffort } and updates UI.
+  await effortBtn.click();
+  await menu.getByRole("menuitem", { name: "High", exact: true }).click();
+
+  await expect.poll(() => switchBodies.length).toBe(1);
+  expect(switchBodies[0]).toEqual({ kind: "claude", effort: "high", currentEffort: "medium" });
+  await expect(effortBtn).toHaveText("High effort");
+  await expect(chat.locator(".chat-switch-inline")).toHaveText("Effort set to High");
+
+  // Immediate error from POST /switch displays inside the menu.
+  failNextSwitch = true;
+  await effortBtn.click();
+  await menu.getByRole("menuitem", { name: "Low", exact: true }).click();
+  await expect(menu.locator(".model-menu-error")).toHaveText("Wait for the reply to finish");
+  await expect(menu).toBeVisible();
+});
+
+test("effort picker active effort is carried over when switching models via model picker", async ({ page }) => {
+  const dir = fixtureDir("chat-effort-carry");
+  const t0 = Date.now() - 20_000;
+  fakeClaude(effortCarrySess, dir, [
+    { ...asked("Hello"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      effort: "xhigh",
+      timestamp: new Date(t0 + 1000).toISOString(),
+      message: { model: "claude-opus-5-5", usage: { input_tokens: 100, output_tokens: 50 }, content: [{ type: "text", text: "Initial reply." }] },
+    },
+  ]);
+
+  let patch: Record<string, unknown> | null = null;
+  let lastSessions: any[] = [];
+  let eventsWs: { send: (data: string) => void } | null = null;
+  const switchBodies: any[] = [];
+
+  const applyPatch = (sessions: any[]) =>
+    patch ? sessions.map((s) => (s.name === effortCarrySess ? { ...s, ...patch } : s)) : sessions;
+
+  await page.route(/\/models$/, (route) => route.fulfill({ json: { groups: MODEL_GROUPS, efforts: EFFORT_MAP } }));
+  await page.route(new RegExp(`/sessions/${effortCarrySess}/switch$`), async (route) => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.continue();
+    const body = req.postDataJSON();
+    switchBodies.push(body);
+    if (body.kind === "antigravity" && !body.skipHandoff) {
+      const view = {
+        state: "failed",
+        targetKind: "antigravity",
+        targetModel: "gemini-4-neon",
+        targetEffort: "xhigh",
+        targetLabel: "AGY · Neon",
+        mode: "handoff",
+        error: "Handoff failed",
+      };
+      patch = { switch: view };
+      await route.fulfill({ status: 202, json: view });
+      if (eventsWs && lastSessions.length) {
+        eventsWs.send(JSON.stringify({ type: "sessions", sessions: applyPatch(lastSessions) }));
+      }
+      return;
+    }
+    patch = { switch: undefined };
+    await route.fulfill({
+      status: 202,
+      json: { state: "swapping", targetKind: body.kind, targetModel: body.model, targetEffort: body.effort ?? body.currentEffort, targetLabel: "Claude · Sonnet", mode: body.skipHandoff ? "direct" : "in-place" },
+    });
+    if (eventsWs && lastSessions.length) {
+      eventsWs.send(JSON.stringify({ type: "sessions", sessions: applyPatch(lastSessions) }));
+    }
+  });
+
+  await page.routeWebSocket(/\/events/, (ws) => {
+    eventsWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "sessions" && Array.isArray(parsed.sessions)) {
+            lastSessions = parsed.sessions;
+            ws.send(JSON.stringify({ ...parsed, sessions: applyPatch(parsed.sessions) }));
+            return;
+          }
+        } catch {}
+      }
+      ws.send(msg);
+    });
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: effortCarrySess, view: "chat" });
+
+  const chat = frontChat(page);
+  await expect(chat.locator(".effort-picker-btn")).toHaveText("Extra high effort");
+
+  // Same-tool switch carries currentEffort.
+  await chat.locator(".model-picker-btn").click();
+  await chat.locator(".model-menu").getByRole("menuitem", { name: /Sonnet/ }).click();
+
+  await expect.poll(() => switchBodies.length).toBe(1);
+  expect(switchBodies[0]).toEqual({ kind: "claude", model: "sonnet", currentEffort: "xhigh" });
+
+  // Cross-tool handoff failure retry ("Switch without handoff") preserves targetEffort and currentEffort.
+  await chat.locator(".model-picker-btn").click();
+  await chat.locator(".model-menu").getByRole("menuitem", { name: /Neon/ }).click();
+
+  const bar = chat.locator(".chat-switch-bar.failed");
+  await expect(bar).toBeVisible();
+  await bar.getByRole("button", { name: "Switch without handoff" }).click();
+
+  await expect.poll(() => switchBodies.length).toBe(3);
+  expect(switchBodies[1]).toEqual({ kind: "antigravity", model: "gemini-4-neon", currentEffort: "xhigh" });
+  expect(switchBodies[2]).toEqual({ kind: "antigravity", model: "gemini-4-neon", effort: "xhigh", currentEffort: "xhigh", skipHandoff: true });
 });

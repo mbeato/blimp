@@ -3003,12 +3003,14 @@ button.chat-card:hover {
   color: var(--fg-dim);
 }
 
-.model-picker {
+.model-picker,
+.effort-picker {
   position: relative;
   flex: none;
 }
 
-.model-picker-btn {
+.model-picker-btn,
+.effort-picker-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -3021,12 +3023,15 @@ button.chat-card:hover {
 }
 
 .model-picker-btn:hover:not(:disabled),
-.model-picker-btn[aria-expanded="true"] {
+.model-picker-btn[aria-expanded="true"],
+.effort-picker-btn:hover:not(:disabled),
+.effort-picker-btn[aria-expanded="true"] {
   background: var(--hover);
   color: var(--fg);
 }
 
-.model-picker-btn:disabled {
+.model-picker-btn:disabled,
+.effort-picker-btn:disabled {
   opacity: 0.6;
   cursor: default;
 }
@@ -3051,6 +3056,10 @@ button.chat-card:hover {
   background: var(--bg-raised);
   box-shadow: var(--shadow);
   text-align: left;
+}
+
+.effort-menu {
+  min-width: 160px;
 }
 
 .model-group + .model-group {
