@@ -398,11 +398,43 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **An Antigravity chat follows and sends.**
   Do: in that chat, send a message with two lines (Shift+Enter between them) that makes agy run a command. While it works, send a second message.
-  Expect: your message shows dimmed, then as your block once agy logs it, with both lines. While agy works the chat shows the working line, and Stop's tooltip says "Stop Antigravity". The command shows as "Ran …" (or agy's own words for it) when it ends, and the reply when agy finishes it (no preview while it writes). The second message runs after the first turn ends (agy queues it; the chat doesn't list it as queued). Switch to Terminal: the same conversation.
+  Expect: your message shows dimmed, then as your block once agy logs it, with both lines. While agy works the chat shows the working line, and Stop's tooltip says "Stop Antigravity". The command shows as "Ran …" (or agy's own words for it) when it ends, and the reply as it is written, then formatted when agy finishes it. The second message is listed under "Queued" and runs after the first turn ends. Switch to Terminal: the same conversation.
 
-- [ ] **An Antigravity approval sends you to the terminal.**
-  Do: in an Antigravity chat in default mode (Shift+Tab in the terminal until it isn't auto), ask agy to run `python3 -c 'print(6*7)'`.
-  Expect: when agy asks to run it, the chat shows the amber card "This needs the terminal." with "Wants to run a command" under it and Open terminal; the box says "Answer the question above first". Open terminal shows agy's own approval. Answer it there; back in the chat the card is gone and the result and reply follow.
+- [ ] **An Antigravity approval: Run.**
+  Do: in an Antigravity chat in default mode (Shift+Tab in the terminal until the footer shows no mode word), ask agy to run `echo hi > hi.txt`.
+  Expect: an amber card with agy's summary, the command `echo hi > hi.txt`, and three buttons: Run (the default), Always run in this conversation, Don't run. Nothing about settings.json. Click Run: the card goes, the command's row shows "Ran …", then agy's reply. In the terminal, agy's own question is gone.
+
+- [ ] **Always run in this conversation.**
+  Do: ask agy to run `echo two > two.txt` twice, as two separate calls. Click "Always run in this conversation".
+  Expect: the first runs; the second runs with no card. `~/.gemini/antigravity-cli/settings.json` is unchanged.
+
+- [ ] **Don't run.**
+  Do: ask agy to run `echo three > three.txt`. Click "Don't run".
+  Expect: the command's row is marked Failed and opens to "You declined this command". The row stops showing as working (no Stop button, no working line), within a few seconds.
+
+- [ ] **A question from agy.**
+  Do: ask agy to use its ask_question tool with two questions: a multi-select one (three options) and a single-choice one. Tick two options in the first, type your own answer in the second, Submit.
+  Expect: one card with both questions; after Submit agy's reply repeats your answers (the tool row's output reads "A1: …, …" and "A2: <your text>"). Try Dismiss on another question: agy goes on with "User Skipped".
+
+- [ ] **A question or approval the chat can't answer.**
+  Do: make agy ask for something else that needs approval in the terminal, if you can find one (an edit never asked in default mode on the probe machine).
+  Expect: "This needs the terminal." with what agy waits for, and Open terminal.
+
+- [ ] **Live text.**
+  Do: ask agy, without tools, for about 300 words with a heading and a list. Watch the chat while it writes.
+  Expect: after "Working…" while it thinks, the reply appears in plain text as it is written (no `#` or Markdown marks, wrapped lines joined), then the formatted reply takes its place once agy finishes.
+
+- [ ] **Queued, and Edit.**
+  Do: while agy writes a long reply, send two messages from the chat, the second of two lines. Then click Edit beside "Queued".
+  Expect: both listed under "Queued" (the two-line one by its first line and "..."). After Edit both are in the message box with all their lines, agy's own box in the terminal is empty, and agy keeps writing. Sent again, they queue again.
+
+- [ ] **An error line.**
+  Do: if agy fails a reply (an API error, or Gemini's safety filter), look at the chat.
+  Expect: a quiet one-line note in the conversation saying why ("Gemini blocked this reply (safety filter)", or "Antigravity error: …"), not red text and not your own bubble.
+
+- [ ] **Stop, then idle.**
+  Do: while agy writes a long reply, click Stop.
+  Expect: agy stops ("Interrupted" in the terminal); the chat's working line and Stop button go and the session's row is idle within a few seconds, not stuck on working.
 
 - [ ] **A new Antigravity session takes its first message from the chat.**
   Do: start an Antigravity session in a folder agy already trusts and open it as chat before sending anything. Send "say hello" from the chat.
