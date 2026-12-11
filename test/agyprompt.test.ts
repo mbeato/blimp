@@ -117,6 +117,28 @@ describe("agyPrompt", () => {
     });
   });
 
+  test("a long command the screen shows only the start of ('… (N lines hidden)') is still the logged call", () => {
+    const long = [
+      `ssh -o BatchMode=yes builder@build.example 'python3 -c "`,
+      "import os, time",
+      "t0 = time.time()",
+      `names = [n for n in os.listdir(\\"/srv/build/out\\") if n.endswith(\\".tar\\") and not n.startswith(\\"tmp-\\") and \\"partial\\" not in n]`,
+      "for n in names:",
+      "    print(n, os.path.getsize(n))",
+      `print(time.time() - t0)"'`,
+    ].join("\n");
+    const p = agyPrompt(approval, run(long, "List the build's archives"), screen("approval-hidden.txt"))!;
+    expect(p.kind).toBe("permission");
+    if (p.kind !== "permission") throw new Error("not a permission");
+    expect(p.keys).toEqual(["1", "2", "4"]);
+    // The card shows all of it, from the log.
+    expect(p.input).toContain("print(time.time() - t0)");
+    // Another command with another start isn't it.
+    expect(agyPrompt(approval, run(long.replace("builder@", "root@")), screen("approval-hidden.txt"))).toBeUndefined();
+    // Nor a shorter one that only is the part shown.
+    expect(agyPrompt(approval, run(long.split("\n").slice(0, 3).join("\n")), screen("approval-hidden.txt"))).toBeUndefined();
+  });
+
   test("the row that persists to settings.json is dropped whatever its number", () => {
     const cmd = "find . -name '*.log' -newer stamp -print | xargs wc -l | sort -n | tail -20 && echo counted all of the log files";
     const p = agyPrompt(approval, run(cmd, ""), screen("approval-wrapped.txt"))!;

@@ -94,17 +94,35 @@ const screenLines = (screen: string) => screen.split("\n").map((l) => l.trimEnd(
 // Nothing after line i is a rule: the dialog is the last thing on the screen (no input box drawn under it).
 const last = (lines: string[], i: number) => !lines.slice(i + 1).some((l) => l.startsWith("─"));
 
-// A command approval on screen: the command (wrapped lines joined) and the rows.
-export function parseAgyApproval(screen: string): { command: string; rows: { n: number; label: string }[] } | undefined {
+// agy shows only the start of a long command, then this line in place of the rest.
+const HIDDEN = /^\s*… \(\d+ lines? hidden\)$/;
+
+// A command approval on screen: the command (wrapped lines joined) and the rows. hidden: the screen shows only the
+// command's start (command) and maybe its end (tail), with "… (N lines hidden)" for the rest.
+export function parseAgyApproval(screen: string): { command: string; rows: { n: number; label: string }[]; hidden?: true; tail?: string } | undefined {
   const lines = screenLines(screen);
   const q = lines.findLastIndex((l) => l === "Run this command?");
   if (q < 0 || !last(lines, q)) return;
   const from = lines.slice(0, q).findLastIndex((l) => l === "Requesting permission for:");
   if (from < 0) return;
-  const command = squash(lines.slice(from + 1, q).join(" "));
+  const shown = lines.slice(from + 1, q);
+  const cut = shown.findIndex((l) => HIDDEN.test(l));
+  const command = squash((cut < 0 ? shown : shown.slice(0, cut)).join(" "));
+  const tail = cut < 0 ? "" : squash(shown.slice(cut + 1).join(" "));
   const r = rows(lines, q + 1, false);
   if (!command || !r.rows.length) return;
-  return { command, rows: r.rows.map(({ n, label }) => ({ n, label })) };
+  return { command, rows: r.rows.map(({ n, label }) => ({ n, label })), ...(cut >= 0 && { hidden: true as const }), ...(tail && { tail }) };
+}
+
+// Whether the command on screen is the logged call's. The screen wraps lines, so spaces don't count; of a long
+// command it shows the start (and maybe the end), and the logged one must begin (and end) with that.
+const bare = (s: string) => s.replace(/\s+/g, "");
+function sameCommand(a: { command: string; hidden?: true; tail?: string }, command: string): boolean {
+  const c = bare(command);
+  const head = bare(a.command);
+  const tail = bare(a.tail ?? "");
+  if (!a.hidden) return c === head;
+  return c.length > head.length + tail.length && c.startsWith(head) && c.endsWith(tail);
 }
 
 // A question on screen: which one of how many, its rows (a multi-select row's tick), the cursor, and whether the
@@ -153,7 +171,7 @@ export function agyPrompt(p: AntigravityPending, call: AgyCall | undefined, scre
     if (p.tool !== "Bash" || call?.name !== "run_command") return;
     const command = str(call.args?.CommandLine);
     const a = parseAgyApproval(screen);
-    if (!a || !command || a.command !== squash(command)) return;
+    if (!a || !command || !sameCommand(a, command)) return;
     const row = (start: string) => a.rows.find((r) => r.label.startsWith(start) && !r.label.includes(PERSIST));
     const picked = [row(RUN), row(ALWAYS), row(NO)];
     if (picked.some((r) => !r || r.n < 1 || r.n > 9)) return;
