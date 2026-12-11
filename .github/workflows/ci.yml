@@ -119,3 +119,39 @@ jobs:
       - name: Unit tests
         working-directory: app/src-tauri
         run: cargo test --locked
+
+  chat-webkit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - working-directory: app
+        run: bun install --frozen-lockfile
+      # The e2e tests run real zmx sessions. Same pinned release and checksum as blimpd.
+      - name: Install zmx
+        run: |
+          f=zmx-0.8.1-linux-x86_64.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/neurosnap/zmx/releases/download/v0.8.1/$f"
+          echo "dfd75720b942466f28870731cc86dbc07afa72fb8f3bd5eeb4ff707e4eecebe8  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" zmx
+          install -D -m 755 "$RUNNER_TEMP/zmx" "$HOME/.local/bin/zmx"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install Playwright WebKit
+        working-directory: app
+        run: bunx playwright install --with-deps webkit
+      - name: Run WebKit chat e2e tests
+        working-directory: app
+        env:
+          BLIMP_E2E_DIRECT: "1"
+        run: bun run e2e:webkit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: chat-webkit-results
+          path: app/test-results
+          if-no-files-found: ignore

@@ -104,15 +104,20 @@ test("a message is refused while the session asks something, and can be sent aga
   mkdirSync(statusDir, { recursive: true });
   const status = join(statusDir, `${name}.json`);
   writeFileSync(status, JSON.stringify({ state: "waiting", at: Date.now(), event: "Notification" }));
-  const chat = frontChat(page);
-  await expect(sessionRow(page, name).locator(".ask")).toBeVisible({ timeout: 5000 });
-  await chat.getByLabel("Message").fill("not now");
-  await chat.getByLabel("Message").press("Enter");
-  await expect(chat.locator(".chat-msg.user.failed")).toContainText("Answer it first");
-  rmSync(status);
-  await expect(sessionRow(page, name).locator(".ask")).toHaveCount(0, { timeout: 5000 });
-  await chat.getByRole("button", { name: "Send again" }).click();
-  await expect(chat.locator(".chat-msg.user.failed")).toHaveCount(0);
+  try {
+    const chat = frontChat(page);
+    await expect(sessionRow(page, name).locator(".ask")).toBeVisible({ timeout: 5000 });
+    await chat.getByLabel("Message").fill("not now");
+    await expect(chat.getByRole("button", { name: "Send" })).toBeEnabled();
+    await chat.getByLabel("Message").press("Enter");
+    await expect(chat.locator(".chat-msg.user.failed")).toContainText("Answer it first");
+    rmSync(status);
+    await expect(sessionRow(page, name).locator(".ask")).toHaveCount(0, { timeout: 5000 });
+    await chat.getByRole("button", { name: "Send again" }).click();
+    await expect(chat.locator(".chat-msg.user.failed")).toHaveCount(0);
+  } finally {
+    rmSync(status, { force: true });
+  }
 });
 
 test("a permission shows what it would run, and its answer is typed", async ({ page }) => {
@@ -434,8 +439,27 @@ test("text that shrinks and then grows before the next frame doesn't let go of t
   await expect(chat.getByRole("button", { name: /Jump to latest/ })).toHaveCount(0);
 });
 
-test("a code block's Copy copies its code, and a reply copies as plain text or as Markdown", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+test("a code block's Copy copies its code, and a reply copies as plain text or as Markdown", async ({ page, context, browserName }) => {
+  if (browserName === "webkit") {
+    // WebKit has no clipboard-read permission; intercept writes to verify what Copy puts on the clipboard.
+    await page.addInitScript(() => {
+      (window as any).__copied = "";
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (s: string) => {
+            (window as any).__copied = s;
+          },
+        },
+        configurable: true,
+      });
+    });
+  } else {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  }
+  const copied = () =>
+    browserName === "webkit"
+      ? page.evaluate(() => (window as any).__copied as string)
+      : page.evaluate(() => navigator.clipboard.readText());
   const dir = fixtureDir("chat-code");
   const reply = "Run **this**:\n\n```sh\nbun test --watch\necho done\n```";
   fakeClaude(coding, dir, [asked("How do I run the tests?"), said(reply)]);
@@ -445,12 +469,12 @@ test("a code block's Copy copies its code, and a reply copies as plain text or a
   const code = chat.locator(".chat-code");
   await expect(code.locator(".chat-code-head")).toHaveAttribute("data-lang", "Shell");
   await code.getByRole("button", { name: "Copy code" }).click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("bun test --watch\necho done\n");
+  await expect.poll(copied).toBe("bun test --watch\necho done\n");
   // The reply's own buttons show on hover, in the margin.
   const row = chat.locator(".chat-reply").last();
   await row.hover();
   await row.getByRole("button", { name: "Copy as Markdown" }).click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(reply);
+  await expect.poll(copied).toBe(reply);
   await row.getByRole("button", { name: "Copy", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^Run this:\n+bun test --watch\necho done\s*$/);
+  await expect.poll(copied).toMatch(/^Run this:\n+bun test --watch\necho done\s*$/);
 });

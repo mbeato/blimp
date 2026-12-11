@@ -87,6 +87,17 @@ export async function openApp(page: Page, place: { dir?: string; session?: strin
       }
     } catch {}
   }, place.view ?? "terminal");
+  if (page.context().browser()?.browserType().name() === "webkit") {
+    // WebKit has no --disable-3d-apis flag; turn off WebGL in the app frame so xterm uses its DOM renderer (.xterm-rows).
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+        if (type === "webgl" || type === "webgl2" || type === "experimental-webgl") return null;
+        return (getContext as (...a: unknown[]) => unknown).call(this, type, ...args);
+      } as typeof getContext;
+    });
+  }
   await page.addInitScript(() => {
     const csp: string[] = [];
     (window as any).__csp = csp;

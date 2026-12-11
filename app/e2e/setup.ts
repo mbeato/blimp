@@ -5,7 +5,7 @@
 
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer, type Socket } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { killTestSessions } from "./helpers";
@@ -27,6 +27,49 @@ const freePort = () =>
     });
     s.on("error", reject);
   });
+
+function forwardUnix(sock: string): Promise<{ port: number; close: () => void }> {
+  return new Promise((resolve, reject) => {
+    const sockets = new Set<Socket>();
+    const server = createServer((client) => {
+      const upstream = connect(sock);
+      sockets.add(client);
+      sockets.add(upstream);
+      const drop = () => {
+        sockets.delete(client);
+        sockets.delete(upstream);
+        client.destroy();
+        upstream.destroy();
+      };
+      client.on("error", drop);
+      upstream.on("error", drop);
+      client.on("close", () => {
+        sockets.delete(client);
+        upstream.end();
+      });
+      upstream.on("close", () => {
+        sockets.delete(upstream);
+        client.end();
+      });
+      client.pipe(upstream);
+      upstream.pipe(client);
+    });
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      server.on("error", () => {});
+      const { port } = server.address() as { port: number };
+      resolve({
+        port,
+        close: () => {
+          for (const s of sockets) s.destroy();
+          sockets.clear();
+          server.close();
+        },
+      });
+    });
+  });
+}
 
 function pathWithout(pathEnv: string | undefined, binDir: string, exclude: string): string {
   return (pathEnv ?? "")
@@ -87,6 +130,7 @@ export default async function setup() {
 
   const log = openSync(join(tmp, "blimpd.log"), "a");
   const children: ChildProcess[] = [];
+  const cleanups: (() => void)[] = [];
   // No pipes to children: a zmx daemon started under them would inherit and hold them open.
   const blimpd = spawn("bun", [join(repo, "src/main.ts"), "serve"], {
     // SHELL: New shell starts a login shell in the empty home, where zsh would open its
@@ -109,6 +153,7 @@ export default async function setup() {
 
   const teardown = async () => {
     await killTestSessions().catch(() => {});
+    for (const fn of cleanups) fn();
     for (const c of children) c.kill();
     rmSync(tmp, { recursive: true, force: true });
     rmSync(zmxDir, { recursive: true, force: true });
@@ -117,20 +162,30 @@ export default async function setup() {
   try {
     await until("blimpd's socket", () => existsSync(sock) && existsSync(join(tmp, "token")));
     const token = readFileSync(join(tmp, "token"), "utf8").trim();
-    const port = await freePort();
-    const host = process.env.BLIMP_E2E_HOST || "localhost";
-    const ssh = spawn(
-      "ssh",
-      [
-        "-N",
-        ...["-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none"],
-        ...["-L", `127.0.0.1:${port}:${sock}`, host],
-      ],
-      { stdio: ["ignore", log, log] },
-    );
-    children.push(ssh);
+    let port: number;
+    let via: string;
+    if (process.env.BLIMP_E2E_DIRECT === "1") {
+      const fwd = await forwardUnix(sock);
+      cleanups.push(fwd.close);
+      port = fwd.port;
+      via = "the local socket forwarder";
+    } else {
+      port = await freePort();
+      const host = process.env.BLIMP_E2E_HOST || "localhost";
+      const ssh = spawn(
+        "ssh",
+        [
+          "-N",
+          ...["-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none"],
+          ...["-L", `127.0.0.1:${port}:${sock}`, host],
+        ],
+        { stdio: ["ignore", log, log] },
+      );
+      children.push(ssh);
+      via = "the SSH tunnel";
+    }
     const base = `http://127.0.0.1:${port}`;
-    await until("the SSH tunnel", async () => (await fetch(`${base}/health`, { headers: { Authorization: `Bearer ${token}` } })).ok);
+    await until(via, async () => (await fetch(`${base}/health`, { headers: { Authorization: `Bearer ${token}` } })).ok);
 
     process.env.BLIMP_E2E_BASE = base;
     process.env.BLIMP_E2E_TOKEN = token;
