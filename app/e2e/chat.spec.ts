@@ -338,7 +338,9 @@ test("a session named in Claude's text is a chip that opens that session, but no
   const chat = frontChat(page);
   const chip = chat.locator(".chat-msg.assistant .chat-sess");
   await expect(chip).toHaveCount(1);
-  await expect(chip).toHaveText(linked);
+  await expect(chip).toHaveText("Polish the checkout page");
+  await expect(chip).toHaveAttribute("data-session", linked);
+  await expect(chip).toHaveAttribute("title", "Open Polish the checkout page");
   await expect(chat.locator(".chat-msg.assistant code")).toHaveText(linked);
   await chip.click();
   // The same as a click on its row in the list: the session is shown, in the split that has the keyboard.

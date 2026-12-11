@@ -15,10 +15,10 @@ const parsing = limiter(4);
 type Tool = Extract<ChatMessage, { role: "tool" }>;
 
 // The sessions in the app's list, for the session chips in Claude's text and in a peer message's line: their names,
-// each one's state mark, and what a click does (the list row's own click, passed down by TerminalPane).
+// each one's state mark and row title, and what a click does (the list row's own click, passed down by TerminalPane).
 export type Mark = "waiting" | "unread" | "working" | "idle";
-export type ChatLinks = { names: string[]; mark: (name: string) => Mark; open: (name: string) => void };
-export const LinksContext = createContext<ChatLinks>({ names: [], mark: () => "idle", open: () => {} });
+export type ChatLinks = { names: string[]; mark: (name: string) => Mark; title: (name: string) => string; open: (name: string) => void };
+export const LinksContext = createContext<ChatLinks>({ names: [], mark: () => "idle", title: (n) => n, open: () => {} });
 
 // The chat is one grid for every row (app.css .chat-r): the rail (marks, step icons), the reading column, and the
 // margin (times, a reply's Copy buttons). Rows put their parts in that order: rail, column, margin.
@@ -85,8 +85,8 @@ export const ChatMessageView = memo(function ChatMessageView(props: { m: ChatMes
       );
     }
     case "notice":
-      // A message from another session folds like Claude's teammate messages; an error is one quiet line.
-      if (m.kind === "peer") return <PeerRow id={m.id} at={m.at} p={{ body: m.body ?? "", markdown: true }} />;
+      // A message from another session or background task folds like Claude's teammate messages; an error is one quiet line.
+      if (m.kind === "peer") return <PeerRow id={m.id} at={m.at} p={{ label: m.text, body: m.body ?? "", markdown: true }} />;
       return (
         <div className="chat-r chat-turn">
           <div className="chat-msg notice" data-id={m.id} role="note">
@@ -186,13 +186,17 @@ function decorate(html: string, links: ChatLinks): string {
       let at = 0;
       for (const f of found) {
         frag.append(s.slice(at, f.start));
+        const label = links.title(f.name);
         const chip = document.createElement("button");
         chip.type = "button";
         chip.className = "chat-sess";
         chip.dataset.session = f.name;
-        chip.title = `Open ${f.name}`;
+        chip.title = `Open ${label}`;
         chip.innerHTML = markHtml(links.mark(f.name));
-        chip.append(f.name);
+        const text = document.createElement("span");
+        text.className = "chat-sess-label";
+        text.textContent = label;
+        chip.append(text);
         frag.append(chip);
         at = f.end;
       }
@@ -262,12 +266,13 @@ function SessionName(props: { name: string }) {
   const links = useContext(LinksContext);
   if (!links.names.includes(props.name)) return <span className="chat-peer-name">{props.name}</span>;
   const mark = links.mark(props.name);
+  const label = links.title(props.name);
   return (
     <button
       type="button"
       className="chat-sess"
       data-session={props.name}
-      title={`Open ${props.name}`}
+      title={`Open ${label}`}
       onClick={(e) => {
         e.stopPropagation();
         links.open(props.name);
@@ -286,7 +291,7 @@ function SessionName(props: { name: string }) {
       ) : (
         <span className="state-dot" />
       )}
-      {props.name}
+      <span className="chat-sess-label">{label}</span>
     </button>
   );
 }
@@ -350,7 +355,7 @@ export function StepsRow(props: { tools: Tool[] }) {
 // A message from another Claude session (lib/chatrows.ts peerMessage): one folded line on the rail, "Message from"
 // and the session (a chip when it's in the app's list), its length; a click shows what it said, its result as
 // Markdown when it sent one.
-function PeerRow(props: { id: string; at: number; p: { from?: string; body: string; markdown: boolean } }) {
+function PeerRow(props: { id: string; at: number; p: { from?: string; label?: string; body: string; markdown: boolean } }) {
   const { p } = props;
   const [open, setOpen] = useState(false);
   const lines = p.body.split("\n").filter((l) => l.trim()).length;
@@ -370,7 +375,7 @@ function PeerRow(props: { id: string; at: number; p: { from?: string; body: stri
               setOpen(!open);
             }}
           >
-            {p.from ? "Message from" : "Message from another session"}
+            {p.from ? "Message from" : p.label || "Message from another session"}
           </button>
           {p.from && <SessionName name={p.from} />}
           <span className="chat-faint">{lines === 1 ? "1 line" : `${lines} lines`}</span>

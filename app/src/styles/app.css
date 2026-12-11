@@ -1425,11 +1425,12 @@ h2 {
   font-size: 1em;
 }
 
-/* A session named in the chat: its state mark, then its name. A click opens it. */
+/* A session named in the chat: its state mark, then its title. A click opens it. */
 .chat-sess {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  max-width: 240px;
   height: 20px;
   margin: 0 1px;
   padding: 0 7px 0 6px;
@@ -1447,6 +1448,18 @@ h2 {
 .chat-sess:hover {
   border-color: var(--focus);
   background: var(--selected);
+}
+
+.chat-sess .state-dot,
+.chat-sess .state-working {
+  flex-shrink: 0;
+}
+
+.chat-sess-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .chat-sess .unread-dot {

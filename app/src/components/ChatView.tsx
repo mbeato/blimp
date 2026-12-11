@@ -8,6 +8,7 @@ import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
 import { agentName, chatPrompt, isQueued } from "../lib/chatview";
 import { dayLabel, newMessages, sameDay } from "../lib/chatdoc";
+import { sessionTitle } from "../lib/sessions";
 import { ChatActivity, ChatJobs } from "./ChatActivity";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { Icon } from "./ChatIcons";
@@ -111,14 +112,15 @@ export function ChatView(props: {
     setAway(!stick.current);
   };
 
-  // The session chips: the list's names and marks, re-made only when one of them changes.
+  // The session chips: the list's names, marks and titles, re-made only when one of them changes.
   const openSession = useRef(props.onOpenSession);
   openSession.current = props.onOpenSession;
   const markOf = (s: Session): Mark => (s.state === "waiting" ? "waiting" : s.unread ? "unread" : s.state === "working" ? "working" : "idle");
-  const linkKey = props.sessions.map((s) => `${s.name}:${markOf(s)}`).join("\n");
+  const linkKey = props.sessions.map((s) => `${s.name}:${markOf(s)}:${sessionTitle(s)}`).join("\n");
   const links = useMemo<ChatLinks>(() => {
     const marks = new Map(props.sessions.map((s) => [s.name, markOf(s)]));
-    return { names: [...marks.keys()], mark: (n) => marks.get(n) ?? "idle", open: (n) => openSession.current(n) };
+    const titles = new Map(props.sessions.map((s) => [s.name, sessionTitle(s)]));
+    return { names: [...marks.keys()], mark: (n) => marks.get(n) ?? "idle", title: (n) => titles.get(n) ?? n, open: (n) => openSession.current(n) };
   }, [linkKey]);
 
   const onOpenVisual = useRef(props.onOpenVisual);
