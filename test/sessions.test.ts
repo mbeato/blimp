@@ -885,4 +885,46 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test("agy's folder trust question is a wait only while nothing says agy got past it since the session began", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-trust-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const work = join(home, "work");
+      mkdirSync(work);
+      const agyDir = join(home, "antigravity");
+      const conv = "44444444-4444-4444-4444-444444444444";
+      // The conversation changed 20 s after the sessions began (created 1000 s).
+      makeAgyFixture(agyDir, [{ id: conv, title: "Later work", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: "1970-01-01 00:17:00.000+00:00" }]);
+      // agy trusts a folder elsewhere, not the sessions' folder.
+      writeFileSync(join(agyDir, "settings.json"), JSON.stringify({ trustedWorkspaces: [join(home, "elsewhere")] }));
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(memoFile, JSON.stringify({ "t-new": "antigravity", "t-hook": "antigravity", "t-conv": "antigravity", "t-old": "antigravity" }));
+      const convMemoFile = join(home, "session-conversations.json");
+      writeFileSync(convMemoFile, JSON.stringify({ "t-conv": conv, "t-old": conv }));
+      // A fresh hook: agy took a prompt in this session.
+      writeFileSync(join(home, "status", "t-hook.json"), JSON.stringify({ state: "done", at: 1_010_000 }));
+      const zmxOut = [
+        `  name=t-new\tpid=51\tclients=0\tcreated=1000\tcwd=${work}\tcmd=agy`,
+        `  name=t-hook\tpid=52\tclients=0\tcreated=1000\tcwd=${work}\tcmd=agy`,
+        `  name=t-conv\tpid=53\tclients=0\tcreated=1000\tcwd=${work}\tcmd=agy`,
+        // Started after the conversation last changed: nothing says agy got past the question.
+        `  name=t-old\tpid=54\tclients=0\tcreated=1100\tcwd=${work}\tcmd=agy`,
+      ].join("\n");
+      const { listSessions } = await import("../src/sessions");
+      const list = listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, true, false, {}, {}, agyDir, convMemoFile, join(home, "markers.json"), join(home, "kinds.json"));
+      const byName = Object.fromEntries(list.map((s) => [s.name, s]));
+      const trustNote = { status: "question", text: "Asks whether to trust this folder" };
+
+      expect(byName["t-new"]).toMatchObject({ state: "waiting", stateSince: 1_000_000, note: { ...trustNote, at: 1_000_000 } });
+      expect(byName["t-old"]).toMatchObject({ state: "waiting", stateSince: 1_100_000, note: { ...trustNote, at: 1_100_000 } });
+      expect(byName["t-hook"]).toMatchObject({ state: "done" });
+      expect(byName["t-hook"].note).toBeUndefined();
+      expect(byName["t-conv"]).toMatchObject({ state: "done", sessionId: conv });
+      expect(byName["t-conv"].note).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

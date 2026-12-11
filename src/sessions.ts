@@ -419,8 +419,12 @@ export function listSessions(
     const agyWait = isAgy && agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
     if (agyWait) st = { state: "waiting", stateSince: agy!.updatedAt || undefined };
     // Before anything else, agy asks whether to trust the folder it started in, unless it is a trusted one already
-    // (antigravityTrusts): waiting from the session's start until it's answered in the terminal.
-    const agyTrust = isAgy && !!z.dir && antigravityTrusts(z.dir, agyDir) === false;
+    // (antigravityTrusts): waiting from the session's start until it's answered in the terminal. Only while nothing
+    // says agy got past it in this session: a fresh hook (none fires while it asks) or its conversation changed since
+    // the session began. Either one, and the folder blimpd checked wasn't what agy asked about (agy typed in a shell
+    // elsewhere, a list edited by hand): no wait.
+    const agyPast = hookFresh || (agy?.updatedAt ?? 0) > z.created * 1000;
+    const agyTrust = isAgy && !agyPast && !!z.dir && antigravityTrusts(z.dir, agyDir) === false;
     if (agyTrust) st = { state: "waiting", stateSince: z.created * 1000 };
 
     // Only the hook knows what's asked. Claude's own status file may be the newer of the two, so
