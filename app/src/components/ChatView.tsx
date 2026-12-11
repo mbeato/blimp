@@ -70,7 +70,10 @@ export function ChatView(props: {
   count.current = state.messages.length;
   const toEnd = () => {
     const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      look();
+    }
   };
   // Where the list was, and how tall it and its text were, when last looked at (after a change of height, or a scroll).
   const last = useRef({ top: 0, height: 0, view: 0 });
