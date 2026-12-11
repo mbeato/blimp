@@ -253,15 +253,38 @@ private struct ChatContent: View {
         .environment(\.openURL, OpenURLAction { Inline.safe($0) ? .systemAction : .discarded })
     }
 
-    /// The messages, the newest reply unfolded, the "since you left" line above the first new one; and the
-    /// working row where it isn't pinned.
+    /// The messages, folded steps, helper agent cards, turn footers, changed-file strips, and model-change
+    /// dividers; the newest reply unfolded, the "since you left" line above the first new one; and the working
+    /// row where it isn't pinned.
     @ViewBuilder private var messages: some View {
+        let working = model.session?.state == .working
+        let rows = ChatRows.build(messages: model.log.messages, working: working)
+        let turns = ChatTurns.analyze(messages: model.log.messages, rows: rows, working: working)
+        let jobsById = Dictionary((model.session?.jobs ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let newest = ChatFold.newest(model.log.shown)
-        ForEach(model.log.shown) { message in
-            VStack(alignment: .leading, spacing: 14) {
-                if message.id == since { SinceYouLeftLine() }
-                MessageRow(message: message, fold: message.id != newest, runs: runs(for: message))
-                    .modifier(BeingRead(reading: Speaker.shared.speakingId == message.id))
+        ForEach(rows) { row in
+            VStack(alignment: .leading, spacing: 10) {
+                if let change = turns.modelBefore[row.id] {
+                    ModelChangeDivider(change: change)
+                }
+                if let since, row.contains(messageId: since) {
+                    SinceYouLeftLine()
+                }
+                switch row {
+                case .message(let message):
+                    MessageRow(message: message, fold: message.id != newest, runs: runs(for: message))
+                        .modifier(BeingRead(reading: Speaker.shared.speakingId == message.id))
+                case .steps(_, let tools):
+                    StepsFoldRow(tools: tools)
+                case .agent(let message):
+                    AgentCardView(message: message, job: message.agent?.id.flatMap { jobsById[$0] })
+                }
+                if let files = turns.filesAfter[row.id] {
+                    ChangedFilesStrip(files: files)
+                }
+                if let footer = turns.footerAfter[row.id] {
+                    TurnFooterView(footer: footer)
+                }
             }
         }
         if !model.liveDraft.isEmpty {
@@ -347,6 +370,7 @@ private struct ChatContent: View {
                 if !runningJobs.isEmpty {
                     RunningJobsStrip(jobs: runningJobs)
                 }
+                ComposerMetaLine(model: activeModelLabel, effort: model.effort, cost: model.cost)
                 InputBar(
                     text: $draft, sending: model.sendingText || model.redirecting || sendingFiles, listening: micOn || micStopping, onSend: send,
                     onMicDown: micDown, onMicUp: micUp,
@@ -355,6 +379,11 @@ private struct ChatContent: View {
                     attachments: model.attachments)
             }
         }
+    }
+
+    private var activeModelLabel: String? {
+        if let text = model.session?.pill?.text, !text.isEmpty { return text }
+        return model.session?.model.map(ChatFormat.modelName)
     }
 
     /// The working row: while Claude works, or waits on something only the Mac can answer.

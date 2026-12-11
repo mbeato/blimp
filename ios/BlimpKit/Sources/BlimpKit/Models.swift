@@ -394,6 +394,36 @@ public struct Note: Codable, Sendable, Equatable {
     public let at: Double
 }
 
+public struct DiffPreview: Codable, Sendable, Equatable {
+    public let file: String
+    public let path: String
+    public let added: Int
+    public let removed: Int
+    public let lines: [String]
+    public let more: Int?
+
+    public init(file: String, path: String, added: Int, removed: Int, lines: [String], more: Int? = nil) {
+        self.file = file
+        self.path = path
+        self.added = added
+        self.removed = removed
+        self.lines = lines
+        self.more = more
+    }
+}
+
+public struct AgentInfo: Codable, Sendable, Equatable {
+    public let id: String?
+    public let role: String?
+    public let async: Bool?
+
+    public init(id: String? = nil, role: String? = nil, async: Bool? = nil) {
+        self.id = id
+        self.role = role
+        self.async = async
+    }
+}
+
 public enum ChatRole: String, Codable, Sendable, Equatable {
     case user, assistant, tool, compacted, shell, visual, file, notice
     public init(from decoder: Decoder) throws {
@@ -423,6 +453,13 @@ public struct ChatMessage: Codable, Sendable, Equatable, Identifiable {
     /// A notice's (role notice): its kind ("error", "peer", "switch") and optional Markdown body (for "peer").
     public var kind: String? = nil
     public var body: String? = nil
+    /// Tool completion timestamp (ms), edit/write diff preview, and helper-agent metadata (0.3+).
+    public var doneAt: Double? = nil
+    public var diff: DiffPreview? = nil
+    public var agent: AgentInfo? = nil
+    /// Assistant reply metadata: model id and server-measured turn duration in ms (0.3+).
+    public var model: String? = nil
+    public var durationMs: Double? = nil
 }
 
 public enum ChatEvent: Sendable, Equatable {
