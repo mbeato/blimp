@@ -256,31 +256,47 @@ test("the messages Claude Code holds queued are listed under Queued", async ({ p
   }
 });
 
-test("the chat shows a running background job, and a foreground agent in place of its tool row", async ({ page }) => {
+test("the chat lists running background jobs under the message box, and a foreground agent in place of its tool row", async ({ page }) => {
   const at = new Date().toISOString();
   // A background build, as Claude Code logs one (as jobs.spec.ts does): the call, and the result that says it runs.
   const jobDir = fixtureDir("chat-job");
-  const output = join(jobDir, "build.output");
-  writeFileSync(output, "compiling…\nbuilt 12 files\n");
-  fakeClaude(jobbing, jobDir, [
-    asked("Build it in the background"),
-    { type: "assistant", uuid: crypto.randomUUID(), timestamp: at, message: { content: [{ type: "tool_use", id: "toolu_bg", name: "Bash", input: { command: "bun run build", description: "Run the build", run_in_background: true } }] } },
-    {
-      type: "user",
-      uuid: crypto.randomUUID(),
-      timestamp: at,
-      message: { role: "user", content: [{ tool_use_id: "toolu_bg", type: "tool_result", content: `Command running in background with ID: b1chat. Output is being written to: ${output}. You will be notified when it completes.` }] },
-      toolUseResult: { stdout: "", stderr: "", backgroundTaskId: "b1chat" },
-    },
-    said("The build runs in the background."),
-  ]);
+  const background = (n: number, description: string) => {
+    const output = join(jobDir, `b${n}chat.output`);
+    writeFileSync(output, n === 1 ? "compiling…\nbuilt 12 files\n" : "");
+    return [
+      { type: "assistant", uuid: crypto.randomUUID(), timestamp: at, message: { content: [{ type: "tool_use", id: `toolu_bg${n}`, name: "Bash", input: { command: "bun run build", description, run_in_background: true } }] } },
+      {
+        type: "user",
+        uuid: crypto.randomUUID(),
+        timestamp: at,
+        message: { role: "user", content: [{ tool_use_id: `toolu_bg${n}`, type: "tool_result", content: `Command running in background with ID: b${n}chat. Output is being written to: ${output}. You will be notified when it completes.` }] },
+        toolUseResult: { stdout: "", stderr: "", backgroundTaskId: `b${n}chat` },
+      },
+    ];
+  };
+  const file = fakeClaude(jobbing, jobDir, [asked("Build it in the background"), ...background(1, "Run the build"), said("The build runs in the background.")]);
   await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
   await openApp(page, { dir: jobDir, session: jobbing, view: "chat" });
-  const block = frontChat(page).locator(".chat-activity");
-  const job = block.locator(".chat-doing").filter({ hasText: "Run the build" });
-  await expect(job.locator(".chat-doing-text")).toHaveText(/^Command · Run the build( · built 12 files)?$/, { timeout: 10_000 });
-  await expect(job.locator(".chat-doing-faint")).toHaveText("in the background");
-  await expect(job.locator(".chat-doing-time")).toHaveText(/^\d+s$/);
+  const chat = frontChat(page);
+  // Under the message box, in place of its hints; nothing about it in the conversation.
+  const jobs = chat.locator(".chat-box").getByRole("list", { name: "Background jobs" });
+  const job = jobs.locator(".chat-job").filter({ hasText: "Run the build" });
+  await expect(job.locator(".chat-job-text")).toHaveText(/^Command · Run the build( · built 12 files)?$/, { timeout: 10_000 });
+  await expect(job.locator(".chat-job-time")).toHaveText(/^\d+s$/);
+  await expect(job).not.toContainText("in the background");
+  await expect(chat.locator(".chat-hints")).toHaveCount(0);
+  await expect(chat.locator(".chat-activity")).toHaveCount(0);
+
+  // Four jobs: two lines, then "+2 more", which shows them all, and "Show fewer" folds them again.
+  appendFileSync(file, [...background(2, "Run the unit tests"), ...background(3, "Run the linter"), ...background(4, "Watch the deploy")].map((l) => JSON.stringify(l) + "\n").join(""));
+  const more = jobs.getByRole("button", { name: "+2 more" });
+  await expect(more).toBeVisible({ timeout: 10_000 });
+  await expect(jobs.locator(".chat-job-text")).toHaveText([/^Command · Run the build/, "Command · Run the unit tests"]);
+  await more.click();
+  await expect(jobs.locator(".chat-job-text")).toHaveText([/^Command · Run the build/, "Command · Run the unit tests", "Command · Run the linter", "Command · Watch the deploy"]);
+  await jobs.getByRole("button", { name: "Show fewer" }).click();
+  await expect(jobs.locator(".chat-job-text")).toHaveCount(2);
+  await expect(more).toBeVisible();
 
   // A working session whose last entry is an Agent call with no result yet.
   const agentDir = fixtureDir("chat-agent");
@@ -299,8 +315,9 @@ test("the chat shows a running background job, and a foreground agent in place o
     await expect(line.locator(".chat-doing-text")).toHaveText("Agent · Find the flaky test", { timeout: 10_000 });
     await expect(chat.locator(".chat-msg.tool")).toHaveCount(0);
     await expect(chat.locator(".chat-msg.steps")).toHaveCount(0);
-    // Claude's own turn, not a background job.
-    await expect(line.locator(".chat-doing-faint")).toHaveCount(0);
+    // Claude's own turn, in the conversation, not a background job under the box.
+    await expect(chat.locator(".chat-items").getByRole("status").locator(".chat-doing-text")).toHaveText(["Agent · Find the flaky test"]);
+    await expect(chat.getByRole("list", { name: "Background jobs" })).toHaveCount(0);
     await expect(line.locator(".chat-doing-time")).toHaveText(/^\d+s$/);
   } finally {
     rmSync(status, { force: true });

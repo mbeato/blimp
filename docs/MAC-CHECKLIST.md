@@ -340,13 +340,17 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
   Do: ask Claude to run two agents at the same time, for example "in parallel, have one agent read the README and another read DESIGN.md".
   Expect: two "Agent" lines, one per agent, each with its own description and time. When one finishes its line goes and the other stays.
 
-- [ ] **A background command with its last line.**
+- [ ] **A background command with its last line, under the message box.**
   Do: ask Claude to run a long command in the background, for example "run `for i in $(seq 60); do echo step $i; sleep 1; done` in the background".
-  Expect: a line "Command · <label> · <last output line>", then fainter "in the background", and its time at the line's right end, all in the same font and size as the other lines (no separate "In the background" caption, no monospace); the last output line changes about every 10 s and the line is cut with "…" when long.
+  Expect: under the message box, in place of "Enter to send · Shift+Enter for a new line", a faint "Background", then a line with the spinning ring, "Command · <label> · <last output line>" (no "in the background", no monospace), and its time at the box's right edge, in the hints' small size. Nothing about it at the end of the conversation. The last output line changes about every 10 s, the line is cut with "…" when long and never wraps, and the message box doesn't move when it changes. When the job ends, the hints come back.
 
 - [ ] **Jobs still shown after the turn ends.**
   Do: with the background command above still running, let Claude finish its reply.
-  Expect: "Working…" and Stop go, but the job's line ("… in the background") stays until the job ends. They show under a prompt card too.
+  Expect: "Working…" and Stop go, but the job's line under the box stays until the job ends. It shows under a prompt card too.
+
+- [ ] **More than three background jobs.**
+  Do: ask Claude to run four long commands in the background at once.
+  Expect: under the box, two job lines and "+2 more"; a click shows all four and "Show fewer", which folds them again. In a narrow split (under about 480 px) "Background" is left out and the lines take the whole width. VoiceOver reads the list as "Background jobs".
 
 - [ ] **The chat stays a left-anchored column.**
   Do: make the window wide (or full screen) with one split, then narrow the split step by step to its smallest.

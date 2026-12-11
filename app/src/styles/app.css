@@ -1721,8 +1721,8 @@ button.chat-card:hover {
   color: var(--fg-faint);
 }
 
-/* What runs now, where the reply will come: lines on the rail with the session list's working mark, plain words,
-   "in the background" fainter after them, how long at the right end (components/ChatActivity.tsx). */
+/* What Claude's turn runs now, where the reply will come: lines on the rail with the session list's working mark,
+   plain words, how long at the right end (components/ChatActivity.tsx). */
 .chat-doing-mark .state-dot {
   width: 8px;
   height: 8px;
@@ -1743,11 +1743,6 @@ button.chat-card:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--fg-dim);
-}
-
-.chat-doing-faint {
-  flex: none;
-  color: var(--fg-faint);
 }
 
 .chat-doing-time {
@@ -2361,6 +2356,69 @@ button.chat-card:hover {
   color: var(--fg-faint);
 }
 
+/* The background jobs, in place of the hints while there are any (components/ChatActivity.tsx ChatJobs): a faint
+   "Background", then a line per job from the box's left edge to its right, in the hints' size. Every line is one
+   row of a fixed height, so a job's last output line changing never moves the box; at most three, or "+N more". */
+.chat-jobs {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 12px;
+  margin-top: 6px;
+  padding: 0 2px;
+  font-size: 0.82em;
+  color: var(--fg-faint);
+}
+
+.chat-jobs ul {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-jobs-label,
+.chat-job {
+  height: 1.55em;
+  line-height: 1.55em;
+}
+
+.chat-job {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.chat-job-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.chat-job-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-dim);
+}
+
+.chat-job-time {
+  flex: none;
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-jobs-more {
+  line-height: inherit;
+  border-radius: 4px;
+  color: var(--fg-dim);
+}
+
+.chat-jobs-more:hover {
+  color: var(--fg);
+  text-decoration: underline;
+}
+
 /* A narrower pane: the margin goes first (a reply's Copy buttons then float at its top right, times are left
    out, Jump to latest moves onto the box), then the rail and the gaps tighten. */
 @container chat (max-width: 760px) {
@@ -2420,6 +2478,13 @@ button.chat-card:hover {
   }
   .chat-r {
     column-gap: 8px;
+  }
+  /* The background jobs keep their width: their accessible name still says what they are. */
+  .chat-jobs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chat-jobs-label {
+    display: none;
   }
 }
 

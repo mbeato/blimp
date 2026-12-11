@@ -1,5 +1,5 @@
 // The chat's messages as the rows it draws (ChatView): a run of tool calls folds into one "steps" row, and the tools
-// running now are left out of it, for the activity block to name, with the session's background jobs.
+// running now are left out of it, for the activity block to name; the session's background jobs go under the box.
 
 import type { Job } from "./api";
 import type { ChatMessage } from "./chat";
@@ -101,9 +101,10 @@ function lastDone(messages: ChatMessage[]): { line?: string } {
   return {};
 }
 
-// What the activity block shows. draft: a reply is being written. asked: a prompt card is up.
+// What runs now. draft: a reply is being written. asked: a prompt card is up.
 // front: Claude's own turn, while it works and asks nothing: each pending tool, else "Working…" unless the reply
-// being written says it. back: the background jobs that run, whatever Claude's turn does.
+// being written says it (the activity block). back: the background jobs that run, whatever Claude's turn does
+// (listed under the message box).
 export function activity(o: { messages: ChatMessage[]; working: boolean; draft: boolean; asked: boolean; jobs?: Job[] }): { front: Doing[]; back: Doing[] } {
   const pending = pendingTools(o.messages, o.working && !o.asked);
   const front: Doing[] = pending.map((t) =>

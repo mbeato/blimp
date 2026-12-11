@@ -7,7 +7,7 @@ import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
 import { dayLabel, newMessages, sameDay } from "../lib/chatdoc";
-import { ChatActivity } from "./ChatActivity";
+import { ChatActivity, ChatJobs } from "./ChatActivity";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { Icon } from "./ChatIcons";
 import { PromptCard } from "./PromptCard";
@@ -219,12 +219,13 @@ export function ChatView(props: {
   // A message you sent that Claude Code holds queued shows once, in the queued list.
   const squash = (t: string) => t.replace(/\s+/g, " ").trim();
   const queued = new Set((state.queued ?? []).map(squash));
-  // What runs now (the activity block): Claude's pending tools are named there, not in the rows, and its background jobs.
+  // What runs now: Claude's pending tools are named in the activity block, not in the rows; its background jobs
+  // are listed under the message box.
   const working = session.state === "working";
   const pending = pendingTools(state.messages, working && !asked);
   const doing = activity({ messages: state.messages, working, draft: !!state.draft, asked, jobs: session.jobs });
   const doingAny = doing.front.length + doing.back.length > 0;
-  // How long each has run, counted on once a second while the block shows anything.
+  // How long each has run, counted on once a second while either shows anything.
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!doingAny || !props.visible) return;
@@ -344,7 +345,7 @@ export function ChatView(props: {
                 </div>
               )}
               {/* Small lines where the reply will come, like a step's; Stop is in the box. */}
-              <ChatActivity front={doing.front} back={doing.back} now={now} />
+              <ChatActivity front={doing.front} now={now} />
               {state.queued && (
                 <div className="chat-r chat-queued">
                   <div>
@@ -464,10 +465,15 @@ export function ChatView(props: {
                 </button>
               </div>
             </div>
-            <div className="chat-hints">
-              <span>Enter to send</span>
-              <span>Shift+Enter for a new line</span>
-            </div>
+            {/* The background jobs, in place of the hints while there are any. */}
+            {doing.back.length ? (
+              <ChatJobs jobs={doing.back} now={now} />
+            ) : (
+              <div className="chat-hints">
+                <span>Enter to send</span>
+                <span>Shift+Enter for a new line</span>
+              </div>
+            )}
           </div>
         </div>
       </form>
