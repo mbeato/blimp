@@ -72,14 +72,19 @@ export function ChatView(props: {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
   };
+  const lastTop = useRef(0);
   useLayoutEffect(() => {
     // Anything that changes the height (a new message, Markdown that's ready, the box growing) keeps the end in view.
-    const ro = new ResizeObserver(() => stick.current && toEnd());
+    // Where that leaves the list is not a scroll of yours: text that shrank moves the list up, and if more text
+    // grows before that scroll's event comes, the event would look like a scroll up and let go of the end.
+    const ro = new ResizeObserver(() => {
+      if (stick.current) toEnd();
+      lastTop.current = scroller.current!.scrollTop;
+    });
     ro.observe(scroller.current!);
     ro.observe(items.current!);
     return () => ro.disconnect();
   }, []);
-  const lastTop = useRef(0);
   const onScroll = () => {
     const el = scroller.current!;
     // A hidden list has no height: that isn't scrolling up.

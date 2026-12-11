@@ -389,6 +389,40 @@ test("scrolled up, the chat stays put and Jump to latest counts what came, then 
   await expect(jump).toBeVisible();
 });
 
+test("text that shrinks and then grows before the next frame doesn't let go of the end", async ({ page }) => {
+  const dir = fixtureDir("chat-scroll");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: scrolling, view: "chat" });
+  const chat = frontChat(page);
+  const list = chat.locator(".chat-list");
+  const fromEnd = () => list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await expect(chat.locator(".chat-msg.assistant").last()).toBeVisible();
+  // The Mac app's WebKit has no scroll anchoring; Chromium's keeps the list in place by itself and hides this.
+  await page.addStyleTag({ content: ".chat-list, .chat-list * { overflow-anchor: none !important; }" });
+  await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+  // As replies' Markdown gets ready: a row gets shorter in one frame, and a row gets taller before the next.
+  await list.evaluate(
+    (el) =>
+      new Promise<void>((done) => {
+        const first = el.querySelector(".chat-items")!.firstElementChild as HTMLElement;
+        first.style.height = "900px";
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              first.style.height = "100px";
+              setTimeout(() => {
+                first.style.height = "1500px";
+                setTimeout(done, 300);
+              }, 0);
+            }),
+          ),
+        );
+      }),
+  );
+  expect(await fromEnd()).toBeLessThanOrEqual(1);
+  await expect(chat.getByRole("button", { name: /Jump to latest/ })).toHaveCount(0);
+});
+
 test("a code block's Copy copies its code, and a reply copies as plain text or as Markdown", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const dir = fixtureDir("chat-code");

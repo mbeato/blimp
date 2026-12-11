@@ -370,7 +370,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **Jump to latest.**
   Do: in a long conversation, scroll up while Claude works and replies.
-  Expect: the chat stays where you are while new messages come; "Jump to latest" shows at the bottom right with how many came ("2 new"). A click goes to the end, and from there the chat follows new messages again. Any scroll up, even a small one while a reply is coming, lets go of the end and nothing snaps you back; scrolled back down to the end, it follows again. Sending a message from further up goes to the end and stays there.
+  Expect: the chat stays where you are while new messages come; "Jump to latest" shows at the bottom right with how many came ("2 new"). A click goes to the end, and from there the chat follows new messages again. Any scroll up, even a small one while a reply is coming, lets go of the end and nothing snaps you back; scrolled back down to the end, it follows again. Sending a message from further up goes to the end and stays there. A long chat opened again (another session and back, or Terminal and back) shows its newest message, not a place half way up.
 
 - [ ] **The live end.**
   Do: send something that makes Claude write a reply while it runs a command, then send two more messages while it works.
