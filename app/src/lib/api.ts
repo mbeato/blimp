@@ -397,10 +397,11 @@ export class Api {
     return this.json<{ files: string[]; truncated: boolean }>("/fs/files", { query: { root } });
   }
 
-  // Tokens and cost at API prices over the last `days` local days (tz: minutes east of UTC), by day, account,
-  // model and project (lib/usage.ts). Older blimpd: 404.
-  usage(days: number, tz: number) {
-    return this.json<UsageView>("/usage", { query: { days, tz } });
+  // Tokens and cost at API prices over the last `days` local days, or the local days `from` to `to` (tz: minutes
+  // east of UTC), by day, account, model and project (lib/usage.ts). Older blimpd: 404; one from before dates
+  // ignores from and to, and answers with no range.
+  usage(range: { days: number } | { from: string; to: string }, tz: number) {
+    return this.json<UsageView>("/usage", { query: { ...range, tz } });
   }
 
   // The bottom bar's numbers: each account's limits, Codex's, and today's cost (older blimpd: 404).

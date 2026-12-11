@@ -5065,9 +5065,42 @@ button.sb-item:hover .sb-pr {
   margin-left: auto;
 }
 
-/* Show, then the range: together at the right, the head's gap between them. */
-.usage-head .usage-choice + .usage-choice {
-  margin-left: 0;
+/* With no Show switch (an older blimpd), the range menu goes to the right itself. */
+.usage-server + .usage-range {
+  margin-left: auto;
+}
+
+/* The range: a menu, and with Custom its From and To dates. Fields as the Settings window's, the tracks' height. */
+.usage-range,
+.usage-date input {
+  flex: none;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-input);
+  font-size: 12px;
+}
+
+.usage-date {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+.usage-date input {
+  color: var(--fg);
+}
+
+/* A range by dates, in words, over the headline numbers. */
+.usage-body > .usage-when {
+  margin: 0 0 -8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-dim);
 }
 
 .usage-body {

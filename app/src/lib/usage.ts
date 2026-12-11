@@ -18,7 +18,8 @@ export type UsageView = {
   unpriced: string[];
   note?: string; // why prices.json was ignored
   previous?: Sum; // the same number of days just before the range; absent when the range starts at firstDay (older blimpd: absent)
-  hours?: { hour: number; byAccount: Record<string, number>; byModel: Record<string, number>; tokensByAccount?: Record<string, number>; tokensByModel?: Record<string, number> }[]; // Today only: its 24 local hours, by id as days (older blimpd: absent)
+  hours?: { hour: number; byAccount: Record<string, number>; byModel: Record<string, number>; tokensByAccount?: Record<string, number>; tokensByModel?: Record<string, number> }[]; // a range of one day only: its 24 local hours, by id as days (older blimpd: absent)
+  range?: { from: string; to: string }; // the days shown; absent when there are none (older blimpd: always absent)
 };
 export type Window = { used: number; resetsAt: number; reset: boolean }; // used 0 to 100; resetsAt ms
 export type NowView = {
@@ -198,6 +199,50 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export function dayLabel(day: string): string {
   const [, m, d] = day.split("-").map(Number);
   return `${MONTHS[m - 1]} ${d}`;
+}
+
+// The Usage window's range: a preset, or Custom's two days ("2026-12-01"), both in.
+export type UsageRange = "today" | "yesterday" | "7" | "30" | "month" | "lastMonth" | "all" | { from: string; to: string };
+
+const two = (n: number) => String(n).padStart(2, "0");
+// This Mac's date, as GET /usage writes days.
+export const localDay = (d = new Date()) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+// Whole days later (or earlier) on the text, in UTC so no clock change moves it.
+export const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+// What GET /usage is asked for a range, today being `today`. Today, 7 days, 30 days and All by days, as before, so an
+// older blimpd still answers them; the rest by dates.
+export function rangeAsk(r: UsageRange, today: string): { days: number } | { from: string; to: string } {
+  const first = today.slice(0, 8) + "01";
+  switch (r) {
+    case "today":
+      return { days: 1 };
+    case "7":
+      return { days: 7 };
+    case "30":
+      return { days: 30 };
+    case "all":
+      return { days: 3660 };
+    case "yesterday":
+      return { from: addDays(today, -1), to: addDays(today, -1) };
+    case "month":
+      return { from: first, to: today };
+    case "lastMonth": {
+      const end = addDays(first, -1);
+      return { from: end.slice(0, 8) + "01", to: end };
+    }
+    default:
+      return r;
+  }
+}
+
+// "Dec 1 – Dec 10", or one day by itself: "Dec 9".
+export const rangeLabel = (r: { from: string; to: string }) => (r.from === r.to ? dayLabel(r.from) : `${dayLabel(r.from)} – ${dayLabel(r.to)}`);
+
+// Custom's From or To set to `day`; the other moves to match, so the range is never backwards. An emptied field: as it was.
+export function pickDate(r: { from: string; to: string }, which: "from" | "to", day: string): { from: string; to: string } {
+  if (!day) return r;
+  return which === "from" ? { from: day, to: r.to < day ? day : r.to } : { from: r.from > day ? day : r.from, to: day };
 }
 
 // The bars per day, by cost or tokens (measured()). series: the 5 biggest ids, each with its own colour; rest:

@@ -25,15 +25,17 @@ const tick = (n: number, measure: Measure) => (measure === "tokens" ? tokens(n) 
 const two = (n: number) => String(n).padStart(2, "0");
 const weekday = (day: string) => WEEKDAYS[new Date(day + "T00:00:00Z").getUTCDay()];
 
-// Cost or tokens per day (Today: per hour, from view.hours), stacked by account or by model, drawn by hand. The 5
+// Cost or tokens per day (one day: per hour, from view.hours), stacked by account or by model, drawn by hand. The 5
 // biggest series get a colour each and the rest share a grey. The grid's steps come from axis(), and the top step is
 // the top of the plot. One pointer handler on the plot works out the slot under the pointer from its x, so moving
 // between slots never flickers; the slot gets a band and a box beside it with the day's amount by series.
-export function CostChart(props: { view: UsageView; by: "account" | "model"; days: number; measure: Measure }) {
+// words: the range as the chart's description says it ("the last 7 days", "Dec 1 – Dec 10"). live: the range ends
+// today, so its last day (or the current hour) isn't over.
+export function CostChart(props: { view: UsageView; by: "account" | "model"; words: string; live: boolean; measure: Measure }) {
   const v = props.view;
   // The slot under the pointer, and the bars' width in px then (to place the box).
   const [pointer, setPointer] = useState<{ i: number; w: number } | null>(null);
-  const hourly = props.days === 1 && !!v.hours;
+  const hourly = !!v.hours;
   const rows = measured(hourly ? v.hours!.map((h) => ({ ...h, day: two(h.hour) })) : v.days, props.measure);
   const named = chartSeries(v, props.by, props.measure);
   const c = chart(rows, props.by, named.map((n) => n.id));
@@ -47,13 +49,12 @@ export function CostChart(props: { view: UsageView; by: "account" | "model"; day
   const ticks = axis(c.max);
   const top = ticks[ticks.length - 1];
   const nowHour = new Date().getHours();
-  // The bar that isn't over yet: today's (the last day or week), or the current hour.
-  const current = hourly ? nowHour : n - 1;
+  // The bar that isn't over yet: today's (the last day or week), or the current hour. None in a range that has ended.
+  const current = !props.live ? -1 : hourly ? nowHour : n - 1;
   const label = (b: Chart["bars"][number]) => (hourly ? `${b.from}:00` : b.from === b.to ? `${weekday(b.from)} ${dayLabel(b.from)}` : `${dayLabel(b.from)} – ${dayLabel(b.to)}`);
   const peak = busiest(rows);
-  const range = props.days === 1 ? "today" : props.days > 366 ? "all of the history" : `the last ${props.days} days`;
   const aria =
-    `${byTokens ? "Tokens" : "Cost"} per ${hourly ? "hour" : "day"}, ${range}: ${fmt(amount(v.totals, props.measure))} in all` +
+    `${byTokens ? "Tokens" : "Cost"} per ${hourly ? "hour" : "day"}, ${props.words}: ${fmt(amount(v.totals, props.measure))} in all` +
     (peak ? `; the busiest ${hourly ? "hour" : "day"} was ${hourly ? `${peak.day}:00` : dayLabel(peak.day)}, ${fmt(peak.cost)}` : "");
 
   const onMove = (e: PointerEvent<HTMLDivElement>) => {
