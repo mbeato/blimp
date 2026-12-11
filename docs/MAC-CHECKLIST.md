@@ -388,6 +388,22 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
   Do: start a GLM session and a Morph session from the + menu, and send each a message from the chat.
   Expect: both open as chat and work as a Claude session does.
 
+- [ ] **An Antigravity session opens as chat.**
+  Do: start an Antigravity session from the + menu, send it a first message in the terminal ("read the README and say what this project is"), then switch to Chat.
+  Expect: the strip has Chat | Terminal with Chat on. Your message as your block, agy's reading as plain tool lines (or one "N steps" line, "Read 1 file…"), its answer as formatted prose. The box's line shows the row's pill text ("AGY · Neon"). Nothing in the chat says "Claude".
+
+- [ ] **An Antigravity chat follows and sends.**
+  Do: in that chat, send a message with two lines (Shift+Enter between them) that makes agy run a command. While it works, send a second message.
+  Expect: your message shows dimmed, then as your block once agy logs it, with both lines. While agy works the chat shows the working line, and Stop's tooltip says "Stop Antigravity". The command shows as "Ran …" (or agy's own words for it) when it ends, and the reply when agy finishes it (no preview while it writes). The second message runs after the first turn ends (agy queues it; the chat doesn't list it as queued). Switch to Terminal: the same conversation.
+
+- [ ] **An Antigravity approval sends you to the terminal.**
+  Do: in an Antigravity chat in default mode (Shift+Tab in the terminal until it isn't auto), ask agy to run `python3 -c 'print(6*7)'`.
+  Expect: when agy asks to run it, the chat shows the amber card "This needs the terminal." with "Wants to run a command" under it and Open terminal; the box says "Answer the question above first". Open terminal shows agy's own approval. Answer it there; back in the chat the card is gone and the result and reply follow.
+
+- [ ] **A new Antigravity session before its first message.**
+  Do: start an Antigravity session and open it as chat before sending anything.
+  Expect: "There's no conversation to show yet." with Open terminal (agy's conversation isn't known until its first prompt). After a first message in the terminal, the chat shows it.
+
 - [ ] **A Codex session shows the switch with Chat off.**
   Do: open a Codex session.
   Expect: the strip has Chat | Terminal with Terminal on. Chat is greyed out; hovering it says "Chat isn't available for Codex yet".
