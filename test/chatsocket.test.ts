@@ -259,12 +259,36 @@ test("an Antigravity session's chat is agy's log: its history, then its new step
         ["append", [["s2c0", "Ran `ls`", undefined]]],
         ["append", [["s2c0", "Ran `ls`", "Command exited with code 0."]]],
       ]);
-      // Its screen is never read: no draft, no queued.
+      // A screen with no reply being written: no draft, no queued.
       await Bun.sleep(300);
-      expect(reads).toBe(0);
+      expect(reads).toBeGreaterThan(0);
       expect(sent.some((m) => m.type === "draft" || m.type === "queued")).toBe(false);
     },
     { drafts: true, screen: () => (reads++, "") },
+  );
+});
+
+test("an Antigravity session's reply being written and its queued messages come off agy's screen", async () => {
+  const shot = (f: string) => readFileSync(join(import.meta.dir, "fixtures", "agydraft", f), "utf8");
+  let screen = shot("queued-one.txt");
+  await agySession(
+    "draft",
+    async ({ ws, sent }) => {
+      ws.data.hot = Date.now() + 60_000;
+      await openChat(ws);
+      await until(() => sent.some((m) => m.type === "draft") && sent.some((m) => m.type === "queued"), "a draft and a queued frame");
+      expect(sent.filter((m) => m.type === "draft" || m.type === "queued")).toEqual([
+        { type: "draft", text: "Bread rises because yeast eats the sugars in the dough." },
+        { type: "queued", messages: ["Also say how long to knead it."] },
+      ]);
+      screen = shot("done.txt");
+      await until(() => sent.filter((m) => m.type === "draft").length === 2 && sent.filter((m) => m.type === "queued").length === 2, "both to clear");
+      expect(sent.slice(-2)).toEqual([
+        { type: "draft", text: "" },
+        { type: "queued", messages: [] },
+      ]);
+    },
+    { drafts: true, screen: () => screen },
   );
 });
 
@@ -353,5 +377,34 @@ test("while agy asks whether to trust its folder, a message is refused in words 
       expect(sent.at(-1)).toEqual({ type: "error", id: "m1", error: "Antigravity is asking whether to trust this folder. Answer it in the terminal." });
     },
     { fresh: true, trusted: false },
+  );
+});
+
+test("Edit on an Antigravity session's queue: Up, its box read, emptied with Ctrl+U, the text sent back", async () => {
+  const shot = (f: string) => readFileSync(join(import.meta.dir, "fixtures", "agydraft", f), "utf8");
+  let keys: string[] = [];
+  // agy's box after Up, less one line per two Ctrl+U.
+  const box = () => {
+    const lines = ["First queued message.", "Second queued, its first line", "and its second line."];
+    const left = lines.slice(0, Math.max(0, lines.length - Math.floor(keys.filter((k) => k === "\x15").length / 2)));
+    const text = shot("box-text.txt").split("\n");
+    const b1 = text.findIndex((l) => l.startsWith("─") && text[text.indexOf(l) + 1]?.startsWith("> First"));
+    const rule = text[b1];
+    return [...text.slice(0, b1), rule, ...(left.length ? left.map((l, i) => (i ? "  " : "> ") + l) : [">"]), rule, text.at(-2) ?? "", ""].join("\n");
+  };
+  await agySession(
+    "unq",
+    async ({ ws, sent }) => {
+      await openChat(ws);
+      keys = fakeClient(ws);
+      await chatMessage(ws, JSON.stringify({ type: "unqueue", id: "u1" }));
+      expect(keys[0]).toBe("\x1b[A");
+      expect(keys.filter((k) => k === "\x15").length).toBe(6);
+      expect(sent.slice(-2)).toEqual([
+        { type: "unqueued", id: "u1", text: "First queued message.\nSecond queued, its first line\nand its second line." },
+        { type: "ack", id: "u1" },
+      ]);
+    },
+    { drafts: true, screen: () => (keys.includes("\x1b[A") ? box() : shot("queued-two.txt")) },
   );
 });

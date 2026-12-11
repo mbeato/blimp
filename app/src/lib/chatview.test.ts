@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { agentName, chatPrompt, hasSwitch, pick, pickedKey, prune, readPicked, viewFor, whyNoChat } from "./chatview";
+import { agentName, chatPrompt, hasSwitch, isQueued, pick, pickedKey, prune, readPicked, viewFor, whyNoChat } from "./chatview";
 
 const claude = { name: "a", kind: "claude", harness: "claude" as const, chat: true as const };
 const codex = { name: "b", kind: "codex", harness: "codex" as const };
@@ -60,4 +60,13 @@ test("each server keeps its own picks, under a key of its own", () => {
   expect(pickedKey("localhost")).toBe("blimp.sessionViews/localhost");
   expect(pickedKey("max@box:2222")).toBe("blimp.sessionViews/max@box:2222");
   expect(pickedKey("box")).not.toBe(pickedKey("max@box"));
+});
+
+test("a sent message is the queued one: the same text, or agy's first line and \"...\" for one of several lines", () => {
+  expect(isQueued("Also  say how long", ["Also say how long"])).toBe(true);
+  expect(isQueued("Second queued, line one\nand its line two.", ["First queued line.", "Second queued, line one..."])).toBe(true);
+  expect(isQueued("Second queued, line one\nand its line two.", ["Second queued, line one"])).toBe(false);
+  // A one-line message that ends with dots isn't matched by its start.
+  expect(isQueued("Wait for it", ["Wait..."])).toBe(false);
+  expect(isQueued("Something else", ["Also say how long"])).toBe(false);
 });

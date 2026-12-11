@@ -3,13 +3,14 @@
 // the session is shown at elsewhere: a client per message, or one of another size, upsets Claude's
 // screen (the probe in the phone spec). How keys are typed is in typing.ts, shared with blimpd's own messages;
 // how answers are typed is in answer.ts, shared with POST /sessions/<name>/answer. An Antigravity session's
-// conversation is read from agy's own log (agychat.ts); its screen isn't read (no draft, no queued).
+// conversation is read from agy's own log (agychat.ts), its draft and queued messages off agy's screen (agydraft.ts).
 
 import type { ServerWebSocket } from "bun";
 import { agyTranscriptPath, newAgyScan } from "./agychat";
 import { ANTIGRAVITY_TRUST_NOTE, ANTIGRAVITY_TRUST_REFUSAL } from "./antigravity";
 import { type ChatMessage, type ChatScan, newScan, readAppended, readLast } from "./chat";
 import { answer } from "./answer";
+import { agyBoxText, agyDraftFrom, agyQueuedFrom } from "./agydraft";
 import { boxText, draftFrom, queuedFrom, sameStart } from "./draft";
 import { cleanText } from "./prompt";
 import { existsSync } from "node:fs";
@@ -62,10 +63,16 @@ function noteLogged(d: ChatData, messages: ChatMessage[]) {
 
 // The live preview: while Claude may be writing a reply, its screen is read, and the draft on it sent when it
 // changed. Not one the transcript already has: that one the client shows formatted. text "" clears the draft.
-// The same read gives the messages Claude Code holds queued, sent when they changed; [] clears them.
+// The same read gives the messages Claude Code holds queued, sent when they changed; [] clears them. An Antigravity
+// session's screen is read the same way, with agy's own layout (agydraft.ts).
+const CLAUDE_SCREEN = { draftFrom, queuedFrom, boxText, who: "Claude" };
+const AGY_SCREEN = { draftFrom: agyDraftFrom, queuedFrom: agyQueuedFrom, boxText: agyBoxText, who: "Antigravity" };
+const screenOf = (d: ChatData) => (d.session && isAgy(d.session) ? AGY_SCREEN : CLAUDE_SCREEN);
+
 async function sendScreen(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
-  if (!d.drafts || (d.session && isAgy(d.session))) return;
+  if (!d.drafts) return;
+  const { draftFrom, queuedFrom } = screenOf(d);
   let text = "";
   let queued: string[] = [];
   if (d.scan && (d.session?.state === "working" || Date.now() < (d.hot ?? 0) || d.draft || d.queued?.length)) {
@@ -91,8 +98,11 @@ const CLEAR_MS = 150;
 // Ends an unqueue's presses early: the box is empty (Cleared) or still holds text after all it may take (Stuck).
 class Cleared extends Error {}
 class Stuck extends Error {
-  constructor(readonly text: string) {
-    super("Claude's input box still holds the text. Open the terminal.");
+  constructor(
+    readonly text: string,
+    who: string,
+  ) {
+    super(`${who}'s input box still holds the text. Open the terminal.`);
   }
 }
 
@@ -102,6 +112,7 @@ class Stuck extends Error {
 // why not, or Stuck (with the text) when the box couldn't be emptied.
 async function unqueue(d: ChatData, id: string): Promise<string> {
   const screen = () => (d.screen ?? readScreen)(d.name);
+  const { queuedFrom, boxText, who } = screenOf(d);
   let text = "";
   let presses = 0; // the most Ctrl+U the box's lines allow
   try {
@@ -109,7 +120,8 @@ async function unqueue(d: ChatData, id: string): Promise<string> {
       d.typist,
       id,
       async () => {
-        if ((await find(d.name))?.state === "waiting") throw new Asking();
+        const now = await find(d.name);
+        if (now?.state === "waiting") throw asking(now);
         const s = await screen();
         if (!queuedFrom(s).length) throw new Error("nothing is queued any more");
         // As many Ctrl+U as could be needed for a box as tall as the screen: the presses stop once it is empty.
@@ -125,12 +137,12 @@ async function unqueue(d: ChatData, id: string): Promise<string> {
               presses = 2 * (box[1] - box[0] - 1) + 4;
               return;
             }
-            if (Date.now() > end) throw new Error("Claude's screen didn't show the queued messages in its box. Open the terminal.");
+            if (Date.now() > end) throw new Error(`${who}'s screen didn't show the queued messages in its box. Open the terminal.`);
           }
         }
         await Bun.sleep(CLEAR_MS - 50); // write waits 50 ms before each part
         if (!boxText(await screen())) throw new Cleared();
-        if (i > presses) throw new Stuck(text);
+        if (i > presses) throw new Stuck(text, who);
       },
     );
   } catch (e) {
@@ -139,7 +151,7 @@ async function unqueue(d: ChatData, id: string): Promise<string> {
   }
   // Every press typed (a box taller than the screen read): one last look.
   await Bun.sleep(CLEAR_MS);
-  if (boxText(await screen())) throw new Stuck(text);
+  if (boxText(await screen())) throw new Stuck(text, who);
   return text;
 }
 

@@ -1,0 +1,16 @@
+> Ask me which fruit I like
+
+? Which fruit do you like?
+? Which drink do you like?
+
+Question
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/2: Which fruit do you like?
+
+> 1. apple
+  2. pear
+  3. Write-in...
+
+  ↑/↓ Navigate · → Next · enter Select · esc Skip
+esc to cancel                                                                                       Gemini 4 Neon · high

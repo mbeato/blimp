@@ -1,0 +1,9 @@
+> Without any tools, write a short note on why bread rises, with a heading and a list.
+⢿  Weighing how much detail the note needs before drafting it... 6s
+└ Tip: Use /model to switch between available models.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> First queued message.
+  Second queued, its first line
+  and its second line.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+esc to cancel                                                                                       Gemini 4 Neon · high

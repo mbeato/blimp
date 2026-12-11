@@ -1,0 +1,9 @@
+> Without any tools, write a short note on why bread rises, with a heading and a list.
+⣾  Loading...
+└ Tip: Use /model to switch between available models.
+▸ First queued message.
+▸ Second queued, its first line... (alt+m to send immediately)
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  Press up to edit queued messages                                                                  Gemini 4 Neon · high

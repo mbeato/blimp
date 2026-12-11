@@ -1,0 +1,21 @@
+  The earlier answer.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> Without any tools, write a short note on why bread rises, with a heading and a list.
+
+▸ Thought for 9s
+
+  Why Bread Rises
+
+  Bread rises because yeast eats the sugars in the dough, and breathes out carbon dioxide gas. The gas is caught in a
+  web of gluten, which stretches like a balloon as the bubbles grow.
+
+  • Warmth: yeast works faster in a warm room.
+  • Time: a slow rise gives more flavour.
+  • Kneading: it builds the gluten that holds the
+⡿  Generating...
+└ Tip: Use /model to switch between available models.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+esc to cancel                                                                                       Gemini 4 Neon · high

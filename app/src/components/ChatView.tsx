@@ -6,7 +6,7 @@ import { useSettings } from "../lib/settings";
 import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
-import { agentName, chatPrompt } from "../lib/chatview";
+import { agentName, chatPrompt, isQueued } from "../lib/chatview";
 import { dayLabel, newMessages, sameDay } from "../lib/chatdoc";
 import { ChatActivity, ChatJobs } from "./ChatActivity";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
@@ -231,8 +231,7 @@ export function ChatView(props: {
 
   const notice = state.notice ?? local;
   // A message you sent that Claude Code holds queued shows once, in the queued list.
-  const squash = (t: string) => t.replace(/\s+/g, " ").trim();
-  const queued = new Set((state.queued ?? []).map(squash));
+  const queued = state.queued ?? [];
   // What runs now: Claude's pending tools are named in the activity block, not in the rows; its background jobs
   // are listed under the message box.
   const working = session.state === "working";
@@ -291,7 +290,7 @@ export function ChatView(props: {
                   </Fragment>
                 );
               })}
-              {state.outgoing.filter((o) => !(o.state === "sent" && queued.has(squash(o.text)))).map((o) => (
+              {state.outgoing.filter((o) => !(o.state === "sent" && isQueued(o.text, queued))).map((o) => (
                 <div key={o.id} className="chat-r chat-turn">
                   <div className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>
                     {o.text}

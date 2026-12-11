@@ -23,7 +23,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
-import { ANTIGRAVITY_TRUST_NOTE, antigravityDir, antigravityPending, antigravityPendingText, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
+import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
 import { type Handoffs, type HandoffView, handoffLinks, readHandoffs } from "./handoff";
 import { type Jobs, readJobs } from "./jobs";
@@ -46,6 +46,8 @@ import { type Marker, markersFile, promoteMarker, readMarkers, shownMarker } fro
 import { type Names, shownNames } from "./names";
 import { type Notes, type ShownNote, shownNote, shownNotes } from "./notes";
 import { type Prompt, trustPrompt, withScreenOptions } from "./prompt";
+import { agyPendingCall, agyPrompt } from "./agyprompt";
+import { agyTranscriptPath } from "./agychat";
 import { readRun, type Run } from "./runs";
 import { isUnread, readSeen, type Seen } from "./seen";
 import { type Work, withWork } from "./work";
@@ -346,6 +348,38 @@ function promptFor(name: string, hook: any): Prompt | undefined {
   return done;
 }
 
+// What a waiting Antigravity session asks (agyprompt.ts): its call from the conversation log and its choices from the
+// screen. at is when this wait (this session at this step) was first seen: the same for the whole wait, another for
+// the next. The screen is read until a prompt comes of it, for at most 2 s (agy can log the wait before it draws it);
+// then the wait keeps what it got, and none means the terminal card. A question is read again until it is one the
+// chat can answer (agy may not have drawn it yet), for at most those 2 s too.
+const agyAsks = new Map<string, { at: number; prompt?: Prompt; done?: boolean }>();
+const agyScreen = (name: string) => {
+  const r = Bun.spawnSync([zmxPath(), "history", name], { env: zmxEnv(), stdout: "pipe", stderr: "ignore", ...ZMX_LIMIT });
+  return r.exitedDueToTimeout ? "" : r.stdout.toString().split("\n").slice(-60).join("\n");
+};
+export function agyPromptFor(
+  name: string,
+  pending: AntigravityPending,
+  sessionId: string,
+  agyDir: string,
+  screen = agyScreen,
+  now = Date.now(),
+): { at: number; prompt?: Prompt & { at: number } } {
+  const key = `${name}\0${pending.kind}\0${pending.step}`;
+  let a = agyAsks.get(key);
+  if (!a) {
+    if (agyAsks.size > 200) agyAsks.clear();
+    agyAsks.set(key, (a = { at: now }));
+  }
+  if (!a.done) {
+    const file = agyTranscriptPath(sessionId, agyDir);
+    a.prompt = agyPrompt(pending, file ? agyPendingCall(file, pending.step) : undefined, screen(name));
+    a.done = (!!a.prompt && (a.prompt.kind !== "question" || a.prompt.answerable)) || now > a.at + 2000;
+  }
+  return { at: a.at, ...(a.prompt && { prompt: { ...a.prompt, at: a.at } }) };
+}
+
 // Claude's folder trust question (prompt.ts) comes before its status file and any hook, so for a Claude
 // session without a sessionId yet the screen is read instead, at most once a second.
 const trustScreens = new Map<string, { read: number; prompt?: Prompt }>();
@@ -413,6 +447,10 @@ export function listSessions(
       if (agy.status === "CASCADE_RUN_STATUS_RUNNING") st = { state: "working", stateSince: agy.updatedAt || undefined };
       else if (agy.status === "CASCADE_RUN_STATUS_IDLE") st = { state: "done", stateSince: agy.updatedAt || undefined };
     }
+    // agy fires no Stop hook after a refused command or Esc: its hook still says working while the conversation went
+    // IDLE after it. A prompt just sent has a hook newer than the conversation's last change, and stays working.
+    if (isAgy && st.state === "working" && hookFresh && agy?.status === "CASCADE_RUN_STATUS_IDLE" && agy.updatedAt > (hook.at as number))
+      st = { state: "done", stateSince: agy.updatedAt };
     // Hooks agy runs (a plugin can send it blimpd's) report no wait. Its own log says when it waits on an approval or a question (antigravity.ts),
     // while its conversation stays RUNNING; an answer, Esc, a new prompt or the process ending ends it, and a
     // conversation that went IDLE (denied, cancelled, finished) isn't waiting whatever the log says.
@@ -430,7 +468,11 @@ export function listSessions(
     // Only the hook knows what's asked. Claude's own status file may be the newer of the two, so
     // don't require the hook to be what set the state, only that both say waiting.
     const asked = !trust && st.state === "waiting" && hook.state === "waiting" && hookFresh ? promptFor(z.name, hook) : undefined;
-    const prompt = trust ? { ...trust, at: z.created * 1000 } : asked && { ...asked, at: hook.at as number };
+    const agyAsk = agyWait && !agyTrust && sessionId ? agyPromptFor(z.name, agyWait, sessionId, agyDir) : undefined;
+    // The wait began when blimpd first saw it, the same moment as its prompt's at: a notification keyed on the wait
+    // (push/rule.ts) is the same one before and after the card's choices are read off the screen.
+    if (agyAsk) st = { state: "waiting", stateSince: agyAsk.at };
+    const prompt = trust ? { ...trust, at: z.created * 1000 } : asked ? { ...asked, at: hook.at as number } : agyAsk?.prompt;
     // A run is listed with its Claude session's folder (it may run in a worktree of it), titled by its command.
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
     const act = file && activity ? sessionActivity(file, effectiveKind(kind, custom), Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;

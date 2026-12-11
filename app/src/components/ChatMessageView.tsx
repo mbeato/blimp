@@ -29,7 +29,7 @@ export const ChatMessageView = memo(function ChatMessageView(props: { m: ChatMes
   const { m } = props;
   switch (m.role) {
     case "user":
-      if (peerMessage(m.text)) return <PeerRow id={m.id} at={m.at} text={m.text} />;
+      if (peerMessage(m.text)) return <PeerRow id={m.id} at={m.at} p={peerMessage(m.text)!} />;
       return (
         <div className="chat-r chat-turn">
           <div className={"chat-msg " + m.role} data-id={m.id}>
@@ -84,6 +84,17 @@ export const ChatMessageView = memo(function ChatMessageView(props: { m: ChatMes
         </div>
       );
     }
+    case "notice":
+      // A message from another session folds like Claude's teammate messages; an error is one quiet line.
+      if (m.kind === "peer") return <PeerRow id={m.id} at={m.at} p={{ body: m.body ?? "", markdown: true }} />;
+      return (
+        <div className="chat-r chat-turn">
+          <div className="chat-msg notice" data-id={m.id} role="note">
+            {m.text}
+          </div>
+          <When at={m.at} />
+        </div>
+      );
     case "compacted":
       return (
         <div className="chat-r chat-day">
@@ -339,8 +350,8 @@ export function StepsRow(props: { tools: Tool[] }) {
 // A message from another Claude session (lib/chatrows.ts peerMessage): one folded line on the rail, "Message from"
 // and the session (a chip when it's in the app's list), its length; a click shows what it said, its result as
 // Markdown when it sent one.
-function PeerRow(props: { id: string; at: number; text: string }) {
-  const p = peerMessage(props.text)!;
+function PeerRow(props: { id: string; at: number; p: { from?: string; body: string; markdown: boolean } }) {
+  const { p } = props;
   const [open, setOpen] = useState(false);
   const lines = p.body.split("\n").filter((l) => l.trim()).length;
   return (

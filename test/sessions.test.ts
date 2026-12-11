@@ -725,13 +725,15 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
       expect(await list()).toMatchObject({ state: "working", stateSince: hookAt });
       expect((await list()).note).toBeUndefined();
 
-      // The approval is on screen: waiting, since the conversation's last change, and a note without the command.
+      // The approval is on screen: waiting since blimpd first saw it, and a note without the command. No prompt: this
+      // session's screen shows no approval blimpd can read.
       appendFileSync(log, logText(agyLog.surfaceBash(15)));
-      expect(await list()).toMatchObject({
-        state: "waiting",
-        stateSince: Date.parse("2026-12-10T22:09:25.147Z"),
-        note: { status: "question", text: "Wants to run a command", at: Date.parse("2026-12-10T22:09:25.147Z") },
-      });
+      const before = Date.now();
+      const waiting = await list();
+      expect(waiting).toMatchObject({ state: "waiting", note: { status: "question", text: "Wants to run a command" } });
+      expect(waiting.stateSince).toBeGreaterThanOrEqual(before);
+      expect(waiting.note!.at).toBe(waiting.stateSince!);
+      expect((await list()).stateSince).toBe(waiting.stateSince);
       expect((await list()).prompt).toBeUndefined();
 
       // Approved: working again (the hook), then done once the conversation is IDLE.
@@ -881,6 +883,78 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
       expect(stored[sidPromote]).toMatchObject({ kind: "color", value: "purple" });
       // Existing sidBoth marker was NOT overwritten by name:s-both
       expect(stored[sidBoth]).toMatchObject({ kind: "color", value: "green" });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("a waiting agy question is read again until it can be answered, for at most 2 s; then it keeps what it got", async () => {
+    const { agyPromptFor } = await import("../src/sessions");
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-ask-")));
+    try {
+      const agyDir = join(home, "antigravity");
+      const sid = "66666666-0000-0000-0000-000000000001";
+      const logs = join(agyDir, "brain", sid, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      const ask = { name: "ask_question", args: { questions: [{ question: "Which drink?", options: ["tea", "milk"], is_multi_select: false }] } };
+      writeFileSync(join(logs, "transcript_full.jsonl"), JSON.stringify({ step_index: 8, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [ask] }) + "\n");
+      const drawn = ["Question 1/1: Which drink?", "", "> 1. tea", "  2. milk", "  3. Write-in...", "", "  ↑/↓ Navigate · enter Select · esc Skip", "esc to cancel"].join("\n");
+      let screen = "> Ask me a drink\n⣾  Working...";
+      const pending = { kind: "question" as const, step: 9 };
+      // Not drawn yet: a question card that can't be answered, read again next time.
+      const first = agyPromptFor("ask-1", pending, sid, agyDir, () => screen, 1_000);
+      expect(first).toMatchObject({ at: 1_000, prompt: { kind: "question", answerable: false, at: 1_000 } });
+      screen = drawn;
+      expect(agyPromptFor("ask-1", pending, sid, agyDir, () => screen, 1_500).prompt).toMatchObject({ kind: "question", answerable: true, at: 1_000 });
+      // Answerable once: kept for the wait, the screen no longer read.
+      expect(agyPromptFor("ask-1", pending, sid, agyDir, () => "", 1_800).prompt).toMatchObject({ answerable: true });
+      // Still not drawn after 2 s: it stays not answerable for the wait.
+      const late = "> Ask me a drink\n⣾  Working...";
+      agyPromptFor("ask-2", pending, sid, agyDir, () => late, 10_000);
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => late, 12_100).prompt).toMatchObject({ answerable: false });
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => drawn, 12_200).prompt).toMatchObject({ answerable: false });
+      // A screen that is no approval or question at all: no prompt, but the wait's start is known.
+      expect(agyPromptFor("ask-3", { kind: "approval", tool: "Bash", step: 9 }, sid, agyDir, () => late, 20_000)).toEqual({ at: 20_000 });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("an agy session whose hook says working is done once its conversation went idle after that hook", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-idle-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const agyDir = join(home, "antigravity");
+      const [idleNew, idleOld, running] = ["55555555-0000-0000-0000-000000000001", "55555555-0000-0000-0000-000000000002", "55555555-0000-0000-0000-000000000003"];
+      // The hooks say working at 1 010 000 ms (1970-01-01 00:16:50). Conversations changed at 00:17:00 or 00:16:40.
+      makeAgyFixture(agyDir, [
+        { id: idleNew, status: "CASCADE_RUN_STATUS_IDLE", updatedAt: "1970-01-01 00:17:00.000+00:00" },
+        { id: idleOld, status: "CASCADE_RUN_STATUS_IDLE", updatedAt: "1970-01-01 00:16:40.000+00:00" },
+        { id: running, status: "CASCADE_RUN_STATUS_RUNNING", updatedAt: "1970-01-01 00:17:00.000+00:00" },
+      ]);
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(memoFile, JSON.stringify({ "a-stopped": "antigravity", "a-sent": "antigravity", "a-running": "antigravity" }));
+      const hook = (sessionId: string) => JSON.stringify({ state: "working", at: 1_010_000, since: 1_010_000, sessionId, event: "UserPromptSubmit" });
+      writeFileSync(join(home, "status", "a-stopped.json"), hook(idleNew));
+      writeFileSync(join(home, "status", "a-sent.json"), hook(idleOld));
+      writeFileSync(join(home, "status", "a-running.json"), hook(running));
+      // A Claude session whose hook says working, beside them: unchanged.
+      writeFileSync(join(home, "sessions", "64.json"), JSON.stringify({ sessionId: "c1", status: "busy" }));
+      writeFileSync(join(home, "status", "c-busy.json"), JSON.stringify({ state: "working", at: 1_010_000 }));
+      const zmxOut = ["a-stopped", "a-sent", "a-running"]
+        .map((n, i) => `  name=${n}\tpid=${61 + i}\tclients=0\tcreated=1000\tcwd=${home}\tcmd=agy`)
+        .concat(`  name=c-busy\tpid=64\tclients=0\tcreated=1000\tcwd=${home}\tcmd=claude`)
+        .join("\n");
+      const { listSessions } = await import("../src/sessions");
+      const list = listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, true, false, {}, {}, agyDir, join(home, "conv.json"), join(home, "markers.json"), join(home, "kinds.json"));
+      const byName = Object.fromEntries(list.map((s) => [s.name, s]));
+      // Refused or stopped with Esc: agy fires no Stop hook, but its conversation went idle after the prompt.
+      expect(byName["a-stopped"]).toMatchObject({ state: "done", stateSince: 1_020_000 });
+      // A prompt just sent: the hook is newer than the conversation's last change.
+      expect(byName["a-sent"]).toMatchObject({ state: "working", stateSince: 1_010_000 });
+      expect(byName["a-running"]).toMatchObject({ state: "working", stateSince: 1_010_000 });
+      expect(byName["c-busy"]).toMatchObject({ state: "working" });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

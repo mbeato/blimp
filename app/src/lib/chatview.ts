@@ -63,3 +63,12 @@ export function prune(picked: Record<string, View>, live: string[]): Record<stri
   const keep = new Set(live);
   return Object.fromEntries(Object.entries(picked).filter(([name]) => keep.has(name)));
 }
+
+const squash = (t: string) => t.replace(/\s+/g, " ").trim();
+
+// Whether a message you sent is one the session holds queued (it then shows once, in the Queued list): the same text,
+// whitespace squashed. agy shows a message of several lines by its first line and "...": then its first line.
+export function isQueued(text: string, queued: string[]): boolean {
+  const first = squash(text.split("\n", 1)[0]);
+  return queued.some((q) => squash(q) === squash(text) || (text.includes("\n") && q.endsWith("...") && squash(q.slice(0, -3)) === first));
+}

@@ -1,0 +1,19 @@
+? Which city?
+? Which season?
+
+Question
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/2: Which city?
+
+  1. Paris
+  2. Rome
+> 3. Write-in...
+
+  Your answer:
+  Lisbon
+
+
+
+  enter Submit · esc Back
+esc to cancel                                                                                       Gemini 4 Neon · high
