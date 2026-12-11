@@ -400,9 +400,13 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
   Do: in an Antigravity chat in default mode (Shift+Tab in the terminal until it isn't auto), ask agy to run `python3 -c 'print(6*7)'`.
   Expect: when agy asks to run it, the chat shows the amber card "This needs the terminal." with "Wants to run a command" under it and Open terminal; the box says "Answer the question above first". Open terminal shows agy's own approval. Answer it there; back in the chat the card is gone and the result and reply follow.
 
-- [ ] **A new Antigravity session before its first message.**
-  Do: start an Antigravity session and open it as chat before sending anything.
-  Expect: "There's no conversation to show yet." with Open terminal (agy's conversation isn't known until its first prompt). After a first message in the terminal, the chat shows it.
+- [ ] **A new Antigravity session takes its first message from the chat.**
+  Do: start an Antigravity session in a folder agy already trusts and open it as chat before sending anything. Send "say hello" from the chat.
+  Expect: an empty chat with the message box ready (no "There's no conversation to show yet."). Your message shows dimmed, then once agy takes it as your block, once (no dimmed copy left), and the reply follows. Switch to Terminal: the same conversation.
+
+- [ ] **An Antigravity session in a new folder asks to trust it in the terminal.**
+  Do: start an Antigravity session in a folder agy has never opened, and open it as chat.
+  Expect: the row waits (amber ?), and the chat shows the amber card "This needs the terminal." with "Asks whether to trust this folder" and Open terminal; the box says "Answer the question above first". Open terminal shows agy's "Do you trust the contents of this project?". Answer Yes there; back in the chat the card is gone within a second or two and a message can be sent.
 
 - [ ] **A Codex session shows the switch with Chat off.**
   Do: open a Codex session.
