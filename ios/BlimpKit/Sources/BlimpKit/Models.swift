@@ -146,6 +146,35 @@ public struct SessionPill: Codable, Sendable, Equatable {
     }
 }
 
+/// Manual color dot or icon marker on a session or past conversation (src/markers.ts).
+public struct SessionMarker: Codable, Sendable, Equatable {
+    public let kind: String
+    public let value: String
+
+    public init(kind: String, value: String) {
+        self.kind = kind
+        self.value = value
+    }
+
+    public static let colors: [String] = ["red", "orange", "yellow", "green", "blue", "purple"]
+    public static let icons: [String] = ["star", "bolt", "bug", "lock", "flask", "palette", "rocket", "pin"]
+}
+
+/// A kind of session blimpd can start (GET /kinds, src/kinds.ts).
+public struct SessionKind: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let label: String
+    public let available: Bool
+    public let note: String?
+
+    public init(id: String, label: String, available: Bool, note: String? = nil) {
+        self.id = id
+        self.label = label
+        self.available = available
+        self.note = note
+    }
+}
+
 public struct Session: Codable, Sendable, Equatable, Identifiable {
     public let name: String
     public let created: Double
@@ -196,8 +225,12 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     public var pill: SessionPill? = nil
     /// The active model id, if known.
     public var model: String? = nil
+    /// Manual color dot or icon marker, if set.
+    public var marker: SessionMarker? = nil
 
     public var id: String { name }
+    /// Key used by blimpd's marker routes: conversation UUID when known, else `name:<zmx name>`.
+    public var markerKey: String { sessionId ?? "name:\(name)" }
     /// blimpd can show a session as chat only when Claude Code runs in it.
     public var isClaude: Bool { sessionId != nil }
     /// Whether this session runs Antigravity.
@@ -221,7 +254,7 @@ extension Session {
     private enum CodingKeys: String, CodingKey {
         case name, created, dir, kind, label, sessionId, title, updatedAt, state, stateSince, prompt, unread, note
         case jobs, context, git, handoff, parent, runnable, runnableAt, run, work, assistant, job, limit
-        case chat, harness, pill, model
+        case chat, harness, pill, model, marker
     }
 
     // The fields before blimpd 0.3 as the synthesized decoding had them; the newer ones each on their own.
@@ -257,6 +290,7 @@ extension Session {
         harness = try? c.decodeIfPresent(String.self, forKey: .harness)
         pill = try? c.decodeIfPresent(SessionPill.self, forKey: .pill)
         model = try? c.decodeIfPresent(String.self, forKey: .model)
+        marker = try? c.decodeIfPresent(SessionMarker.self, forKey: .marker)
     }
 }
 
@@ -602,7 +636,30 @@ public struct Conversation: Codable, Sendable, Equatable, Identifiable {
     public let sessionId: String; public let title: String; public let updatedAt: Double
     public var unread: Bool? = nil
     public var note: Note? = nil
+    public var harness: String? = nil
+    public var model: String? = nil
+    public var pill: SessionPill? = nil
+    public var marker: SessionMarker? = nil
     public var id: String { sessionId }
+}
+
+extension Conversation {
+    private enum CodingKeys: String, CodingKey {
+        case sessionId, title, updatedAt, unread, note, harness, model, pill, marker
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionId = try c.decode(String.self, forKey: .sessionId)
+        title = try c.decode(String.self, forKey: .title)
+        updatedAt = try c.decode(Double.self, forKey: .updatedAt)
+        unread = try c.decodeIfPresent(Bool.self, forKey: .unread)
+        note = try c.decodeIfPresent(Note.self, forKey: .note)
+        harness = try? c.decodeIfPresent(String.self, forKey: .harness)
+        model = try? c.decodeIfPresent(String.self, forKey: .model)
+        pill = try? c.decodeIfPresent(SessionPill.self, forKey: .pill)
+        marker = try? c.decodeIfPresent(SessionMarker.self, forKey: .marker)
+    }
 }
 public struct Started: Codable, Sendable, Equatable { public let name: String }
 public struct Health: Codable, Sendable, Equatable { public let version: String; public let home: String }

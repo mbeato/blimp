@@ -68,10 +68,20 @@ struct RowMenu: ViewModifier {
                 }
                 .disabled(s.handoff?.state == .writing)
             }
+            MarkerMenu(
+                current: s.marker,
+                onSet: { store.setMarker(key: s.markerKey, marker: $0) },
+                onClear: { store.clearMarker(key: s.markerKey) }
+            )
             Button("End session", systemImage: "xmark.circle", role: .destructive) { actions.pendingEnd = s }
         case .past(let c):
             resume(c)
             if c.unread == true { markRead(c.sessionId) }
+            MarkerMenu(
+                current: c.marker,
+                onSet: { store.setMarker(key: c.sessionId, marker: $0) },
+                onClear: { store.clearMarker(key: c.sessionId) }
+            )
         }
     }
 

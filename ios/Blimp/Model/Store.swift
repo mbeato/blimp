@@ -154,10 +154,34 @@ final class Store {
         serverHome = nil
     }
 
-    /// Starts (or resumes) Claude Code in `dir`, with `prompt` as its first message if given; returns the new session's name.
-    func start(dir: String, resume: String?, prompt: String? = nil) async throws -> String {
+    /// Starts (or resumes) a session in `dir`, with `kind` and `prompt` as its first message if given; returns the new session's name.
+    func start(dir: String, kind: String? = nil, resume: String? = nil, prompt: String? = nil) async throws -> String {
         guard let api else { throw APIError.offline }
-        return try await api.start(dir: dir, resume: resume, prompt: prompt)
+        return try await api.start(dir: dir, kind: kind, resume: resume, prompt: prompt)
+    }
+
+    /// Session kinds blimpd can start (empty on an older server or error).
+    func kinds() async -> [SessionKind] {
+        guard let api else { return [] }
+        return (try? await api.kinds()) ?? []
+    }
+
+    /// Files under `root` on the server, for @ mentions (empty on an older server or error).
+    func files(root: String) async -> [String] {
+        guard let api else { return [] }
+        return (try? await api.files(root: root)) ?? []
+    }
+
+    /// Sets a manual color dot or icon marker on a session or past conversation.
+    func setMarker(key: String, marker: SessionMarker) {
+        guard let api else { return }
+        Task { try? await api.setMarker(key: key, marker: marker) }
+    }
+
+    /// Clears a manual marker on a session or past conversation.
+    func clearMarker(key: String) {
+        guard let api else { return }
+        Task { try? await api.clearMarker(key: key) }
     }
 
     func end(name: String) async throws {

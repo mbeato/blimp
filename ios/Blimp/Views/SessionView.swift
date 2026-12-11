@@ -249,8 +249,30 @@ private struct ChatContent: View {
             try? await Task.sleep(for: .seconds(20))
             if !Task.isCancelled { startStuck = true }
         }
-        // Links in Claude's replies: http and https open in Safari on tap, anything else does nothing.
-        .environment(\.openURL, OpenURLAction { Inline.safe($0) ? .systemAction : .discarded })
+        .environment(\.sessionLinks, sessionLinks)
+        // Links in Claude's replies: session chips open that session, http/https open in Safari, anything else does nothing.
+        .environment(\.openURL, OpenURLAction { url in
+            if let target = SessionLinks.sessionName(from: url) {
+                onResumed(target)
+                return .handled
+            }
+            return Inline.safe(url) ? .systemAction : .discarded
+        })
+    }
+
+    private var sessionLinks: [String: String] {
+        Dictionary(
+            store.sessions.map { ($0.name, $0.title.isEmpty ? $0.name : $0.title) },
+            uniquingKeysWith: { a, _ in a }
+        )
+    }
+
+    private static func rowTimestamp(_ row: ChatRow) -> Double {
+        switch row {
+        case .message(let m): m.at
+        case .steps(_, let tools): tools.first?.at ?? 0
+        case .agent(let m): m.at
+        }
     }
 
     /// The messages, folded steps, helper agent cards, turn footers, changed-file strips, and model-change
@@ -262,8 +284,26 @@ private struct ChatContent: View {
         let turns = ChatTurns.analyze(messages: model.log.messages, rows: rows, working: working)
         let jobsById = Dictionary((model.session?.jobs ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         let newest = ChatFold.newest(model.log.shown)
+        let nowMs = Date().timeIntervalSince1970 * 1000
+        let dayBefore: [String: String] = {
+            var out: [String: String] = [:]
+            var prevAt: Double = 0
+            for row in rows {
+                let at = Self.rowTimestamp(row)
+                if at > 0 {
+                    if prevAt == 0 || !ChatDates.sameDay(prevAt, at) {
+                        out[row.id] = ChatDates.dayLabel(at, now: nowMs)
+                    }
+                    prevAt = at
+                }
+            }
+            return out
+        }()
         ForEach(rows) { row in
             VStack(alignment: .leading, spacing: 10) {
+                if let day = dayBefore[row.id] {
+                    DayDivider(label: day)
+                }
                 if let change = turns.modelBefore[row.id] {
                     ModelChangeDivider(change: change)
                 }
@@ -376,7 +416,11 @@ private struct ChatContent: View {
                     onMicDown: micDown, onMicUp: micUp,
                     chips: ReplyChips.row(after: model.log.shown, draft: draft, asking: model.prompt != nil || model.waitingUnknown),
                     onChip: { chip in Task { _ = await model.send(chip) } },
-                    attachments: model.attachments)
+                    attachments: model.attachments,
+                    mentionDir: runFolder,
+                    mentionSessions: store.sessions,
+                    currentSession: model.name,
+                    fetchFiles: { dir in await store.files(root: dir) })
             }
         }
     }
@@ -659,6 +703,25 @@ private struct ChatContent: View {
         resuming = true
         defer { resuming = false }
         if let name = await model.resume() { onResumed(name) }
+    }
+}
+
+/// Quiet centered date divider above the first message of a calendar day.
+private struct DayDivider: View {
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Rectangle().fill(.quaternary).frame(height: 1)
+            Text(label)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.tertiary)
+                .fixedSize()
+            Rectangle().fill(.quaternary).frame(height: 1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 2)
+        .accessibilityIdentifier("dayDivider")
     }
 }
 

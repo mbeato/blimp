@@ -4,6 +4,19 @@
 // working row says the latest one. In Claude's latest reply, a code block blimpd offers to run has Run under it (ChatExtras.swift).
 import BlimpKit
 import SwiftUI
+import UIKit
+
+private struct SessionLinksKey: EnvironmentKey {
+    static let defaultValue: [String: String] = [:]
+}
+
+extension EnvironmentValues {
+    /// Running session names mapped to their display titles, for inline session chips in chat text.
+    var sessionLinks: [String: String] {
+        get { self[SessionLinksKey.self] }
+        set { self[SessionLinksKey.self] = newValue }
+    }
+}
 
 struct MessageRow: View {
     let message: ChatMessage
@@ -18,9 +31,9 @@ struct MessageRow: View {
             if let text = message.text, let peer = PeerMessage.parse(text) {
                 PeerNoticeRow(title: "Message from \(peer.from)", body: peer.body)
             } else {
-                UserBubble(text: message.text ?? "")
+                UserBubble(text: message.text ?? "", at: message.at)
             }
-        case .assistant: AssistantText(text: message.text ?? "", fold: fold, runs: runs)
+        case .assistant: AssistantText(text: message.text ?? "", at: message.at, fold: fold, runs: runs)
         case .tool: EmptyView()
         case .compacted:
             Text("Session compacted")
@@ -215,17 +228,26 @@ private struct TapOnlyButtonStyle: PrimitiveButtonStyle {
 
 struct UserBubble: View {
     let text: String
+    var at: Double = 0
 
     var body: some View {
-        HStack {
-            Spacer(minLength: 48)
-            Text(text)
-                .accessibilityIdentifier("message.user")
-                .textSelection(.enabled)
-                .foregroundStyle(Color(.systemBackground))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(Color.primary, in: RoundedRectangle(cornerRadius: 18))
+        VStack(alignment: .trailing, spacing: 2) {
+            HStack {
+                Spacer(minLength: 48)
+                Text(text)
+                    .accessibilityIdentifier("message.user")
+                    .textSelection(.enabled)
+                    .foregroundStyle(Color(.systemBackground))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color.primary, in: RoundedRectangle(cornerRadius: 18))
+            }
+            if at > 0 {
+                Text(ChatDates.clockTime(at))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .padding(.trailing, 4)
+            }
         }
     }
 }
@@ -234,6 +256,7 @@ struct UserBubble: View {
 /// Show more (unless fold is off: the newest reply); read aloud still reads all of it.
 struct AssistantText: View {
     let text: String
+    var at: Double = 0
     var fold = true
     var runs: RunContext?
     @State private var open = false
@@ -268,25 +291,39 @@ struct AssistantText: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.accentColor)
             }
+            if at > 0 {
+                Text(ChatDates.clockTime(at))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
         }
         .font(.callout)
         .textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
         // Links in a reply stay blue under the app's monochrome tint.
         .tint(.blue)
+        .contextMenu {
+            Button("Copy", systemImage: "doc.on.doc") {
+                UIPasteboard.general.string = Inline.plainText(text)
+            }
+            Button("Copy as Markdown", systemImage: "chevron.left.forwardslash.chevron.right") {
+                UIPasteboard.general.string = text
+            }
+        }
     }
 }
 
 struct BlockView: View {
     let block: MarkdownBlock
     var runs: RunContext?
+    @Environment(\.sessionLinks) private var sessionLinks
 
     var body: some View {
         switch block {
         case .paragraph(let s):
-            Text(Inline.text(s)).accessibilityIdentifier("message.assistant")
+            Text(Inline.text(s, sessions: sessionLinks)).accessibilityIdentifier("message.assistant")
         case .heading(let level, let s):
-            Text(Inline.text(s)).font(Self.font(level)).bold()
+            Text(Inline.text(s, sessions: sessionLinks)).font(Self.font(level)).bold()
         case .bullets(let items):
             ListView(markers: items.map { _ in "•" }, items: items)
         case .numbered(let start, let items):
@@ -294,17 +331,17 @@ struct BlockView: View {
         case .code(let language, let s):
             if let runs, let command = RunnableCommand.offered(language: language, text: s, runnable: runs.offered) {
                 VStack(alignment: .leading, spacing: 6) {
-                    CodeBox { Text(s) }
+                    HighlightedCodeBox(language: language, code: s)
                     RunControls(command: command, chat: runs.chat, onAsk: runs.onAsk)
                         .tint(Color.primary)
                 }
             } else {
-                CodeBox { Text(s) }
+                HighlightedCodeBox(language: language, code: s)
             }
         case .table(let s):
             CodeBox { Text(s) }
         case .quote(let s):
-            Text(Inline.text(s))
+            Text(Inline.text(s, sessions: sessionLinks))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 12)
                 .overlay(alignment: .leading) {
@@ -328,16 +365,122 @@ struct BlockView: View {
 private struct ListView: View {
     let markers: [String]
     let items: [String]
+    @Environment(\.sessionLinks) private var sessionLinks
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(items.indices, id: \.self) { i in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(markers[i]).foregroundStyle(.secondary).monospacedDigit()
-                    Text(Inline.text(items[i]))
+                    Text(Inline.text(items[i], sessions: sessionLinks))
                 }
             }
         }
+    }
+}
+
+/// Syntax-highlighted fenced code block with a language label and one-tap Copy header.
+struct HighlightedCodeBox: View {
+    let language: String
+    let code: String
+    @Environment(\.colorScheme) private var scheme
+    @State private var copied = false
+
+    var body: some View {
+        let label = CodeHighlight.label(for: language)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                if !label.isEmpty {
+                    Text(label)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    UIPasteboard.general.string = code
+                    copied = true
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(copied ? Color.green : Color.secondary)
+                        .frame(width: 24, height: 20, alignment: .trailing)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied ? "Copied" : "Copy code")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            Divider().opacity(0.4)
+            ScrollView(.horizontal) {
+                Text(highlighted)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(10)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .scrollsSideways()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            if !Task.isCancelled { copied = false }
+        }
+    }
+
+    private var highlighted: AttributedString {
+        var out = AttributedString()
+        let dark = scheme == .dark
+        for token in CodeHighlight.tokenize(code, language: language) {
+            var part = AttributedString(token.text)
+            switch token.kind {
+            case .plain:
+                break
+            case .keyword:
+                part.foregroundColor = dark
+                    ? Color(red: 0.780, green: 0.573, blue: 0.918)
+                    : Color(red: 0.604, green: 0.247, blue: 0.722)
+            case .string:
+                part.foregroundColor = dark
+                    ? Color(red: 0.549, green: 0.780, blue: 0.478)
+                    : Color(red: 0.231, green: 0.541, blue: 0.165)
+            case .number:
+                part.foregroundColor = dark
+                    ? Color(red: 0.898, green: 0.753, blue: 0.482)
+                    : Color(red: 0.604, green: 0.416, blue: 0.000)
+            case .function:
+                part.foregroundColor = dark
+                    ? Color(red: 0.435, green: 0.659, blue: 0.910)
+                    : Color(red: 0.165, green: 0.388, blue: 0.769)
+            case .type:
+                part.foregroundColor = dark
+                    ? Color(red: 0.373, green: 0.769, blue: 0.769)
+                    : Color(red: 0.110, green: 0.522, blue: 0.518)
+            case .comment:
+                part.foregroundColor = dark
+                    ? Color(red: 0.439, green: 0.443, blue: 0.475)
+                    : Color(red: 0.557, green: 0.561, blue: 0.588)
+            case .diffAdd:
+                part.foregroundColor = dark
+                    ? Color(red: 0.651, green: 0.867, blue: 0.576)
+                    : Color(red: 0.184, green: 0.478, blue: 0.133)
+                part.backgroundColor = dark
+                    ? Color(red: 0.549, green: 0.780, blue: 0.478, opacity: 0.12)
+                    : Color(red: 0.231, green: 0.541, blue: 0.165, opacity: 0.09)
+            case .diffDel:
+                part.foregroundColor = dark
+                    ? Color(red: 1.000, green: 0.541, blue: 0.541)
+                    : Color(red: 0.722, green: 0.188, blue: 0.176)
+                part.backgroundColor = dark
+                    ? Color(red: 0.878, green: 0.424, blue: 0.424, opacity: 0.12)
+                    : Color(red: 0.769, green: 0.196, blue: 0.184, opacity: 0.08)
+            }
+            out.append(part)
+        }
+        return out
     }
 }
 
@@ -410,15 +553,66 @@ struct WorkingRow: View {
 
 /// Inline Markdown (bold, code, links) for one block. Only http and https links stay links.
 enum Inline {
-    static func text(_ s: String) -> AttributedString {
+    static func text(_ s: String, sessions: [String: String] = [:]) -> AttributedString {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var a = try? AttributedString(markdown: s, options: options) else { return AttributedString(s) }
+        var a = (try? AttributedString(markdown: s, options: options)) ?? AttributedString(s)
         var unsafe: [Range<AttributedString.Index>] = []
         for run in a.runs {
             if let link = run.link, !safe(link) { unsafe.append(run.range) }
         }
         for range in unsafe { a[range].link = nil }
-        return a
+        guard !sessions.isEmpty else { return a }
+        let names = Array(sessions.keys)
+        var out = AttributedString()
+        for run in a.runs {
+            let slice = a[run.range]
+            if run.inlinePresentationIntent?.contains(.code) == true || run.link != nil {
+                out.append(slice)
+                continue
+            }
+            let runText = String(slice.characters)
+            let matches = SessionLinks.find(in: runText, names: names)
+            if matches.isEmpty {
+                out.append(slice)
+                continue
+            }
+            let baseAttrs = run.attributes
+            var cursor = runText.startIndex
+            for match in matches {
+                if cursor < match.range.lowerBound {
+                    out.append(AttributedString(String(runText[cursor..<match.range.lowerBound]), attributes: baseAttrs))
+                }
+                let label = sessions[match.name] ?? match.name
+                var chip = AttributedString(label, attributes: baseAttrs)
+                chip.link = SessionLinks.url(for: match.name)
+                chip.foregroundColor = .accentColor
+                chip.backgroundColor = Color.accentColor.opacity(0.12)
+                out.append(chip)
+                cursor = match.range.upperBound
+            }
+            if cursor < runText.endIndex {
+                out.append(AttributedString(String(runText[cursor..<runText.endIndex]), attributes: baseAttrs))
+            }
+        }
+        return out
+    }
+
+    /// Plain text extracted from Markdown blocks for clipboard Copy (keeps code blocks verbatim).
+    static func plainText(_ markdown: String) -> String {
+        MarkdownBlock.parse(markdown).compactMap { block -> String? in
+            switch block {
+            case .paragraph(let s), .heading(_, let s), .quote(let s):
+                return String(text(s).characters)
+            case .bullets(let items):
+                return items.map { "• " + String(text($0).characters) }.joined(separator: "\n")
+            case .numbered(let start, let items):
+                return items.enumerated().map { "\(start + $0.offset). " + String(text($0.element).characters) }.joined(separator: "\n")
+            case .code(_, let s), .table(let s):
+                return s
+            case .rule:
+                return "---"
+            }
+        }.joined(separator: "\n\n")
     }
 
     /// A tool's one-line summary from blimpd ("Ran `ls`"): what's in backticks as code, without the

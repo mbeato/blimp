@@ -37,6 +37,13 @@ struct InputBar: View {
     var takeFocus: Binding<Bool>? = nil
     /// Set: + adds photos and videos to the next message, shown above the box. nil: no +.
     var attachments: Attachments? = nil
+    /// Set: Send stays visible and enabled even when the box is empty (starting non-Claude kinds).
+    var allowEmptySend = false
+    /// Set: enables "@" mention suggestions for files in this folder and running sessions.
+    var mentionDir: String? = nil
+    var mentionSessions: [Session] = []
+    var currentSession: String? = nil
+    var fetchFiles: (@MainActor (String) async -> [String])? = nil
 
     @State private var pressedAt: Date?
     /// A tap started it: it listens until the next tap.
@@ -55,26 +62,54 @@ struct InputBar: View {
     @State private var picking = false
     @State private var picked: [PhotosPickerItem] = []
     @State private var camera = false
+    /// Cached project files for "@" mentions, loaded lazily once per folder.
+    @State private var cachedDir: String?
+    @State private var cachedFiles: [String] = []
+    /// Character offset of a "@" mention the user dismissed so it stays hidden while editing that token.
+    @State private var dismissedOffset: Int?
 
     private static let tapTime: TimeInterval = 0.3
     private static let undoTime: Duration = .seconds(2)
 
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var hasFiles: Bool { attachments?.isEmpty == false }
-    /// Send shows once there's text or a file, not while listening (the words heard are still coming), or
-    /// always for a box with no mic.
-    private var showsSend: Bool { onMicDown == nil || ((hasText || hasFiles) && !listening) }
+    private var canSend: Bool { hasText || hasFiles || allowEmptySend }
+    /// Send shows once there's text or a file (or empty send is allowed), not while listening (the words heard
+    /// are still coming), or always for a box with no mic.
+    private var showsSend: Bool { onMicDown == nil || (canSend && !listening) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !chips.isEmpty, !listening, !sending { chipRow }
             if let attachments, !attachments.isEmpty { AttachRow(attachments: attachments) }
+            if let match = activeMention {
+                let items = mentionItems(for: match)
+                if !items.isEmpty {
+                    mentionStrip(match: match, items: items)
+                }
+            }
             box
         }
         // A tapped chip is sent only from the row it was tapped on: text in the box, a prompt or a new reply
         // changes the chips, and the mic or a send hides them; each cancels it, so it isn't sent when the row comes back.
         .onChange(of: chips) { pendingChip = nil }
         .onChange(of: listening || sending) { _, busy in if busy { pendingChip = nil } }
+        .onChange(of: text) { _, _ in
+            guard let dismissedOffset else { return }
+            if let m = ChatMentions.match(in: text, at: cursorIndex) {
+                let offset = text.distance(from: text.startIndex, to: m.range.lowerBound)
+                if offset != dismissedOffset { self.dismissedOffset = nil }
+            } else {
+                self.dismissedOffset = nil
+            }
+        }
+        .task(id: activeMention != nil ? mentionDir : nil) {
+            guard let dir = mentionDir, activeMention != nil, cachedDir != dir, let fetchFiles else { return }
+            let loaded = await fetchFiles(dir)
+            guard !Task.isCancelled else { return }
+            cachedDir = dir
+            cachedFiles = loaded
+        }
         .onAppear {
             guard onMicDown != nil, !warmed else { return }
             warmed = true
@@ -110,7 +145,7 @@ struct InputBar: View {
                 if sending {
                     ProgressView().frame(width: 32, height: 32)
                 } else if showsSend {
-                    send.disabled(!hasText && !hasFiles)
+                    send.disabled(!canSend)
                 }
             }
             .padding(.trailing, 4)
@@ -288,6 +323,141 @@ struct InputBar: View {
             .accessibilityIdentifier("chip-" + chip)
             .accessibilityAction { pendingChip = chip }
             .accessibilityAction(named: "Edit before sending") { text = chip }
+    }
+
+    // MARK: - "@" mentions
+
+    private struct MentionItem: Identifiable {
+        enum Kind { case session, file }
+        let id: String
+        let kind: Kind
+        let title: String
+        let subtitle: String?
+        let insert: String
+    }
+
+    private var cursorIndex: String.Index {
+        guard let selection else { return text.endIndex }
+        let raw: String.Index
+        switch selection.indices {
+        case .selection(let range):
+            raw = range.upperBound
+        case .multiSelection(let ranges):
+            raw = ranges.ranges.last?.upperBound ?? text.endIndex
+        @unknown default:
+            return text.endIndex
+        }
+        guard raw >= text.startIndex, raw <= text.endIndex else { return text.endIndex }
+        if raw == text.endIndex { return raw }
+        return raw.samePosition(in: text) ?? text.endIndex
+    }
+
+    private var activeMention: MentionMatch? {
+        guard mentionDir != nil || !mentionSessions.isEmpty, !listening, !sending else { return nil }
+        guard let match = ChatMentions.match(in: text, at: cursorIndex) else { return nil }
+        let offset = text.distance(from: text.startIndex, to: match.range.lowerBound)
+        if dismissedOffset == offset { return nil }
+        return match
+    }
+
+    private func mentionItems(for match: MentionMatch) -> [MentionItem] {
+        var items: [MentionItem] = []
+
+        let eligible = mentionSessions.filter { $0.name != currentSession }
+        let query = match.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchedSessions: [Session]
+        if query.isEmpty {
+            matchedSessions = Array(eligible.prefix(3))
+        } else {
+            var scored: [(index: Int, session: Session, score: Int)] = []
+            for (idx, session) in eligible.enumerated() {
+                let titleScore = ChatMentions.fuzzyScore(query, target: session.title)
+                let nameScore = ChatMentions.fuzzyScore(query, target: session.name)
+                if let best = [titleScore, nameScore].compactMap({ $0 }).max() {
+                    scored.append((idx, session, best))
+                }
+            }
+            scored.sort { a, b in a.score != b.score ? a.score > b.score : a.index < b.index }
+            matchedSessions = Array(scored.prefix(3).map(\.session))
+        }
+        for session in matchedSessions {
+            let label = session.title.isEmpty ? session.name : session.title
+            items.append(MentionItem(
+                id: "s:" + session.name,
+                kind: .session,
+                title: label,
+                subtitle: session.title.isEmpty ? nil : session.name,
+                insert: session.name
+            ))
+        }
+
+        for path in ChatMentions.filterFiles(cachedFiles, query: match.query, limit: 6) {
+            let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+            let base = parts.last.map(String.init) ?? path
+            let parent = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
+            items.append(MentionItem(
+                id: "f:" + path,
+                kind: .file,
+                title: base,
+                subtitle: parent,
+                insert: "@" + path
+            ))
+        }
+        return items
+    }
+
+    private func mentionStrip(match: MentionMatch, items: [MentionItem]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                Button {
+                    dismissedOffset = text.distance(from: text.startIndex, to: match.range.lowerBound)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(.quaternary, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss suggestions")
+
+                ForEach(items) { item in
+                    Button {
+                        let next = ChatMentions.insert(in: text, match: match, value: item.insert)
+                        text = next.text
+                        selection = TextSelection(insertionPoint: next.cursor)
+                        dismissedOffset = nil
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: item.kind == .session ? "bubble.left" : "doc")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(item.title)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if let subtitle = item.subtitle {
+                                    Text(subtitle)
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .fixedSize(horizontal: false, vertical: true)
+        .scrollsSideways()
+        .accessibilityIdentifier("mentionStrip")
     }
 }
 

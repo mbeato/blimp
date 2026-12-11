@@ -122,14 +122,34 @@ private struct LineRow: View {
     let now: Double
     let sessions: [Session]
 
+    private var pill: SessionPill? {
+        switch line.item {
+        case .running(let s): s.pill
+        case .past(let c): c.pill
+        }
+    }
+
+    private var marker: SessionMarker? {
+        switch line.item {
+        case .running(let s): s.marker
+        case .past(let c): c.marker
+        }
+    }
+
     var body: some View {
         let caption = line.session.map { RowCaption($0, all: sessions, now: now) }
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             mark
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    if let marker {
+                        MarkerBadge(marker: marker)
+                    }
                     Text(line.title).lineLimit(kind == .done ? 2 : 1)
                     Spacer(minLength: 4)
+                    if let pill {
+                        PillBadge(pill: pill)
+                    }
                     Text(age).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 }
                 if let words = line.words {
@@ -206,11 +226,31 @@ private struct NeedsRow: View {
         return actions.phase(s.name, p) == .answered
     }
 
+    private var pill: SessionPill? {
+        switch line.item {
+        case .running(let s): s.pill
+        case .past(let c): c.pill
+        }
+    }
+
+    private var marker: SessionMarker? {
+        switch line.item {
+        case .running(let s): s.marker
+        case .past(let c): c.marker
+        }
+    }
+
     private var label: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if let marker {
+                    MarkerBadge(marker: marker)
+                }
                 Text(line.title).lineLimit(2)
                 Spacer(minLength: 4)
+                if let pill {
+                    PillBadge(pill: pill)
+                }
                 Text(InboxText.asked(since: line.since, now: now)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             // Read in the row's label too (its children are combined).

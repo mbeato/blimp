@@ -21,6 +21,8 @@ struct StartView: View {
     @State private var failure: String?
     @State private var messages: [ChatMessage] = []
     @State private var loaded = false
+    @State private var kinds: [SessionKind] = []
+    @State private var selectedKind = "claude"
 
     private static let bottom = "bottom"
 
@@ -28,6 +30,9 @@ struct StartView: View {
         content
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 VStack(alignment: .leading, spacing: 8) {
+                    if past == nil, kinds.count > 1 {
+                        kindPicker
+                    }
                     if dictation.preparing {
                         Text("Getting speech ready…").font(.caption).foregroundStyle(.secondary)
                     } else if let note = dictation.note {
@@ -37,20 +42,90 @@ struct StartView: View {
                     InputBar(text: $draft, sending: starting, listening: dictation.listening, onSend: send,
                              onMicDown: { dictation.down(text: draft, vocabulary: vocabulary) },
                              onMicUp: { _ in micUp() },
-                             placeholder: past == nil ? "Ask Claude in \(Drawer.name(of: dir))" : "Message to pick it up again",
-                             takeFocus: takeFocus)
+                             placeholder: placeholderText,
+                             takeFocus: takeFocus,
+                             allowEmptySend: past == nil && !isClaudeKind,
+                             mentionDir: dir,
+                             mentionSessions: store.sessions,
+                             fetchFiles: { root in await store.files(root: root) })
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity)
                 .background(.bar)
             }
+            .environment(\.sessionLinks, sessionLinks)
+            .environment(\.openURL, OpenURLAction { url in
+                if let target = SessionLinks.sessionName(from: url) {
+                    onStarted(target)
+                    return .handled
+                }
+                return Inline.safe(url) ? .systemAction : .discarded
+            })
             .task { await load() }
+            .task(id: store.connection == .online) {
+                guard past == nil, kinds.isEmpty else { return }
+                let available = await store.kinds().filter(\.available)
+                kinds = available
+                if !available.isEmpty, !available.contains(where: { $0.id == selectedKind }) {
+                    selectedKind = available.first?.id ?? "claude"
+                }
+            }
             .keepsDraft($draft, key: draftKey)
             .onChange(of: dictation.live) { _, live in if dictation.on { draft = live } }
             // Leaving the screen or the app stops the mic; the words stay in the box.
             .onDisappear { micUp() }
             .onChange(of: scenePhase) { _, phase in if phase == .background { micUp() } }
+    }
+
+    private var sessionLinks: [String: String] {
+        Dictionary(
+            store.sessions.map { ($0.name, $0.title.isEmpty ? $0.name : $0.title) },
+            uniquingKeysWith: { a, _ in a }
+        )
+    }
+
+    private var isClaudeKind: Bool {
+        selectedKind == "claude" || selectedKind.hasPrefix("claude-")
+    }
+
+    private var selectedKindLabel: String {
+        kinds.first { $0.id == selectedKind }?.label ?? "Claude"
+    }
+
+    private var placeholderText: String {
+        if past != nil { return "Message to pick it up again" }
+        let folder = Drawer.name(of: dir)
+        if selectedKind == "claude" { return "Ask Claude in \(folder)" }
+        return isClaudeKind ? "Ask \(selectedKindLabel) in \(folder)" : "Start \(selectedKindLabel) in \(folder)"
+    }
+
+    private var kindPicker: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(kinds) { kind in
+                    let active = kind.id == selectedKind
+                    Button {
+                        selectedKind = kind.id
+                    } label: {
+                        Text(kind.label)
+                            .font(.caption.weight(active ? .semibold : .medium))
+                            .foregroundStyle(active ? Color(.systemBackground) : Color.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(active ? Color.primary : Color.secondary.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .accessibilityIdentifier("kind-" + kind.id)
+                }
+            }
+            .padding(.vertical, 1)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .fixedSize(horizontal: false, vertical: true)
+        .scrollsSideways()
+        .accessibilityIdentifier("kindPicker")
     }
 
     private var draftKey: String { past.map { "past:" + $0.sessionId } ?? "inbox:" + dir }
@@ -109,13 +184,23 @@ struct StartView: View {
     private func send() {
         let sent = draft
         let text = sent.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !starting else { return }
+        let acceptsPrompt = past != nil ? past?.harness != "antigravity" : isClaudeKind
+        guard (!text.isEmpty || (past == nil && !isClaudeKind)), !starting else { return }
         starting = true
         failure = nil
+        let chosenKind: String? = (past == nil && selectedKind != "claude") ? selectedKind : nil
         Task {
             defer { starting = false }
             do {
-                let name = try await store.start(dir: dir, resume: past?.sessionId, prompt: text)
+                let name = try await store.start(
+                    dir: dir,
+                    kind: chosenKind,
+                    resume: past?.sessionId,
+                    prompt: acceptsPrompt && !text.isEmpty ? text : nil
+                )
+                if !acceptsPrompt && !text.isEmpty {
+                    store.insert = DraftInsert(chat: name, text: text)
+                }
                 let left = DraftText.afterSend(draft, sent: sent)
                 draft = left
                 // Saved here: the chat becomes the new session at once, so keepsDraft never sees the box empty.

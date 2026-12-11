@@ -95,13 +95,35 @@ struct API {
         try await decode(call("GET", "/conversations", query: [URLQueryItem(name: "dir", value: dir)]))
     }
 
-    /// Starts Claude Code in `dir` (resuming a conversation if given, with `prompt` as Claude's first
-    /// message if given); returns the new session's name.
-    func start(dir: String, resume: String?, prompt: String? = nil) async throws -> String {
-        struct Body: Encodable { let dir: String; let resume: String?; let prompt: String? }
-        let body = try JSONEncoder().encode(Body(dir: dir, resume: resume, prompt: prompt))
+    /// Session kinds blimpd can start (GET /kinds).
+    func kinds() async throws -> [SessionKind] {
+        try await decode(call("GET", "/kinds"))
+    }
+
+    /// Starts a session in `dir` (with `kind` if given, resuming a conversation if given, with `prompt` as
+    /// Claude's first message if given); returns the new session's name.
+    func start(dir: String, kind: String? = nil, resume: String? = nil, prompt: String? = nil) async throws -> String {
+        struct Body: Encodable { let dir: String; let kind: String?; let resume: String?; let prompt: String? }
+        let body = try JSONEncoder().encode(Body(dir: dir, kind: kind, resume: resume, prompt: prompt))
         let started: Started = try await decode(call("POST", "/sessions", body: body))
         return started.name
+    }
+
+    /// Sets a manual color dot or icon marker on a session or past conversation (PUT /markers/<key>).
+    func setMarker(key: String, marker: SessionMarker) async throws {
+        _ = try await call("PUT", "/markers/" + key, body: JSONEncoder().encode(marker))
+    }
+
+    /// Clears a manual marker on a session or past conversation (DELETE /markers/<key>).
+    func clearMarker(key: String) async throws {
+        _ = try await call("DELETE", "/markers/" + key)
+    }
+
+    /// Lists project files under `root` on the server (GET /fs/files?root=<root>), for @ mentions.
+    func files(root: String) async throws -> [String] {
+        struct FilesResponse: Decodable { let files: [String] }
+        let response: FilesResponse = try await decode(call("GET", "/fs/files", query: [URLQueryItem(name: "root", value: root)]))
+        return response.files
     }
 
     /// A past conversation's last messages, read without starting Claude.

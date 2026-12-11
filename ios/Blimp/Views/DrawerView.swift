@@ -360,22 +360,44 @@ struct RowLabel: View {
         return nil
     }
 
+    private var pill: SessionPill? {
+        switch row.item {
+        case .running(let s): s.pill
+        case .past(let c): c.pill
+        }
+    }
+
+    private var marker: SessionMarker? {
+        switch row.item {
+        case .running(let s): s.marker
+        case .past(let c): c.marker
+        }
+    }
+
     private func content(now: Double) -> some View {
         let caption = session.map { RowCaption($0, all: sessions, now: now) }
         return HStack(spacing: 10) {
             MarkView(mark: row.mark)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
                     if let continued = caption?.continued {
                         Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(.secondary).accessibilityLabel(continued)
+                    }
+                    if let marker {
+                        MarkerBadge(marker: marker)
                     }
                     // two lines for a long name, rather than cut off
                     Text(row.title).lineLimit(2)
                 }
-                Text([ago(ms: row.activity), caption?.text].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text([ago(ms: row.activity), caption?.text].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let pill {
+                        PillBadge(pill: pill)
+                    }
+                }
             }
             Spacer(minLength: 0)
         }
