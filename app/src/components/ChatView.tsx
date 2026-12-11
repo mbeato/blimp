@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Session } from "../lib/api";
 import { ChatClient, initial, type ChatState } from "../lib/chat";
-import type { ServerLink } from "../lib/connection";
+import { errorText, type ServerLink } from "../lib/connection";
 import { useSettings } from "../lib/settings";
 import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
@@ -16,6 +16,7 @@ import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCa
 import { ChatMention, buildMentionItems, type MentionItem } from "./ChatMention";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { Icon } from "./ChatIcons";
+import { ModelPicker } from "./ModelPicker";
 import { PromptCard } from "./PromptCard";
 
 // How near the end (px) still counts as reading the latest: the list then follows new messages.
@@ -143,7 +144,19 @@ export function ChatView(props: {
   const onOpenPath = useRef(props.onOpenPath);
   onOpenPath.current = props.onOpenPath;
   const hasOpenPath = !!props.onOpenPath;
-  const openPath = useMemo(() => (hasOpenPath ? (path: string) => onOpenPath.current?.(path) : undefined), [hasOpenPath]);
+  const baseDirRef = useRef(session.git?.cwd ?? session.dir);
+  baseDirRef.current = session.git?.cwd ?? session.dir;
+  const openPath = useMemo(
+    () =>
+      hasOpenPath
+        ? (path: string) => {
+            const dir = baseDirRef.current;
+            const full = path.startsWith("/") || !dir ? path : `${dir.replace(/\/+$/, "")}/${path.replace(/^\.\//, "")}`;
+            onOpenPath.current?.(full);
+          }
+        : undefined,
+    [hasOpenPath],
+  );
   // blimpd serves a file's bytes only with the token in a header, which an <img> can't send: the name only.
   const fileUrl = useCallback(() => null, []);
 
@@ -219,16 +232,51 @@ export function ChatView(props: {
   const held = useRef(0);
   // This view's own notice (too many files); the socket's (state.notice) shows in the same line.
   const [local, setLocal] = useState<string | null>(null);
+  const sw = session.switch;
+  const switching = sw?.state === "writing" || sw?.state === "swapping";
+  const switchingRef = useRef(switching);
+  switchingRef.current = switching;
+  const [switchBusy, setSwitchBusy] = useState(false);
+  useEffect(() => setSwitchBusy(false), [session.name, sw?.state]);
+
   const live = state.phase === "live";
   // While Claude asks something the card answers it; blimpd would refuse a message. An Antigravity session that
   // waits gets the card that sends you to the terminal (chatPrompt).
   const prompt = chatPrompt(session);
   const asked = !!prompt;
-  const canSend = live && !uploading && (!!text.trim() || files.length > 0) && !asked;
+  const canSend = live && !uploading && (!!text.trim() || files.length > 0) && !asked && !switching;
+
+  const onCancelSwitch = async () => {
+    if (!props.link.api || switchBusy) return;
+    setSwitchBusy(true);
+    try {
+      await props.link.api.cancelSwitch(session.name);
+    } catch (e) {
+      setLocal(errorText(e));
+    } finally {
+      setSwitchBusy(false);
+    }
+  };
+
+  const onSwitchDirect = async () => {
+    if (!props.link.api || !sw || switchBusy) return;
+    setSwitchBusy(true);
+    try {
+      await props.link.api.switchSession(session.name, {
+        kind: sw.targetKind,
+        ...(sw.targetModel !== undefined && { model: sw.targetModel }),
+        ...(sw.mode === "handoff" && { skipHandoff: true }),
+      });
+    } catch (e) {
+      setLocal(errorText(e));
+    } finally {
+      setSwitchBusy(false);
+    }
+  };
 
   // Pasted pictures and dropped files go up to ~/.blimp/uploads (the pane's upload) and go with the next message.
   const attach = async (list: Item[]) => {
-    if (!list.length) return;
+    if (!list.length || switchingRef.current) return;
     const room = MAX_FILES - held.current;
     if (list.length > room) setLocal("At most 10 files on one message");
     const take = list.slice(0, Math.max(0, room));
@@ -597,6 +645,42 @@ export function ChatView(props: {
           </div>
         </div>
       )}
+      {sw && (
+        <div className="chat-switch-row">
+          <div className="chat-r">
+            <div className={"chat-switch-bar " + sw.state} role="status">
+              {(sw.state === "writing" || sw.state === "swapping") && <span className="chat-switch-spin" aria-hidden />}
+              <span className="chat-switch-msg">
+                {sw.state === "writing"
+                  ? `Writing handoff for ${sw.targetLabel}…`
+                  : sw.state === "swapping"
+                    ? `Switching to ${sw.targetLabel}…`
+                    : sw.error || `Couldn't switch to ${sw.targetLabel}`}
+              </span>
+              <span className="chat-switch-actions">
+                {sw.state === "failed" && (
+                  <button
+                    type="button"
+                    className="chat-switch-btn primary"
+                    disabled={switchBusy}
+                    onClick={() => void onSwitchDirect()}
+                  >
+                    {sw.mode === "handoff" ? "Switch without handoff" : "Retry"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="chat-switch-btn"
+                  disabled={sw.state === "swapping" || switchBusy}
+                  onClick={() => void onCancelSwitch()}
+                >
+                  Cancel
+                </button>
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
       <form
         className="chat-box"
         onSubmit={(e) => {
@@ -631,8 +715,9 @@ export function ChatView(props: {
               <textarea
                 ref={box}
                 aria-label="Message"
-                placeholder={asked ? "Answer the question above first" : "Message"}
+                placeholder={switching ? "Switching models…" : asked ? "Answer the question above first" : "Message"}
                 rows={1}
+                disabled={switching}
                 value={text}
                 onChange={(e) => {
                   setText(e.target.value);
@@ -673,19 +758,26 @@ export function ChatView(props: {
                 }}
               />
               <div className="chat-box-tools">
-                <button type="button" className="chat-attach" aria-label="Attach files" title="Attach files" onClick={() => void pickFiles().then((list) => attach(list))}>
+                <button type="button" className="chat-attach" aria-label="Attach files" title="Attach files" disabled={switching} onClick={() => void pickFiles().then((list) => attach(list))}>
                   <Icon name="clip" />
                 </button>
                 <span className="chat-ctx">
-                  {model && <span className="chat-ctx-model">{model}</span>}
-                  {effort && <span className="chat-ctx-effort">{effort}</span>}
-                  {ctx !== null && (
-                    <span className="chat-meter" title={`${ctx}% of ${agentName(session)}'s context is used`}>
-                      <i style={{ ["--used" as string]: `${ctx}%` }} />
-                      {ctx}% context
-                    </span>
-                  )}
-                  {cost && <span className="chat-ctx-cost">{cost}</span>}
+                  {(model || (session.chat && !session.worker && sw)) &&
+                    (session.chat && !session.worker ? (
+                      <ModelPicker link={props.link} session={session} label={model ?? session.kind} hasMessages={state.messages.length > 0} />
+                    ) : (
+                      <span className="chat-ctx-model">{model}</span>
+                    ))}
+                  <span className="chat-ctx-meta">
+                    {effort && <span className="chat-ctx-effort">{effort}</span>}
+                    {ctx !== null && (
+                      <span className="chat-meter" title={`${ctx}% of ${agentName(session)}'s context is used`}>
+                        <i style={{ ["--used" as string]: `${ctx}%` }} />
+                        {ctx}% context
+                      </span>
+                    )}
+                    {cost && <span className="chat-ctx-cost">{cost}</span>}
+                  </span>
                 </span>
                 {session.state === "working" && !asked && (
                   <button type="button" className="chat-stop" aria-label="Stop" title={`Stop ${agentName(session)}`} onClick={() => client.current?.stop()}>

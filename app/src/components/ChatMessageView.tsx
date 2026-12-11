@@ -91,8 +91,32 @@ export const ChatMessageView = memo(function ChatMessageView(props: {
       );
     }
     case "notice":
-      // A message from another session or background task folds like Claude's teammate messages; an error is one quiet line.
+      // A message from another session or background task folds like Claude's teammate messages; a switch divider
+      // marks an explicit model/tool swap; an error is one quiet line.
       if (m.kind === "peer") return <PeerRow id={m.id} at={m.at} p={{ label: m.text, body: m.body ?? "", markdown: true }} />;
+      if (m.kind === "switch") {
+        if (m.inPlace) {
+          return (
+            <div className="chat-r chat-day">
+              <div className="chat-switch-inline" data-id={m.id}>
+                {m.text}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div className="chat-r chat-day">
+            <div className="chat-sep chat-switch-divider" data-id={m.id}>
+              <span>{m.text}</span>
+              {m.file && props.onOpenPath && (
+                <button type="button" className="chat-switch-file" onClick={() => props.onOpenPath?.(m.file!)}>
+                  View handoff
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
       return (
         <div className="chat-r chat-turn">
           <div className="chat-msg notice" data-id={m.id} role="note">

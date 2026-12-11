@@ -26,6 +26,10 @@ const helperSess = `blimpe2e-chathelper-${process.pid}`;
 const timingSess = `blimpe2e-chattime-${process.pid}`;
 const modelSess = `blimpe2e-chatmodel-${process.pid}`;
 const metaSess = `blimpe2e-chatmeta-${process.pid}`;
+const switchPickerSess = `blimpe2e-chatswpick-${process.pid}`;
+const switchSameSess = `blimpe2e-chatswsame-${process.pid}`;
+const switchCrossSess = `blimpe2e-chatswcross-${process.pid}`;
+const switchFailSess = `blimpe2e-chatswfail-${process.pid}`;
 
 test.afterAll(() =>
   [
@@ -50,6 +54,10 @@ test.afterAll(() =>
     timingSess,
     modelSess,
     metaSess,
+    switchPickerSess,
+    switchSameSess,
+    switchCrossSess,
+    switchFailSess,
   ].forEach(killSession),
 );
 test.afterEach(() => notWaiting(name));
@@ -1062,4 +1070,452 @@ test("effort and session cost including subagent transcripts appear in the messa
   const chat = frontChat(page);
   await expect(chat.locator(".chat-ctx-effort")).toHaveText("High effort");
   await expect(chat.locator(".chat-ctx-cost")).toHaveText("$1.40 this session");
+});
+
+const MODEL_GROUPS = [
+  {
+    harness: "antigravity",
+    label: "Antigravity",
+    options: [
+      { kind: "antigravity", model: "gemini-4-neon", label: "Neon", pill: "AGY · Neon" },
+      { kind: "antigravity", model: "gemini-4-hydrogen", label: "Hydrogen", pill: "AGY · Hydrogen" },
+    ],
+  },
+  {
+    harness: "claude",
+    label: "Claude",
+    options: [
+      { kind: "claude", model: "fable", label: "Fable", pill: "Claude · Fable" },
+      { kind: "claude", model: "opus", label: "Opus", pill: "Claude · Opus" },
+      { kind: "claude", model: "sonnet", label: "Sonnet", pill: "Claude · Sonnet" },
+    ],
+  },
+  {
+    harness: "glm",
+    label: "GLM",
+    options: [
+      { kind: "claude-glm", model: "GLM-5.3", label: "GLM 5.3", pill: "GLM 5.3" },
+      { kind: "claude-glm", model: "GLM-5.3-Flash", label: "GLM 5.3-Flash", pill: "GLM 5.3-Flash" },
+    ],
+  },
+];
+
+test("model picker groups current harness first, tags cross-harness groups via handoff, and disables when working or prompting", async ({ page }) => {
+  const dir = fixtureDir("chat-switch-picker");
+  const t0 = Date.now() - 20_000;
+  fakeClaude(switchPickerSess, dir, [
+    { ...asked("Hello"), timestamp: new Date(t0).toISOString() },
+    { type: "assistant", uuid: crypto.randomUUID(), timestamp: new Date(t0 + 1000).toISOString(), message: { model: "claude-opus-5-5", usage: { input_tokens: 100, output_tokens: 50 }, content: [{ type: "text", text: "Hi there." }] } },
+  ]);
+
+  await page.route(/\/models$/, (route) => route.fulfill({ json: { groups: MODEL_GROUPS } }));
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: switchPickerSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const btn = chat.locator(".model-picker-btn");
+  await expect(btn).toBeEnabled();
+  await expect(btn).toHaveText("Claude · Opus");
+
+  await btn.click();
+  const menu = chat.locator(".model-menu");
+  await expect(menu).toBeVisible();
+
+  // Current harness ("Claude") is ordered first even though /models returned Antigravity first.
+  const groupHeads = menu.locator(".model-group-head");
+  await expect(groupHeads.nth(0)).toContainText("Claude");
+  await expect(groupHeads.nth(0).locator(".model-group-tag")).toHaveCount(0);
+  await expect(groupHeads.nth(1)).toContainText("Antigravity");
+  await expect(groupHeads.nth(1).locator(".model-group-tag")).toHaveText("via handoff");
+  // GLM runs inside Claude Code and switches in-place, so no "via handoff" tag from Claude.
+  await expect(groupHeads.nth(2)).toContainText("GLM");
+  await expect(groupHeads.nth(2).locator(".model-group-tag")).toHaveCount(0);
+
+  const opusOpt = menu.getByRole("menuitem", { name: /Opus/ });
+  await expect(opusOpt).toHaveAttribute("aria-current", "true");
+  await expect(opusOpt.locator(".model-opt-check")).toHaveText("✓");
+
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+
+  await btn.click();
+  await expect(menu).toBeVisible();
+  await chat.getByLabel("Message").click();
+  await expect(menu).toHaveCount(0);
+
+  const { statusDir } = e2e();
+  mkdirSync(statusDir, { recursive: true });
+  const status = join(statusDir, `${switchPickerSess}.json`);
+  try {
+    writeFileSync(status, JSON.stringify({ state: "working", at: Date.now() }));
+    await expect(btn).toBeDisabled({ timeout: 5000 });
+    await expect(btn).toHaveAttribute("title", "Wait for the reply to finish");
+
+    rmSync(status, { force: true });
+    await expect(btn).toBeEnabled({ timeout: 5000 });
+
+    waiting(switchPickerSess, permissionHook("Bash", { command: "ls" }));
+    await expect(btn).toBeDisabled({ timeout: 5000 });
+    await expect(btn).toHaveAttribute("title", "Answer the prompt first");
+  } finally {
+    rmSync(status, { force: true });
+    notWaiting(switchPickerSess);
+  }
+});
+
+test("picking a same-tool model calls POST /sessions/:name/switch and shows inline switch notice", async ({ page }) => {
+  const dir = fixtureDir("chat-switch-same");
+  const t0 = Date.now() - 20_000;
+  fakeClaude(switchSameSess, dir, [
+    { ...asked("First question"), timestamp: new Date(t0).toISOString() },
+    { type: "assistant", uuid: crypto.randomUUID(), timestamp: new Date(t0 + 1000).toISOString(), message: { model: "claude-opus-5-5", usage: { input_tokens: 100, output_tokens: 50 }, content: [{ type: "text", text: "From Opus." }] } },
+  ]);
+
+  let patch: Record<string, unknown> | null = null;
+  let lastSessions: any[] = [];
+  let eventsWs: { send: (data: string) => void } | null = null;
+  let chatWs: { send: (data: string) => void } | null = null;
+  const switchBodies: any[] = [];
+
+  const applyPatch = (sessions: any[]) =>
+    patch ? sessions.map((s) => (s.name === switchSameSess ? { ...s, ...patch } : s)) : sessions;
+
+  await page.route(/\/models$/, (route) => route.fulfill({ json: { groups: MODEL_GROUPS } }));
+  await page.route(new RegExp(`/sessions/${switchSameSess}/switch$`), async (route) => {
+    const req = route.request();
+    if (req.method() !== "POST") return route.continue();
+    const body = req.postDataJSON();
+    switchBodies.push(body);
+    await route.fulfill({
+      status: 202,
+      json: { state: "swapping", targetKind: body.kind, targetModel: body.model, targetLabel: "Claude · Sonnet", mode: "in-place" },
+    });
+    patch = { model: "claude-sonnet-5-5", pill: { harness: "claude", text: "Claude · Sonnet" } };
+    if (eventsWs && lastSessions.length) {
+      eventsWs.send(JSON.stringify({ type: "sessions", sessions: applyPatch(lastSessions) }));
+    }
+    chatWs?.send(
+      JSON.stringify({
+        type: "append",
+        messages: [
+          { id: "sw-1", at: Date.now(), role: "notice", kind: "switch", text: "Switched to Claude · Sonnet", inPlace: true },
+          { id: "u-2", at: Date.now() + 100, role: "user", text: "Next question" },
+          { id: "a-2", at: Date.now() + 200, role: "assistant", text: "From Sonnet.", model: "claude-sonnet-5-5" },
+        ],
+      }),
+    );
+  });
+
+  await page.routeWebSocket(/\/events/, (ws) => {
+    eventsWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "sessions" && Array.isArray(parsed.sessions)) {
+            lastSessions = parsed.sessions;
+            ws.send(JSON.stringify({ ...parsed, sessions: applyPatch(parsed.sessions) }));
+            return;
+          }
+        } catch {}
+      }
+      ws.send(msg);
+    });
+  });
+
+  await page.routeWebSocket(new RegExp(`/sessions/${switchSameSess}/chat`), (ws) => {
+    chatWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => ws.send(msg));
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: switchSameSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const btn = chat.locator(".model-picker-btn");
+  await expect(btn).toHaveText("Claude · Opus");
+  await btn.click();
+  await chat.locator(".model-menu").getByRole("menuitem", { name: /Sonnet/ }).click();
+
+  await expect.poll(() => switchBodies.length).toBe(1);
+  expect(switchBodies[0]).toEqual({ kind: "claude", model: "sonnet" });
+  await expect(btn).toHaveText("Claude · Sonnet");
+  await expect(chat.locator(".chat-switch-inline")).toHaveText("Switched to Claude · Sonnet");
+  await expect(chat.locator(".chat-msg.assistant").last()).toHaveText("From Sonnet.");
+  await expect(chat.locator(".chat-model-change")).toHaveCount(0);
+});
+
+test("cross-tool switch shows Writing handoff banner with Cancel and renders switch divider with clickable View handoff button", async ({ page }) => {
+  const dir = fixtureDir("chat-switch-cross");
+  mkdirSync(join(dir, "notes", "2026-12-11"), { recursive: true });
+  writeFileSync(join(dir, "notes", "2026-12-11", "HANDOFF-agy.md"), "# Handoff notes\n\nContinue in Antigravity.\n");
+
+  const t0 = Date.now() - 30_000;
+  fakeClaude(switchCrossSess, dir, [
+    { ...asked("Start in Claude"), timestamp: new Date(t0).toISOString() },
+    { type: "assistant", uuid: crypto.randomUUID(), timestamp: new Date(t0 + 1000).toISOString(), message: { model: "claude-opus-5-5", usage: { input_tokens: 100, output_tokens: 50 }, content: [{ type: "text", text: "Initial reply." }] } },
+  ]);
+
+  let patch: Record<string, unknown> | null = null;
+  let lastSessions: any[] = [];
+  let eventsWs: { send: (data: string) => void } | null = null;
+  let chatWs: { send: (data: string) => void } | null = null;
+  let overrideChat = false;
+  let cancelCount = 0;
+
+  const applyPatch = (sessions: any[]) =>
+    patch ? sessions.map((s) => (s.name === switchCrossSess ? { ...s, ...patch } : s)) : sessions;
+
+  const pushSessions = () => {
+    if (eventsWs && lastSessions.length) {
+      eventsWs.send(JSON.stringify({ type: "sessions", sessions: applyPatch(lastSessions) }));
+    }
+  };
+
+  await page.route(/\/models$/, (route) => route.fulfill({ json: { groups: MODEL_GROUPS } }));
+  await page.route(new RegExp(`/sessions/${switchCrossSess}/switch$`), async (route) => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      const view = {
+        state: "writing",
+        targetKind: "antigravity",
+        targetModel: "gemini-4-neon",
+        targetLabel: "AGY · Neon",
+        mode: "handoff",
+      };
+      patch = { switch: view };
+      await route.fulfill({ status: 202, json: view });
+      pushSessions();
+      return;
+    }
+    if (req.method() === "DELETE") {
+      cancelCount++;
+      patch = { switch: undefined };
+      await route.fulfill({ status: 204, body: "" });
+      pushSessions();
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.routeWebSocket(/\/events/, (ws) => {
+    eventsWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "sessions" && Array.isArray(parsed.sessions)) {
+            lastSessions = parsed.sessions;
+            ws.send(JSON.stringify({ ...parsed, sessions: applyPatch(parsed.sessions) }));
+            return;
+          }
+        } catch {}
+      }
+      ws.send(msg);
+    });
+  });
+
+  await page.routeWebSocket(new RegExp(`/sessions/${switchCrossSess}/chat`), (ws) => {
+    chatWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      if (!overrideChat) ws.send(msg);
+    });
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: switchCrossSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const btn = chat.locator(".model-picker-btn");
+  await expect(btn).toHaveText("Claude · Opus");
+
+  // Trigger handoff and test Cancel.
+  await btn.click();
+  await chat.locator(".model-menu").getByRole("menuitem", { name: /Neon/ }).click();
+
+  const bar = chat.locator(".chat-switch-bar");
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText("Writing handoff for AGY · Neon…");
+  await expect(btn).toBeDisabled();
+  await expect(btn).toHaveText("Switching…");
+  await expect(chat.getByLabel("Message")).toBeDisabled();
+  await expect(chat.getByLabel("Message")).toHaveAttribute("placeholder", "Switching models…");
+  await expect(chat.getByRole("button", { name: "Attach files" })).toBeDisabled();
+  await expect(chat.getByRole("button", { name: "Send" })).toBeDisabled();
+
+  const cancelBtn = bar.getByRole("button", { name: "Cancel" });
+  await expect(cancelBtn).toBeEnabled();
+  await cancelBtn.click();
+  await expect.poll(() => cancelCount).toBe(1);
+  await expect(bar).toHaveCount(0);
+  await expect(chat.getByLabel("Message")).toBeEnabled();
+
+  // Trigger handoff again, move through swapping, then complete with stitched divider.
+  await btn.click();
+  await chat.locator(".model-menu").getByRole("menuitem", { name: /Neon/ }).click();
+  await expect(bar).toContainText("Writing handoff for AGY · Neon…");
+
+  patch = {
+    state: "working",
+    switch: {
+      state: "swapping",
+      targetKind: "antigravity",
+      targetModel: "gemini-4-neon",
+      targetLabel: "AGY · Neon",
+      mode: "handoff",
+    },
+  };
+  pushSessions();
+  await expect(bar).toContainText("Switching to AGY · Neon…");
+  await expect(bar.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+  overrideChat = true;
+  patch = {
+    kind: "antigravity",
+    harness: "antigravity",
+    model: "gemini-4-neon",
+    pill: { harness: "antigravity", text: "AGY · Neon" },
+    state: "done",
+    switch: undefined,
+  };
+  pushSessions();
+  chatWs!.send(JSON.stringify({ type: "reset" }));
+  chatWs!.send(
+    JSON.stringify({
+      type: "history",
+      messages: [
+        { id: "s0:u1", at: t0, role: "user", text: "Start in Claude" },
+        { id: "s0:a1", at: t0 + 1000, role: "assistant", text: "Initial reply.", model: "claude-opus-5-5" },
+        { id: "seg-0-switch", at: t0 + 5000, role: "notice", kind: "switch", text: "Switched to AGY · Neon", file: "notes/2026-12-11/HANDOFF-agy.md" },
+        { id: "s1:u2", at: t0 + 6000, role: "user", text: "Read notes/2026-12-11/HANDOFF-agy.md and do it" },
+        { id: "s1:a2", at: t0 + 7000, role: "assistant", text: "Continuing in Antigravity.", model: "gemini-4-neon" },
+      ],
+    }),
+  );
+
+  await expect(bar).toHaveCount(0);
+  await expect(btn).toHaveText("AGY · Neon");
+  await expect(chat.getByLabel("Message")).toBeEnabled();
+  await expect(chat.locator(".chat-model-change")).toHaveCount(0);
+
+  const divider = chat.locator(".chat-switch-divider");
+  await expect(divider).toContainText("Switched to AGY · Neon");
+  const viewHandoff = divider.getByRole("button", { name: "View handoff" });
+  await expect(viewHandoff).toBeVisible();
+  await viewHandoff.click();
+
+  await expect(frontTab(page).locator(".ftabs .tab.active")).toHaveText(/HANDOFF-agy\.md/);
+  await expect(frontTab(page).locator(".md-view")).toContainText("Continue in Antigravity.");
+});
+
+test("failed handoff banner offers Switch without handoff and Cancel", async ({ page }) => {
+  const dir = fixtureDir("chat-switch-fail");
+  const t0 = Date.now() - 20_000;
+  fakeClaude(switchFailSess, dir, [
+    { ...asked("Hello"), timestamp: new Date(t0).toISOString() },
+    { type: "assistant", uuid: crypto.randomUUID(), timestamp: new Date(t0 + 1000).toISOString(), message: { model: "claude-opus-5-5", usage: { input_tokens: 100, output_tokens: 50 }, content: [{ type: "text", text: "Hi." }] } },
+  ]);
+
+  let patch: Record<string, unknown> | null = null;
+  let lastSessions: any[] = [];
+  let eventsWs: { send: (data: string) => void } | null = null;
+  const posts: any[] = [];
+  let deletes = 0;
+
+  const applyPatch = (sessions: any[]) =>
+    patch ? sessions.map((s) => (s.name === switchFailSess ? { ...s, ...patch } : s)) : sessions;
+
+  const pushSessions = () => {
+    if (eventsWs && lastSessions.length) {
+      eventsWs.send(JSON.stringify({ type: "sessions", sessions: applyPatch(lastSessions) }));
+    }
+  };
+
+  await page.route(/\/models$/, (route) => route.fulfill({ json: { groups: MODEL_GROUPS } }));
+  await page.route(new RegExp(`/sessions/${switchFailSess}/switch$`), async (route) => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      const body = req.postDataJSON();
+      posts.push(body);
+      const view = body.skipHandoff
+        ? { state: "swapping", targetKind: "antigravity", targetModel: "gemini-4-neon", targetLabel: "AGY · Neon", mode: "direct" }
+        : { state: "failed", targetKind: "antigravity", targetModel: "gemini-4-neon", targetLabel: "AGY · Neon", mode: "handoff", error: "Handoff failed: rate limit" };
+      patch = { switch: view };
+      await route.fulfill({ status: 202, json: view });
+      pushSessions();
+      return;
+    }
+    if (req.method() === "DELETE") {
+      deletes++;
+      patch = { switch: undefined };
+      await route.fulfill({ status: 204, body: "" });
+      pushSessions();
+      return;
+    }
+    await route.continue();
+  });
+
+  await page.routeWebSocket(/\/events/, (ws) => {
+    eventsWs = ws;
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => server.send(msg));
+    server.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "sessions" && Array.isArray(parsed.sessions)) {
+            lastSessions = parsed.sessions;
+            ws.send(JSON.stringify({ ...parsed, sessions: applyPatch(parsed.sessions) }));
+            return;
+          }
+        } catch {}
+      }
+      ws.send(msg);
+    });
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: switchFailSess, view: "chat" });
+
+  const chat = frontChat(page);
+  await chat.locator(".model-picker-btn").click();
+  await chat.locator(".model-menu").getByRole("menuitem", { name: /Neon/ }).click();
+
+  const bar = chat.locator(".chat-switch-bar.failed");
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText("Handoff failed: rate limit");
+
+  const directBtn = bar.getByRole("button", { name: "Switch without handoff" });
+  const cancelBtn = bar.getByRole("button", { name: "Cancel" });
+  await expect(directBtn).toBeVisible();
+  await expect(cancelBtn).toBeVisible();
+
+  await directBtn.click();
+  await expect.poll(() => posts.length).toBe(2);
+  expect(posts[1]).toEqual({ kind: "antigravity", model: "gemini-4-neon", skipHandoff: true });
+
+  // Return to failed state to also verify Cancel clears the banner.
+  patch = {
+    switch: {
+      state: "failed",
+      targetKind: "antigravity",
+      targetModel: "gemini-4-neon",
+      targetLabel: "AGY · Neon",
+      mode: "handoff",
+      error: "Handoff failed: rate limit",
+    },
+  };
+  pushSessions();
+  await expect(bar.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await bar.getByRole("button", { name: "Cancel" }).click();
+  await expect.poll(() => deletes).toBe(1);
+  await expect(chat.locator(".chat-switch-bar")).toHaveCount(0);
 });

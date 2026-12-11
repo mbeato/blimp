@@ -185,3 +185,29 @@ test("turnMeta suppresses model change when normalized names match and omits emp
   expect(meta.turnEnds.get("a1")).toBeUndefined();
   expect(meta.modelChanges.size).toBe(0);
 });
+
+test("turnMeta suppresses duplicate auto ModelChangeRow right after an explicit switch notice", () => {
+  const msgs: ChatMessage[] = [
+    { id: "u1", at: 1000, role: "user", text: "first" },
+    { id: "a1", at: 2000, role: "assistant", text: "from opus", model: "claude-opus-5-5" },
+    { id: "seg-0-switch", at: 2500, role: "notice", kind: "switch", text: "Switched to AGY · Neon", file: "notes/2026-12-11/HANDOFF-a.md" },
+    { id: "u2", at: 3000, role: "user", text: "second" },
+    { id: "a2", at: 4000, role: "assistant", text: "from neon", model: "gemini-4-neon" },
+    { id: "sw-4500", at: 4500, role: "notice", kind: "switch", text: "Switched to AGY · Hydrogen", inPlace: true },
+    { id: "u3", at: 5000, role: "user", text: "third" },
+    { id: "a3", at: 6000, role: "assistant", text: "from hydrogen", model: "gemini-4-hydrogen" },
+    { id: "u4", at: 7000, role: "user", text: "fourth" },
+    { id: "a4", at: 8000, role: "assistant", text: "quiet switch", model: "gemini-4-carbon" },
+  ];
+  const list = rows(msgs);
+  const meta = turnMeta(msgs, list, false);
+  expect(meta.modelChanges.size).toBe(1);
+  expect(meta.modelChanges.get("u4")).toEqual({
+    beforeRowId: "u4",
+    from: "Gemini 4 Hydrogen",
+    to: "Gemini 4 Carbon",
+    swatch: "agy",
+  });
+  expect(meta.turnEnds.get("a1")?.footer?.model).toBe("Opus 5.5");
+  expect(meta.turnEnds.get("a2")?.footer?.model).toBe("Gemini 4 Neon");
+});

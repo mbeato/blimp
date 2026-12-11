@@ -190,7 +190,8 @@ export type TurnMeta = {
   turnEnds: Map<string, TurnEnd>;
 };
 
-const isTurnStart = (m: ChatMessage) => (m.role === "user" && !peerMessage(m.text)) || m.role === "compacted";
+const isSwitchNotice = (m: ChatMessage) => m.role === "notice" && m.kind === "switch";
+const isTurnStart = (m: ChatMessage) => (m.role === "user" && !peerMessage(m.text)) || m.role === "compacted" || isSwitchNotice(m);
 
 // Per-row annotations for the chat document: model-change dividers before the turn (or reply) where the answering
 // model switched, and per-turn changed files + footer after the last assistant reply of each completed turn.
@@ -199,7 +200,7 @@ export function turnMeta(messages: ChatMessage[], list: Row[], working: boolean)
   const turnEnds = new Map<string, TurnEnd>();
   const rowIds = new Set(list.map((r) => (r.kind === "steps" ? r.id : r.m.id)));
 
-  // Split messages into turns: each real user prompt (or compaction boundary) begins a new turn.
+  // Split messages into turns: each real user prompt, compaction boundary, or switch notice begins a new turn.
   const turns: ChatMessage[][] = [];
   for (const m of messages) {
     if (isTurnStart(m) || turns.length === 0) turns.push([m]);
@@ -224,7 +225,9 @@ export function turnMeta(messages: ChatMessage[], list: Row[], working: boolean)
 
     for (const m of turn) {
       if (m.at > lastAt) lastAt = m.at;
-      if (m.role === "tool") {
+      if (isSwitchNotice(m)) {
+        prevModel = undefined;
+      } else if (m.role === "tool") {
         steps++;
         if (m.doneAt && m.doneAt > lastAt) lastAt = m.doneAt;
         if (m.diff && !m.error) {

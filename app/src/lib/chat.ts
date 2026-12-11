@@ -32,8 +32,10 @@ export type ChatMessage =
   | { id: string; at: number; role: "shell"; input: string; output?: string }
   | { id: string; at: number; role: "visual"; title: string; visual: string; summary: string; gone?: true }
   | { id: string; at: number; role: "file"; file: string; name: string; image?: true; summary: string; gone?: true }
-  // A line nobody typed (an Antigravity session's): why a reply failed, or a message from another session (its body).
-  | { id: string; at: number; role: "notice"; kind: "error" | "peer"; text: string; body?: string };
+  // A line nobody typed (an Antigravity session's): why a reply failed, or a message from another session (its body),
+  // or an explicit model/tool switch divider.
+  | { id: string; at: number; role: "notice"; kind: "error" | "peer"; text: string; body?: string }
+  | { id: string; at: number; role: "notice"; kind: "switch"; text: string; file?: string; inPlace?: true };
 
 // A message you sent that the log hasn't shown yet. sent: blimpd typed it. failed: it said why not.
 export type Outgoing = { id: string; text: string; files: string[]; state: "sending" | "sent" | "failed"; error?: string };

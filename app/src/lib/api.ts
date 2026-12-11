@@ -21,6 +21,29 @@ export type MarkerColor = "red" | "orange" | "yellow" | "green" | "blue" | "purp
 export type MarkerIcon = "star" | "bolt" | "bug" | "lock" | "flask" | "palette" | "rocket" | "pin";
 export type Marker = { kind: "color"; value: MarkerColor } | { kind: "icon"; value: MarkerIcon };
 
+export type SwitchHarness = "claude" | "glm" | "antigravity";
+export type SwitchState = "writing" | "swapping" | "failed";
+export type SwitchMode = "in-place" | "handoff" | "direct";
+export type SwitchView = {
+  state: SwitchState;
+  targetKind: string;
+  targetModel?: string;
+  targetLabel: string;
+  mode: SwitchMode;
+  error?: string;
+};
+export type SwitchModelOption = {
+  kind: string;
+  model?: string;
+  label: string;
+  pill: string;
+};
+export type SwitchModelGroup = {
+  harness: SwitchHarness;
+  label: string;
+  options: SwitchModelOption[];
+};
+
 export type Session = {
   name: string;
   kind: string; // a Kind's id ("codex-login" for Settings' Codex sign-in)
@@ -58,6 +81,8 @@ export type Session = {
   run?: Run; // a run session's command and the Claude session it's for (older blimpd: absent)
   work?: Work; // its checkout, branch and pull requests (older blimpd: absent)
   assistant?: true; // the assistant's own session (blimpd's assistant.ts; older blimpd: absent)
+  worker?: true; // started in its own worktree under the worker profile (older blimpd: absent)
+  switch?: SwitchView; // in-chat model/tool switch status (blimpd's switcher.ts; older blimpd: absent)
   job?: AssistantJob; // a session the assistant started or messaged: why, and when (older blimpd, or none: absent)
   limit?: { until?: number }; // its turn stopped on a usage limit; until: when the limit resets (ms), if known (older blimpd: absent)
 };
@@ -221,6 +246,18 @@ export class Api {
 
   kinds() {
     return this.json<Kind[]>("/kinds");
+  }
+
+  models() {
+    return this.json<{ groups: SwitchModelGroup[] }>("/models");
+  }
+
+  switchSession(name: string, body: { kind: string; model?: string; skipHandoff?: boolean }) {
+    return this.post<SwitchView | { status: "unchanged" }>(`/sessions/${encodeURIComponent(name)}/switch`, body);
+  }
+
+  async cancelSwitch(name: string) {
+    await this.req(`/sessions/${encodeURIComponent(name)}/switch`, { method: "DELETE" });
   }
 
   // Runs a command Claude handed over, for that Claude session: the new run session's name.
