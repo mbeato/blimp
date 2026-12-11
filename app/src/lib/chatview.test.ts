@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { hasSwitch, pick, pickedKey, prune, readPicked, viewFor, whyNoChat } from "./chatview";
+import { agentName, chatPrompt, hasSwitch, pick, pickedKey, prune, readPicked, viewFor, whyNoChat } from "./chatview";
 
 const claude = { name: "a", kind: "claude", harness: "claude" as const, chat: true as const };
 const codex = { name: "b", kind: "codex", harness: "codex" as const };
@@ -24,9 +24,28 @@ test("agents get the switch, a shell doesn't", () => {
 test("why chat is off", () => {
   expect(whyNoChat(claude)).toBeNull();
   expect(whyNoChat(codex)).toBe("Chat isn't available for Codex yet");
-  expect(whyNoChat(agy)).toBe("Chat isn't available for Antigravity yet");
+  expect(whyNoChat({ ...agy, chat: true })).toBeNull();
+  // blimpd sets chat on every Claude and Antigravity session: one without it is an older blimpd.
+  expect(whyNoChat(agy)).toBe("Update the server to use chat");
   expect(whyNoChat({ kind: "claude", harness: "claude" })).toBe("Update the server to use chat");
   expect(whyNoChat(shell)).toBe("Chat isn't available for this kind of session");
+});
+
+test("the agent a chat is with, by name", () => {
+  expect(agentName(claude)).toBe("Claude");
+  expect(agentName({ kind: "claude-glm", harness: "glm" })).toBe("Claude");
+  expect(agentName(agy)).toBe("Antigravity");
+});
+
+test("the chat's card: the session's prompt, or the terminal card for an Antigravity session that waits", () => {
+  const prompt = { kind: "permission", at: 5, answerable: true };
+  expect(chatPrompt({ ...claude, state: "waiting", prompt })).toBe(prompt);
+  expect(chatPrompt({ ...claude, state: "waiting" })).toBeUndefined();
+  expect(chatPrompt({ ...agy, state: "working" })).toBeUndefined();
+  const note = { status: "question" as const, text: "Wants to run a command", at: 7 };
+  expect(chatPrompt({ ...agy, state: "waiting", stateSince: 6, note })).toEqual({ kind: "other", answerable: false, at: 7, summary: "Wants to run a command" });
+  // Waiting with no note (an older blimpd, or a hook that said so): the card, with no words of its own.
+  expect(chatPrompt({ ...agy, state: "waiting", stateSince: 6 })).toEqual({ kind: "other", answerable: false, at: 6 });
 });
 
 test("the remembered choices: read, set, and forget ended sessions", () => {

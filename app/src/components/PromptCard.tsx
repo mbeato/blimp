@@ -65,6 +65,8 @@ export function PromptCard(props: {
     return (
       <div className={root} data-at={at}>
         <div className="prompt-head">This needs the terminal.</div>
+        {/* What it waits for, when blimpd says (an Antigravity session's note: ChatView's chatPrompt). */}
+        {p.summary && <div className="prompt-sub">{p.summary}</div>}
         <div className="prompt-foot">
           <button className="prompt-btn primary" onClick={props.onTerminal}>
             Open terminal

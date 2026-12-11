@@ -6,6 +6,7 @@ import { useSettings } from "../lib/settings";
 import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
+import { agentName, chatPrompt } from "../lib/chatview";
 import { dayLabel, newMessages, sameDay } from "../lib/chatdoc";
 import { ChatActivity } from "./ChatActivity";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
@@ -122,8 +123,10 @@ export function ChatView(props: {
   // This view's own notice (too many files); the socket's (state.notice) shows in the same line.
   const [local, setLocal] = useState<string | null>(null);
   const live = state.phase === "live";
-  // While Claude asks something the card answers it; blimpd would refuse a message.
-  const asked = !!session.prompt;
+  // While Claude asks something the card answers it; blimpd would refuse a message. An Antigravity session that
+  // waits gets the card that sends you to the terminal (chatPrompt).
+  const prompt = chatPrompt(session);
+  const asked = !!prompt;
   const canSend = live && !uploading && (!!text.trim() || files.length > 0) && !asked;
 
   // Pasted pictures and dropped files go up to ~/.blimp/uploads (the pane's upload) and go with the next message.
@@ -323,7 +326,7 @@ export function ChatView(props: {
                   <div className="chat-status">This session has ended.</div>
                 </div>
               )}
-              {session.prompt && (
+              {prompt && (
                 <div className="chat-r chat-asks">
                   <span className="chat-rail chat-node">
                     <span className="ask" aria-hidden>
@@ -331,8 +334,8 @@ export function ChatView(props: {
                     </span>
                   </span>
                   <PromptCard
-                    key={JSON.stringify(session.prompt)}
-                    prompt={session.prompt}
+                    key={JSON.stringify(prompt)}
+                    prompt={prompt}
                     ready={live}
                     notice={state.notice}
                     // The last notice goes, so a refusal of this answer shows as a new one (and frees the card).
@@ -447,14 +450,14 @@ export function ChatView(props: {
                 <span className="chat-ctx">
                   {model && <span className="chat-ctx-model">{model}</span>}
                   {ctx !== null && (
-                    <span className="chat-meter" title={`${ctx}% of Claude's context is used`}>
+                    <span className="chat-meter" title={`${ctx}% of ${agentName(session)}'s context is used`}>
                       <i style={{ ["--used" as string]: `${ctx}%` }} />
                       {ctx}% context
                     </span>
                   )}
                 </span>
                 {session.state === "working" && !asked && (
-                  <button type="button" className="chat-stop" aria-label="Stop" title="Stop Claude" onClick={() => client.current?.stop()}>
+                  <button type="button" className="chat-stop" aria-label="Stop" title={`Stop ${agentName(session)}`} onClick={() => client.current?.stop()}>
                     <Icon name="stop" />
                     Stop
                   </button>
