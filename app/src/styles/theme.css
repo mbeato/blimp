@@ -61,6 +61,17 @@
   --marker-blue: #5ca4f6;
   --marker-purple: #b18ef2;
 
+  /* Code syntax and diff tokens (Quiet Document). */
+  --t-key: #c792ea;
+  --t-str: #8cc77a;
+  --t-num: #e5c07b;
+  --t-fn: #6fa8e8;
+  --t-type: #5fc4c4;
+  --add-bg: rgba(140, 199, 122, 0.12);
+  --add-fg: #a6dd93;
+  --del-bg: rgba(224, 108, 108, 0.12);
+  --del-fg: #ff8a8a;
+
   /* xterm.js reads these when a terminal opens and when the system theme changes. */
   --term-bg: #1e1f22;
   --term-fg: #dcdce0;
@@ -135,6 +146,16 @@
     --marker-blue: #2374d8;
     --marker-purple: #7d52d4;
 
+    --t-key: #9a3fb8;
+    --t-str: #3b8a2a;
+    --t-num: #9a6a00;
+    --t-fn: #2a63c4;
+    --t-type: #1c8584;
+    --add-bg: rgba(59, 138, 42, 0.09);
+    --add-fg: #2f7a22;
+    --del-bg: rgba(196, 50, 47, 0.08);
+    --del-fg: #b8302d;
+
     --term-bg: #ffffff;
     --term-fg: #1d1d1f;
     --term-cursor: #1d1d1f;
@@ -205,6 +226,16 @@
   --marker-green: #248f50;
   --marker-blue: #2374d8;
   --marker-purple: #7d52d4;
+
+  --t-key: #9a3fb8;
+  --t-str: #3b8a2a;
+  --t-num: #9a6a00;
+  --t-fn: #2a63c4;
+  --t-type: #1c8584;
+  --add-bg: rgba(59, 138, 42, 0.09);
+  --add-fg: #2f7a22;
+  --del-bg: rgba(196, 50, 47, 0.08);
+  --del-fg: #b8302d;
 
   --term-bg: #ffffff;
   --term-fg: #1d1d1f;

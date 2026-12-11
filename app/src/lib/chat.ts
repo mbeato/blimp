@@ -29,6 +29,7 @@ export type ChatState = {
   notice?: string; // why an answer, a stop or a deny wasn't typed ("the question changed")
   draft?: string; // the reply Claude is writing, as plain text off its screen, until the log has it
   queued?: string[]; // the messages Claude Code holds queued, off its screen
+  retryAt?: number; // when the next reconnect attempt runs (ms)
 };
 
 export const initial: ChatState = { phase: "connecting", messages: [], outgoing: [] };
@@ -56,6 +57,12 @@ const noQueue = (s: ChatState): ChatState => {
   return rest;
 };
 
+const noRetry = (s: ChatState): ChatState => {
+  if (s.retryAt === undefined) return s;
+  const { retryAt: _, ...rest } = s;
+  return rest;
+};
+
 // An entry with a known id replaces it in place; a new one goes at the end.
 function merge(list: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
   const out = list.slice();
@@ -74,7 +81,7 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
   switch (f.type) {
     case "history":
       // A sent message is in the log by now, or was before this history's end.
-      return { ...noQueue(noDraft(s)), phase: "live", messages: f.messages, outgoing: s.outgoing.filter((o) => o.state !== "sent") };
+      return { ...noRetry(noQueue(noDraft(s))), phase: "live", messages: f.messages, outgoing: s.outgoing.filter((o) => o.state !== "sent") };
     case "append": {
       // The log only shows typed prompts as user messages, so each one arriving is the oldest sent message, now
       // there. One at a time: a message sent while Claude works is queued, and logged only when its turn comes.
@@ -88,7 +95,7 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
     case "reset":
       return { ...noQueue(noDraft(s)), messages: [] };
     case "unreadable":
-      return { ...s, phase: "unreadable", messages: [] };
+      return { ...noRetry(s), phase: "unreadable", messages: [] };
     case "ack":
       if (!s.outgoing.some((o) => o.id === f.id)) return s;
       return { ...s, outgoing: s.outgoing.map((o) => (o.id === f.id ? { id: o.id, text: o.text, files: o.files, state: "sent" } : o)) };
@@ -107,7 +114,7 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
 
 // 4000: blimpd says the session ended. Anything else is a dropped link, which the client reconnects.
 export function onClosed(s: ChatState, code: number): ChatState {
-  return { ...noQueue(noDraft(s)), phase: code === 4000 ? "ended" : "reconnecting" };
+  return { ...noRetry(noQueue(noDraft(s))), phase: code === 4000 ? "ended" : "reconnecting" };
 }
 
 export function queued(s: ChatState, o: { id: string; text: string; files: string[] }): ChatState {
@@ -142,6 +149,7 @@ function readFrame(data: unknown): Frame | null {
   return null;
 }
 
+const CONNECTING = 0; // WebSocket.CONNECTING
 const OPEN = 1; // WebSocket.OPEN, as a number: a test's stand-in socket has no such constant
 
 export class ChatClient {
@@ -182,11 +190,13 @@ export class ChatClient {
     const url = this.url();
     // No server link yet: wait and try again, as after a drop.
     if (!url) return this.reconnectLater();
+    this.set(noRetry(this.s));
     const ws = new this.Socket(url);
     this.ws = ws;
     ws.onopen = () => {
       if (ws !== this.ws) return;
       this.attempt = 0;
+      this.set(noRetry(this.s));
       // blimpd types an id at most once, so what may or may not have gone before the drop goes again.
       for (const o of this.s.outgoing) if (o.state === "sending") this.write({ type: "input", ...this.input(o) });
     };
@@ -199,14 +209,28 @@ export class ChatClient {
     ws.onclose = (e) => {
       if (ws !== this.ws || this.closed) return;
       this.ws = null;
-      this.set(onClosed(this.s, e.code));
-      if (this.s.phase !== "ended") this.reconnectLater();
+      const next = onClosed(this.s, e.code);
+      if (next.phase === "ended") this.set(next);
+      else this.reconnectLater(next);
     };
   }
 
-  private reconnectLater() {
-    if (this.s.phase !== "reconnecting") this.set({ ...this.s, phase: "reconnecting" });
-    this.timer = setTimeout(() => this.connect(), backoff(this.attempt++));
+  private reconnectLater(base = this.s) {
+    const ms = backoff(this.attempt++);
+    this.set({ ...base, phase: "reconnecting", retryAt: Date.now() + ms });
+    this.timer = setTimeout(() => this.connect(), ms);
+  }
+
+  reconnectNow() {
+    if (this.closed || this.s.phase === "ended") return;
+    if (this.ws && (this.ws.readyState === CONNECTING || this.ws.readyState === OPEN)) return;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.attempt = 0;
+    this.set(noRetry(this.s));
+    this.connect();
   }
 
   private input(o: { id: string; text: string; files: string[] }) {
@@ -271,5 +295,6 @@ export class ChatClient {
     this.timer = null;
     this.ws?.close();
     this.ws = null;
+    this.s = noRetry(this.s);
   }
 }

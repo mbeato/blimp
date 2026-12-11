@@ -1065,6 +1065,39 @@ h2 {
   flex-direction: column;
 }
 
+/* Connection lost banner, pinned above the message list while the chat socket reconnects. */
+.chat-offline {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px var(--pad-r) 6px var(--pad-l);
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--danger);
+}
+
+.chat-offline-retry {
+  color: var(--fg-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-offline-try {
+  margin-left: auto;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--fg);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chat-offline-try:hover {
+  background: var(--selected);
+}
+
 .chat-list {
   flex: 1;
   min-height: 0;
@@ -1116,6 +1149,16 @@ h2 {
   flex: 1;
   height: 1px;
   background: var(--line);
+}
+
+.chat-sep.new {
+  color: var(--unread);
+  font-weight: 500;
+}
+
+.chat-sep.new::after {
+  background: var(--unread);
+  opacity: 0.45;
 }
 
 .chat-msg.compacted {
@@ -1388,6 +1431,44 @@ h2 {
   line-height: 1.6;
   white-space: pre;
   color: var(--fg);
+}
+
+.chat-code .tk {
+  color: var(--t-key);
+}
+
+.chat-code .ts {
+  color: var(--t-str);
+}
+
+.chat-code .tn {
+  color: var(--t-num);
+}
+
+.chat-code .tf {
+  color: var(--t-fn);
+}
+
+.chat-code .tt {
+  color: var(--t-type);
+}
+
+.chat-code .tc {
+  color: var(--fg-faint);
+}
+
+.chat-code .td-add {
+  background: var(--add-bg);
+  color: var(--add-fg);
+  display: inline-block;
+  min-width: 100%;
+}
+
+.chat-code .td-del {
+  background: var(--del-bg);
+  color: var(--del-fg);
+  display: inline-block;
+  min-width: 100%;
 }
 
 /* A reply's Copy and Copy as Markdown, then its time: in the margin, shown on hover and on keyboard focus. */
@@ -1963,9 +2044,39 @@ button.chat-card:hover {
 }
 
 .prompt-option {
-  flex-direction: column;
   align-items: flex-start;
+  gap: 10px;
   padding: 8px 10px;
+}
+
+.prompt-option.selected {
+  border-color: var(--fg-dim);
+  background: var(--selected);
+}
+
+.prompt-option-words {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.prompt-kbd {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--fg-dim);
 }
 
 .prompt-option > span,
@@ -1996,7 +2107,13 @@ button.chat-card:hover {
 }
 
 .prompt-other {
+  align-items: center;
+  gap: 10px;
   padding: 4px 10px;
+}
+
+.prompt-other .prompt-kbd {
+  margin-top: 0;
 }
 
 .prompt-text input,
@@ -2032,6 +2149,12 @@ button.chat-card:hover {
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+.prompt-question.active {
+  margin-left: -10px;
+  padding-left: 8px;
+  border-left: 2px solid var(--fg-dim);
 }
 
 .prompt-card > .prompt-question + .prompt-question {
@@ -2193,9 +2316,119 @@ button.chat-card:hover {
 }
 
 .chat-box-row {
+  position: relative;
   border: 1px solid var(--line-strong);
   border-radius: 10px;
   background: var(--bg-input);
+}
+
+/* "@" mention menu, positioned directly above the message box. */
+.chat-mention {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  width: 320px;
+  max-width: 100%;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+  z-index: 5;
+}
+
+.chat-mention h4 {
+  margin: 4px 8px 2px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg-faint);
+}
+
+.chat-mention-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  text-align: left;
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.chat-mention-item:hover {
+  background: var(--hover);
+}
+
+.chat-mention-item.on {
+  background: var(--selected);
+}
+
+.chat-mention-mk {
+  flex: none;
+  width: 14px;
+  display: grid;
+  place-items: center;
+  color: var(--fg-faint);
+}
+
+.chat-mention-mk .chat-i {
+  width: 13px;
+  height: 13px;
+}
+
+.chat-mention-mk .unread-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.chat-mention-mk .ask {
+  font-size: 11px;
+}
+
+.chat-mention-label {
+  flex: none;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-mention-item .sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fg-faint);
+}
+
+.chat-mention-item kbd {
+  flex: none;
+  margin-left: auto;
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--fg-dim);
+}
+
+.chat-mention-empty {
+  padding: 8px;
+  font-size: 12.5px;
+  color: var(--fg-faint);
 }
 
 .chat-box-row:focus-within {
@@ -2435,6 +2668,7 @@ button.chat-card:hover {
 /* A narrower pane: the margin goes first (a reply's Copy buttons then float at its top right, times are left
    out, Jump to latest moves onto the box), then the rail and the gaps tighten. */
 @container chat (max-width: 760px) {
+  .chat-offline,
   .chat-scroll,
   .chat-notice-row,
   .chat-box {

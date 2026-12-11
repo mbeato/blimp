@@ -1,0 +1,135 @@
+import { useEffect, useRef } from "react";
+import type { Session } from "../lib/api";
+import { baseName } from "../lib/files";
+import { fuzzyFilter } from "../lib/fuzzy";
+import { sessionTitle } from "../lib/sessions";
+import { Icon } from "./ChatIcons";
+import type { Mark } from "./ChatMessageView";
+
+export type MentionItem = {
+  kind: "session" | "file";
+  key: string;
+  label: string;
+  sub?: string;
+  insert: string;
+  mark?: Mark;
+};
+
+export function buildMentionItems(
+  query: string,
+  sessions: Session[],
+  currentSessionName: string,
+  files: string[],
+  markOf: (s: Session) => Mark,
+): MentionItem[] {
+  const otherSessions = sessions.filter((s) => s.name !== currentSessionName);
+  const matchedSessions = fuzzyFilter(otherSessions, query, (s) => `${sessionTitle(s)} ${s.name}`, 4);
+  const matchedFiles = fuzzyFilter(files, query, (f) => f, 8);
+
+  const sessionItems: MentionItem[] = matchedSessions.map((s) => {
+    const title = sessionTitle(s);
+    return {
+      kind: "session",
+      key: `session:${s.name}`,
+      label: title,
+      sub: title !== s.name ? s.name : undefined,
+      insert: s.name,
+      mark: markOf(s),
+    };
+  });
+
+  const fileItems: MentionItem[] = matchedFiles.map((f) => {
+    const slash = f.lastIndexOf("/");
+    return {
+      kind: "file",
+      key: `file:${f}`,
+      label: baseName(f),
+      sub: slash > 0 ? f.slice(0, slash) : undefined,
+      insert: `@${f}`,
+    };
+  });
+
+  return [...sessionItems, ...fileItems];
+}
+
+function SessionMark(props: { mark?: Mark }) {
+  if (props.mark === "waiting") {
+    return (
+      <span className="ask" aria-hidden>
+        ?
+      </span>
+    );
+  }
+  if (props.mark === "unread") return <span className="unread-dot" />;
+  if (props.mark === "working") {
+    return (
+      <span className="state-working">
+        <span className="state-dot" />
+      </span>
+    );
+  }
+  return <span className="state-dot" />;
+}
+
+export function ChatMention(props: {
+  items: MentionItem[];
+  active: number;
+  loading?: boolean;
+  onHover: (index: number) => void;
+  onPick: (item: MentionItem) => void;
+}) {
+  const activeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    activeRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [props.active, props.items.length]);
+
+  const sessions = props.items.filter((i) => i.kind === "session");
+  const files = props.items.filter((i) => i.kind === "file");
+
+  const renderItem = (item: MentionItem, idx: number) => {
+    const on = idx === props.active;
+    return (
+      <button
+        key={item.key}
+        ref={on ? activeRef : undefined}
+        type="button"
+        role="option"
+        aria-selected={on}
+        className={"chat-mention-item" + (on ? " on" : "")}
+        onMouseDown={(e) => e.preventDefault()}
+        onMouseEnter={() => props.onHover(idx)}
+        onClick={() => props.onPick(item)}
+      >
+        <span className="chat-mention-mk">
+          {item.kind === "session" ? <SessionMark mark={item.mark} /> : <Icon name="read" />}
+        </span>
+        <span className="chat-mention-label">{item.label}</span>
+        {item.sub && <span className="sub">{item.sub}</span>}
+        {on && <kbd aria-hidden="true">⏎</kbd>}
+      </button>
+    );
+  };
+
+  return (
+    <div className="chat-mention" role="listbox" aria-label="Mention">
+      {props.items.length === 0 ? (
+        <div className="chat-mention-empty">{props.loading ? "Loading files…" : "No matches"}</div>
+      ) : (
+        <>
+          {sessions.length > 0 && (
+            <>
+              <h4>Sessions</h4>
+              {sessions.map((item, i) => renderItem(item, i))}
+            </>
+          )}
+          {files.length > 0 && (
+            <>
+              <h4>Files</h4>
+              {files.map((item, i) => renderItem(item, sessions.length + i))}
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

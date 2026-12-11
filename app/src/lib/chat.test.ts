@@ -209,3 +209,90 @@ test("an Antigravity session's notice lines are kept; a role this app doesn't kn
   expect(c.state.messages).toEqual([error, peer] as any);
   c.close();
 });
+
+test("retryAt is set when a disconnect schedules a retry, and cleared on reconnect, live, ended and close", () => {
+  FakeSocket.all = [];
+  const states: ChatState[] = [];
+  const c = new ChatClient(() => "ws://x/chat", (s) => states.push(s), { WebSocket: FakeSocket as any, id: () => "m1" });
+  const ws1 = FakeSocket.all[0];
+  ws1.open();
+  ws1.frame({ type: "history", messages: [] });
+  expect(c.state.retryAt).toBeUndefined();
+
+  const before = Date.now();
+  ws1.onclose?.({ code: 1006 });
+  expect(c.state.phase).toBe("reconnecting");
+  expect(c.state.retryAt).toBeGreaterThanOrEqual(before + 900);
+  expect(c.state.retryAt).toBeLessThanOrEqual(Date.now() + 1500);
+  expect(states[states.length - 1].retryAt).toBe(c.state.retryAt);
+
+  // reconnectNow clears retryAt immediately and opens a new socket
+  c.reconnectNow();
+  expect(FakeSocket.all).toHaveLength(2);
+  expect(c.state.retryAt).toBeUndefined();
+
+  const ws2 = FakeSocket.all[1];
+  ws2.open();
+  ws2.frame({ type: "history", messages: [] });
+  expect(c.state.phase).toBe("live");
+  expect(c.state.retryAt).toBeUndefined();
+
+  // Ended (4000) does not schedule a retry or set retryAt
+  ws2.onclose?.({ code: 4000 });
+  expect(c.state.phase).toBe("ended");
+  expect(c.state.retryAt).toBeUndefined();
+  c.close();
+
+  // Pure transitions clear retryAt too
+  const withRetry: ChatState = { ...live(), phase: "reconnecting", retryAt: 12345 };
+  expect(onFrame(withRetry, { type: "history", messages: [] }).retryAt).toBeUndefined();
+  expect(onFrame(withRetry, { type: "unreadable" }).retryAt).toBeUndefined();
+  expect(onClosed(withRetry, 4000).retryAt).toBeUndefined();
+});
+
+test("close clears retryAt and cancels the pending retry", () => {
+  FakeSocket.all = [];
+  const c = new ChatClient(() => null, () => {}, { WebSocket: FakeSocket as any, id: () => "m1" });
+  expect(c.state.phase).toBe("reconnecting");
+  expect(typeof c.state.retryAt).toBe("number");
+  c.close();
+  expect(c.state.retryAt).toBeUndefined();
+  c.reconnectNow();
+  expect(FakeSocket.all).toHaveLength(0);
+});
+
+test("reconnectNow cancels the backoff timer, resets attempt backoff, and ignores open/connecting/ended sockets", () => {
+  FakeSocket.all = [];
+  const c = new ChatClient(() => "ws://x/chat", () => {}, { WebSocket: FakeSocket as any, id: () => "m1" });
+  const ws1 = FakeSocket.all[0];
+  // Socket is CONNECTING (readyState 0): reconnectNow does nothing
+  c.reconnectNow();
+  expect(FakeSocket.all).toHaveLength(1);
+
+  // Socket is OPEN (readyState 1): reconnectNow does nothing
+  ws1.open();
+  c.reconnectNow();
+  expect(FakeSocket.all).toHaveLength(1);
+
+  // Drop socket twice to escalate backoff (1000ms -> 2000ms)
+  ws1.onclose?.({ code: 1006 });
+  expect(c.state.retryAt).toBeDefined();
+  c.reconnectNow();
+  expect(FakeSocket.all).toHaveLength(2);
+  expect(c.state.retryAt).toBeUndefined();
+
+  // Because reconnectNow reset attempt to 0, the next drop uses 1000ms backoff again (not 2000ms)
+  const before = Date.now();
+  FakeSocket.all[1].onclose?.({ code: 1006 });
+  expect(c.state.retryAt).toBeGreaterThanOrEqual(before + 900);
+  expect(c.state.retryAt).toBeLessThanOrEqual(Date.now() + 1500);
+
+  // Reconnect and end with 4000: reconnectNow does nothing once ended
+  c.reconnectNow();
+  expect(FakeSocket.all).toHaveLength(3);
+  FakeSocket.all[2].onclose?.({ code: 4000 });
+  expect(c.state.phase).toBe("ended");
+  c.reconnectNow();
+  expect(FakeSocket.all).toHaveLength(3);
+  c.close();
+});

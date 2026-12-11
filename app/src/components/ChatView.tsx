@@ -8,8 +8,10 @@ import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
 import { agentName, chatPrompt, isQueued } from "../lib/chatview";
 import { dayLabel, newMessages, sameDay } from "../lib/chatdoc";
+import { insertMention, markLastShown, mentionAt, readLastShown, sinceYouLeftFirst } from "../lib/chatrules";
 import { sessionTitle } from "../lib/sessions";
 import { ChatActivity, ChatJobs } from "./ChatActivity";
+import { ChatMention, buildMentionItems, type MentionItem } from "./ChatMention";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { Icon } from "./ChatIcons";
 import { PromptCard } from "./PromptCard";
@@ -60,11 +62,20 @@ export function ChatView(props: {
     };
   }, [props.visible, session.name]);
 
+  // When the server link comes back up, retry a reconnecting chat socket right away instead of waiting out backoff.
+  useEffect(() => {
+    if (props.link.status === "connected" && client.current?.state.phase === "reconnecting") {
+      client.current.reconnectNow();
+    }
+  }, [props.link.status]);
+
   // Follows the end while you're there; scrolled up, it stays put and Latest brings you back.
   const scroller = useRef<HTMLDivElement>(null);
   const items = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const [away, setAway] = useState(false);
+  const awayRef = useRef(false);
+  awayRef.current = away;
   // How many messages there were when you scrolled up: Jump to latest counts the ones after.
   const [awayAt, setAwayAt] = useState(0);
   const count = useRef(0);
@@ -129,9 +140,72 @@ export function ChatView(props: {
   // blimpd serves a file's bytes only with the token in a header, which an <img> can't send: the name only.
   const fileUrl = useCallback(() => null, []);
 
+  // "New since you left" divider: snapshot lastShown + unread when a visit begins (becoming visible or regaining
+  // window focus), before /seen clears unread or markLastShown advances the timestamp.
+  const sessionKey = `${props.link.key}/${session.name}`;
+  const sessionKeyRef = useRef(sessionKey);
+  sessionKeyRef.current = sessionKey;
+  const unreadRef = useRef(session.unread === true);
+  unreadRef.current = session.unread === true;
+  const [sinceId, setSinceId] = useState<string | undefined>(undefined);
+  const visit = useRef<{ from: number | undefined; unread: boolean; placed: boolean }>({
+    from: undefined,
+    unread: false,
+    placed: false,
+  });
+  const [visitSeq, setVisitSeq] = useState(0);
+  // Latch unread=true if observed before the divider is placed for this visit (before /seen clears it).
+  if (props.visible && !visit.current.placed && session.unread === true) {
+    visit.current.unread = true;
+  }
+  useEffect(() => {
+    if (!props.visible) return;
+    visit.current = {
+      from: readLastShown()[sessionKey],
+      unread: visit.current.unread || unreadRef.current,
+      placed: false,
+    };
+    setVisitSeq((n) => n + 1);
+    return () => {
+      if (visit.current.placed) markLastShown(sessionKey);
+      visit.current.unread = false;
+    };
+  }, [props.visible, sessionKey]);
+  useEffect(() => {
+    if (!props.visible) return;
+    const onBlur = () => markLastShown(sessionKeyRef.current);
+    const onFocus = () => {
+      visit.current = {
+        from: readLastShown()[sessionKeyRef.current],
+        unread: unreadRef.current,
+        placed: false,
+      };
+      setVisitSeq((n) => n + 1);
+    };
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [props.visible]);
+  useEffect(() => {
+    if (!props.visible || state.messages.length === 0) return;
+    if (!visit.current.placed) {
+      setSinceId(sinceYouLeftFirst(state.messages, visit.current.from, visit.current.unread));
+      visit.current.placed = true;
+      markLastShown(sessionKey);
+      return;
+    }
+    if (!awayRef.current && (typeof document === "undefined" || document.hasFocus())) {
+      markLastShown(sessionKey);
+    }
+  }, [props.visible, sessionKey, state.messages, visitSeq]);
+
   // The message box. What's typed and attached stays while the socket reconnects, and while the terminal shows.
   const box = useRef<HTMLTextAreaElement>(null);
   const [text, setText] = useState("");
+  const [caretPos, setCaretPos] = useState(0);
   const [files, setFiles] = useState<string[]>([]);
   const [uploading, setUploading] = useState(0);
   // Files attached or on their way up, against MAX_FILES.
@@ -185,6 +259,7 @@ export function ChatView(props: {
       const a = el.selectionStart;
       caret.current = a + s.length;
       setText(el.value.slice(0, a) + s + el.value.slice(el.selectionEnd));
+      setCaretPos(a + s.length);
       el.focus();
     };
     props.pastes.set(name, paste);
@@ -197,6 +272,7 @@ export function ChatView(props: {
     const next = v ? v + "\n" + t : t;
     caret.current = next.length;
     setText(next);
+    setCaretPos(next.length);
     el.focus();
   };
   useLayoutEffect(() => {
@@ -205,13 +281,75 @@ export function ChatView(props: {
     caret.current = null;
   }, [text]);
 
+  // "@" mention menu in the message box: sessions in this folder and project files (lazily fetched).
+  const rawMention = mentionAt(text, caretPos);
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (dismissedAt !== null && (!rawMention || rawMention.start !== dismissedAt)) {
+      setDismissedAt(null);
+    }
+  }, [rawMention?.start, dismissedAt]);
+  const mention = rawMention && dismissedAt !== rawMention.start ? rawMention : null;
+  const mentionOpen = mention !== null;
+  const [projectFiles, setProjectFiles] = useState<{ dir: string; files: string[] } | null>(null);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+  const linkConnected = props.link.status === "connected";
+  useEffect(() => {
+    setProjectFiles(null);
+  }, [session.dir, linkConnected]);
+  useEffect(() => {
+    if (!mentionOpen || !session.dir || !props.link.api || projectFiles?.dir === session.dir) return;
+    let cancelled = false;
+    const dir = session.dir;
+    setLoadingFiles(true);
+    void props.link.api
+      .fsFiles(dir)
+      .then(
+        (r) => {
+          if (!cancelled) setProjectFiles({ dir, files: r.files });
+        },
+        () => {
+          if (!cancelled) setProjectFiles({ dir, files: [] });
+        },
+      )
+      .finally(() => {
+        if (!cancelled) setLoadingFiles(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mentionOpen, session.dir, props.link.api, projectFiles?.dir]);
+  const mentionItems = useMemo(
+    () =>
+      mention
+        ? buildMentionItems(mention.query, props.sessions, session.name, projectFiles?.dir === session.dir ? projectFiles.files : [], markOf)
+        : [],
+    [mention?.query, mentionOpen, props.sessions, session.name, projectFiles, session.dir],
+  );
+  const [mentionIndex, setMentionIndex] = useState(0);
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mention?.start, mention?.query]);
+  const activeMentionIndex = mentionItems.length > 0 ? Math.min(mentionIndex, mentionItems.length - 1) : 0;
+  const pickMention = (item: MentionItem) => {
+    if (!mention) return;
+    const next = insertMention(text, mention, item.insert);
+    caret.current = next.caret;
+    setText(next.text);
+    setCaretPos(next.caret);
+    box.current?.focus();
+  };
+
   const send = () => {
     const c = client.current;
     if (!c || !canSend) return;
     c.clearNotice();
     setLocal(null);
+    setSinceId(undefined);
+    markLastShown(sessionKey);
     c.send(text.trim(), files);
     setText("");
+    setCaretPos(0);
     setFiles([]);
     held.current = 0;
     stick.current = true;
@@ -243,14 +381,16 @@ export function ChatView(props: {
   const pending = pendingTools(state.messages, working && !asked);
   const doing = activity({ messages: state.messages, working, draft: !!state.draft, asked, jobs: session.jobs });
   const doingAny = doing.front.length + doing.back.length > 0;
-  // How long each has run, counted on once a second while either shows anything.
+  const reconnecting = state.phase === "reconnecting";
+  // How long each has run (or reconnect countdown), ticked once a second while needed.
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (!doingAny || !props.visible) return;
+    if ((!doingAny && !reconnecting) || !props.visible) return;
     setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
-  }, [doingAny, props.visible]);
+  }, [doingAny, reconnecting, props.visible]);
+  const retrySecs = reconnecting && state.retryAt ? Math.max(0, Math.ceil((state.retryAt - Date.now()) / 1000)) : 0;
 
   // The rows, each day's first under a day line.
   const list = rows(state.messages, pending);
@@ -277,6 +417,15 @@ export function ChatView(props: {
       }}
     >
       <LinksContext value={links}>
+        {reconnecting && (
+          <div className="chat-offline" role="alert">
+            <span>Connection lost</span>
+            <span className="chat-offline-retry">{retrySecs > 0 ? `Trying again in ${retrySecs}s` : "Trying again…"}</span>
+            <button type="button" className="chat-offline-try" onClick={() => client.current?.reconnectNow()}>
+              Try now
+            </button>
+          </div>
+        )}
         <div className="chat-scroll">
           <div className="chat-list" ref={scroller} onScroll={onScroll}>
             <div className="chat-items" ref={items}>
@@ -284,11 +433,17 @@ export function ChatView(props: {
                 const at = rowAt(r);
                 const day = at > 0 && (!lastAt || !sameDay(lastAt, at));
                 if (at > 0) lastAt = at;
+                const since = !!sinceId && (r.kind === "steps" ? r.tools.some((t) => t.id === sinceId) : r.m.id === sinceId);
                 return (
                   <Fragment key={r.kind === "steps" ? r.id : r.m.id}>
                     {day && (
                       <div className="chat-r chat-day">
                         <div className="chat-sep">{dayLabel(at, today)}</div>
+                      </div>
+                    )}
+                    {since && (
+                      <div className="chat-r chat-day chat-since">
+                        <div className="chat-sep new">New since you left</div>
                       </div>
                     )}
                     {r.kind === "steps" ? <StepsRow tools={r.tools} /> : <ChatMessageView m={r.m} onOpenVisual={openVisual} fileUrl={fileUrl} />}
@@ -332,11 +487,6 @@ export function ChatView(props: {
                   </div>
                 </div>
               )}
-              {state.phase === "reconnecting" && (
-                <div className="chat-r">
-                  <div className="chat-status">Reconnecting…</div>
-                </div>
-              )}
               {state.phase === "ended" && (
                 <div className="chat-r">
                   <div className="chat-status">This session has ended.</div>
@@ -353,6 +503,7 @@ export function ChatView(props: {
                     key={JSON.stringify(prompt)}
                     prompt={prompt}
                     ready={live}
+                    active={props.visible && props.focused}
                     notice={state.notice}
                     // The last notice goes, so a refusal of this answer shows as a new one (and frees the card).
                     onAnswer={(a) => (client.current?.clearNotice(), client.current?.answer(a))}
@@ -433,6 +584,15 @@ export function ChatView(props: {
         <div className="chat-r">
           <div className="chat-span">
             <div className="chat-box-row">
+              {mention && (
+                <ChatMention
+                  items={mentionItems}
+                  active={activeMentionIndex}
+                  loading={loadingFiles}
+                  onHover={setMentionIndex}
+                  onPick={pickMention}
+                />
+              )}
               {files.length > 0 && (
                 <div className="chat-files">
                   {files.map((f) => (
@@ -451,8 +611,38 @@ export function ChatView(props: {
                 placeholder={asked ? "Answer the question above first" : "Message"}
                 rows={1}
                 value={text}
-                onChange={(e) => setText(e.target.value)}
+                onChange={(e) => {
+                  setText(e.target.value);
+                  setCaretPos(e.target.selectionStart ?? e.target.value.length);
+                }}
+                onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
+                onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
+                onSelect={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
                 onKeyDown={(e) => {
+                  if (mention && !e.nativeEvent.isComposing) {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setDismissedAt(mention.start);
+                      return;
+                    }
+                    if (mentionItems.length > 0) {
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setMentionIndex((i) => (i + 1) % mentionItems.length);
+                        return;
+                      }
+                      if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setMentionIndex((i) => (i - 1 + mentionItems.length) % mentionItems.length);
+                        return;
+                      }
+                      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                        e.preventDefault();
+                        pickMention(mentionItems[activeMentionIndex]);
+                        return;
+                      }
+                    }
+                  }
                   // Enter sends, ⇧Enter is a new line, and Enter that ends an input method's composing is the method's.
                   if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
                   e.preventDefault();
@@ -490,6 +680,7 @@ export function ChatView(props: {
               <div className="chat-hints">
                 <span>Enter to send</span>
                 <span>Shift+Enter for a new line</span>
+                <span>@ to mention</span>
               </div>
             )}
           </div>

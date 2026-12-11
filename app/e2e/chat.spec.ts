@@ -16,8 +16,15 @@ const linking = `blimpe2e-chatlink-${process.pid}`;
 const linked = `blimpe2e-chatlinked-${process.pid}`;
 const scrolling = `blimpe2e-chatscroll-${process.pid}`;
 const coding = `blimpe2e-chatcode-${process.pid}`;
+const sinceSess = `blimpe2e-chatsince-${process.pid}`;
+const sinceOther = `blimpe2e-chatsinceo-${process.pid}`;
+const mentionSess = `blimpe2e-chatmention-${process.pid}`;
+const mentionPeer = `blimpe2e-chatmentionp-${process.pid}`;
+const syntaxSess = `blimpe2e-chatsyntax-${process.pid}`;
 
-test.afterAll(() => [name, shell, steps, drafting, jobbing, agenting, queueing, linking, linked, scrolling, coding].forEach(killSession));
+test.afterAll(() =>
+  [name, shell, steps, drafting, jobbing, agenting, queueing, linking, linked, scrolling, coding, sinceSess, sinceOther, mentionSess, mentionPeer, syntaxSess].forEach(killSession),
+);
 test.afterEach(() => notWaiting(name));
 
 test("a Claude session opens as chat, shows its conversation, and follows new replies", async ({ page }) => {
@@ -479,4 +486,247 @@ test("a code block's Copy copies its code, and a reply copies as plain text or a
   await expect.poll(copied).toBe(reply);
   await row.getByRole("button", { name: "Copy", exact: true }).click();
   await expect.poll(copied).toMatch(/^Run this:\n+bun test --watch\necho done\s*$/);
+});
+
+test("New since you left divider appears above the first new message in an unread chat and clears on send", async ({ page }) => {
+  const dir = fixtureDir("chat-since");
+  const now = Date.now();
+  fakeClaude(sinceSess, dir, [
+    { ...asked("Earlier question"), timestamp: new Date(now - 60_000).toISOString() },
+    { ...said("Earlier answer"), timestamp: new Date(now - 30_000).toISOString() },
+    { ...said("New reply while you were away"), timestamp: new Date(now + 1_000).toISOString() },
+  ]);
+  startSession(sinceOther, dir);
+
+  const lastShown = now - 10_000;
+  await page.addInitScript(
+    ({ key, at }) => {
+      localStorage.removeItem("blimp.sessionViews/localhost");
+      localStorage.setItem("blimp.chatLastShown", JSON.stringify({ [key]: at }));
+    },
+    { key: `localhost/${sinceSess}`, at: lastShown },
+  );
+
+  await openApp(page, { dir, session: sinceOther, view: "chat" });
+  await page.bringToFront();
+  const row = sessionRow(page, sinceSess);
+  await expect(row.locator(".unread-dot")).toBeVisible({ timeout: 5000 });
+  await row.locator(".srow-main").click();
+
+  const chat = frontChat(page);
+  const divider = chat.locator(".chat-since .chat-sep.new");
+  await expect(divider).toHaveText("New since you left");
+  const order = await chat.locator(".chat-items").evaluate((el) => {
+    const text = el.textContent ?? "";
+    return {
+      oldIdx: text.indexOf("Earlier answer"),
+      divIdx: text.indexOf("New since you left"),
+      newIdx: text.indexOf("New reply while you were away"),
+    };
+  });
+  expect(order.oldIdx).toBeGreaterThanOrEqual(0);
+  expect(order.divIdx).toBeGreaterThan(order.oldIdx);
+  expect(order.newIdx).toBeGreaterThan(order.divIdx);
+
+  const box = chat.getByLabel("Message");
+  await box.fill("Thanks for the update");
+  await box.press("Enter");
+  await expect(chat.locator(".chat-since")).toHaveCount(0);
+});
+
+test("top disconnect banner shows countdown when chat socket drops and Try now reconnects", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  let drop = false;
+  let activeWs: { close: () => void } | null = null;
+  await page.routeWebSocket(/\/sessions\/[^/]+\/chat/, (ws) => {
+    if (drop) {
+      setTimeout(() => ws.close(), 20);
+      return;
+    }
+    activeWs = ws;
+    ws.connectToServer();
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+  const chat = frontChat(page);
+  await expect(chat.locator(".chat-msg.user")).toBeVisible();
+  await expect(chat.locator(".chat-offline")).toHaveCount(0);
+
+  drop = true;
+  activeWs!.close();
+
+  const banner = chat.locator(".chat-offline");
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText("Connection lost");
+  await expect(banner.locator(".chat-offline-retry")).toHaveText(/Trying again in \d+s/);
+
+  drop = false;
+  await banner.getByRole("button", { name: "Try now" }).click();
+  await expect(banner).toHaveCount(0, { timeout: 5000 });
+});
+
+test("code blocks render syntax highlight tokens and Copy copies the exact raw code", async ({ page, context, browserName }) => {
+  if (browserName === "webkit") {
+    await page.addInitScript(() => {
+      (window as any).__copied = "";
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (s: string) => {
+            (window as any).__copied = s;
+          },
+        },
+        configurable: true,
+      });
+    });
+  } else {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  }
+  const copied = () =>
+    browserName === "webkit"
+      ? page.evaluate(() => (window as any).__copied as string)
+      : page.evaluate(() => navigator.clipboard.readText());
+
+  const dir = fixtureDir("chat-syntax");
+  const rawCode = 'const answer = 42;\n// greeting\nexport function greet(name: string) {\n  return "hello " + name;\n}\n';
+  fakeClaude(syntaxSess, dir, [asked("Show a TS example"), said("```ts\n" + rawCode + "```")]);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: syntaxSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const code = chat.locator(".chat-code");
+  await expect(code.locator(".tk").first()).toBeVisible();
+  await expect(code.locator(".ts").first()).toBeVisible();
+  await expect(code.locator(".tn").first()).toBeVisible();
+  await expect(code.locator(".tf").first()).toBeVisible();
+  await expect(code.locator(".tc").first()).toBeVisible();
+
+  await code.getByRole("button", { name: "Copy code" }).click();
+  await expect.poll(copied).toBe(rawCode);
+});
+
+test("typing @ opens the mention menu with project files, filters, and Enter inserts without sending", async ({ page }) => {
+  const dir = fixtureDir("chat-mention");
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "alpha-notes.md"), "# notes\n");
+  writeFileSync(join(dir, "src", "beta-widget.ts"), "export const x = 1;\n");
+  fakeClaude(mentionPeer, dir, [asked("Fix billing"), said("Working on it.")]);
+  fakeClaude(mentionSess, dir, [asked("Check files"), said("Ready.")]);
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: mentionSess, view: "chat" });
+
+  const chat = frontChat(page);
+  await expect(chat.locator(".chat-msg.assistant")).toBeVisible();
+  const box = chat.getByLabel("Message");
+  await box.click();
+  await box.type("check @");
+
+  const menu = chat.locator(".chat-mention");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("option", { name: /beta-widget\.ts/ })).toBeVisible();
+  await expect(menu.getByRole("option", { name: /Fix billing/ })).toBeVisible();
+
+  await box.type("beta");
+  await expect(menu.getByRole("option")).toHaveCount(1);
+  await expect(menu.getByRole("option").first()).toContainText("beta-widget.ts");
+  await expect(menu.getByRole("option").first().locator(".sub")).toHaveText("src");
+
+  await box.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(box).toHaveValue("check @src/beta-widget.ts ");
+  await expect(box).toBeFocused();
+  await expect(chat.locator(".chat-msg.user.pending")).toHaveCount(0);
+
+  await box.type("@");
+  await expect(menu).toBeVisible();
+  await box.press("Escape");
+  await expect(menu).toHaveCount(0);
+});
+
+test("question cards support number keys and Enter for single-choice and multi-select", async ({ page }) => {
+  const dir = fixtureDir("chat");
+  const answers: any[] = [];
+  await page.routeWebSocket(/\/sessions\/[^/]+\/chat/, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "answer") answers.push(parsed);
+        } catch {}
+      }
+      server.send(msg);
+    });
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: name, view: "chat" });
+
+  const chat = frontChat(page);
+  waiting(
+    name,
+    questionHook([
+      {
+        question: "Which runtime?",
+        header: "Runtime",
+        multiSelect: false,
+        options: [{ label: "Bun" }, { label: "Node" }],
+      },
+    ]),
+  );
+
+  const card = chat.locator(".prompt-card.question");
+  await expect(card).toContainText("Which runtime?");
+  const options = card.locator(".prompt-option");
+  await expect(options.nth(0).locator(".prompt-kbd")).toHaveText("1");
+  await expect(options.nth(1).locator(".prompt-kbd")).toHaveText("2");
+  await expect(options.nth(0)).toBeEnabled();
+
+  const submit = card.getByRole("button", { name: "Submit" });
+  await expect(submit).toBeDisabled();
+
+  await page.keyboard.press("2");
+  await expect(options.nth(1)).toHaveClass(/\bselected\b/);
+  await expect(options.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(submit).toBeEnabled();
+  expect(answers).toHaveLength(0);
+
+  await page.keyboard.press("Enter");
+  await expect(submit).toBeDisabled();
+  await expect.poll(() => answers.length).toBe(1);
+  expect(answers[0]).toMatchObject({ type: "answer", pick: 1, label: "Node" });
+
+  waiting(
+    name,
+    questionHook([
+      {
+        question: "Which toppings?",
+        header: "Toppings",
+        multiSelect: true,
+        options: [{ label: "Salt" }, { label: "Pepper" }, { label: "Chili" }],
+      },
+    ]),
+  );
+  await expect(card).toContainText("Which toppings?");
+  await expect(card.getByRole("button", { name: "Dismiss" })).toBeEnabled();
+  await expect(card.getByLabel("Salt")).not.toBeChecked();
+  await expect(card.getByLabel("Pepper")).not.toBeChecked();
+
+  await page.keyboard.press("1");
+  await page.keyboard.press("2");
+  await expect(card.getByLabel("Salt")).toBeChecked();
+  await expect(card.getByLabel("Pepper")).toBeChecked();
+  await expect(card.getByLabel("Chili")).not.toBeChecked();
+  await expect(card.getByRole("button", { name: "Submit" })).toBeEnabled();
+  expect(answers).toHaveLength(1);
+
+  await page.keyboard.press("Enter");
+  await expect(card.getByRole("button", { name: "Submit" })).toBeDisabled();
+  await expect.poll(() => answers.length).toBe(2);
+  expect(answers[1]).toMatchObject({
+    type: "answer",
+    answers: [{ picks: [0, 1] }],
+    labels: [["Salt", "Pepper"]],
+  });
 });
