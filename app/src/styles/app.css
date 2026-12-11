@@ -1129,6 +1129,10 @@ h2 {
   margin-top: 20px;
 }
 
+.chat-items > .chat-foot-row {
+  margin-top: 8px;
+}
+
 .chat-msg {
   min-width: 0;
   overflow-wrap: break-word;
@@ -1637,6 +1641,31 @@ h2 {
   flex: none;
 }
 
+.chat-step-diff {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  flex: none;
+  font-size: 0.923em;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-step-dur {
+  margin-left: auto;
+  flex: none;
+  font-size: 0.923em;
+  color: var(--fg-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat .plus {
+  color: var(--add-fg);
+}
+
+.chat .minus {
+  color: var(--del-fg);
+}
+
 .chat-step.error,
 .chat-msg.tool.error .chat-node {
   color: var(--danger);
@@ -1693,6 +1722,12 @@ h2 {
   color: var(--fg-faint);
 }
 
+.chat-steps-dur {
+  flex: none;
+  color: var(--fg-faint);
+  font-variant-numeric: tabular-nums;
+}
+
 .chat-steps-failed {
   flex: none;
   color: var(--danger);
@@ -1738,6 +1773,309 @@ h2 {
 
 .chat-peer-body.plain {
   white-space: pre-wrap;
+}
+
+/* End-of-turn changed files chips and inline diff preview (components/ChatCards.tsx). */
+.chat-changed {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.chat-changed-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chat-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-side);
+  font-size: 0.857em;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+
+.chat-file-chip .chat-i {
+  width: 12px;
+  height: 12px;
+  color: var(--fg-faint);
+}
+
+.chat-file-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-file-chip:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.chat-file-chip.open {
+  border-color: var(--line-strong);
+  background: var(--selected);
+  color: var(--fg);
+}
+
+.chat-diff {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-side);
+}
+
+.chat-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 6px 0 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.857em;
+  color: var(--fg-dim);
+}
+
+.chat-diff-file {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.92em;
+}
+
+.chat-diff-open {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 0.92em;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+
+.chat-diff-open:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.chat-diff-lines {
+  overflow-x: auto;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.857em;
+  line-height: 1.55;
+}
+
+.chat-diff-lines > div {
+  display: flex;
+  white-space: pre;
+  padding-right: 10px;
+  min-width: max-content;
+}
+
+.chat-diff-lines span.g {
+  flex: none;
+  width: 22px;
+  text-align: center;
+  color: var(--fg-faint);
+  user-select: none;
+}
+
+.chat-diff-lines .add {
+  background: var(--add-bg);
+}
+
+.chat-diff-lines .add span.g {
+  color: var(--add-fg);
+}
+
+.chat-diff-lines .del {
+  background: var(--del-bg);
+}
+
+.chat-diff-lines .del span.g {
+  color: var(--del-fg);
+}
+
+.chat-diff-lines .hunk {
+  color: var(--fg-faint);
+  background: var(--hover);
+}
+
+.chat-diff-lines .ctx {
+  color: var(--fg-dim);
+}
+
+.chat-diff-lines .more {
+  color: var(--fg-faint);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
+  font-size: 0.92em;
+  padding: 3px 10px 3px 22px;
+}
+
+/* Helper agent card (a.html:316-320). */
+.chat-node.done {
+  color: var(--add-fg);
+}
+
+.chat-node.error {
+  color: var(--danger);
+}
+
+.chat-agent-row > .chat-node {
+  margin-top: 8px;
+}
+
+.chat-agent-card {
+  display: flex;
+  flex-direction: column;
+  max-width: 600px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-side);
+  overflow: hidden;
+}
+
+.chat-agent-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px 8px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-agent-head:hover {
+  background: var(--hover);
+}
+
+.chat-agent-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.chat-agent-title {
+  font-size: 0.929em;
+  font-weight: 500;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-agent-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 0.857em;
+  color: var(--fg-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-agent-card.failed .chat-agent-status {
+  color: var(--danger);
+}
+
+.chat-agent-status-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-agent-dur {
+  flex: none;
+  margin-left: auto;
+}
+
+.chat-agent-head .chat-chev.open {
+  transform: rotate(90deg);
+}
+
+.chat-agent-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+}
+
+.chat-agent-body pre {
+  max-height: 280px;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 0.857em;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  color: var(--fg-dim);
+}
+
+/* Turn footer: swatch + model, duration, steps (a.html:278-281). */
+.chat-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.857em;
+  color: var(--fg-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-swatch {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--fg-faint);
+}
+
+.chat-swatch.claude {
+  background: var(--pill-claude-fg);
+}
+
+.chat-swatch.glm {
+  background: var(--pill-glm-fg);
+}
+
+.chat-swatch.codex {
+  background: var(--pill-codex-fg);
+}
+
+.chat-swatch.agy {
+  background: var(--pill-agy-fg);
+}
+
+/* Model change divider (a.html:323-324). */
+.chat-model-change {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.893em;
+  color: var(--fg-dim);
+}
+
+.chat-model-change .was {
+  color: var(--fg-faint);
 }
 
 /* A ! command you ran: your block in code type, its output under it. */
@@ -2530,6 +2868,11 @@ button.chat-card:hover {
 
 .chat-ctx-model {
   color: var(--fg-dim);
+}
+
+.chat-ctx-effort,
+.chat-ctx-cost {
+  flex: none;
 }
 
 .chat-meter {

@@ -917,6 +917,7 @@ export function TerminalPane(props: {
                     focused={props.front && i === p.focus}
                     onTerminal={() => setView(name, "terminal")}
                     onOpenVisual={(id, title) => link.openVisual({ id, title, session: name, dir, source: id, at: Date.now() })}
+                    onOpenPath={props.onOpenPath}
                     upload={uploadAll}
                     drops={chatDrops}
                     pastes={chatPastes}

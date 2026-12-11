@@ -7,10 +7,26 @@ import { backoff } from "./connection";
 
 // The socket's messages (blimpd's chat.ts). A tool message comes again under the same id once it has output.
 // title: what a command is for (a Bash call's description), when Claude gave one.
-export type ToolMessage = { id: string; at: number; role: "tool"; name: string; summary: string; title?: string; input: string; output?: string; error?: boolean };
+export type DiffPreview = { file: string; path: string; added: number; removed: number; lines: string[]; more?: number };
+export type AgentInfo = { id?: string; role?: string; async?: boolean };
+
+export type ToolMessage = {
+  id: string;
+  at: number;
+  doneAt?: number;
+  role: "tool";
+  name: string;
+  summary: string;
+  title?: string;
+  input: string;
+  output?: string;
+  error?: boolean;
+  diff?: DiffPreview;
+  agent?: AgentInfo;
+};
 export type ChatMessage =
   | { id: string; at: number; role: "user"; text: string }
-  | { id: string; at: number; role: "assistant"; text: string }
+  | { id: string; at: number; role: "assistant"; text: string; model?: string; durationMs?: number }
   | { id: string; at: number; role: "compacted" }
   | ToolMessage
   | { id: string; at: number; role: "shell"; input: string; output?: string }
@@ -29,6 +45,8 @@ export type ChatState = {
   notice?: string; // why an answer, a stop or a deny wasn't typed ("the question changed")
   draft?: string; // the reply Claude is writing, as plain text off its screen, until the log has it
   queued?: string[]; // the messages Claude Code holds queued, off its screen
+  effort?: string; // the session's effort level (e.g. "high")
+  cost?: number; // cumulative USD cost of this session (main + subagents)
   retryAt?: number; // when the next reconnect attempt runs (ms)
 };
 
@@ -43,7 +61,8 @@ export type Frame =
   | { type: "error"; id: string; error: string }
   | { type: "draft"; text: string }
   | { type: "queued"; messages: string[] }
-  | { type: "unqueued"; id: string; text: string };
+  | { type: "unqueued"; id: string; text: string }
+  | { type: "meta"; effort?: string; cost?: number };
 
 const noDraft = (s: ChatState): ChatState => {
   if (s.draft === undefined) return s;
@@ -60,6 +79,12 @@ const noQueue = (s: ChatState): ChatState => {
 const noRetry = (s: ChatState): ChatState => {
   if (s.retryAt === undefined) return s;
   const { retryAt: _, ...rest } = s;
+  return rest;
+};
+
+const noMeta = (s: ChatState): ChatState => {
+  if (s.effort === undefined && s.cost === undefined) return s;
+  const { effort: _e, cost: _c, ...rest } = s;
   return rest;
 };
 
@@ -93,7 +118,7 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
       return { ...base, messages: merge(s.messages, f.messages), outgoing };
     }
     case "reset":
-      return { ...noQueue(noDraft(s)), messages: [] };
+      return { ...noMeta(noQueue(noDraft(s))), messages: [] };
     case "unreadable":
       return { ...noRetry(s), phase: "unreadable", messages: [] };
     case "ack":
@@ -109,6 +134,12 @@ export function onFrame(s: ChatState, f: Frame): ChatState {
     case "unqueued":
       // The text goes to the message box (ChatClient's onUnqueued), not into the state.
       return s;
+    case "meta":
+      return {
+        ...s,
+        ...(f.effort !== undefined && { effort: f.effort }),
+        ...(f.cost !== undefined && { cost: f.cost }),
+      };
   }
 }
 
@@ -146,6 +177,11 @@ function readFrame(data: unknown): Frame | null {
   if (m?.type === "draft" && typeof m.text === "string") return { type: "draft", text: m.text };
   if (m?.type === "queued" && Array.isArray(m.messages)) return { type: "queued", messages: m.messages.filter((x: unknown) => typeof x === "string") };
   if (m?.type === "unqueued" && typeof m.id === "string" && typeof m.text === "string") return { type: "unqueued", id: m.id, text: m.text };
+  if (m?.type === "meta") {
+    const effort = typeof m.effort === "string" ? m.effort : undefined;
+    const cost = typeof m.cost === "number" && Number.isFinite(m.cost) ? m.cost : undefined;
+    return { type: "meta", ...(effort !== undefined && { effort }), ...(cost !== undefined && { cost }) };
+  }
   return null;
 }
 

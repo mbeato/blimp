@@ -1,12 +1,13 @@
 import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import DOMPurify from "dompurify";
 import type { ChatMessage } from "../lib/chat";
-import { clockTime, codeLabel, findSessionNames, stepsWords } from "../lib/chatdoc";
+import { clockTime, codeLabel, findSessionNames, formatDuration, stepsWords } from "../lib/chatdoc";
 import { didWords, peerMessage } from "../lib/chatrows";
 import { limiter } from "../lib/gallery";
 import { openWebLink } from "../lib/links";
 import { parseMarkdown } from "../lib/markdown";
 import { PURIFY } from "./FileViews";
+import { DiffBlock } from "./ChatCards";
 import { COPY_SVG, Icon, toolIcon } from "./ChatIcons";
 
 // Each Markdown parse is a worker of its own (lib/markdown.ts); a history of 200 messages would start 100 at once.
@@ -25,7 +26,12 @@ export const LinksContext = createContext<ChatLinks>({ names: [], mark: () => "i
 
 // One message of the chat socket's (lib/chat.ts), by role. Your words are plain text; Claude's are Markdown,
 // sanitized as the files pane's preview is (FileViews.tsx), and a link in them opens only if it's a web link.
-export const ChatMessageView = memo(function ChatMessageView(props: { m: ChatMessage; onOpenVisual: (id: string, title: string) => void; fileUrl: (path: string) => string | null }) {
+export const ChatMessageView = memo(function ChatMessageView(props: {
+  m: ChatMessage;
+  onOpenVisual: (id: string, title: string) => void;
+  onOpenPath?: (path: string) => void;
+  fileUrl: (path: string) => string | null;
+}) {
   const { m } = props;
   switch (m.role) {
     case "user":
@@ -43,7 +49,7 @@ export const ChatMessageView = memo(function ChatMessageView(props: { m: ChatMes
     case "tool":
       return (
         <ol className="chat-tl chat-tight">
-          <ToolRow m={m} />
+          <ToolRow m={m} onOpenPath={props.onOpenPath} />
         </ol>
       );
     case "shell":
@@ -298,10 +304,12 @@ function SessionName(props: { name: string }) {
 
 // A tool call on the rail: its icon, then one plain line, its title (a command's description) when it has one, else
 // its summary with a command's text plain (lib/chatrows.ts didWords); a failed one in the error colour with the
-// word "Failed". A click shows what went in and what came out.
-function ToolRow(props: { m: Tool }) {
+// word "Failed". A click shows what went in and what came out (or an inline diff preview for edit/write steps).
+function ToolRow(props: { m: Tool; onOpenPath?: (path: string) => void }) {
   const { m } = props;
   const [open, setOpen] = useState(false);
+  const dur = m.doneAt && m.at && m.doneAt > m.at ? formatDuration(m.doneAt - m.at) : null;
+  const hasDiffStats = !!m.diff && (m.diff.added > 0 || m.diff.removed > 0);
   return (
     <li className={"chat-r chat-msg tool" + (m.error ? " error" : "")} data-id={m.id}>
       <span className="chat-rail chat-node">
@@ -310,12 +318,28 @@ function ToolRow(props: { m: Tool }) {
       <div className="chat-step-wrap">
         <button className={"chat-step" + (m.error ? " error" : "")} aria-expanded={open} title={m.name} onClick={() => setOpen(!open)}>
           <span className="chat-tool-summary">{didWords(m)}</span>
+          {hasDiffStats && (
+            <span className="chat-step-diff">
+              {m.diff!.added > 0 && <span className="plus">+{m.diff!.added}</span>}
+              {m.diff!.removed > 0 && <span className="minus">−{m.diff!.removed}</span>}
+            </span>
+          )}
           {m.error && <span className="chat-step-detail">Failed</span>}
+          {dur && <span className="chat-step-dur">{dur}</span>}
         </button>
         {open && (
           <div className="chat-tool-body">
-            <pre>{m.input}</pre>
-            {m.output !== undefined && <pre className="chat-tool-output">{m.output}</pre>}
+            {m.diff ? (
+              <>
+                <DiffBlock diffs={[m.diff]} onOpenPath={props.onOpenPath} />
+                {m.error && m.output !== undefined && <pre className="chat-tool-output">{m.output}</pre>}
+              </>
+            ) : (
+              <>
+                <pre>{m.input}</pre>
+                {m.output !== undefined && <pre className="chat-tool-output">{m.output}</pre>}
+              </>
+            )}
           </div>
         )}
       </div>
@@ -325,10 +349,11 @@ function ToolRow(props: { m: Tool }) {
 
 // A run of tool calls as one line on the rail: "9 steps", what they did in a few words, and how many failed; a
 // click opens them as a timeline. Keyed by its first tool's id, it stays open or closed while the run grows.
-export function StepsRow(props: { tools: Tool[] }) {
+export function StepsRow(props: { tools: Tool[]; onOpenPath?: (path: string) => void }) {
   const { tools } = props;
   const [open, setOpen] = useState(false);
   const failed = tools.filter((t) => t.error).length;
+  const totalDur = tools.reduce((acc, t) => (t.doneAt && t.at && t.doneAt > t.at ? acc + (t.doneAt - t.at) : acc), 0);
   return (
     <div className="chat-msg steps chat-tight" data-id={tools[0].id}>
       <button className={"chat-r chat-fold" + (open ? " open" : "")} aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -338,13 +363,14 @@ export function StepsRow(props: { tools: Tool[] }) {
         <span className="chat-sum">
           <span className="chat-tool-summary">{tools.length} steps</span>
           <span className="chat-faint">{stepsWords(tools)}</span>
+          {totalDur > 0 && <span className="chat-steps-dur">· {formatDuration(totalDur)}</span>}
           {failed > 0 && <span className="chat-steps-failed">· {failed} failed</span>}
         </span>
       </button>
       {open && (
         <ol className="chat-tl chat-steps-body">
           {tools.map((t) => (
-            <ToolRow key={t.id} m={t} />
+            <ToolRow key={t.id} m={t} onOpenPath={props.onOpenPath} />
           ))}
         </ol>
       )}

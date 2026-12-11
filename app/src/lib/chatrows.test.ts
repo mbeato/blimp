@@ -188,3 +188,32 @@ test("peerMessage: your own words are never folded", () => {
   expect(peerMessage("Another Claude session sent a message: but nothing else")).toBeUndefined();
   expect(peerMessage("hello")).toBeUndefined();
 });
+
+test("completed or async helper agent calls extract as agent rows instead of folding into steps", () => {
+  const agent = {
+    ...tool("a1", "Agent: Find the flaky test", "Found it in checkout.spec.ts"),
+    name: "Agent",
+    agent: { id: "ag1", role: "Explore", async: true },
+  };
+  const task = {
+    ...tool("a2", "Agent: Check docs", "Docs look good"),
+    name: "Task",
+  };
+  const list = [user("u1", "go"), tool("t1"), tool("t2"), agent, tool("t3"), task, says("s1", "done")];
+  const r = rows(list);
+  expect(r.map((x) => x.kind)).toEqual(["message", "steps", "agent", "message", "agent", "message"]);
+  expect(r[2]).toEqual({ kind: "agent", m: agent });
+  expect(r[4]).toEqual({ kind: "agent", m: task });
+});
+
+test("pending foreground Agent stays in pendingTools and out of rows while working", () => {
+  const pendingAgent = { ...tool("g1", "Agent: Find the flaky test", null), name: "Agent", agent: { role: "Explore" } };
+  const list = [user("u1", "go"), tool("t1"), pendingAgent];
+  const pending = pendingTools(list, true);
+  expect(pending.map((t) => t.id)).toEqual(["g1"]);
+  const r = rows(list, pending);
+  expect(r.map((x) => (x.kind === "steps" ? x.id : x.m.id))).toEqual(["u1", "t1"]);
+  expect(activity({ messages: list, working: true, draft: false, asked: false }).front).toEqual([
+    { id: "g1", kind: "Agent", label: "Find the flaky test", since: 3 },
+  ]);
+});

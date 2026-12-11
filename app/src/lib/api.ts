@@ -117,6 +117,7 @@ export type Job = {
   endedAt?: number;
   exit?: number;
   lastLine?: string;
+  summary?: string;
 };
 
 // On a session the assistant started or messaged (blimpd's jobs.ts): why, in a few words, and when it last acted on

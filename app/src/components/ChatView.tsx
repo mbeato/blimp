@@ -7,10 +7,12 @@ import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
 import { agentName, chatPrompt, isQueued } from "../lib/chatview";
-import { dayLabel, newMessages, sameDay } from "../lib/chatdoc";
+import { dayLabel, effortLabel, newMessages, sameDay, turnMeta } from "../lib/chatdoc";
 import { insertMention, markLastShown, mentionAt, readLastShown, sinceYouLeftFirst } from "../lib/chatrules";
 import { sessionTitle } from "../lib/sessions";
+import { money } from "../lib/usage";
 import { ChatActivity, ChatJobs } from "./ChatActivity";
+import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCards";
 import { ChatMention, buildMentionItems, type MentionItem } from "./ChatMention";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { Icon } from "./ChatIcons";
@@ -35,6 +37,7 @@ export function ChatView(props: {
   focused: boolean;
   onTerminal: () => void;
   onOpenVisual: (id: string, title: string) => void;
+  onOpenPath?: (path: string) => void;
   upload: (items: Item[]) => Promise<string[]>;
   drops: Map<string, (items: Item[]) => void>;
   pastes: Map<string, (text: string) => void>;
@@ -137,6 +140,10 @@ export function ChatView(props: {
   const onOpenVisual = useRef(props.onOpenVisual);
   onOpenVisual.current = props.onOpenVisual;
   const openVisual = useCallback((id: string, title: string) => onOpenVisual.current(id, title), []);
+  const onOpenPath = useRef(props.onOpenPath);
+  onOpenPath.current = props.onOpenPath;
+  const hasOpenPath = !!props.onOpenPath;
+  const openPath = useMemo(() => (hasOpenPath ? (path: string) => onOpenPath.current?.(path) : undefined), [hasOpenPath]);
   // blimpd serves a file's bytes only with the token in a header, which an <img> can't send: the name only.
   const fileUrl = useCallback(() => null, []);
 
@@ -394,12 +401,16 @@ export function ChatView(props: {
 
   // The rows, each day's first under a day line.
   const list = rows(state.messages, pending);
+  const meta = useMemo(() => turnMeta(state.messages, list, working), [state.messages, list, working]);
+  const jobsById = useMemo(() => new Map((session.jobs ?? []).map((j) => [j.id, j])), [session.jobs]);
   const rowAt = (r: Row) => (r.kind === "steps" ? r.tools[0].at : r.m.at);
   let lastAt = 0;
   const today = Date.now();
-  // What the box's line says about the session: its model and how full Claude's context is, when blimpd says.
+  // What the box's line says about the session: its model, effort, context, and session cost, when blimpd says.
   const model = session.pill?.text ?? session.label;
+  const effort = effortLabel(state.effort);
   const ctx = session.context && session.context.limit > 0 ? Math.min(100, Math.round((session.context.used / session.context.limit) * 100)) : null;
+  const cost = state.cost !== undefined && state.cost > 0 ? `${money(state.cost)} this session` : null;
   const fresh = away ? newMessages(state.messages, awayAt) : 0;
 
   return (
@@ -430,23 +441,35 @@ export function ChatView(props: {
           <div className="chat-list" ref={scroller} onScroll={onScroll}>
             <div className="chat-items" ref={items}>
               {list.map((r) => {
+                const id = r.kind === "steps" ? r.id : r.m.id;
                 const at = rowAt(r);
                 const day = at > 0 && (!lastAt || !sameDay(lastAt, at));
                 if (at > 0) lastAt = at;
                 const since = !!sinceId && (r.kind === "steps" ? r.tools.some((t) => t.id === sinceId) : r.m.id === sinceId);
+                const change = meta.modelChanges.get(id);
+                const end = meta.turnEnds.get(id);
                 return (
-                  <Fragment key={r.kind === "steps" ? r.id : r.m.id}>
+                  <Fragment key={id}>
                     {day && (
                       <div className="chat-r chat-day">
                         <div className="chat-sep">{dayLabel(at, today)}</div>
                       </div>
                     )}
+                    {change && <ModelChangeRow change={change} />}
                     {since && (
                       <div className="chat-r chat-day chat-since">
                         <div className="chat-sep new">New since you left</div>
                       </div>
                     )}
-                    {r.kind === "steps" ? <StepsRow tools={r.tools} /> : <ChatMessageView m={r.m} onOpenVisual={openVisual} fileUrl={fileUrl} />}
+                    {r.kind === "steps" ? (
+                      <StepsRow tools={r.tools} onOpenPath={openPath} />
+                    ) : r.kind === "agent" ? (
+                      <AgentCard m={r.m} job={r.m.agent?.id ? jobsById.get(r.m.agent.id) : undefined} now={now} />
+                    ) : (
+                      <ChatMessageView m={r.m} onOpenVisual={openVisual} onOpenPath={openPath} fileUrl={fileUrl} />
+                    )}
+                    {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={openPath} />}
+                    {end && end.footer && <TurnFooter footer={end.footer} />}
                   </Fragment>
                 );
               })}
@@ -655,12 +678,14 @@ export function ChatView(props: {
                 </button>
                 <span className="chat-ctx">
                   {model && <span className="chat-ctx-model">{model}</span>}
+                  {effort && <span className="chat-ctx-effort">{effort}</span>}
                   {ctx !== null && (
                     <span className="chat-meter" title={`${ctx}% of ${agentName(session)}'s context is used`}>
                       <i style={{ ["--used" as string]: `${ctx}%` }} />
                       {ctx}% context
                     </span>
                   )}
+                  {cost && <span className="chat-ctx-cost">{cost}</span>}
                 </span>
                 {session.state === "working" && !asked && (
                   <button type="button" className="chat-stop" aria-label="Stop" title={`Stop ${agentName(session)}`} onClick={() => client.current?.stop()}>

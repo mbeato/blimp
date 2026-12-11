@@ -2,7 +2,9 @@
 // Claude's text, the words of a folded run of steps, a code block's label, the count Jump to latest shows, and the
 // day lines.
 
-import type { ChatMessage } from "./chat";
+import type { ChatMessage, DiffPreview } from "./chat";
+import { peerMessage, type Row } from "./chatrows";
+import { modelName } from "./usage";
 
 type Tool = Extract<ChatMessage, { role: "tool" }>;
 
@@ -119,3 +121,175 @@ export function dayLabel(at: number, now = Date.now()): string {
 
 // A message's time in the margin, as the Mac's clock shows it.
 export const clockTime = (at: number) => new Date(at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+// Human duration for step timings, agent cards, and turn footers (a.html: "0.4s", "41s", "2m 14s", "3m", "1h 05m").
+export function formatDuration(ms: number): string {
+  const clamped = Math.max(0, ms);
+  if (clamped < 1000) return `${Math.max(0.1, clamped / 1000).toFixed(1)}s`;
+  const totalSec = Math.round(clamped / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  if (totalSec < 3600) {
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return s === 0 ? `${m}m` : `${m}m ${String(s).padStart(2, "0")}s`;
+  }
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  return `${h}h ${String(m).padStart(2, "0")}m`;
+}
+
+// Model display name for chat footers and model-change dividers: Claude/GPT via modelName, Gemini families cleanly
+// titled ("gemini-4-neon" -> "Gemini 4 Neon"), GLM and other ids kept clean.
+export function chatModelName(id: string): string {
+  const trimmed = id.trim();
+  const gem = /^gemini-(\d+(?:\.\d+)*)((?:-[a-z0-9]+)*)$/i.exec(trimmed);
+  if (gem) {
+    const rest = gem[2]
+      .replace(/(?:-tiered)?-(?:low|medium|high|xhigh)$/i, "")
+      .split("-")
+      .filter(Boolean)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .join(" ");
+    return rest ? `Gemini ${gem[1]} ${rest}` : `Gemini ${gem[1]}`;
+  }
+  return modelName(trimmed);
+}
+
+export type ModelSwatch = "claude" | "glm" | "codex" | "agy" | "other";
+
+// Harness colour swatch for a model id.
+export function modelSwatch(id: string): ModelSwatch {
+  const m = id.trim().toLowerCase();
+  if (m.startsWith("claude-") || /^(?:opus|sonnet|haiku|fable)\b/.test(m)) return "claude";
+  if (m.startsWith("glm")) return "glm";
+  if (m.startsWith("gpt-") || /^o[134](?:-|$)/.test(m) || m.includes("codex")) return "codex";
+  if (m.startsWith("gemini") || m.startsWith("agy")) return "agy";
+  return "other";
+}
+
+const EFFORT_LABELS: Record<string, string> = {
+  low: "Low effort",
+  medium: "Medium effort",
+  high: "High effort",
+  xhigh: "Extra high effort",
+  max: "Max effort",
+};
+
+export function effortLabel(e: string | undefined): string | undefined {
+  const s = e?.trim().toLowerCase();
+  if (!s) return undefined;
+  return EFFORT_LABELS[s] ?? `${s.charAt(0).toUpperCase() + s.slice(1)} effort`;
+}
+
+export type ModelChange = { beforeRowId: string; from: string; to: string; swatch: ModelSwatch };
+export type ChangedFile = { file: string; path: string; added: number; removed: number; diffs: DiffPreview[] };
+export type TurnFooterInfo = { model?: string; swatch?: ModelSwatch; durationMs?: number; steps: number };
+export type TurnEnd = { afterRowId: string; files: ChangedFile[]; footer?: TurnFooterInfo };
+export type TurnMeta = {
+  modelChanges: Map<string, ModelChange>;
+  turnEnds: Map<string, TurnEnd>;
+};
+
+const isTurnStart = (m: ChatMessage) => (m.role === "user" && !peerMessage(m.text)) || m.role === "compacted";
+
+// Per-row annotations for the chat document: model-change dividers before the turn (or reply) where the answering
+// model switched, and per-turn changed files + footer after the last assistant reply of each completed turn.
+export function turnMeta(messages: ChatMessage[], list: Row[], working: boolean): TurnMeta {
+  const modelChanges = new Map<string, ModelChange>();
+  const turnEnds = new Map<string, TurnEnd>();
+  const rowIds = new Set(list.map((r) => (r.kind === "steps" ? r.id : r.m.id)));
+
+  // Split messages into turns: each real user prompt (or compaction boundary) begins a new turn.
+  const turns: ChatMessage[][] = [];
+  for (const m of messages) {
+    if (isTurnStart(m) || turns.length === 0) turns.push([m]);
+    else turns[turns.length - 1].push(m);
+  }
+
+  let prevModel: string | undefined;
+
+  for (let ti = 0; ti < turns.length; ti++) {
+    const turn = turns[ti];
+    const first = turn[0];
+    const userMsg = first?.role === "user" && !peerMessage(first.text) ? first : undefined;
+    const turnStartRowId = userMsg && rowIds.has(userMsg.id) ? userMsg.id : undefined;
+
+    let sawModelInTurn = false;
+    let lastAssistant: Extract<ChatMessage, { role: "assistant" }> | undefined;
+    let lastModelRaw: string | undefined;
+    let turnDurationMs: number | undefined;
+    let lastAt = 0;
+    let steps = 0;
+    const filesMap = new Map<string, ChangedFile>();
+
+    for (const m of turn) {
+      if (m.at > lastAt) lastAt = m.at;
+      if (m.role === "tool") {
+        steps++;
+        if (m.doneAt && m.doneAt > lastAt) lastAt = m.doneAt;
+        if (m.diff && !m.error) {
+          const existing = filesMap.get(m.diff.path);
+          if (existing) {
+            existing.added += m.diff.added;
+            existing.removed += m.diff.removed;
+            existing.diffs.push(m.diff);
+          } else {
+            filesMap.set(m.diff.path, {
+              file: m.diff.file,
+              path: m.diff.path,
+              added: m.diff.added,
+              removed: m.diff.removed,
+              diffs: [m.diff],
+            });
+          }
+        }
+      } else if (m.role === "assistant") {
+        if (rowIds.has(m.id)) lastAssistant = m;
+        if (m.durationMs !== undefined) turnDurationMs = m.durationMs;
+        if (m.model) {
+          const name = chatModelName(m.model);
+          lastModelRaw = m.model;
+          if (prevModel !== undefined && name !== prevModel) {
+            const beforeRowId = !sawModelInTurn && turnStartRowId ? turnStartRowId : rowIds.has(m.id) ? m.id : undefined;
+            if (beforeRowId && !modelChanges.has(beforeRowId)) {
+              modelChanges.set(beforeRowId, {
+                beforeRowId,
+                from: prevModel,
+                to: name,
+                swatch: modelSwatch(m.model),
+              });
+            }
+          }
+          prevModel = name;
+          sawModelInTurn = true;
+        }
+      }
+    }
+
+    const isActiveTurn = working && ti === turns.length - 1;
+    if (isActiveTurn || !lastAssistant) continue;
+
+    const files = [...filesMap.values()];
+    const model = lastModelRaw ? chatModelName(lastModelRaw) : undefined;
+    const swatch = lastModelRaw ? modelSwatch(lastModelRaw) : undefined;
+    const durationMs =
+      lastAssistant.durationMs ??
+      turnDurationMs ??
+      (userMsg && userMsg.at > 0 && lastAt > userMsg.at ? lastAt - userMsg.at : undefined);
+    const hasFooter = Boolean(model || durationMs !== undefined || steps > 0);
+    const footer: TurnFooterInfo | undefined = hasFooter
+      ? {
+          ...(model && { model }),
+          ...(swatch && { swatch }),
+          ...(durationMs !== undefined && { durationMs }),
+          steps,
+        }
+      : undefined;
+
+    if (files.length > 0 || footer) {
+      turnEnds.set(lastAssistant.id, { afterRowId: lastAssistant.id, files, ...(footer && { footer }) });
+    }
+  }
+
+  return { modelChanges, turnEnds };
+}

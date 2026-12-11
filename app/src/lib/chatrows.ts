@@ -6,7 +6,13 @@ import type { ChatMessage } from "./chat";
 import { duration, KIND_WORD } from "./jobs";
 
 type Tool = Extract<ChatMessage, { role: "tool" }>;
-export type Row = { kind: "message"; m: ChatMessage } | { kind: "steps"; id: string; tools: Tool[] };
+export type Row =
+  | { kind: "message"; m: ChatMessage }
+  | { kind: "steps"; id: string; tools: Tool[] }
+  | { kind: "agent"; m: Tool };
+
+const AGENT = new Set(["Agent", "Task"]);
+const isAgentTool = (t: Tool) => !!t.agent || AGENT.has(t.name);
 
 // The tools running now: those with no output in the trailing run of tool messages, while the session works.
 // Several when Claude made parallel calls.
@@ -22,7 +28,7 @@ export function pendingTools(messages: ChatMessage[], working: boolean): Tool[] 
 }
 
 // The messages as rows: a run of two or more tools (the pending ones left out) is one "steps" row, under its first
-// tool's id. A run of one stays a message row.
+// tool's id. A run of one stays a message row. Completed/async helper agent calls stand as their own "agent" row.
 export function rows(messages: ChatMessage[], pending: Tool[] = []): Row[] {
   const left = new Set(pending.map((t) => t.id));
   const out: Row[] = [];
@@ -34,8 +40,12 @@ export function rows(messages: ChatMessage[], pending: Tool[] = []): Row[] {
   };
   for (const m of messages) {
     if (left.has(m.id)) continue;
-    if (m.role === "tool") run.push(m);
-    else {
+    if (m.role === "tool") {
+      if (isAgentTool(m)) {
+        flush();
+        out.push({ kind: "agent", m });
+      } else run.push(m);
+    } else {
       flush();
       out.push({ kind: "message", m });
     }
@@ -87,8 +97,6 @@ export function nowDoing(t: Tool): string {
 // One line of the activity block: an optional kind word ("Agent", "Command"), what it is, since when (ms), and a
 // background job's last output line.
 export type Doing = { id: string; kind?: string; label: string; since?: number; line?: string };
-
-const AGENT = new Set(["Agent", "Task"]);
 
 // The current turn's latest finished tool (after the last user message, whatever came after it), as the working
 // line's second part: what Claude did last.

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import type { ChatMessage } from "./chat";
-import { codeLabel, dayLabel, findSessionNames, newMessages, sameDay, stepsWords } from "./chatdoc";
+import type { ChatMessage, DiffPreview, ToolMessage } from "./chat";
+import { rows } from "./chatrows";
+import { chatModelName, codeLabel, dayLabel, effortLabel, findSessionNames, formatDuration, modelSwatch, newMessages, sameDay, stepsWords, turnMeta } from "./chatdoc";
 
 const names = (text: string, list: string[]) => findSessionNames(text, list).map((m) => [text.slice(m.start, m.end), m.name]);
 
@@ -83,4 +84,104 @@ test("day lines: today, yesterday, else the date", () => {
   expect(dayLabel(new Date(2025, 11, 8, 12).getTime(), now)).toBe(new Date(2025, 11, 8).toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long", year: "numeric" }));
   expect(sameDay(new Date(2026, 11, 10, 0, 1).getTime(), new Date(2026, 11, 10, 23, 59).getTime())).toBe(true);
   expect(sameDay(new Date(2026, 11, 10, 0, 1).getTime(), new Date(2026, 11, 9, 23, 59).getTime())).toBe(false);
+});
+
+test("formatDuration formats sub-second, seconds, minutes, and hours cleanly", () => {
+  expect(formatDuration(0)).toBe("0.1s");
+  expect(formatDuration(80)).toBe("0.1s");
+  expect(formatDuration(400)).toBe("0.4s");
+  expect(formatDuration(1000)).toBe("1s");
+  expect(formatDuration(34_000)).toBe("34s");
+  expect(formatDuration(59_500)).toBe("1m");
+  expect(formatDuration(62_000)).toBe("1m 02s");
+  expect(formatDuration(134_000)).toBe("2m 14s");
+  expect(formatDuration(180_000)).toBe("3m");
+  expect(formatDuration(3_600_000)).toBe("1h 00m");
+  expect(formatDuration(3_900_000)).toBe("1h 05m");
+});
+
+test("chatModelName and modelSwatch format Claude, GPT, Gemini, and GLM ids", () => {
+  expect(chatModelName("claude-fable-5-2")).toBe("Fable 5.2");
+  expect(chatModelName("claude-opus-5-5-20260501[1m]")).toBe("Opus 5.5");
+  expect(chatModelName("gpt-6-astra")).toBe("GPT-6 Astra");
+  expect(chatModelName("gemini-4-neon")).toBe("Gemini 4 Neon");
+  expect(chatModelName("gemini-4-hydrogen")).toBe("Gemini 4 Hydrogen");
+  expect(chatModelName("gemini-4-carbon")).toBe("Gemini 4 Carbon");
+  expect(chatModelName("gemini-4-neon-high")).toBe("Gemini 4 Neon");
+  expect(chatModelName("GLM-5.4")).toBe("GLM-5.4");
+
+  expect(modelSwatch("claude-fable-5-2")).toBe("claude");
+  expect(modelSwatch("GLM-5.4")).toBe("glm");
+  expect(modelSwatch("gpt-6-astra")).toBe("codex");
+  expect(modelSwatch("gemini-4-neon")).toBe("agy");
+  expect(modelSwatch("custom-model")).toBe("other");
+});
+
+test("effortLabel maps known levels and capitalizes unknown ones", () => {
+  expect(effortLabel(undefined)).toBeUndefined();
+  expect(effortLabel("")).toBeUndefined();
+  expect(effortLabel("low")).toBe("Low effort");
+  expect(effortLabel("medium")).toBe("Medium effort");
+  expect(effortLabel("high")).toBe("High effort");
+  expect(effortLabel("xhigh")).toBe("Extra high effort");
+  expect(effortLabel("max")).toBe("Max effort");
+  expect(effortLabel("turbo")).toBe("Turbo effort");
+});
+
+test("turnMeta aggregates changed files per turn, computes footer with duration fallback, and hides active turn", () => {
+  const diff1: DiffPreview = { file: "src/a.ts", path: "/p/src/a.ts", added: 3, removed: 1, lines: ["+a", "-b"] };
+  const diff2: DiffPreview = { file: "src/a.ts", path: "/p/src/a.ts", added: 2, removed: 0, lines: ["+c"] };
+  const diffErr: DiffPreview = { file: "src/bad.ts", path: "/p/src/bad.ts", added: 1, removed: 0, lines: ["+x"] };
+  const edit1: ToolMessage = { id: "t1", at: 2000, doneAt: 2500, role: "tool", name: "Edit", summary: "Edited src/a.ts", input: "", output: "ok", diff: diff1 };
+  const edit2: ToolMessage = { id: "t2", at: 3000, doneAt: 3400, role: "tool", name: "Edit", summary: "Edited src/a.ts", input: "", output: "ok", diff: diff2 };
+  const editFail: ToolMessage = { id: "t3", at: 3500, doneAt: 3600, role: "tool", name: "Edit", summary: "Edited src/bad.ts", input: "", output: "fail", error: true, diff: diffErr };
+
+  const messages: ChatMessage[] = [
+    { id: "u1", at: 1000, role: "user", text: "Fix it" },
+    edit1,
+    edit2,
+    editFail,
+    { id: "a1", at: 5000, role: "assistant", text: "Done.", model: "GLM-5.4", durationMs: 134_000 },
+    { id: "u2", at: 10_000, role: "user", text: "Check again" },
+    { id: "a2", at: 16_000, role: "assistant", text: "Checked.", model: "claude-fable-5-2" },
+  ];
+  const list = rows(messages);
+
+  // Completed session: both turns get turnEnds, and turn 2 gets a model change divider.
+  const doneMeta = turnMeta(messages, list, false);
+  expect(doneMeta.turnEnds.get("a1")).toEqual({
+    afterRowId: "a1",
+    files: [{ file: "src/a.ts", path: "/p/src/a.ts", added: 5, removed: 1, diffs: [diff1, diff2] }],
+    footer: { model: "GLM-5.4", swatch: "glm", durationMs: 134_000, steps: 3 },
+  });
+  expect(doneMeta.turnEnds.get("a2")).toEqual({
+    afterRowId: "a2",
+    files: [],
+    footer: { model: "Fable 5.2", swatch: "claude", durationMs: 6000, steps: 0 },
+  });
+  expect(doneMeta.modelChanges.get("u2")).toEqual({
+    beforeRowId: "u2",
+    from: "GLM-5.4",
+    to: "Fable 5.2",
+    swatch: "claude",
+  });
+
+  // Active turn while working: turn 1 still gets turnEnds, active turn 2 does NOT.
+  const workingMeta = turnMeta(messages, list, true);
+  expect(workingMeta.turnEnds.get("a1")).toBeDefined();
+  expect(workingMeta.turnEnds.get("a2")).toBeUndefined();
+});
+
+test("turnMeta suppresses model change when normalized names match and omits empty footer", () => {
+  const messages: ChatMessage[] = [
+    { id: "u1", at: 1000, role: "user", text: "hi" },
+    { id: "a1", at: 1000, role: "assistant", text: "hello" },
+    { id: "u2", at: 2000, role: "user", text: "next" },
+    { id: "a2", at: 3000, role: "assistant", text: "ok", model: "claude-opus-5-5" },
+    { id: "u3", at: 4000, role: "user", text: "more" },
+    { id: "a3", at: 5000, role: "assistant", text: "still ok", model: "claude-opus-5-5-20260501[1m]" },
+  ];
+  const meta = turnMeta(messages, rows(messages), false);
+  expect(meta.turnEnds.get("a1")).toBeUndefined();
+  expect(meta.modelChanges.size).toBe(0);
 });

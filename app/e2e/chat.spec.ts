@@ -21,9 +21,36 @@ const sinceOther = `blimpe2e-chatsinceo-${process.pid}`;
 const mentionSess = `blimpe2e-chatmention-${process.pid}`;
 const mentionPeer = `blimpe2e-chatmentionp-${process.pid}`;
 const syntaxSess = `blimpe2e-chatsyntax-${process.pid}`;
+const diffSess = `blimpe2e-chatdiff-${process.pid}`;
+const helperSess = `blimpe2e-chathelper-${process.pid}`;
+const timingSess = `blimpe2e-chattime-${process.pid}`;
+const modelSess = `blimpe2e-chatmodel-${process.pid}`;
+const metaSess = `blimpe2e-chatmeta-${process.pid}`;
 
 test.afterAll(() =>
-  [name, shell, steps, drafting, jobbing, agenting, queueing, linking, linked, scrolling, coding, sinceSess, sinceOther, mentionSess, mentionPeer, syntaxSess].forEach(killSession),
+  [
+    name,
+    shell,
+    steps,
+    drafting,
+    jobbing,
+    agenting,
+    queueing,
+    linking,
+    linked,
+    scrolling,
+    coding,
+    sinceSess,
+    sinceOther,
+    mentionSess,
+    mentionPeer,
+    syntaxSess,
+    diffSess,
+    helperSess,
+    timingSess,
+    modelSess,
+    metaSess,
+  ].forEach(killSession),
 );
 test.afterEach(() => notWaiting(name));
 
@@ -729,4 +756,310 @@ test("question cards support number keys and Enter for single-choice and multi-s
     answers: [{ picks: [0, 1] }],
     labels: [["Salt", "Pepper"]],
   });
+});
+
+test("changed file chips toggle inline diff preview and Open file opens it in the Files pane", async ({ page }) => {
+  const dir = fixtureDir("chat-diff");
+  mkdirSync(join(dir, "src"), { recursive: true });
+  const targetFile = join(dir, "src", "limiter.ts");
+  writeFileSync(targetFile, "const limit = 100;\nconst ok = count < limit;\nreturn ok;\n");
+
+  const t0 = Date.now();
+  const editId = `toolu_${crypto.randomUUID()}`;
+  fakeClaude(diffSess, dir, [
+    { ...asked("Fix the rate limiter"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 1000).toISOString(),
+      message: {
+        model: "claude-opus-5-5",
+        content: [
+          {
+            type: "tool_use",
+            id: editId,
+            name: "Edit",
+            input: { file_path: targetFile, old_string: "return false;", new_string: "const ok = count < limit;\nreturn ok;" },
+          },
+        ],
+      },
+    },
+    {
+      type: "user",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 1400).toISOString(),
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: editId, content: "Edited successfully" }] },
+      toolUseResult: {
+        filePath: targetFile,
+        structuredPatch: [
+          {
+            oldStart: 1,
+            oldLines: 2,
+            newStart: 1,
+            newLines: 3,
+            lines: [" const limit = 100;", "-return false;", "+const ok = count < limit;", "+return ok;"],
+          },
+        ],
+      },
+    },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 3000).toISOString(),
+      message: { model: "claude-opus-5-5", content: [{ type: "text", text: "Updated the limiter." }] },
+    },
+  ]);
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: diffSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const chip = chat.locator(".chat-changed .chat-file-chip");
+  await expect(chip).toHaveCount(1);
+  await expect(chip).toContainText("src/limiter.ts");
+  await expect(chip.locator(".plus")).toHaveText("+2");
+  await expect(chip.locator(".minus")).toHaveText("−1");
+
+  await chip.click();
+  const diff = chat.locator(".chat-changed .chat-diff");
+  await expect(diff).toBeVisible();
+  await expect(diff.locator(".del")).toContainText("return false;");
+  await expect(diff.locator(".add")).toHaveCount(2);
+  await expect(diff.locator(".add").first()).toContainText("const ok = count < limit;");
+
+  await diff.getByRole("button", { name: "Open file" }).click();
+  await expect(frontTab(page).locator(".ftabs .tab.active")).toHaveText(/limiter\.ts/);
+
+  await chip.click();
+  await expect(diff).toHaveCount(0);
+});
+
+test("helper agent card shows live subagent step while running and completion summary once done", async ({ page }) => {
+  const dir = fixtureDir("chat-helper");
+  const file = fakeClaude(helperSess, dir, []);
+  const agentId = "a1b2c3d4";
+  const subDir = join(file.slice(0, -".jsonl".length), "subagents");
+  mkdirSync(subDir, { recursive: true });
+  const startedMs = Date.now() + 2000;
+  writeFileSync(
+    join(subDir, `agent-${agentId}.jsonl`),
+    JSON.stringify({
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(startedMs + 1000).toISOString(),
+      message: {
+        model: "claude-haiku-5-5",
+        content: [{ type: "tool_use", id: "toolu_sub1", name: "Read", input: { file_path: join(dir, "checkout.spec.ts") } }],
+      },
+    }) + "\n",
+  );
+
+  const callId = `toolu_${crypto.randomUUID()}`;
+  writeFileSync(
+    file,
+    [
+      { ...asked("Find the flaky test"), timestamp: new Date(startedMs - 1000).toISOString() },
+      {
+        type: "assistant",
+        uuid: crypto.randomUUID(),
+        timestamp: new Date(startedMs).toISOString(),
+        message: {
+          model: "claude-opus-5-5",
+          content: [{ type: "tool_use", id: callId, name: "Agent", input: { description: "Find the flaky test", prompt: "Inspect checkout.spec.ts", subagent_type: "Explore" } }],
+        },
+      },
+      {
+        type: "user",
+        uuid: crypto.randomUUID(),
+        timestamp: new Date(startedMs).toISOString(),
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: callId, content: `Async agent launched successfully.\nagentId: ${agentId}` }],
+        },
+        toolUseResult: { status: "async_launched", agentId, description: "Find the flaky test" },
+      },
+      {
+        type: "assistant",
+        uuid: crypto.randomUUID(),
+        timestamp: new Date(startedMs + 500).toISOString(),
+        message: { model: "claude-opus-5-5", content: [{ type: "text", text: "Started a helper agent to investigate." }] },
+      },
+    ]
+      .map((l) => JSON.stringify(l) + "\n")
+      .join(""),
+  );
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: helperSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const card = chat.locator(".chat-agent-card");
+  await expect(card).toBeVisible();
+  await expect(card.locator(".chat-agent-title")).toHaveText("Find the flaky test");
+  await expect(card).toHaveClass(/\brunning\b/, { timeout: 10_000 });
+  await expect(card.locator(".chat-agent-status-text")).toHaveText("Reading checkout.spec.ts", { timeout: 10_000 });
+
+  appendFileSync(
+    file,
+    JSON.stringify({
+      type: "queue-operation",
+      operation: "enqueue",
+      timestamp: new Date(startedMs + 34_000).toISOString(),
+      content: `<task-notification><task-id>${agentId}</task-id><status>completed</status><summary>Agent finished</summary><result>checkout.spec waits on a fixed 2s timer</result></task-notification>`,
+    }) + "\n",
+  );
+
+  await expect(card).not.toHaveClass(/\brunning\b/, { timeout: 10_000 });
+  await expect(chat.locator(".chat-agent-row .chat-node.done")).toBeVisible();
+  await expect(card.locator(".chat-agent-status-text")).toHaveText("Done in 34s · checkout.spec waits on a fixed 2s timer", { timeout: 10_000 });
+
+  await card.locator(".chat-agent-head").click();
+  await expect(card.locator(".chat-agent-body")).toContainText("Inspect checkout.spec.ts");
+  await expect(card.locator(".chat-agent-body")).toContainText("checkout.spec waits on a fixed 2s timer");
+});
+
+test("step durations appear on tool rows and turn footer uses Claude turn_duration", async ({ page }) => {
+  const dir = fixtureDir("chat-timing");
+  const t0 = Date.now() - 200_000;
+  const readId = `toolu_${crypto.randomUUID()}`;
+  const bashId = `toolu_${crypto.randomUUID()}`;
+  fakeClaude(timingSess, dir, [
+    { ...asked("Run the suite"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 1000).toISOString(),
+      message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: join(dir, "a.ts") } }] },
+    },
+    {
+      type: "user",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 1400).toISOString(),
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "export const a = 1;" }] },
+    },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 2000).toISOString(),
+      message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "bun test" } }] },
+    },
+    {
+      type: "user",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 43_000).toISOString(),
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: bashId, content: "186 passed" }] },
+    },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 44_000).toISOString(),
+      message: { model: "claude-opus-5-5", content: [{ type: "text", text: "All tests pass." }] },
+    },
+    { type: "system", subtype: "turn_duration", durationMs: 134_000, timestamp: new Date(t0 + 44_500).toISOString() },
+  ]);
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: timingSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const stepsRow = chat.locator(".chat-msg.steps");
+  await expect(stepsRow.locator(".chat-steps-dur")).toHaveText("· 41s");
+  await stepsRow.getByRole("button", { name: "2 steps" }).click();
+  await expect(chat.locator(".chat-msg.tool .chat-step-dur")).toHaveText(["0.4s", "41s"]);
+
+  const foot = chat.locator(".chat-foot");
+  await expect(foot).toHaveText("Opus 5.5 · Worked 2m 14s · 2 steps");
+  await expect(foot.locator(".chat-swatch.claude")).toBeVisible();
+});
+
+test("model-change divider appears when a second turn answers with a different model", async ({ page }) => {
+  const dir = fixtureDir("chat-model");
+  const t0 = Date.now() - 60_000;
+  fakeClaude(modelSess, dir, [
+    { ...asked("First question"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 2000).toISOString(),
+      message: { model: "GLM-5.4", content: [{ type: "text", text: "First answer." }] },
+    },
+    { ...asked("Second question"), timestamp: new Date(t0 + 10_000).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 13_000).toISOString(),
+      message: { model: "claude-fable-5-2", content: [{ type: "text", text: "Second answer." }] },
+    },
+  ]);
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: modelSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const divider = chat.locator(".chat-model-change");
+  await expect(divider).toHaveCount(1);
+  await expect(divider).toContainText("Fable 5.2");
+  await expect(divider).toContainText("answers from here");
+  await expect(divider.locator(".was")).toHaveText("· GLM-5.4 before");
+
+  const order = await chat.locator(".chat-items").evaluate((el) => {
+    const text = el.textContent ?? "";
+    return {
+      firstAns: text.indexOf("First answer."),
+      divider: text.indexOf("answers from here"),
+      secondQ: text.indexOf("Second question"),
+      secondAns: text.indexOf("Second answer."),
+    };
+  });
+  expect(order.firstAns).toBeGreaterThanOrEqual(0);
+  expect(order.divider).toBeGreaterThan(order.firstAns);
+  expect(order.secondQ).toBeGreaterThan(order.divider);
+  expect(order.secondAns).toBeGreaterThan(order.secondQ);
+});
+
+test("effort and session cost including subagent transcripts appear in the message box line", async ({ page }) => {
+  const dir = fixtureDir("chat-meta");
+  const t0 = Date.now() - 30_000;
+  // claude-opus-5-5: $4/M input, $20/M output -> main = $0.60, subagent = $0.80, total = $1.40.
+  const file = fakeClaude(metaSess, dir, [
+    { ...asked("Explain caching"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      requestId: "req_main_1",
+      effort: "high",
+      timestamp: new Date(t0 + 2000).toISOString(),
+      message: {
+        id: "msg_main_1",
+        model: "claude-opus-5-5",
+        usage: { input_tokens: 100_000, output_tokens: 10_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        content: [{ type: "text", text: "Caching avoids recomputing results." }],
+      },
+    },
+  ]);
+
+  const subDir = join(file.slice(0, -".jsonl".length), "subagents");
+  mkdirSync(subDir, { recursive: true });
+  writeFileSync(
+    join(subDir, "agent-subcost1.jsonl"),
+    JSON.stringify({
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      requestId: "req_sub_1",
+      timestamp: new Date(t0 + 2500).toISOString(),
+      message: {
+        id: "msg_sub_1",
+        model: "claude-opus-5-5",
+        usage: { input_tokens: 100_000, output_tokens: 20_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        content: [{ type: "text", text: "Subagent summary." }],
+      },
+    }) + "\n",
+  );
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: metaSess, view: "chat" });
+
+  const chat = frontChat(page);
+  await expect(chat.locator(".chat-ctx-effort")).toHaveText("High effort");
+  await expect(chat.locator(".chat-ctx-cost")).toHaveText("$1.40 this session");
 });

@@ -296,3 +296,38 @@ test("reconnectNow cancels the backoff timer, resets attempt backoff, and ignore
   expect(FakeSocket.all).toHaveLength(3);
   c.close();
 });
+
+test("meta frames update effort and cost independently and reset clears both", () => {
+  let s = onFrame(live(), { type: "meta", effort: "high" });
+  expect(s.effort).toBe("high");
+  expect(s.cost).toBeUndefined();
+
+  s = onFrame(s, { type: "meta", cost: 1.84 });
+  expect(s.effort).toBe("high");
+  expect(s.cost).toBe(1.84);
+
+  s = onFrame(s, { type: "meta", effort: "medium", cost: 2.15 });
+  expect(s.effort).toBe("medium");
+  expect(s.cost).toBe(2.15);
+
+  const afterReset = onFrame(s, { type: "reset" });
+  expect(afterReset.effort).toBeUndefined();
+  expect(afterReset.cost).toBeUndefined();
+  expect("effort" in afterReset).toBe(false);
+  expect("cost" in afterReset).toBe(false);
+});
+
+test("ChatClient reads meta frames off the socket", () => {
+  FakeSocket.all = [];
+  const c = new ChatClient(() => "ws://x/chat", () => {}, { WebSocket: FakeSocket as any, id: () => "m1" });
+  const ws = FakeSocket.all[0];
+  ws.open();
+  ws.frame({ type: "history", messages: [] });
+  ws.frame({ type: "meta", effort: "high", cost: 0.42 });
+  expect(c.state.effort).toBe("high");
+  expect(c.state.cost).toBe(0.42);
+  ws.frame({ type: "reset" });
+  expect(c.state.effort).toBeUndefined();
+  expect(c.state.cost).toBeUndefined();
+  c.close();
+});
