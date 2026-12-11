@@ -350,7 +350,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **The chat stays a left-anchored column.**
   Do: make the window wide (or full screen) with one split, then narrow the split step by step to its smallest.
-  Expect: wide, the text fills the window's width with times at the far right, no wide empty space on either side and nothing centred; the message box lines up with the text's left edge. Narrower, the times go first, then the rail and gaps get smaller; nothing overlaps or is cut off. Your messages, steps, the question card and the box all keep the same left edge.
+  Expect: wide, the text fills the window's width with times at the far right, no wide empty space on either side and nothing centred; the message box lines up with the text's left edge. Narrower, the times go first, then the rail and gaps get smaller; nothing overlaps or is cut off. Your messages, a reply and the box start at the pane's left edge with no empty band down the left; only a steps line, live work and the question card are set in, after their mark.
 
 - [ ] **Light and dark.**
   Do: switch Settings > Theme between Light and Dark with a conversation on screen that has steps, a code block, a table and a question card.
@@ -366,7 +366,7 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 
 - [ ] **Jump to latest.**
   Do: in a long conversation, scroll up while Claude works and replies.
-  Expect: the chat stays where you are while new messages come; "Jump to latest" shows at the bottom right with how many came ("2 new"). A click goes to the end, and from there the chat follows new messages again.
+  Expect: the chat stays where you are while new messages come; "Jump to latest" shows at the bottom right with how many came ("2 new"). A click goes to the end, and from there the chat follows new messages again. Any scroll up, even a small one while a reply is coming, lets go of the end and nothing snaps you back; scrolled back down to the end, it follows again. Sending a message from further up goes to the end and stays there.
 
 - [ ] **The live end.**
   Do: send something that makes Claude write a reply while it runs a command, then send two more messages while it works.
