@@ -6,8 +6,9 @@ import { useSettings } from "../lib/settings";
 import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
+import { agentName, chatPrompt } from "../lib/chatview";
 import { dayLabel, newMessages, sameDay } from "../lib/chatdoc";
-import { ChatActivity } from "./ChatActivity";
+import { ChatActivity, ChatJobs } from "./ChatActivity";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { Icon } from "./ChatIcons";
 import { PromptCard } from "./PromptCard";
@@ -122,8 +123,10 @@ export function ChatView(props: {
   // This view's own notice (too many files); the socket's (state.notice) shows in the same line.
   const [local, setLocal] = useState<string | null>(null);
   const live = state.phase === "live";
-  // While Claude asks something the card answers it; blimpd would refuse a message.
-  const asked = !!session.prompt;
+  // While Claude asks something the card answers it; blimpd would refuse a message. An Antigravity session that
+  // waits gets the card that sends you to the terminal (chatPrompt).
+  const prompt = chatPrompt(session);
+  const asked = !!prompt;
   const canSend = live && !uploading && (!!text.trim() || files.length > 0) && !asked;
 
   // Pasted pictures and dropped files go up to ~/.blimp/uploads (the pane's upload) and go with the next message.
@@ -219,12 +222,13 @@ export function ChatView(props: {
   // A message you sent that Claude Code holds queued shows once, in the queued list.
   const squash = (t: string) => t.replace(/\s+/g, " ").trim();
   const queued = new Set((state.queued ?? []).map(squash));
-  // What runs now (the activity block): Claude's pending tools are named there, not in the rows, and its background jobs.
+  // What runs now: Claude's pending tools are named in the activity block, not in the rows; its background jobs
+  // are listed under the message box.
   const working = session.state === "working";
   const pending = pendingTools(state.messages, working && !asked);
   const doing = activity({ messages: state.messages, working, draft: !!state.draft, asked, jobs: session.jobs });
   const doingAny = doing.front.length + doing.back.length > 0;
-  // How long each has run, counted on once a second while the block shows anything.
+  // How long each has run, counted on once a second while either shows anything.
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!doingAny || !props.visible) return;
@@ -323,7 +327,7 @@ export function ChatView(props: {
                   <div className="chat-status">This session has ended.</div>
                 </div>
               )}
-              {session.prompt && (
+              {prompt && (
                 <div className="chat-r chat-asks">
                   <span className="chat-rail chat-node">
                     <span className="ask" aria-hidden>
@@ -331,8 +335,8 @@ export function ChatView(props: {
                     </span>
                   </span>
                   <PromptCard
-                    key={JSON.stringify(session.prompt)}
-                    prompt={session.prompt}
+                    key={JSON.stringify(prompt)}
+                    prompt={prompt}
                     ready={live}
                     notice={state.notice}
                     // The last notice goes, so a refusal of this answer shows as a new one (and frees the card).
@@ -344,7 +348,7 @@ export function ChatView(props: {
                 </div>
               )}
               {/* Small lines where the reply will come, like a step's; Stop is in the box. */}
-              <ChatActivity front={doing.front} back={doing.back} now={now} />
+              <ChatActivity front={doing.front} now={now} />
               {state.queued && (
                 <div className="chat-r chat-queued">
                   <div>
@@ -447,14 +451,14 @@ export function ChatView(props: {
                 <span className="chat-ctx">
                   {model && <span className="chat-ctx-model">{model}</span>}
                   {ctx !== null && (
-                    <span className="chat-meter" title={`${ctx}% of Claude's context is used`}>
+                    <span className="chat-meter" title={`${ctx}% of ${agentName(session)}'s context is used`}>
                       <i style={{ ["--used" as string]: `${ctx}%` }} />
                       {ctx}% context
                     </span>
                   )}
                 </span>
                 {session.state === "working" && !asked && (
-                  <button type="button" className="chat-stop" aria-label="Stop" title="Stop Claude" onClick={() => client.current?.stop()}>
+                  <button type="button" className="chat-stop" aria-label="Stop" title={`Stop ${agentName(session)}`} onClick={() => client.current?.stop()}>
                     <Icon name="stop" />
                     Stop
                   </button>
@@ -464,10 +468,15 @@ export function ChatView(props: {
                 </button>
               </div>
             </div>
-            <div className="chat-hints">
-              <span>Enter to send</span>
-              <span>Shift+Enter for a new line</span>
-            </div>
+            {/* The background jobs, in place of the hints while there are any. */}
+            {doing.back.length ? (
+              <ChatJobs jobs={doing.back} now={now} />
+            ) : (
+              <div className="chat-hints">
+                <span>Enter to send</span>
+                <span>Shift+Enter for a new line</span>
+              </div>
+            )}
           </div>
         </div>
       </form>

@@ -136,6 +136,8 @@ export async function answerOnce(name: string, id: string, m: any): Promise<void
   const s = await findSession(name);
   if (!s) throw new HttpError(404, `no session named ${name}`);
   // Before Claude has a conversation, the one thing to answer is its folder trust question.
+  // An Antigravity session has no conversation until its first prompt, and nothing blimpd can answer before then.
+  if (!s.sessionId && s.harness === "antigravity") throw new HttpError(409, "Antigravity hasn't started a conversation yet. Use its terminal.");
   if (!s.sessionId && !(m.type === "answer" && s.prompt?.kind === "trust")) throw new HttpError(409, "open this session on the Mac");
   const t = typist(name);
   try {

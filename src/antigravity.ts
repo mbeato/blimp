@@ -422,6 +422,34 @@ export function antigravityPending(pid: number, createdSec: number, dir = antigr
 export const antigravityPendingText = (p: AntigravityPending) =>
   p.kind === "question" ? "Asked a question" : p.tool === "Bash" ? "Wants to run a command" : "Wants your approval";
 
+// Whether agy trusts a folder, from <antigravity dir>/settings.json's trustedWorkspaces. agy 1.5.28 asks whether to
+// trust the folder it starts in ("Do you trust the contents of this project?") before anything else, unless that very
+// folder's real path is listed: a folder inside a listed one, or above it, is asked about; a link to a listed one isn't
+// (probed 2026-12-11). Yes adds the folder; No ends agy. A file with no list: nothing is trusted yet. undefined, so
+// nothing is said either way, when there is no file (agy's folder may not be the one blimpd looks in) or it can't be
+// read as JSON with a list there.
+export function antigravityTrusts(dir: string, agyDir = antigravityDir()): boolean | undefined {
+  let raw: string;
+  try {
+    raw = readFileSync(join(agyDir, "settings.json"), "utf8");
+  } catch {
+    return;
+  }
+  let list: unknown;
+  try {
+    list = JSON.parse(raw)?.trustedWorkspaces;
+  } catch {
+    return;
+  }
+  if (list === undefined) return false;
+  if (!Array.isArray(list)) return;
+  return list.includes(realPath(dir));
+}
+
+// What the session's row says while agy asks whether to trust its folder, and what a message gets meanwhile.
+export const ANTIGRAVITY_TRUST_NOTE = "Asks whether to trust this folder";
+export const ANTIGRAVITY_TRUST_REFUSAL = "Antigravity is asking whether to trust this folder. Answer it in the terminal.";
+
 // Resumed Antigravity conversation IDs keyed by zmx session name, so a resumed session knows its
 // conversationId before its first hook fires.
 export const conversationsMemoFile = () => join(blimpDir(), "session-conversations.json");

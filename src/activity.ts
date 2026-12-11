@@ -28,7 +28,8 @@ export type ActivityEvent =
   | { type: "call"; id: string; name: string; label?: string } // a Bash or Monitor call: its result names the job
   | { type: "start"; at: number; id: string; kind: JobKind; call?: string; label?: string; outputFile?: string }
   // status running: an agent waiting on background work of its own, so not done after all.
-  | { type: "end"; at: number; ids: string[]; status: JobStatus; summary: string; result?: string; exit?: number; outputFile?: string }
+  // usage: the notification's <usage> (an agent's tokens, tool uses and time so far), which tells its ends apart.
+  | { type: "end"; at: number; ids: string[]; status: JobStatus; summary: string; result?: string; exit?: number; outputFile?: string; usage?: string }
   | { type: "stop"; at: number; id: string }
   | { type: "usage"; at: number; used: number; model?: string }
   | { type: "compact"; at: number; used?: number }
@@ -36,7 +37,7 @@ export type ActivityEvent =
   | { type: "said"; at: number; text: string } // a main-thread reply's text
   | { type: "prompt" }; // something you typed: a new reply starts
 
-// seen: the notifications already counted (status, summary, result), so a copy of one changes nothing.
+// seen: the notifications already counted (status, summary, result, usage), so a copy of one changes nothing.
 type JobRecord = Job & { seen?: string[] };
 // calls: tool_use id -> label, for the newest Bash/Monitor calls. tasks: the folder the jobs' output
 // files are in, as Claude named it. file: the transcript, for when Claude hasn't named that folder yet.
@@ -105,7 +106,8 @@ function ending(text: string, at: number): ActivityEvent[] {
   // The last one: a command's own description may say "exit 3" too.
   const exit = [...summary.matchAll(/\bexit(?: code)? (-?\d+)/g)].at(-1)?.[1];
   const outputFile = ids.length === 1 ? outputOf(tag(text, "output-file")?.trim(), ids[0]) : undefined;
-  return [{ type: "end", at, ids, status: waiting ? "running" : status, summary, ...(result && { result }), ...(exit !== undefined && !waiting && { exit: Number(exit) }), ...(outputFile && { outputFile }) }];
+  const usage = cut((tag(text, "usage") ?? "").trim(), 200);
+  return [{ type: "end", at, ids, status: waiting ? "running" : status, summary, ...(result && { result }), ...(exit !== undefined && !waiting && { exit: Number(exit) }), ...(outputFile && { outputFile }), ...(usage && { usage }) }];
 }
 
 // A tool result that started background work. Which kind it is shows in its toolUseResult.
@@ -205,8 +207,10 @@ export function fold(a: Activity, events: ActivityEvent[]) {
     } else if (e.type === "end") {
       // The same notification comes as a queue entry and again as a user line or attachment, minutes
       // later if Claude was busy, after newer ones: the first one says when it ended. A new one for the
-      // same id (an agent waiting on its own work, or sent another message) replaces it.
-      const key = `${e.status}\0${e.summary}\0${e.result ?? ""}`;
+      // same id (an agent waiting on its own work, or sent another message) replaces it. An agent that
+      // reports back by message ends each time with the same summary and result: its usage, which
+      // grows with each run, tells a new end from a copy.
+      const key = `${e.status}\0${e.summary}\0${e.result ?? ""}\0${e.usage ?? ""}`;
       for (const id of e.ids) {
         const j = a.jobs.get(id);
         if (!j || j.seen?.includes(key)) continue;

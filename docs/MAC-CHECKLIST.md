@@ -340,13 +340,17 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
   Do: ask Claude to run two agents at the same time, for example "in parallel, have one agent read the README and another read DESIGN.md".
   Expect: two "Agent" lines, one per agent, each with its own description and time. When one finishes its line goes and the other stays.
 
-- [ ] **A background command with its last line.**
+- [ ] **A background command with its last line, under the message box.**
   Do: ask Claude to run a long command in the background, for example "run `for i in $(seq 60); do echo step $i; sleep 1; done` in the background".
-  Expect: a line "Command · <label> · <last output line>", then fainter "in the background", and its time at the line's right end, all in the same font and size as the other lines (no separate "In the background" caption, no monospace); the last output line changes about every 10 s and the line is cut with "…" when long.
+  Expect: under the message box, in place of "Enter to send · Shift+Enter for a new line", a faint "Background", then a line with the spinning ring, "Command · <label> · <last output line>" (no "in the background", no monospace), and its time at the box's right edge, in the hints' small size. Nothing about it at the end of the conversation. The last output line changes about every 10 s, the line is cut with "…" when long and never wraps, and the message box doesn't move when it changes. When the job ends, the hints come back.
 
 - [ ] **Jobs still shown after the turn ends.**
   Do: with the background command above still running, let Claude finish its reply.
-  Expect: "Working…" and Stop go, but the job's line ("… in the background") stays until the job ends. They show under a prompt card too.
+  Expect: "Working…" and Stop go, but the job's line under the box stays until the job ends. It shows under a prompt card too.
+
+- [ ] **More than three background jobs.**
+  Do: ask Claude to run four long commands in the background at once.
+  Expect: under the box, two job lines and "+2 more"; a click shows all four and "Show fewer", which folds them again. In a narrow split (under about 480 px) "Background" is left out and the lines take the whole width. VoiceOver reads the list as "Background jobs".
 
 - [ ] **The chat stays a left-anchored column.**
   Do: make the window wide (or full screen) with one split, then narrow the split step by step to its smallest.
@@ -387,6 +391,26 @@ Against a real Claude Code session on the server. Claude Code's version (`claude
 - [ ] **A GLM session and a Morph session.**
   Do: start a GLM session and a Morph session from the + menu, and send each a message from the chat.
   Expect: both open as chat and work as a Claude session does.
+
+- [ ] **An Antigravity session opens as chat.**
+  Do: start an Antigravity session from the + menu, send it a first message in the terminal ("read the README and say what this project is"), then switch to Chat.
+  Expect: the strip has Chat | Terminal with Chat on. Your message as your block, agy's reading as plain tool lines (or one "N steps" line, "Read 1 file…"), its answer as formatted prose. The box's line shows the row's pill text ("AGY · Neon"). Nothing in the chat says "Claude".
+
+- [ ] **An Antigravity chat follows and sends.**
+  Do: in that chat, send a message with two lines (Shift+Enter between them) that makes agy run a command. While it works, send a second message.
+  Expect: your message shows dimmed, then as your block once agy logs it, with both lines. While agy works the chat shows the working line, and Stop's tooltip says "Stop Antigravity". The command shows as "Ran …" (or agy's own words for it) when it ends, and the reply when agy finishes it (no preview while it writes). The second message runs after the first turn ends (agy queues it; the chat doesn't list it as queued). Switch to Terminal: the same conversation.
+
+- [ ] **An Antigravity approval sends you to the terminal.**
+  Do: in an Antigravity chat in default mode (Shift+Tab in the terminal until it isn't auto), ask agy to run `python3 -c 'print(6*7)'`.
+  Expect: when agy asks to run it, the chat shows the amber card "This needs the terminal." with "Wants to run a command" under it and Open terminal; the box says "Answer the question above first". Open terminal shows agy's own approval. Answer it there; back in the chat the card is gone and the result and reply follow.
+
+- [ ] **A new Antigravity session takes its first message from the chat.**
+  Do: start an Antigravity session in a folder agy already trusts and open it as chat before sending anything. Send "say hello" from the chat.
+  Expect: an empty chat with the message box ready (no "There's no conversation to show yet."). Your message shows dimmed, then once agy takes it as your block, once (no dimmed copy left), and the reply follows. Switch to Terminal: the same conversation.
+
+- [ ] **An Antigravity session in a new folder asks to trust it in the terminal.**
+  Do: start an Antigravity session in a folder agy has never opened, and open it as chat.
+  Expect: the row waits (amber ?), and the chat shows the amber card "This needs the terminal." with "Asks whether to trust this folder" and Open terminal; the box says "Answer the question above first". Open terminal shows agy's "Do you trust the contents of this project?". Answer Yes there; back in the chat the card is gone within a second or two and a message can be sent.
 
 - [ ] **A Codex session shows the switch with Chat off.**
   Do: open a Codex session.
