@@ -20,10 +20,22 @@ public enum PromptReady {
 }
 
 public enum PromptChoices {
-    /// "Yes, and don't ask again for git push commands": a small link, so a tap meant for Yes never lands on it.
+    /// An Antigravity approval's choices (blimpd's agyprompt.ts names them as agy's screen does), in plain words
+    /// matching the Mac app. The answer sent back to blimpd still carries the raw choice string.
+    public static func label(for choice: String) -> String {
+        switch choice {
+        case "Yes, run command": "Run"
+        case "Yes, and always allow in this conversation": "Always run in this conversation"
+        case "No, cancel": "Don't run"
+        default: choice
+        }
+    }
+
+    /// "Yes, and don't ask again for git push commands" or Antigravity's "Yes, and always allow in this conversation":
+    /// a small link, so a tap meant for Yes/Run never lands on it.
     public static func isLink(_ label: String) -> Bool {
         let l = label.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
-        return l.contains("don't ask again")
+        return l.contains("don't ask again") || l.contains("always allow")
     }
 
     /// The choices as buttons and as small links, each by its index in `p.choices`.

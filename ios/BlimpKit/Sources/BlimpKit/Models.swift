@@ -74,7 +74,7 @@ public struct Prompt: Codable, Sendable, Equatable {
         case .permission:
             var head = "Claude wants to continue"
             if let s = summary, let said = Prompt.spokenSummary(s) { head = "Claude wants to " + said }
-            return (head + ". " + Prompt.askAloud(choices)).trimmingCharacters(in: .whitespaces)
+            return (head + ". " + Prompt.askAloud(choices.map(PromptChoices.label(for:)))).trimmingCharacters(in: .whitespaces)
         case .question:
             return (questions ?? []).map { q in
                 // SpokenText adds a full stop to a question that has none, which is the break before the options.

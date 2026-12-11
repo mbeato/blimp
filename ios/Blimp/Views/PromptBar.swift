@@ -110,19 +110,21 @@ struct PromptBar: View {
         }
     }
 
-    /// The choices as tall buttons, the likely one first; "don't ask again" as a small link under them.
+    /// The choices as tall buttons, the likely one first; "don't ask again" / "always allow" as a small link under them.
     private var buttons: some View {
         let split = PromptChoices.split(prompt)
         return VStack(alignment: .leading, spacing: 8) {
             ForEach(split.buttons, id: \.self) { i in
-                ChoiceButton(label: prompt.choices[i], detail: nil, style: Self.style(i, prompt.choices[i]), marked: highlight == i) { pick(i) }
+                let raw = prompt.choices[i]
+                ChoiceButton(label: PromptChoices.label(for: raw), detail: nil, style: Self.style(i, raw), marked: highlight == i) { pick(i) }
             }
             ForEach(split.links, id: \.self) { i in
-                Button(prompt.choices[i]) { pick(i) }
+                let shown = PromptChoices.label(for: prompt.choices[i])
+                Button(shown) { pick(i) }
                     .font(.footnote)
                     .buttonStyle(.borderless)
                     .multilineTextAlignment(.leading)
-                    .accessibilityIdentifier("choice-\(prompt.choices[i])")
+                    .accessibilityIdentifier("choice-\(shown)")
             }
         }
         .controlSize(.large)
@@ -150,7 +152,7 @@ struct PromptBar: View {
             summary
             command
             if !prompt.choices.isEmpty {
-                Text(prompt.choices.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
+                Text(prompt.choices.map(PromptChoices.label(for:)).joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
             }
         case .question:
             ForEach(Array((prompt.questions ?? []).enumerated()), id: \.offset) { _, q in

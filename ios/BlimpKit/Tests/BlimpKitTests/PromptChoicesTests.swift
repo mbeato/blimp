@@ -65,3 +65,21 @@ private func question(_ qs: [Question]) -> Prompt {
     #expect(PromptChoices.failure("stopped: Claude's screen didn't show the review. Finish it on the Mac.") == "Stopped part way. Open it to answer again.")
     #expect(PromptChoices.failure("Claude is asking something. Answer it first.") == "Not sent: Claude is asking something. Answer it first.")
 }
+
+@Test func antigravityApprovalChoicesUsePlainWordingAndSecondaryLink() {
+    let raw = ["Yes, run command", "Yes, and always allow in this conversation", "No, cancel"]
+    #expect(raw.map(PromptChoices.label(for:)) == ["Run", "Always run in this conversation", "Don't run"])
+    // Claude and unknown choices pass through unchanged.
+    #expect(PromptChoices.label(for: "Yes") == "Yes")
+    #expect(PromptChoices.label(for: "No, keep planning") == "No, keep planning")
+
+    let p = permission(raw)
+    #expect(PromptChoices.isLink("Yes, and always allow in this conversation"))
+    #expect(PromptChoices.isLink("Yes, and ALWAYS ALLOW in this conversation"))
+    #expect(!PromptChoices.isLink("Yes, run command"))
+    #expect(!PromptChoices.isLink("No, cancel"))
+    #expect(PromptChoices.split(p).buttons == [0, 2])
+    #expect(PromptChoices.split(p).links == [1])
+    #expect(RowAnswer.of(p) == .allowDeny(allow: 0, deny: 2))
+    #expect(p.spoken == "Claude wants to run git push. Run, Always run in this conversation, or Don't run?")
+}
