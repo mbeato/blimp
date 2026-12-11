@@ -2,11 +2,12 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { dirname, join } from "node:path";
 import { newAgyScan } from "./agychat";
 import { type ChatMessage, newScan, readLast } from "./chat";
+import { newCodexScan } from "./codexchat";
 import { blimpDir } from "./sessions";
 
 export type ThreadSegment = {
   kind: string;
-  harness: "claude" | "glm" | "antigravity";
+  harness: "claude" | "glm" | "antigravity" | "codex";
   model?: string;
   label: string;
   sessionId?: string;
@@ -237,7 +238,12 @@ export async function readThreadHistory(
     if (seg.logFile && existsSync(seg.logFile)) {
       const budget = limit - total;
       try {
-        const scan = seg.harness === "antigravity" ? newAgyScan(dir) : newScan(dir);
+        const scan =
+          seg.harness === "codex"
+            ? newCodexScan(dir)
+            : seg.harness === "antigravity"
+              ? newAgyScan(dir)
+              : newScan(dir);
         const segMsgs = await readLast(seg.logFile, scan, budget, undefined, stop);
         const prefixed = tagSegment(segMsgs, i);
         if (prefixed.length) {

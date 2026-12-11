@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { agyTranscriptPath, newAgyScan } from "./agychat";
 import { ANTIGRAVITY_TRUST_NOTE, ANTIGRAVITY_TRUST_REFUSAL } from "./antigravity";
 import { type ChatMessage, type ChatScan, claudeLineCost, newScan, readAppended, readLast } from "./chat";
+import { codexTranscriptPath } from "./codex";
+import { newCodexScan } from "./codexchat";
 import { answer } from "./answer";
 import { agyBoxText, agyDraftFrom, agyQueuedFrom } from "./agydraft";
 import { boxText, draftFrom, queuedFrom, sameStart } from "./draft";
@@ -88,14 +90,16 @@ const screenOf = (d: ChatData) => (d.session && isAgy(d.session) ? AGY_SCREEN : 
 async function sendScreen(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
   if (!d.drafts) return;
-  const { draftFrom, queuedFrom } = screenOf(d);
   let text = "";
   let queued: string[] = [];
-  if (d.scan && (d.session?.state === "working" || Date.now() < (d.hot ?? 0) || d.draft || d.queued?.length)) {
-    const screen = await (d.screen ?? readScreen)(d.name);
-    const draft = draftFrom(screen);
-    if (draft && !(d.logged && sameStart(draft, d.logged))) text = draft;
-    queued = queuedFrom(screen);
+  if (d.session && !isCodex(d.session)) {
+    const { draftFrom, queuedFrom } = screenOf(d);
+    if (d.scan && (d.session.state === "working" || Date.now() < (d.hot ?? 0) || d.draft || d.queued?.length)) {
+      const screen = await (d.screen ?? readScreen)(d.name);
+      const draft = draftFrom(screen);
+      if (draft && !(d.logged && sameStart(draft, d.logged))) text = draft;
+      queued = queuedFrom(screen);
+    }
   }
   if (d.closed) return;
   if (text !== (d.draft ?? "")) {
@@ -190,22 +194,26 @@ const send = (ws: ServerWebSocket<ChatData>, m: object) => ws.data.closed || ws.
 
 const find = findSession;
 
-// A session whose conversation the socket serves: Claude's (or GLM's) transcript, or agy's log.
+// A session whose conversation the socket serves: Claude's (or GLM's) transcript, agy's log, or Codex's rollout.
 const isChat = (s: Session) =>
-  s.harness !== undefined ? chatable(s.harness) : isClaudeKind(s.kind, readKindsFile().kinds);
+  s.kind !== "codex-login" && (s.harness !== undefined ? chatable(s.harness) : isClaudeKind(s.kind, readKindsFile().kinds));
 const isAgy = (s: Session) => s.harness === "antigravity";
+const isCodex = (s: Session) => s.harness === "codex";
 
 // Where the conversation is logged (undefined until it is), and a scan that reads that log.
-const logFile = (s: Session, id: string) => (isAgy(s) ? agyTranscriptPath(id) : transcriptPath(claudeDir(), id));
-const scanFor = (s: Session) => (isAgy(s) ? newAgyScan : newScan)(s.cwd ?? s.dir);
+const logFile = (s: Session, id: string) =>
+  isAgy(s) ? agyTranscriptPath(id) : isCodex(s) ? (s.transcript ?? codexTranscriptPath(id)) : transcriptPath(claudeDir(), id);
+const scanFor = (s: Session) => (isCodex(s) ? newCodexScan : isAgy(s) ? newAgyScan : newScan)(s.cwd ?? s.dir);
 
 // Refused while the session asks something, in words that name it; agy's folder trust question says what to do.
 const asking = (s?: Session) =>
-  s && isAgy(s) && s.note?.text === ANTIGRAVITY_TRUST_NOTE ? new Error(ANTIGRAVITY_TRUST_REFUSAL) : new Asking(s && isAgy(s) ? "Antigravity" : "Claude");
+  s && isAgy(s) && s.note?.text === ANTIGRAVITY_TRUST_NOTE
+    ? new Error(ANTIGRAVITY_TRUST_REFUSAL)
+    : new Asking(s && isAgy(s) ? "Antigravity" : s && isCodex(s) ? "Codex" : "Claude");
 
-// A session the socket can serve now. An agy session's conversation is named by its hook at its first prompt: until
+// A session the socket can serve now. An agy or Codex session's conversation may be named at its first prompt: until
 // then it is an empty chat that takes that prompt (a new id is then a reset and its history, as for any session).
-const served = (s: Session) => isChat(s) && (!!s.sessionId || isAgy(s));
+const served = (s: Session) => isChat(s) && (!!s.sessionId || isAgy(s) || isCodex(s));
 
 const SUBAGENT_CHUNK = 4 << 20;
 
@@ -284,7 +292,7 @@ function sendMeta(ws: ServerWebSocket<ChatData>) {
   const effort = d.session?.harness === "glm" ? undefined : rawEffort;
   const mainCost = d.scan?.cost;
   const subCost =
-    d.scan && d.file && !(d.session && isAgy(d.session))
+    d.scan && d.file && !(d.session && (isAgy(d.session) || isCodex(d.session)))
       ? subagentsCost(d.file, d.scan, (d.subagents ??= new Map()))
       : undefined;
   const cost = mainCost !== undefined || subCost !== undefined ? (mainCost ?? 0) + (subCost ?? 0) : undefined;
@@ -487,8 +495,8 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
           return [...(files as string[]).map((f) => "\x1b[200~" + f + " \x1b[201~"), "\x1b[200~" + text + "\x1b[201~\r"];
         },
         async (part) => {
-          // agy shows no [Image #n] mark to wait for.
-          if (PICTURE.test(files[part - 1] as string) && !isAgy(d.session!)) marks = await attached(d.typist, marks);
+          // agy and codex show no [Image #n] mark to wait for.
+          if (PICTURE.test(files[part - 1] as string) && !isAgy(d.session!) && !isCodex(d.session!)) marks = await attached(d.typist, marks);
           const s = await (d.find ?? find)(d.name);
           if (s?.state === "waiting") throw asking(s);
         },

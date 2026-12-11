@@ -1,5 +1,7 @@
+import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { antigravityModelLabel } from "./antigravity";
+import { codexAuthFile, codexDir, codexModelLabel, codexModels } from "./codex";
 import { HttpError } from "./files";
 import {
   customKindModel,
@@ -13,9 +15,10 @@ import {
   readKindsFile,
 } from "./kinds";
 
-export type SwitchHarness = "claude" | "glm" | "antigravity";
+export type SwitchHarness = "claude" | "glm" | "antigravity" | "codex";
 
-export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+export const CLAUDE_AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
 const EFFORT_LABELS: Record<EffortLevel, string> = {
@@ -24,6 +27,7 @@ const EFFORT_LABELS: Record<EffortLevel, string> = {
   high: "High",
   xhigh: "Extra high",
   max: "Max",
+  ultra: "Ultra",
 };
 
 export function isValidEffort(e: unknown): e is EffortLevel {
@@ -31,20 +35,50 @@ export function isValidEffort(e: unknown): e is EffortLevel {
 }
 
 export function effortsForHarness(h: SwitchHarness): readonly EffortLevel[] {
-  return h === "claude" || h === "antigravity" ? EFFORT_LEVELS : [];
+  if (h === "claude" || h === "antigravity") return CLAUDE_AGY_EFFORTS;
+  if (h === "codex") return EFFORT_LEVELS;
+  return [];
+}
+
+export function effortsForModel(harness: SwitchHarness, model: string | undefined, home = homedir()): readonly EffortLevel[] {
+  if (harness !== "codex") return effortsForHarness(harness);
+  const norm = model?.trim().toLowerCase();
+  if (!norm) return CLAUDE_AGY_EFFORTS;
+  const match = codexModels(codexDir(home)).find(
+    (m) => m.slug.toLowerCase() === norm || m.label.toLowerCase() === norm,
+  );
+  return match ? match.efforts : CLAUDE_AGY_EFFORTS;
 }
 
 export function effortMap(): Record<SwitchHarness, EffortLevel[]> {
-  return { claude: [...EFFORT_LEVELS], antigravity: [...EFFORT_LEVELS], glm: [] };
+  return {
+    claude: [...CLAUDE_AGY_EFFORTS],
+    antigravity: [...CLAUDE_AGY_EFFORTS],
+    codex: [...EFFORT_LEVELS],
+    glm: [],
+  };
 }
 
-export function clampEffort(effort: string | undefined, harness: SwitchHarness): EffortLevel | undefined {
-  const allowed = effortsForHarness(harness);
+export function clampEffort(
+  effort: string | undefined,
+  harness: SwitchHarness,
+  supported?: readonly EffortLevel[],
+): EffortLevel | undefined {
+  const allowed = supported ?? effortsForHarness(harness);
   if (!allowed.length || typeof effort !== "string") return undefined;
   const norm = effort.trim().toLowerCase();
   if (!norm) return undefined;
-  if (norm === "none") return allowed.includes("low") ? "low" : undefined;
-  return (allowed as readonly string[]).includes(norm) ? (norm as EffortLevel) : undefined;
+  const ranked = EFFORT_LEVELS.filter((l) => allowed.includes(l));
+  if (!ranked.length) return undefined;
+  if (norm === "none") return ranked[0];
+  if (!isValidEffort(norm)) return undefined;
+  if (ranked.includes(norm)) return norm;
+  const targetRank = EFFORT_LEVELS.indexOf(norm);
+  let below: EffortLevel | undefined;
+  for (const candidate of ranked) {
+    if (EFFORT_LEVELS.indexOf(candidate) < targetRank) below = candidate;
+  }
+  return below ?? ranked[0];
 }
 
 export function effortShortLabel(effort: EffortLevel): string {
@@ -56,6 +90,7 @@ export type SwitchModelOption = {
   model?: string;
   label: string;
   pill: string;
+  efforts?: EffortLevel[];
 };
 
 export type SwitchModelGroup = {
@@ -109,6 +144,19 @@ export function listSwitchModels(have: Set<string>, home = homedir(), file = kin
     }
   }
 
+  const codexOpts: SwitchModelOption[] = [];
+  if (available.has("codex") && existsSync(codexAuthFile(home))) {
+    for (const m of codexModels(codexDir(home))) {
+      codexOpts.push({
+        kind: "codex",
+        model: m.slug,
+        label: m.label,
+        pill: pillFor("codex", m.slug, custom, glm.model).text,
+        efforts: m.efforts,
+      });
+    }
+  }
+
   for (const c of custom) {
     if (!available.has(c.id)) continue;
     const h = harnessOf(c.id, custom);
@@ -127,6 +175,7 @@ export function listSwitchModels(have: Set<string>, home = homedir(), file = kin
   if (claudeOpts.length) groups.push({ harness: "claude", label: "Claude", options: claudeOpts });
   if (agyOpts.length) groups.push({ harness: "antigravity", label: "Antigravity", options: agyOpts });
   if (glmOpts.length) groups.push({ harness: "glm", label: "GLM", options: glmOpts });
+  if (codexOpts.length) groups.push({ harness: "codex", label: "OpenAI", options: codexOpts });
   return groups;
 }
 
@@ -143,15 +192,18 @@ export function resolveSwitchTarget(
   if (cleanModel !== undefined && !isValidModelId(cleanModel)) throw new HttpError(400, "invalid model name");
 
   const { kinds: custom, glm } = readKindsFile(file);
-  if (!isClaudeKind(cleanKind, custom) && !isAntigravityKind(cleanKind, custom)) {
+  if (!isClaudeKind(cleanKind, custom) && !isAntigravityKind(cleanKind, custom) && cleanKind !== "codex") {
     throw new HttpError(400, `${cleanKind} does not support in-chat switching`);
   }
   const listed = listKinds(have, home, file).find((k) => k.id === cleanKind && k.id !== "kinds.json");
   if (!listed) throw new HttpError(400, `unknown kind: ${cleanKind}`);
   if (!listed.available) throw new HttpError(400, `${listed.label} isn't available: ${listed.note ?? "unavailable"}`);
+  if (cleanKind === "codex" && !existsSync(codexAuthFile(home))) {
+    throw new HttpError(400, "Codex isn't signed in");
+  }
 
   const h = harnessOf(cleanKind, custom);
-  if (h !== "claude" && h !== "glm" && h !== "antigravity") {
+  if (h !== "claude" && h !== "glm" && h !== "antigravity" && h !== "codex") {
     throw new HttpError(400, `${cleanKind} does not support in-chat switching`);
   }
   const effectiveModel = cleanModel || (cleanKind === "claude-glm" ? glm.model || "GLM-5.3" : undefined);
@@ -171,6 +223,11 @@ export function sameTargetModel(
   if (target.harness === "antigravity") {
     const a = antigravityModelLabel(current.model);
     const b = antigravityModelLabel(target.model);
+    return !!a && !!b && a.toLowerCase() === b.toLowerCase();
+  }
+  if (target.harness === "codex") {
+    const a = codexModelLabel(current.model);
+    const b = codexModelLabel(target.model);
     return !!a && !!b && a.toLowerCase() === b.toLowerCase();
   }
   return false;

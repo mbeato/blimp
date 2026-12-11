@@ -65,6 +65,8 @@ export type ChatScan = {
   seenUsage?: Set<string>;
   lastAssistant?: Extract<ChatMessage, { role: "assistant" }>;
   agyModel?: string;
+  codexModel?: string;
+  codexTotals?: { input: number; cached: number; output: number };
   prices?: Record<string, Entry>;
 };
 export const newScan = (dir: string): ChatScan => ({ offset: 0, dir, tools: new Map(), shells: new Map() });
@@ -336,6 +338,8 @@ export function readAppended(file: string, s: ChatScan, max = Infinity): ChatMes
       seenUsage: undefined,
       lastAssistant: undefined,
       agyModel: undefined,
+      codexModel: undefined,
+      codexTotals: undefined,
     }); // rewritten shorter: start over
   }
   if (size === s.offset) return [];

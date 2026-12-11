@@ -4,14 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   clampEffort,
+  CLAUDE_AGY_EFFORTS,
   EFFORT_LEVELS,
   effortMap,
   effortShortLabel,
   effortsForHarness,
+  effortsForModel,
   isValidEffort,
   isValidModelId,
   listSwitchModels,
   resolveSwitchTarget,
+  sameTargetModel,
 } from "../src/models";
 
 describe("models catalog", () => {
@@ -24,10 +27,39 @@ describe("models catalog", () => {
 
       mkdirSync(join(home, ".config", "zai"), { recursive: true });
       writeFileSync(join(home, ".config", "zai", "key"), "secret-key-12345");
-      const all = listSwitchModels(new Set(["claude", "agy"]), home, join(home, "kinds.json"));
+      const all = listSwitchModels(new Set(["claude", "agy", "codex"]), home, join(home, "kinds.json"));
+      // Codex is not signed in yet, so OpenAI group is omitted.
       expect(all.map((g) => g.harness)).toEqual(["claude", "antigravity", "glm"]);
       expect(all[1].options.map((o) => o.model)).toEqual(["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon"]);
       expect(all[2].options.map((o) => o.model)).toEqual(["GLM-5.3", "GLM-5.3-Flash"]);
+
+      // Once signed in (~/.codex/auth.json exists), OpenAI group appears with dynamic/fallback models and efforts.
+      mkdirSync(join(home, ".codex"), { recursive: true });
+      writeFileSync(join(home, ".codex", "auth.json"), "{}");
+      const withCodex = listSwitchModels(new Set(["claude", "agy", "codex"]), home, join(home, "kinds.json"));
+      expect(withCodex.map((g) => g.harness)).toEqual(["claude", "antigravity", "glm", "codex"]);
+      const openai = withCodex[3];
+      expect(openai.label).toBe("OpenAI");
+      expect(openai.options.map((o) => o.model)).toEqual([
+        "gpt-6.2-astra",
+        "gpt-6.2-sol",
+        "gpt-6.1-terra",
+        "gpt-6-astra",
+        "gpt-6-luna",
+      ]);
+      expect(openai.options.find((o) => o.model === "gpt-6.2-astra")).toMatchObject({
+        kind: "codex",
+        label: "GPT-6.2-Astra",
+        pill: "Codex · GPT-6.2-Astra",
+        efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      });
+      expect(openai.options.find((o) => o.model === "gpt-6-luna")?.efforts).toEqual([
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+      ]);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -68,7 +100,16 @@ describe("models catalog", () => {
       expect(isValidModelId("bad model")).toBe(false);
       const r = resolveSwitchTarget("claude", "sonnet", new Set(["claude"]), home, join(home, "kinds.json"));
       expect(r).toEqual({ kind: "claude", harness: "claude", model: "sonnet", label: "Claude · Sonnet" });
-      expect(() => resolveSwitchTarget("codex", undefined, new Set(["codex"]), home, join(home, "kinds.json"))).toThrow();
+      expect(() => resolveSwitchTarget("codex", undefined, new Set(["codex"]), home, join(home, "kinds.json"))).toThrow("Codex isn't signed in");
+      mkdirSync(join(home, ".codex"), { recursive: true });
+      writeFileSync(join(home, ".codex", "auth.json"), "{}");
+      expect(resolveSwitchTarget("codex", "gpt-6.2-astra", new Set(["codex"]), home, join(home, "kinds.json"))).toEqual({
+        kind: "codex",
+        harness: "codex",
+        model: "gpt-6.2-astra",
+        label: "Codex · GPT-6.2-Astra",
+      });
+      expect(() => resolveSwitchTarget("codex-login", undefined, new Set(["codex"]), home, join(home, "kinds.json"))).toThrow();
       expect(() => resolveSwitchTarget("claude-glm", "GLM-5.3", new Set(["claude"]), home, join(home, "kinds.json"))).toThrow();
       expect(() => resolveSwitchTarget("claude", "bad;rm", new Set(["claude"]), home, join(home, "kinds.json"))).toThrow();
     } finally {
@@ -76,22 +117,40 @@ describe("models catalog", () => {
     }
   });
 
-  test("effort helpers validate, map, clamp, and label effort levels by harness", () => {
-    expect(EFFORT_LEVELS).toEqual(["low", "medium", "high", "xhigh", "max"]);
+  test("effort helpers validate, map, clamp, and label effort levels by harness and model", () => {
+    expect(CLAUDE_AGY_EFFORTS).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(EFFORT_LEVELS).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
     for (const e of EFFORT_LEVELS) expect(isValidEffort(e)).toBe(true);
     for (const bad of ["HIGH", "none", "", "extreme", 1, null, undefined]) expect(isValidEffort(bad)).toBe(false);
 
-    expect(effortsForHarness("claude")).toEqual(EFFORT_LEVELS);
-    expect(effortsForHarness("antigravity")).toEqual(EFFORT_LEVELS);
+    expect(effortsForHarness("claude")).toEqual(CLAUDE_AGY_EFFORTS);
+    expect(effortsForHarness("antigravity")).toEqual(CLAUDE_AGY_EFFORTS);
+    expect(effortsForHarness("codex")).toEqual(EFFORT_LEVELS);
     expect(effortsForHarness("glm")).toEqual([]);
     expect(effortMap()).toEqual({
       claude: ["low", "medium", "high", "xhigh", "max"],
       antigravity: ["low", "medium", "high", "xhigh", "max"],
+      codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
       glm: [],
     });
 
+    const home = mkdtempSync(join(tmpdir(), "blimp-models-eff-"));
+    try {
+      expect(effortsForModel("claude", "opus", home)).toEqual(CLAUDE_AGY_EFFORTS);
+      expect(effortsForModel("codex", "gpt-6.2-astra", home)).toEqual(EFFORT_LEVELS);
+      expect(effortsForModel("codex", "gpt-6-luna", home)).toEqual(CLAUDE_AGY_EFFORTS);
+      expect(effortsForModel("codex", "unknown-codex-model", home)).toEqual(CLAUDE_AGY_EFFORTS);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+
     expect(clampEffort("HIGH", "claude")).toBe("high");
     expect(clampEffort(" xhigh ", "antigravity")).toBe("xhigh");
+    expect(clampEffort("ultra", "claude")).toBe("max");
+    expect(clampEffort("ultra", "antigravity")).toBe("max");
+    expect(clampEffort("ultra", "codex")).toBe("ultra");
+    expect(clampEffort("ultra", "codex", ["low", "medium", "high", "xhigh", "max"])).toBe("max");
+    expect(clampEffort("low", "codex", ["medium", "high"])).toBe("medium");
     expect(clampEffort("none", "claude")).toBe("low");
     expect(clampEffort("none", "antigravity")).toBe("low");
     expect(clampEffort("high", "glm")).toBeUndefined();
@@ -100,6 +159,12 @@ describe("models catalog", () => {
     expect(clampEffort("bogus", "claude")).toBeUndefined();
     expect(clampEffort(undefined, "claude")).toBeUndefined();
 
-    expect(EFFORT_LEVELS.map(effortShortLabel)).toEqual(["Low", "Medium", "High", "Extra high", "Max"]);
+    expect(EFFORT_LEVELS.map(effortShortLabel)).toEqual(["Low", "Medium", "High", "Extra high", "Max", "Ultra"]);
+  });
+
+  test("sameTargetModel matches codex slugs and labels case-insensitively", () => {
+    expect(sameTargetModel({ kind: "codex", harness: "codex", model: "gpt-6.2-astra" }, { kind: "codex", harness: "codex", model: "GPT-6.2-Astra" })).toBe(true);
+    expect(sameTargetModel({ kind: "codex", harness: "codex", model: "gpt-6.1-terra" }, { kind: "codex", harness: "codex", model: "GPT-6.1 Terra" })).toBe(true);
+    expect(sameTargetModel({ kind: "codex", harness: "codex", model: "gpt-6-luna" }, { kind: "codex", harness: "codex", model: "gpt-6-astra" })).toBe(false);
   });
 });

@@ -25,6 +25,7 @@ import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
 import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
+import { codexDir, codexFindSessionForCwd, codexSummary, codexTranscriptPath } from "./codex";
 import { type Handoffs, type HandoffView, handoffLinks, readHandoffs } from "./handoff";
 import { type Jobs, readJobs } from "./jobs";
 import {
@@ -110,8 +111,9 @@ export type Session = ZmxSession & {
 
 export type State = "working" | "waiting" | "done" | "unknown";
 
-// Whether blimpd can serve this session's conversation as chat (chatsocket.ts): Claude Code's, and agy's (agychat.ts).
-export const chatable = (harness: Harness) => harness === "claude" || harness === "glm" || harness === "antigravity";
+// Whether blimpd can serve this session's conversation as chat (chatsocket.ts): Claude Code's, agy's (agychat.ts), and Codex's (codexchat.ts).
+export const chatable = (harness: Harness) =>
+  harness === "claude" || harness === "glm" || harness === "antigravity" || harness === "codex";
 
 export const claudeDir = () => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
@@ -416,6 +418,7 @@ export function listSessions(
   kindsPath = kindsFile(),
   workers: Workers = readWorkers(),
   threadsPath = threadsFile(),
+  codexDataDir = codexDir(),
 ): Session[] {
   const memo = readJson(memoFile);
   const convMemo = readConversationsMemo(convMemoFile);
@@ -425,7 +428,7 @@ export function listSessions(
   const rows: Session[] = parseZmxList(zmxOut).map((z) => {
     const info = readJson(join(dir, "sessions", `${z.pid}.json`));
     const hook = isSafeName(z.name) ? readJson(join(statusDir, `${z.name}.json`)) : {};
-    // A shell someone then typed `claude` or `agy` in becomes that kind now.
+    // A shell someone then typed `claude`, `agy`, or `codex` in becomes that kind now.
     let kind =
       typeof memo[z.name] === "string"
         ? memo[z.name]
@@ -433,25 +436,49 @@ export function listSessions(
           ? "claude"
           : /\bagy\b/.test(z.cmd)
             ? "antigravity"
-            : "shell";
+            : /\bcodex\b/.test(z.cmd)
+              ? "codex"
+              : "shell";
     if (kind === "shell" && info.sessionId) kind = "claude";
     else if (kind === "shell" && /\bagy\b/.test(z.cmd)) kind = "antigravity";
+    else if (kind === "shell" && /\bcodex\b/.test(z.cmd)) kind = "codex";
 
     const isClaude = isClaudeKind(kind, custom);
     const isAgy = isAntigravityKind(kind, custom);
+    const harness = harnessOf(kind, custom);
+    const isCodex = harness === "codex" && kind !== "codex-login";
     const hookFresh = typeof hook.at === "number" && hook.at >= z.created * 1000;
     const hookSessionId = hookFresh && typeof hook.sessionId === "string" && hook.sessionId ? (hook.sessionId as string) : undefined;
+    const matchedCodex =
+      isCodex && !(hookSessionId ?? convMemo[z.name]) && z.dir
+        ? codexFindSessionForCwd(z.dir, z.created * 1000, codexDataDir)
+        : undefined;
     const sessionId: string | undefined = isAgy
       ? (hookSessionId ?? convMemo[z.name])
-      : (info.sessionId ?? hookSessionId ?? convMemo[z.name]);
+      : isCodex
+        ? (hookSessionId ?? convMemo[z.name] ?? matchedCodex?.id)
+        : (info.sessionId ?? hookSessionId ?? convMemo[z.name]);
 
-    const file = !isAgy && sessionId ? transcriptPath(dir, sessionId) : undefined;
+    const file = !isAgy && !isCodex && sessionId ? transcriptPath(dir, sessionId) : undefined;
     const scan = file ? transcriptTitles(file) : undefined;
     const agy = isAgy && sessionId ? antigravitySummary(sessionId, agyDir) : undefined;
+    const cx =
+      isCodex && sessionId
+        ? matchedCodex?.id === sessionId
+          ? matchedCodex
+          : codexSummary(sessionId, codexDataDir)
+        : undefined;
+    const codexTranscript =
+      isCodex && sessionId
+        ? cx?.rolloutPath && existsSync(cx.rolloutPath)
+          ? cx.rolloutPath
+          : codexTranscriptPath(sessionId, codexDataDir)
+        : undefined;
+    const transcript = file ?? codexTranscript;
 
     // A trust question waits from the session's start: it's the first thing Claude shows.
     const trust = !info.sessionId && z.pid > 0 && (isClaude || /\bclaude\b/.test(z.cmd)) ? trustFor(z.name) : undefined;
-    let st = trust ? { state: "waiting" as const, stateSince: z.created * 1000 } : deriveState(info, hook, z.created);
+    let st = trust ? { state: "waiting" as const, stateSince: z.created * 1000 } : deriveState(isCodex ? {} : info, hook, z.created);
     if (isAgy && st.state === "unknown" && agy?.status) {
       if (agy.status === "CASCADE_RUN_STATUS_RUNNING") st = { state: "working", stateSince: agy.updatedAt || undefined };
       else if (agy.status === "CASCADE_RUN_STATUS_IDLE") st = { state: "done", stateSince: agy.updatedAt || undefined };
@@ -487,8 +514,8 @@ export function listSessions(
     const act = file && activity ? sessionActivity(file, effectiveKind(kind, custom), Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;
     const customEntry = custom.find((c) => c.id === kind);
     const agyModel = isAgy ? (agy?.model ?? (customEntry ? customKindModel(customEntry.command) : undefined)) : undefined;
-    const harness = harnessOf(kind, custom);
-    const pill = pillFor(kind, isAgy ? agyModel : act?.model, custom, glm.model);
+    const codexModel = isCodex ? cx?.model : undefined;
+    const pill = pillFor(kind, isAgy ? agyModel : isCodex ? codexModel : act?.model, custom, glm.model);
 
     // Markers attach by sessionId when present (auto-promoting name:<zmx>), else name:<zmx>.
     const nameKey = `name:${z.name}`;
@@ -502,15 +529,28 @@ export function listSessions(
     }
     const marker = shownMarker(storedMarker);
 
-    const updatedAt = isAgy ? Math.max(agy?.updatedAt || 0, hookFresh ? (hook.at as number) : 0) || undefined : info.updatedAt;
+    const updatedAt = isAgy
+      ? Math.max(agy?.updatedAt || 0, hookFresh ? (hook.at as number) : 0) || undefined
+      : isCodex
+        ? Math.max(cx?.updatedAt || 0, hookFresh ? (hook.at as number) : 0) || undefined
+        : info.updatedAt;
     const limit = limitStop(hook, z.created);
-    const listed = sessionDir(info.cwd, z.dir || agy?.dirs[0] || "");
-    const cwd = info.cwd ? realDir(info.cwd) : undefined;
+    const listed = sessionDir(isCodex ? undefined : info.cwd, z.dir || agy?.dirs[0] || cx?.cwd || "");
+    const cwd = !isCodex && info.cwd ? realDir(info.cwd) : undefined;
 
-    const rawTitle = isAgy ? agy?.title || z.name : pickTitle(scan, sessionId ? names[sessionId]?.name : undefined);
+    const rawTitle = isAgy
+      ? agy?.title || z.name
+      : isCodex
+        ? cx?.title || z.name
+        : pickTitle(scan, sessionId ? names[sessionId]?.name : undefined);
     const sw = switchView(z.name);
     const savedTitle = threads[z.name]?.title ?? (sw?.state === "swapping" ? swappingSnapshot(z.name)?.title : undefined);
     const savedEffort = threads[z.name]?.effort?.level ?? (sw?.state === "swapping" ? swappingSnapshot(z.name)?.effort : undefined);
+    const effort = savedEffort ?? (isCodex ? cx?.effort : undefined);
+    const codexContext =
+      activity && isCodex && cx?.tokensUsed && cx.tokensUsed > 0 && cx?.contextWindow && cx.contextWindow > 0
+        ? { used: cx.tokensUsed, limit: cx.contextWindow }
+        : undefined;
     const title =
       savedTitle && (!rawTitle || rawTitle === z.name || rawTitle === "(new session)" || rawTitle.startsWith("Read notes/"))
         ? savedTitle
@@ -520,7 +560,7 @@ export function listSessions(
       ...z,
       kind,
       harness,
-      ...(chatable(harness) && { chat: true as const }),
+      ...(chatable(harness) && kind !== "codex-login" && { chat: true as const }),
       pill,
       ...(marker && { marker }),
       // Claude Code's row shows its model once it has replied; other kinds keep their kind's label.
@@ -529,20 +569,22 @@ export function listSessions(
       // The folder Claude is really in, when that isn't dir: its own worktree (handoff, show tool, chat).
       ...(cwd && cwd !== listed && { cwd }),
       sessionId,
-      ...(file && { transcript: file }),
+      ...(transcript && { transcript }),
       title,
-      status: info.status ?? "",
-      waitingFor: info.waitingFor,
+      status: isCodex ? "" : (info.status ?? ""),
+      waitingFor: isCodex ? undefined : info.waitingFor,
       updatedAt,
       ...st,
       ...(prompt && { prompt }),
-      unread: isUnread(seen, !isAgy ? sessionId : undefined, scan?.replied),
-      ...(sessionId && !isAgy && notes[sessionId] && { note: shownNote(notes[sessionId]) }),
+      unread: isUnread(seen, !isAgy && !isCodex ? sessionId : undefined, scan?.replied),
+      ...(sessionId && !isAgy && !isCodex && notes[sessionId] && { note: shownNote(notes[sessionId]) }),
       ...(agyWait && { note: { status: "question" as const, text: antigravityPendingText(agyWait), at: st.stateSince ?? Date.now() } }),
       ...(agyTrust && { note: { status: "question" as const, text: ANTIGRAVITY_TRUST_NOTE, at: z.created * 1000 } }),
       ...act,
       ...(isAgy && agyModel && { model: agyModel }),
-      ...(savedEffort && { effort: savedEffort }),
+      ...(isCodex && codexModel && { model: codexModel }),
+      ...(codexContext && { context: codexContext }),
+      ...(effort && { effort }),
       ...handoffLinks(handoffs, z.name, z.created),
       ...(z.name === ASSISTANT && { assistant: true as const }),
       ...(isWorker(workers, z.name, z.created) && { worker: true as const }),

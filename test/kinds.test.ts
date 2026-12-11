@@ -395,6 +395,8 @@ test("harnessOf and pillFor derive harness and pill text across all kinds and mo
   expect(pillFor("claude-glm-morph", undefined, custom)).toEqual({ harness: "glm", text: "GLM + Morph" });
 
   expect(pillFor("codex", undefined, custom)).toEqual({ harness: "codex", text: "Codex" });
+  expect(pillFor("codex", "gpt-6.2-astra", custom)).toEqual({ harness: "codex", text: "Codex · GPT-6.2-Astra" });
+  expect(pillFor("codex", "gpt-6.1-terra", custom)).toEqual({ harness: "codex", text: "Codex · GPT-6.1 Terra" });
   expect(pillFor("codex-login", undefined, custom)).toEqual({ harness: "codex", text: "Codex sign-in" });
 
   expect(pillFor("antigravity", "gemini-4-neon-high", custom)).toEqual({ harness: "antigravity", text: "AGY · Neon" });
@@ -442,6 +444,7 @@ test("launchFor passes --model with --resume when overrideModelOnResume is true 
   process.env.SHELL = loginShellWith(bin);
   program(bin, "claude");
   program(bin, "agy");
+  program(bin, "codex");
   program(bin, "claude-router");
     const customKinds = join(home, "override-kinds.json");
   writeFileSync(
@@ -496,6 +499,20 @@ test("launchFor passes --model with --resume when overrideModelOnResume is true 
 
     const customAgySame = await launchFor("agy-fast", "agy-1", home, customKinds, () => false, { model: "gemini-4-carbon", effort: "xhigh", overrideModelOnResume: true });
     expect(customAgySame.args).toEqual(["blimp", "agy", "--model", "gemini-4-carbon", "--effort", "xhigh", "--resume", "agy-1"]);
+
+    const codexNew = await launchFor("codex", undefined, home, customKinds, () => false, { model: "gpt-6.2-astra", effort: "ultra" });
+    expect(codexNew.args.slice(-4)).toEqual(["-m", "gpt-6.2-astra", "-c", 'model_reasoning_effort="ultra"']);
+
+    const codexResumeNoOverride = await launchFor("codex", "thread-1", home, customKinds, () => false, { model: "gpt-6.2-astra", effort: "high" });
+    expect(codexResumeNoOverride.args.slice(-2)).toEqual(["resume", "thread-1"]);
+    expect(codexResumeNoOverride.args).not.toContain("-m");
+
+    const codexResumeOverride = await launchFor("codex", "thread-1", home, customKinds, () => false, {
+      model: "gpt-6.2-astra",
+      effort: "high",
+      overrideModelOnResume: true,
+    });
+    expect(codexResumeOverride.args.slice(-6)).toEqual(["resume", "-m", "gpt-6.2-astra", "-c", 'model_reasoning_effort="high"', "thread-1"]);
   } finally {
     rmSync(zaiHome, { recursive: true, force: true });
     rmSync(customKinds, { force: true });

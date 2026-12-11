@@ -3,7 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpError } from "../src/files";
-import { agyReplyEvent, handoffText, readNewLines } from "../src/handoff";
+import { agyReplyEvent, codexReplyEvent, handoffText, readNewLines } from "../src/handoff";
 import { type Session } from "../src/sessions";
 import {
   allSwappingSnapshots,
@@ -81,7 +81,7 @@ afterEach(() => {
   while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
-describe("agyReplyEvent and readNewLines", () => {
+describe("agyReplyEvent, codexReplyEvent, and readNewLines", () => {
   test("recognizes USER_INPUT handoff prompt and PLANNER_RESPONSE reply", () => {
     const prompt = handoffText(new Date("2026-12-11T10:00:00Z"));
     expect(agyReplyEvent(JSON.stringify({ step_index: 1, type: "USER_INPUT", content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>` }))).toEqual({ asked: true });
@@ -94,6 +94,60 @@ describe("agyReplyEvent and readNewLines", () => {
     });
     expect(agyReplyEvent(JSON.stringify({ step_index: 7, type: "PLANNER_RESPONSE", content: "  ", tool_calls: [{ name: "write_file" }] }))).toBeUndefined();
     expect(agyReplyEvent("{bad json")).toBeUndefined();
+  });
+
+  test("codexReplyEvent matches UserMessage with MARK and assistant response_item messages", () => {
+    const prompt = handoffText(new Date("2026-12-11T10:00:00Z"));
+    expect(
+      codexReplyEvent(
+        JSON.stringify({
+          type: "event_msg",
+          payload: { type: "item_completed", item: { type: "UserMessage", content: [{ type: "input_text", text: prompt }] } },
+        }),
+      ),
+    ).toEqual({ asked: true });
+    // Wrapper user response_item or tool output containing MARK does not count as asked.
+    expect(
+      codexReplyEvent(
+        JSON.stringify({
+          type: "response_item",
+          payload: { type: "message", role: "user", content: [{ type: "input_text", text: prompt }] },
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      codexReplyEvent(
+        JSON.stringify({
+          type: "response_item",
+          payload: { type: "function_call_output", call_id: "c1", output: prompt },
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      codexReplyEvent(
+        JSON.stringify({
+          type: "event_msg",
+          payload: { type: "item_completed", item: { type: "UserMessage", content: [{ type: "input_text", text: "hello" }] } },
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      codexReplyEvent(
+        JSON.stringify({
+          type: "response_item",
+          payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "notes/2026-12-11/HANDOFF-codex.md" }] },
+        }),
+      ),
+    ).toEqual({ reply: "notes/2026-12-11/HANDOFF-codex.md" });
+    expect(
+      codexReplyEvent(
+        JSON.stringify({
+          type: "response_item",
+          payload: { type: "message", role: "assistant", content: [{ type: "text", text: "   " }] },
+        }),
+      ),
+    ).toBeUndefined();
+    expect(codexReplyEvent("{bad json")).toBeUndefined();
   });
 
   test("readNewLines reads only complete lines and returns updated byte offset", () => {
@@ -118,33 +172,75 @@ describe("switchStrategy", () => {
     expect(switchStrategy({ kind: "claude", harness: "claude", empty: false }, { kind: "claude-glm", harness: "glm" })).toBe("in-place");
     expect(switchStrategy({ kind: "claude-glm", harness: "glm", empty: false }, { kind: "claude", harness: "claude" })).toBe("in-place");
     expect(switchStrategy({ kind: "antigravity", harness: "antigravity", empty: false }, { kind: "antigravity", harness: "antigravity" })).toBe("in-place");
+    expect(switchStrategy({ kind: "codex", harness: "codex", empty: false }, { kind: "codex", harness: "codex" })).toBe("in-place");
 
     expect(switchStrategy({ kind: "claude", harness: "claude", empty: false }, { kind: "antigravity", harness: "antigravity" })).toBe("handoff");
     expect(switchStrategy({ kind: "claude-glm", harness: "glm", empty: false }, { kind: "antigravity", harness: "antigravity" })).toBe("handoff");
     expect(switchStrategy({ kind: "antigravity", harness: "antigravity", empty: false }, { kind: "claude", harness: "claude" })).toBe("handoff");
+    expect(switchStrategy({ kind: "codex", harness: "codex", empty: false }, { kind: "claude", harness: "claude" })).toBe("handoff");
+    expect(switchStrategy({ kind: "codex", harness: "codex", empty: false }, { kind: "antigravity", harness: "antigravity" })).toBe("handoff");
+    expect(switchStrategy({ kind: "claude", harness: "claude", empty: false }, { kind: "codex", harness: "codex" })).toBe("handoff");
     expect(switchStrategy({ kind: "claude", harness: "claude", empty: false }, { kind: "antigravity", harness: "antigravity" }, true)).toBe("direct");
+    expect(switchStrategy({ kind: "codex", harness: "codex", empty: false }, { kind: "claude", harness: "claude" }, true)).toBe("direct");
   });
 });
 
 describe("switcher state machine", () => {
-  function setupEnv(opts: { agy?: boolean; empty?: boolean; kind?: string; harness?: "claude" | "glm" | "antigravity"; model?: string; sessionId?: string } = {}) {
+  function setupEnv(
+    opts: {
+      agy?: boolean;
+      codex?: boolean;
+      withCodex?: boolean;
+      empty?: boolean;
+      kind?: string;
+      harness?: "claude" | "glm" | "antigravity" | "codex";
+      model?: string;
+      effort?: string;
+      sessionId?: string;
+    } = {},
+  ) {
     const root = tempDir("blimp-sw-env-");
     const home = join(root, "home");
     const proj = join(root, "proj");
     const claude = join(root, "claude");
     const agy = join(root, "agy");
+    const codex = join(home, ".codex");
     mkdirSync(home, { recursive: true });
     mkdirSync(proj, { recursive: true });
     mkdirSync(join(claude, "projects", "p"), { recursive: true });
     mkdirSync(join(agy, "brain"), { recursive: true });
+    mkdirSync(join(codex, "sessions"), { recursive: true });
     mkdirSync(join(home, ".config", "zai"), { recursive: true });
     writeFileSync(join(home, ".config", "zai", "key"), "zai-test-key-0123456789");
+    if (opts.codex || opts.withCodex) {
+      writeFileSync(join(codex, "auth.json"), "{}");
+    }
 
     const kindsPath = join(root, "kinds.json");
     const threadsPath = join(root, "threads.json");
     const sid = opts.sessionId === "" ? undefined : (opts.sessionId ?? "11111111-1111-1111-1111-111111111111");
     let transcript: string | undefined;
-    if (sid && !opts.agy) {
+    if (sid && opts.codex) {
+      transcript = join(codex, "sessions", `rollout-2026-12-11T10-00-00-${sid}.jsonl`);
+      writeFileSync(
+        transcript,
+        opts.empty
+          ? ""
+          : [
+              JSON.stringify({ timestamp: "2026-12-11T10:00:00Z", type: "turn_context", payload: { cwd: proj, model: opts.model ?? "gpt-6.2-astra" } }),
+              JSON.stringify({
+                timestamp: "2026-12-11T10:00:01Z",
+                type: "event_msg",
+                payload: { type: "item_completed", item: { type: "UserMessage", id: "u1", content: [{ type: "input_text", text: "hi" }] } },
+              }),
+              JSON.stringify({
+                timestamp: "2026-12-11T10:00:02Z",
+                type: "response_item",
+                payload: { type: "message", id: "a1", role: "assistant", content: [{ type: "output_text", text: "hello" }] },
+              }),
+            ].join("\n") + "\n",
+      );
+    } else if (sid && !opts.agy) {
       transcript = join(claude, "projects", "p", `${sid}.jsonl`);
       writeFileSync(
         transcript,
@@ -170,16 +266,17 @@ describe("switcher state machine", () => {
       );
     }
 
-    const harness = opts.harness ?? (opts.agy ? "antigravity" : "claude");
-    const kind = opts.kind ?? (opts.agy ? "antigravity" : "claude");
+    const harness = opts.harness ?? (opts.codex ? "codex" : opts.agy ? "antigravity" : "claude");
+    const kind = opts.kind ?? (opts.codex ? "codex" : opts.agy ? "antigravity" : "claude");
     let session: Session | undefined = baseSession({
       dir: proj,
       kind,
       harness,
-      model: opts.model ?? (opts.agy ? "gemini-4-neon-high" : "claude-opus-5-5"),
-      pill: { harness, text: opts.agy ? "AGY · Neon" : "Claude · Opus" },
+      model: opts.model ?? (opts.codex ? "gpt-6.2-astra" : opts.agy ? "gemini-4-neon-high" : "claude-opus-5-5"),
+      ...(opts.effort && { effort: opts.effort }),
+      pill: { harness, text: opts.codex ? "Codex · GPT-6.2-Astra" : opts.agy ? "AGY · Neon" : "Claude · Opus" },
       sessionId: sid,
-      transcript: opts.agy ? undefined : transcript,
+      transcript: opts.agy || opts.codex ? undefined : transcript,
     });
 
     const kills: { name: string; opts?: { preserveThread?: boolean } }[] = [];
@@ -190,13 +287,27 @@ describe("switcher state machine", () => {
 
     const deps: SwitchDeps = {
       find: async () => session,
-      installed: async () => new Set(["claude", "agy"]),
+      installed: async () => new Set(opts.codex || opts.withCodex ? ["claude", "agy", "codex"] : ["claude", "agy"]),
       home,
       kindsFile: kindsPath,
       claudeDir: claude,
       agyDir: agy,
+      codexDir: codex,
       threadsFile: threadsPath,
       launchFor: async (k, resume, h, f, _b, lo) => {
+        if (k === "codex") {
+          const allow = !resume || !!lo?.overrideModelOnResume;
+          return {
+            script: 'exec codex "$@"',
+            args: [
+              "codex",
+              ...(resume ? ["resume"] : []),
+              ...(allow && lo?.model ? ["-m", lo.model] : []),
+              ...(allow && lo?.effort ? ["-c", `model_reasoning_effort=${JSON.stringify(lo.effort)}`] : []),
+              ...(resume ? [resume] : []),
+            ],
+          };
+        }
         if (k === "antigravity") {
           return {
             script: 'exec agy "$@"',
@@ -741,5 +852,155 @@ describe("switcher state machine", () => {
       "Read notes/2026-12-11/HANDOFF-eff2.md and do it",
     ]);
     expect(threadEffort("proj-100000", env3.threadsPath)).toEqual({ level: "max", at: 5000 });
+  });
+
+  test("Codex <-> Codex in-place switching, ultra effort, clamping to max, 400 rejections, and cross-harness handoffs", async () => {
+    // 1. Codex effort-only ultra on gpt-6.2-astra + in-place model switch to gpt-6-luna (clamps ultra -> max)
+    const env = setupEnv({ codex: true, model: "gpt-6.2-astra", effort: "high" });
+    env.deps.now = () => 1000;
+    const effRes = await startSwitch("proj-100000", { effort: "ultra" }, env.deps);
+    expect(effRes).toEqual({
+      state: "swapping",
+      targetKind: "codex",
+      targetModel: "gpt-6.2-astra",
+      targetEffort: "ultra",
+      targetLabel: "Ultra effort",
+      mode: "in-place",
+    });
+    expect(env.starts[0].opts.run.args).toEqual([
+      "codex",
+      "resume",
+      "-m",
+      "gpt-6.2-astra",
+      "-c",
+      'model_reasoning_effort="ultra"',
+      env.sid,
+    ]);
+    expect(threadEffort("proj-100000", env.threadsPath)).toEqual({ level: "ultra", at: 1000 });
+
+    // Switching from gpt-6.2-astra (ultra) -> gpt-6-luna (no explicit effort) clamps ultra -> max
+    env.deps.now = () => 2000;
+    const modRes = await startSwitch("proj-100000", { kind: "codex", model: "gpt-6-luna" }, env.deps);
+    expect(modRes).toMatchObject({
+      state: "swapping",
+      targetKind: "codex",
+      targetModel: "gpt-6-luna",
+      targetEffort: "max",
+      targetLabel: "Codex · GPT-6-Luna",
+      mode: "in-place",
+    });
+    expect(env.starts[1].opts.run.args).toEqual([
+      "codex",
+      "resume",
+      "-m",
+      "gpt-6-luna",
+      "-c",
+      'model_reasoning_effort="max"',
+      env.sid,
+    ]);
+    expect(threadEffort("proj-100000", env.threadsPath)).toEqual({ level: "max", at: 2000 });
+
+    // Explicit ultra is rejected with 400 on gpt-6-luna, Claude, and Antigravity
+    env.setSession(baseSession({ dir: env.proj, kind: "codex", harness: "codex", model: "gpt-6-luna", sessionId: env.sid }));
+    await expect(startSwitch("proj-100000", { effort: "ultra" }, env.deps)).rejects.toMatchObject({ status: 400 });
+    await expect(startSwitch("proj-100000", { kind: "codex", model: "gpt-6-luna", effort: "ultra" }, env.deps)).rejects.toMatchObject({ status: 400 });
+    await expect(startSwitch("proj-100000", { kind: "claude", model: "opus", effort: "ultra" }, env.deps)).rejects.toMatchObject({ status: 400 });
+    await expect(startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon", effort: "ultra" }, env.deps)).rejects.toMatchObject({ status: 400 });
+
+    const envC = setupEnv({ withCodex: true });
+    await expect(startSwitch("proj-100000", { effort: "ultra" }, envC.deps)).rejects.toMatchObject({ status: 400 });
+    const envA = setupEnv({ agy: true, withCodex: true });
+    await expect(startSwitch("proj-100000", { effort: "ultra" }, envA.deps)).rejects.toMatchObject({ status: 400 });
+
+    // 2. Codex -> Claude handoff watches Codex rollout via codexReplyEvent, clamps ultra -> max, and records harness: "codex"
+    const envCxCl = setupEnv({ codex: true, model: "gpt-6.2-astra", effort: "ultra" });
+    envCxCl.deps.now = () => 3000;
+    const rev1 = switchRevision("proj-100000");
+    const handRes = await startSwitch("proj-100000", { kind: "claude", model: "opus" }, envCxCl.deps);
+    expect(handRes).toMatchObject({ state: "writing", targetKind: "claude", targetModel: "opus", targetEffort: "max", mode: "handoff" });
+
+    const notes1 = join(envCxCl.proj, "notes", "2026-12-11");
+    mkdirSync(notes1, { recursive: true });
+    writeFileSync(join(notes1, "HANDOFF-cx.md"), "# From codex\n");
+    appendFileSync(
+      envCxCl.transcript!,
+      [
+        JSON.stringify({
+          type: "event_msg",
+          payload: { type: "item_completed", item: { type: "UserMessage", content: [{ type: "input_text", text: envCxCl.typed[0].text }] } },
+        }),
+        JSON.stringify({
+          type: "response_item",
+          payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "notes/2026-12-11/HANDOFF-cx.md" }] },
+        }),
+      ].join("\n") + "\n",
+    );
+    await until(() => switchRevision("proj-100000") === rev1 + 1, "codex -> claude handoff completion");
+    expect(envCxCl.starts[0].opts.run.args).toEqual([
+      "claude",
+      "--model",
+      "opus",
+      "--effort",
+      "max",
+      "--",
+      "Read notes/2026-12-11/HANDOFF-cx.md and do it",
+    ]);
+    expect(readThreads(envCxCl.threadsPath)["proj-100000"].segments[0]).toMatchObject({
+      kind: "codex",
+      harness: "codex",
+      model: "gpt-6.2-astra",
+      logFile: envCxCl.transcript,
+      switchedTo: "Claude · Opus",
+      handoffFile: "notes/2026-12-11/HANDOFF-cx.md",
+    });
+
+    // 3. Claude -> Codex handoff passes positional prompt (no "--")
+    const envClCx = setupEnv({ withCodex: true });
+    setThreadEffort("proj-100000", { level: "high", at: 1000 }, "Fix login flow", envClCx.threadsPath);
+    const rev2 = switchRevision("proj-100000");
+    await startSwitch("proj-100000", { kind: "codex", model: "gpt-6.2-astra", effort: "ultra" }, envClCx.deps);
+    const notes2 = join(envClCx.proj, "notes", "2026-12-11");
+    mkdirSync(notes2, { recursive: true });
+    writeFileSync(join(notes2, "HANDOFF-to-cx.md"), "# To codex\n");
+    appendFileSync(
+      envClCx.transcript!,
+      [
+        JSON.stringify({ type: "user", uuid: "u2", message: { content: envClCx.typed[0].text } }),
+        JSON.stringify({ type: "assistant", uuid: "a2", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "notes/2026-12-11/HANDOFF-to-cx.md" }] } }),
+      ].join("\n") + "\n",
+    );
+    await until(() => switchRevision("proj-100000") === rev2 + 1, "claude -> codex handoff completion");
+    expect(envClCx.starts[0].opts.kind).toBe("codex");
+    expect(envClCx.starts[0].opts.run.args).toEqual([
+      "codex",
+      "-m",
+      "gpt-6.2-astra",
+      "-c",
+      'model_reasoning_effort="ultra"',
+      "Read notes/2026-12-11/HANDOFF-to-cx.md and do it",
+    ]);
+
+    // 4. Codex launch failure recovers previous Codex session with model, prevEffort, and overrideModelOnResume
+    const envFail = setupEnv({ codex: true, model: "gpt-6.2-astra", effort: "ultra" });
+    let startCount = 0;
+    const origStart = envFail.deps.startSession!;
+    envFail.deps.startSession = async (d, o) => {
+      startCount++;
+      if (startCount === 1) throw new Error("codex failed");
+      return origStart(d, o);
+    };
+    const failRes = await startSwitch("proj-100000", { kind: "codex", model: "gpt-6-luna" }, envFail.deps);
+    expect(failRes).toMatchObject({ state: "failed", error: "Couldn't start Codex · GPT-6-Luna — restored previous session" });
+    expect(envFail.starts).toHaveLength(1);
+    expect(envFail.starts[0].opts).toMatchObject({ kind: "codex", resume: envFail.sid });
+    expect(envFail.starts[0].opts.run.args).toEqual([
+      "codex",
+      "resume",
+      "-m",
+      "gpt-6.2-astra",
+      "-c",
+      'model_reasoning_effort="ultra"',
+      envFail.sid,
+    ]);
   });
 });

@@ -8,6 +8,7 @@
 
 import { chmodSync, closeSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { assistantMessageText, userMessageText } from "./codexchat";
 import { HttpError } from "./files";
 import { isClaudeKind, launchFor, readKindsFile } from "./kinds";
 import { cleanText } from "./prompt";
@@ -148,6 +149,27 @@ export function agyReplyEvent(line: string): { asked: true } | { reply: string; 
   }
   if (mark && r?.type === "USER_INPUT" && typeof r.content === "string" && r.content.includes(MARK)) return { asked: true };
   if (r?.type === "PLANNER_RESPONSE" && typeof r.content === "string" && r.content.trim()) return { reply: r.content };
+}
+
+export function codexReplyEvent(line: string): { asked: true } | { reply: string; cwd?: string } | undefined {
+  const mark = line.includes(MARK);
+  if (!mark && !line.includes('"response_item"')) return;
+  let r: any;
+  try {
+    r = JSON.parse(line);
+  } catch {
+    return;
+  }
+  const p = r?.payload;
+  if (!p || typeof p !== "object") return;
+  if (mark && r?.type === "event_msg" && p.type === "item_completed" && p.item?.type === "UserMessage") {
+    const text = userMessageText(p.item.content);
+    if (text.includes(MARK)) return { asked: true };
+  }
+  if (r?.type === "response_item" && p.type === "message" && p.role === "assistant") {
+    const reply = assistantMessageText(p.content);
+    if (reply.trim()) return { reply };
+  }
 }
 
 // The complete lines added to a transcript since offset (at most about CHUNK bytes, unless one line is

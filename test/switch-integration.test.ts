@@ -458,6 +458,133 @@ describe("sessions + switcher + threads integration", () => {
       else process.env.CLAUDE_CONFIG_DIR = prevClaude;
     }
   });
+
+  test("chatsocket serves Codex rollouts, emits ultra effort + cost meta, skips screen draft scraping, and names Codex when waiting", async () => {
+    const root = temp("blimp-cs-codex-");
+    const blimp = join(root, "blimp");
+    const codex = join(root, "codex");
+    const proj = join(root, "proj");
+    mkdirSync(blimp, { recursive: true });
+    mkdirSync(join(codex, "sessions", "2026", "12", "11"), { recursive: true });
+    mkdirSync(proj, { recursive: true });
+
+    const prevSock = process.env.BLIMPD_SOCKET;
+    const prevCodex = process.env.CODEX_HOME;
+    process.env.BLIMPD_SOCKET = join(blimp, "blimpd.sock");
+    process.env.CODEX_HOME = codex;
+
+    const name = `blimpunit-codex-${process.pid}`;
+    const sid = "88888888-8888-8888-8888-888888888888";
+    const rollout = join(codex, "sessions", "2026", "12", "11", `rollout-2026-12-11T10-00-00-${sid}.jsonl`);
+    const t0 = "2026-12-11T10:00:00Z";
+    const t1 = "2026-12-11T10:00:01Z";
+    const t2 = "2026-12-11T10:00:02Z";
+    writeFileSync(
+      rollout,
+      [
+        JSON.stringify({ timestamp: t0, type: "turn_context", payload: { cwd: proj, model: "gpt-6-astra", effort: "ultra" } }),
+        JSON.stringify({
+          timestamp: t0,
+          type: "event_msg",
+          payload: { type: "item_completed", item: { type: "UserMessage", id: "xu1", content: [{ type: "input_text", text: "run tests" }] } },
+        }),
+        JSON.stringify({
+          timestamp: t1,
+          type: "response_item",
+          payload: { type: "message", id: "xa1", role: "assistant", content: [{ type: "output_text", text: "All green." }] },
+        }),
+        JSON.stringify({
+          timestamp: t2,
+          type: "event_msg",
+          payload: { type: "token_count", info: { total_token_usage: { input_tokens: 100_000, cached_input_tokens: 0, output_tokens: 0 } } },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    let screenReads = 0;
+    let currentSession: Session = {
+      name,
+      pid: 200,
+      clients: 0,
+      created: 1700000000,
+      dir: proj,
+      cmd: "codex",
+      kind: "codex",
+      harness: "codex",
+      chat: true,
+      pill: { harness: "codex", text: "Codex · GPT-6-Astra" },
+      title: "Codex chat",
+      status: "",
+      state: "working",
+      unread: false,
+      model: "gpt-6-astra",
+      effort: "ultra",
+    };
+
+    const sent: any[] = [];
+    const ws: any = {
+      data: {
+        ...chatData(name, true),
+        threadsFile: join(blimp, "threads.json"),
+        hot: Date.now() + 60_000,
+        screen: async () => {
+          screenReads++;
+          return "❯ fake prompt\n───\n";
+        },
+        find: async () => currentSession,
+      },
+      send: (raw: string) => sent.push(JSON.parse(raw)),
+      close() {},
+    };
+
+    try {
+      // Fresh Codex session before sessionId is known serves empty history (served === true)
+      await openChat(ws);
+      expect(sent[0]).toEqual({ type: "history", messages: [] });
+
+      // Once sessionId appears, socket resets and loads rollout transcript + meta (ultra + $1.00 cost)
+      currentSession = { ...currentSession, sessionId: sid, transcript: rollout, state: "done" };
+      await until(() => sent.some((m) => m.type === "reset"), "codex reset after sessionId");
+      await until(() => sent.filter((m) => m.type === "history").length >= 2, "codex history loaded");
+      const hist = sent.filter((m) => m.type === "history").at(-1);
+      expect(hist.messages.map((m: any) => [m.id, m.role, m.text])).toEqual([
+        ["xu1", "user", "run tests"],
+        ["xa1", "assistant", "All green."],
+      ]);
+      await until(() => sent.some((m) => m.type === "meta" && m.effort === "ultra"), "codex meta frame");
+      const meta = sent.filter((m) => m.type === "meta").at(-1);
+      expect(meta.effort).toBe("ultra");
+      expect(meta.cost).toBeCloseTo(1.0, 6);
+
+      // Appended Codex tool call maps to Blimp common name and skips screen scraping
+      appendFileSync(
+        rollout,
+        JSON.stringify({
+          timestamp: "2026-12-11T10:00:05Z",
+          type: "response_item",
+          payload: { type: "function_call", call_id: "xc1", name: "exec_command", arguments: '{"cmd":"bun test"}' },
+        }) + "\n",
+      );
+      await until(() => sent.some((m) => m.type === "append"), "codex append");
+      expect(sent.find((m) => m.type === "append").messages[0]).toMatchObject({ id: "xc1", role: "tool", name: "Bash", summary: "Ran `bun test`" });
+      expect(screenReads).toBe(0);
+      expect(sent.some((m) => m.type === "draft" || m.type === "queued")).toBe(false);
+
+      // Waiting Codex session refuses chat input with "Codex is asking something. Answer it first."
+      const keys: string[] = [];
+      Object.assign(ws.data.typist, { proc: { exitCode: null, terminal: { write: (k: string) => keys.push(k) }, kill() {} }, typed: true });
+      currentSession = { ...currentSession, state: "waiting" };
+      await chatMessage(ws, JSON.stringify({ type: "input", id: "cx-in-1", text: "hello" }));
+      expect(keys).toEqual([]);
+      expect(sent.at(-1)).toEqual({ type: "error", id: "cx-in-1", error: "Codex is asking something. Answer it first." });
+    } finally {
+      await closeChat(ws);
+      if (prevCodex === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = prevCodex;
+      if (prevSock === undefined) delete process.env.BLIMPD_SOCKET;
+      else process.env.BLIMPD_SOCKET = prevSock;
+    }
+  });
 });
 
 describe("blimpd HTTP + WebSocket switch routes", () => {
@@ -568,6 +695,7 @@ exec cat
     expect(body.efforts).toEqual({
       claude: ["low", "medium", "high", "xhigh", "max"],
       antigravity: ["low", "medium", "high", "xhigh", "max"],
+      codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
       glm: [],
     });
   });

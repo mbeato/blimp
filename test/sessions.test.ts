@@ -267,11 +267,12 @@ test("listSessions adds a Claude session's background jobs, context and git fold
   rmSync(home, { recursive: true, force: true });
 });
 
-test("chat is set for Claude-harness and Antigravity sessions only", () => {
+test("chat is set for Claude-harness, Antigravity, and Codex sessions only", () => {
   expect(chatable("claude")).toBe(true);
   expect(chatable("glm")).toBe(true);
   expect(chatable("antigravity")).toBe(true);
-  for (const h of ["codex", "shell", "run", "custom"] as const) expect(chatable(h)).toBe(false);
+  expect(chatable("codex")).toBe(true);
+  for (const h of ["shell", "run", "custom"] as const) expect(chatable(h)).toBe(false);
 });
 
 test("a session remembered as a shell that Claude now runs in is Claude Code", async () => {
@@ -997,6 +998,180 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
       expect(byName["t-hook"].note).toBeUndefined();
       expect(byName["t-conv"]).toMatchObject({ state: "done", sessionId: conv });
       expect(byName["t-conv"].note).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("live Codex sessions: auto-detection, codexSummary enrichment, and threads overrides", () => {
+  test("detects codex from cmd/shell, enriches title, model, pill, effort, transcript, context, updatedAt, and respects threads overrides", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-codex-sess-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const codexDataDir = join(home, "codex");
+      const proj = join(home, "proj");
+      const projNoCtx = join(home, "proj-noctx");
+      mkdirSync(proj, { recursive: true });
+      mkdirSync(projNoCtx, { recursive: true });
+
+      const idHook = "019c0000-0000-7000-8000-000000000001";
+      const idMemo = "019c0000-0000-7000-8000-000000000002";
+      const idCwd = "019c0000-0000-7000-8000-000000000003";
+
+      const rolloutDir = join(codexDataDir, "sessions", "2026", "12", "11");
+      mkdirSync(rolloutDir, { recursive: true });
+      const rHook = join(rolloutDir, `rollout-2026-12-11T10-00-00-${idHook}.jsonl`);
+      const rWalk = join(rolloutDir, `rollout-2026-12-11T10-01-00-${idMemo}.jsonl`);
+      const rCwd = join(rolloutDir, `rollout-2026-12-11T10-02-00-${idCwd}.jsonl`);
+
+      writeFileSync(
+        rHook,
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { model_context_window: 272_000 } } }) + "\n",
+      );
+      writeFileSync(rWalk, "{}\n");
+      writeFileSync(rCwd, "{}\n");
+
+      const createdSec = 1_796_000_000;
+      const createdMs = createdSec * 1000;
+      const db = new Database(join(codexDataDir, "state_5.sqlite"));
+      db.exec(`
+        CREATE TABLE threads (
+          id TEXT PRIMARY KEY,
+          rollout_path TEXT,
+          cwd TEXT,
+          title TEXT,
+          model TEXT,
+          reasoning_effort TEXT,
+          tokens_used INTEGER,
+          created_at_ms INTEGER,
+          updated_at_ms INTEGER,
+          archived INTEGER DEFAULT 0
+        );
+      `);
+      const ins = db.prepare(
+        "INSERT INTO threads (id, rollout_path, cwd, title, model, reasoning_effort, tokens_used, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      );
+      ins.run(idHook, rHook, proj, "Fix Codex auth", "gpt-6.2-astra", "ULTRA", 42_000, createdMs, createdMs + 5_000);
+      ins.run(idMemo, null, projNoCtx, "Read notes/2026-12-11/HANDOFF-a.md and do it", "gpt-6-luna", "high", 15_000, createdMs, createdMs + 9_000);
+      ins.run(idCwd, rCwd, projNoCtx, "Auto matched by cwd", "gpt-6.1-terra", "medium", 8_000, createdMs + 1000, createdMs + 12_000);
+      db.close();
+
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(memoFile, JSON.stringify({ "cx-shell": "shell", "cx-memo": "codex", "cx-login": "codex-login" }));
+      const convMemoFile = join(home, "session-conversations.json");
+      writeFileSync(convMemoFile, JSON.stringify({ "cx-memo": idMemo }));
+      const threadsPath = join(home, "threads.json");
+      const { recordSegment, setThreadEffort } = await import("../src/threads");
+      recordSegment(
+        "cx-memo",
+        { kind: "claude", harness: "claude", label: "Claude · Opus", endedAt: createdMs + 2000, switchedTo: "Codex · GPT-6-Luna" },
+        "Preserved Codex Thread Title",
+        threadsPath,
+      );
+      setThreadEffort("cx-memo", { level: "max", at: createdMs + 3000 }, undefined, threadsPath);
+
+      // Fresh hook for cx-shell overrides updatedAt and provides sessionId
+      const hookAt = createdMs + 20_000;
+      writeFileSync(join(home, "status", "cx-shell.json"), JSON.stringify({ state: "working", at: hookAt, since: hookAt - 1000, sessionId: idHook }));
+
+      const zmxOut = [
+        `  name=cx-auto\tpid=71\tclients=0\tcreated=${createdSec}\tcwd=${projNoCtx}\tcmd=/usr/local/bin/codex`,
+        `  name=cx-shell\tpid=72\tclients=1\tcreated=${createdSec}\tcwd=${proj}\tcmd=codex`,
+        `  name=cx-memo\tpid=73\tclients=0\tcreated=${createdSec}\tcwd=${projNoCtx}\tcmd=codex`,
+        `  name=cx-new\tpid=74\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+        `  name=cx-login\tpid=75\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex login --device-auth`,
+      ].join("\n");
+
+      const { listSessions } = await import("../src/sessions");
+      const list = listSessions(
+        home,
+        zmxOut,
+        join(home, "status"),
+        memoFile,
+        {},
+        { since: 0, seen: {} },
+        {},
+        true,
+        false,
+        {},
+        {},
+        join(home, "no-agy"),
+        convMemoFile,
+        join(home, "markers.json"),
+        join(home, "no-kinds.json"),
+        {},
+        threadsPath,
+        codexDataDir,
+      );
+      const byName = Object.fromEntries(list.map((s) => [s.name, s]));
+
+      // Auto-detected from cmd and matched by cwd when hook/convMemo absent; context omitted since rollout has no model_context_window
+      expect(byName["cx-auto"]).toMatchObject({
+        kind: "codex",
+        harness: "codex",
+        chat: true,
+        label: "Codex",
+        pill: { harness: "codex", text: "Codex · GPT-6.1 Terra" },
+        sessionId: idCwd,
+        transcript: rCwd,
+        title: "Auto matched by cwd",
+        model: "gpt-6.1-terra",
+        effort: "medium",
+        updatedAt: createdMs + 12_000,
+      });
+      expect(byName["cx-auto"]).not.toHaveProperty("context");
+
+      // Shell promoted to codex, fresh hook sessionId + updatedAt, rolloutPath + model_context_window -> context
+      expect(byName["cx-shell"]).toMatchObject({
+        kind: "codex",
+        harness: "codex",
+        chat: true,
+        pill: { harness: "codex", text: "Codex · GPT-6.2-Astra" },
+        sessionId: idHook,
+        transcript: rHook,
+        title: "Fix Codex auth",
+        model: "gpt-6.2-astra",
+        effort: "ultra",
+        context: { used: 42_000, limit: 272_000 },
+        state: "working",
+        updatedAt: hookAt,
+      });
+
+      // convMemo + walk fallback + threads.json title/effort overrides
+      expect(byName["cx-memo"]).toMatchObject({
+        kind: "codex",
+        harness: "codex",
+        chat: true,
+        pill: { harness: "codex", text: "Codex · GPT-6-Luna" },
+        sessionId: idMemo,
+        transcript: rWalk,
+        title: "Preserved Codex Thread Title",
+        model: "gpt-6-luna",
+        effort: "max",
+        updatedAt: createdMs + 9_000,
+      });
+
+      // Brand-new Codex session before DB row or hook: falls back to z.name and plain "Codex" pill
+      expect(byName["cx-new"]).toMatchObject({
+        kind: "codex",
+        harness: "codex",
+        chat: true,
+        pill: { harness: "codex", text: "Codex" },
+        title: "cx-new",
+        state: "unknown",
+      });
+      expect(byName["cx-new"].sessionId).toBeUndefined();
+
+      // codex-login is terminal-only (no chat: true, no Codex enrichment)
+      expect(byName["cx-login"]).toMatchObject({
+        kind: "codex-login",
+        harness: "codex",
+        label: "Codex sign-in",
+        pill: { harness: "codex", text: "Codex sign-in" },
+      });
+      expect(byName["cx-login"].chat).toBeUndefined();
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

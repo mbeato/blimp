@@ -5,14 +5,16 @@ import { agyTranscriptPath, newAgyScan } from "./agychat";
 import { antigravityDir } from "./antigravity";
 import { answer } from "./answer";
 import { newScan, readLast } from "./chat";
+import { codexTranscriptPath } from "./codex";
+import { newCodexScan } from "./codexchat";
 import { HttpError } from "./files";
-import { agyReplyEvent, handoffText, namedFile, readNewLines, replyEvent } from "./handoff";
+import { agyReplyEvent, codexReplyEvent, handoffText, namedFile, readNewLines, replyEvent } from "./handoff";
 import { installed, launchFor, type Launch, type LaunchOptions } from "./kinds";
 import {
   clampEffort,
   type EffortLevel,
   effortShortLabel,
-  effortsForHarness,
+  effortsForModel,
   isValidEffort,
   isValidModelId,
   resolveSwitchTarget,
@@ -57,6 +59,7 @@ export type SwitchDeps = {
   kindsFile?: string;
   claudeDir?: string;
   agyDir?: string;
+  codexDir?: string;
   threadsFile?: string;
   launchFor?: (
     id: string,
@@ -72,6 +75,7 @@ export type SwitchDeps = {
   interrupt?: (name: string) => Promise<void>;
   transcriptPath?: (dir: string, sessionId: string) => string | undefined;
   agyTranscriptPath?: (sessionId: string, dir?: string) => string | undefined;
+  codexTranscriptPath?: (id: string, dir?: string) => string | undefined;
   now?: () => number;
   handoffTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -111,14 +115,24 @@ async function defaultInterrupt(name: string): Promise<void> {
   }
 }
 
+type HarnessFamily = "claude-family" | "antigravity" | "codex";
+
+function harnessFamily(harness: string): HarnessFamily | undefined {
+  if (harness === "claude" || harness === "glm") return "claude-family";
+  if (harness === "antigravity") return "antigravity";
+  if (harness === "codex") return "codex";
+  return undefined;
+}
+
 export function switchStrategy(
   current: { kind: string; harness: string; empty: boolean },
   target: { kind: string; harness: SwitchHarness },
   skipHandoff = false,
 ): SwitchMode {
   if (current.empty) return "direct";
-  const sameHarness = (current.harness === "antigravity") === (target.harness === "antigravity");
-  if (sameHarness) return "in-place";
+  const curFam = harnessFamily(current.harness);
+  const tgtFam = harnessFamily(target.harness);
+  if (curFam && curFam === tgtFam) return "in-place";
   return skipHandoff ? "direct" : "handoff";
 }
 
@@ -176,12 +190,16 @@ function resolveLogFile(
   s: Session,
   cDir: string,
   aDir: string | undefined,
+  cxDir: string | undefined,
   findClaudeLog: (dir: string, sessionId: string) => string | undefined,
   findAgyLog: (sessionId: string, dir?: string) => string | undefined,
+  findCodexLog: (sessionId: string, dir?: string) => string | undefined,
 ): string | undefined {
   if (s.transcript) return s.transcript;
   if (!s.sessionId) return undefined;
-  return s.harness === "antigravity" ? findAgyLog(s.sessionId, aDir) : findClaudeLog(cDir, s.sessionId);
+  if (s.harness === "antigravity") return findAgyLog(s.sessionId, aDir);
+  if (s.harness === "codex") return findCodexLog(s.sessionId, cxDir);
+  return findClaudeLog(cDir, s.sessionId);
 }
 
 async function isChatEmpty(name: string, s: Session, logFile: string | undefined, threadsFilePath?: string): Promise<boolean> {
@@ -189,7 +207,12 @@ async function isChatEmpty(name: string, s: Session, logFile: string | undefined
   if (!s.sessionId || !logFile || !existsSync(logFile)) return true;
   try {
     const dir = s.cwd ?? s.dir;
-    const scan = s.harness === "antigravity" ? newAgyScan(dir) : newScan(dir);
+    const scan =
+      s.harness === "codex"
+        ? newCodexScan(dir)
+        : s.harness === "antigravity"
+          ? newAgyScan(dir)
+          : newScan(dir);
     const msgs = await readLast(logFile, scan, 1);
     return msgs.length === 0;
   } catch {
@@ -212,6 +235,8 @@ function withPrompt(run: Launch, targetHarness: SwitchHarness, prompt: string): 
   const clean = cleanText(prompt);
   if (targetHarness === "antigravity") {
     run.args.push(`--prompt-interactive=${clean}`);
+  } else if (targetHarness === "codex") {
+    run.args.push(clean);
   } else {
     run.args.push("--", clean);
   }
@@ -221,6 +246,7 @@ function withPrompt(run: Launch, targetHarness: SwitchHarness, prompt: string): 
 function normalizedCurrentModel(s: Session, target: { kind: string; harness: SwitchHarness; model?: string }): string | undefined {
   const raw = s.model?.trim();
   if (raw) {
+    if (target.harness === "codex") return isValidModelId(raw) ? raw : target.model;
     const candidate = target.harness === "antigravity" ? agyFamily(raw) : raw;
     if (isValidModelId(candidate)) return candidate;
   }
@@ -297,7 +323,11 @@ async function performSwap(ctx: SwapContext): Promise<SwitchView> {
     if (s.sessionId) {
       try {
         const recoveryOpts: LaunchOptions =
-          s.kind === "claude-glm" && s.model ? { model: s.model, overrideModelOnResume: true } : {};
+          s.harness === "codex"
+            ? { ...(s.model && { model: s.model }), ...(prevEffort && { effort: prevEffort }), overrideModelOnResume: true }
+            : s.kind === "claude-glm" && s.model
+              ? { model: s.model, overrideModelOnResume: true }
+              : {};
         const recoveryRun = await deps.launchFor(s.kind, s.sessionId, deps.home, deps.kindsFile, undefined, recoveryOpts);
         await deps.startSession(dir, {
           name,
@@ -335,7 +365,8 @@ async function performSwap(ctx: SwapContext): Promise<SwitchView> {
       recordInPlaceSwitch(name, target.label, endedAt, title, deps.threadsFile);
     }
   } else if (!empty) {
-    const segHarness: SwitchHarness = s.harness === "glm" || s.harness === "antigravity" ? s.harness : "claude";
+    const segHarness: SwitchHarness =
+      s.harness === "glm" || s.harness === "antigravity" || s.harness === "codex" ? s.harness : "claude";
     recordSegment(
       name,
       {
@@ -402,15 +433,17 @@ async function runStartSwitch(
   const type = deps.typeInto ?? typeInto;
   const findClaudeLog = deps.transcriptPath ?? transcriptPath;
   const findAgyLog = deps.agyTranscriptPath ?? agyTranscriptPath;
+  const findCodexLog = deps.codexTranscriptPath ?? codexTranscriptPath;
   const now = deps.now ?? Date.now;
   const cDir = deps.claudeDir ?? claudeDir();
   const aDir = deps.agyDir;
+  const cxDir = deps.codexDir;
   const timeoutMs = deps.handoffTimeoutMs ?? DEFAULT_HANDOFF_TIMEOUT_MS;
   const pollMs = deps.pollIntervalMs ?? DEFAULT_POLL_MS;
 
   const s = await find(name);
   if (!s) throw new HttpError(404, `no session named ${name}`);
-  if (!chatable(s.harness)) throw new HttpError(400, "This session doesn't support in-chat model switching");
+  if (!chatable(s.harness) || s.kind === "codex-login") throw new HttpError(400, "This session doesn't support in-chat model switching");
   if (s.worker) throw new HttpError(400, "Worker sessions can't switch models");
   if (s.state === "working") throw new HttpError(409, "Wait for the reply to finish");
   if (s.state === "waiting" || s.prompt) throw new HttpError(409, "Answer the prompt first");
@@ -418,13 +451,20 @@ async function runStartSwitch(
   const have = await getInstalled();
   const targetKind = body.kind ?? (body.effort !== undefined ? s.kind : "");
   const resolved = resolveSwitchTarget(targetKind, body.model, have, deps.home, deps.kindsFile);
-  if (body.effort !== undefined && effortsForHarness(resolved.harness).length === 0) {
-    throw new HttpError(400, `${resolved.label} doesn't support effort`);
+  const sameModel = sameTargetModel({ kind: s.kind, harness: s.harness, model: s.model }, resolved);
+  const targetModelForEfforts = sameModel ? (resolved.model ?? normalizedCurrentModel(s, resolved)) : resolved.model;
+  const supported = effortsForModel(resolved.harness, targetModelForEfforts, deps.home);
+  if (body.effort !== undefined) {
+    if (supported.length === 0) {
+      throw new HttpError(400, `${resolved.label} doesn't support effort`);
+    }
+    if (!supported.includes(body.effort as EffortLevel)) {
+      throw new HttpError(400, `${resolved.label} doesn't support ${body.effort} effort`);
+    }
   }
 
-  const sameModel = sameTargetModel({ kind: s.kind, harness: s.harness, model: s.model }, resolved);
-  const rawCurrentEffort = threadEffort(name, deps.threadsFile)?.level ?? body.currentEffort;
-  const currentEffort = clampEffort(rawCurrentEffort, resolved.harness);
+  const rawCurrentEffort = threadEffort(name, deps.threadsFile)?.level ?? body.currentEffort ?? s.effort;
+  const currentEffort = clampEffort(rawCurrentEffort, resolved.harness, supported);
 
   if (sameModel && (!body.effort || body.effort === currentEffort)) {
     if (cur?.view.state === "failed") {
@@ -448,7 +488,7 @@ async function runStartSwitch(
         };
       })()
     : (() => {
-        const carried = clampEffort(body.effort ?? rawCurrentEffort, resolved.harness);
+        const carried = clampEffort(body.effort ?? rawCurrentEffort, resolved.harness, supported);
         return {
           ...resolved,
           ...(carried && { effort: carried }),
@@ -457,7 +497,7 @@ async function runStartSwitch(
 
   const dir = s.cwd ?? s.dir;
   const title = preservedTitle(s);
-  const logFile = resolveLogFile(s, cDir, aDir, findClaudeLog, findAgyLog);
+  const logFile = resolveLogFile(s, cDir, aDir, cxDir, findClaudeLog, findAgyLog, findCodexLog);
   const empty = await isChatEmpty(name, s, logFile, deps.threadsFile);
 
   let mode: SwitchMode;
@@ -535,8 +575,12 @@ async function runStartSwitch(
   deps.onChange?.();
 
   const hadLimit = !!s.limit;
-  const isAgy = s.harness === "antigravity";
-  const parse = isAgy ? agyReplyEvent : replyEvent;
+  const parse =
+    s.harness === "codex"
+      ? codexReplyEvent
+      : s.harness === "antigravity"
+        ? agyReplyEvent
+        : replyEvent;
   let curOffset = offset;
   let asked = false;
   let sawReply = false;

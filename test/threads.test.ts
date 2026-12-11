@@ -178,4 +178,102 @@ describe("threads persistence and stitching", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("stitches 3-way Claude + Antigravity + Codex history using newCodexScan and segment prefixes", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "blimp-stitch-3way-"));
+    const file = join(dir, "threads.json");
+    const claudeLog = join(dir, "claude.jsonl");
+    const agyLog = join(dir, "agy.jsonl");
+    const codexLog = join(dir, "codex.jsonl");
+
+    writeFileSync(
+      claudeLog,
+      [
+        JSON.stringify({ type: "user", uuid: "cu1", timestamp: "2026-12-11T10:00:00Z", message: { content: "start on claude" } }),
+        JSON.stringify({ type: "assistant", uuid: "ca1", timestamp: "2026-12-11T10:00:05Z", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "claude reply" }] } }),
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      agyLog,
+      [
+        JSON.stringify({ step_index: 1, type: "USER_INPUT", created_at: "2026-12-11T10:02:00Z", content: "<USER_REQUEST>\ncontinue on agy\n</USER_REQUEST>" }),
+        JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", created_at: "2026-12-11T10:02:05Z", model: "gemini-4-neon-high", content: "agy reply" }),
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      codexLog,
+      [
+        JSON.stringify({ timestamp: "2026-12-11T10:04:00Z", type: "turn_context", payload: { cwd: dir, model: "gpt-6.2-astra", effort: "ultra" } }),
+        JSON.stringify({
+          timestamp: "2026-12-11T10:04:01Z",
+          type: "event_msg",
+          payload: { type: "item_completed", item: { type: "UserMessage", id: "xu1", content: [{ type: "input_text", text: "continue on codex" }] } },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-11T10:04:05Z",
+          type: "response_item",
+          payload: { type: "function_call", call_id: "xc1", name: "exec_command", arguments: '{"cmd":"bun test"}' },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-11T10:04:06Z",
+          type: "response_item",
+          payload: { type: "function_call_output", call_id: "xc1", output: "Process exited with code 0\nOutput:\nok" },
+        }),
+        JSON.stringify({
+          timestamp: "2026-12-11T10:04:07Z",
+          type: "response_item",
+          payload: { type: "message", id: "xa1", role: "assistant", content: [{ type: "output_text", text: "codex reply" }] },
+        }),
+      ].join("\n") + "\n",
+    );
+
+    try {
+      recordSegment(
+        "s-3way",
+        { kind: "claude", harness: "claude", label: "Claude · Opus", logFile: claudeLog, endedAt: Date.parse("2026-12-11T10:01:00Z"), switchedTo: "AGY · Neon" },
+        "3-way task",
+        file,
+      );
+      recordSegment(
+        "s-3way",
+        { kind: "antigravity", harness: "antigravity", label: "AGY · Neon", logFile: agyLog, endedAt: Date.parse("2026-12-11T10:03:00Z"), switchedTo: "Codex · GPT-6.2-Astra" },
+        undefined,
+        file,
+      );
+      recordSegment(
+        "s-3way",
+        { kind: "codex", harness: "codex", model: "gpt-6.2-astra", label: "Codex · GPT-6.2-Astra", logFile: codexLog, endedAt: Date.parse("2026-12-11T10:05:00Z"), switchedTo: "Claude · Sonnet" },
+        undefined,
+        file,
+      );
+      recordInPlaceSwitch("s-3way", "Claude · Opus", Date.parse("2026-12-11T10:06:30Z"), undefined, file);
+
+      const live = [
+        { id: "lu1", at: Date.parse("2026-12-11T10:06:00Z"), role: "user" as const, text: "back on claude" },
+        { id: "la1", at: Date.parse("2026-12-11T10:07:00Z"), role: "assistant" as const, text: "done" },
+      ];
+      const combined = await readThreadHistory("s-3way", live, dir, 200, file);
+      expect(combined.map((m) => `${m.role}:${m.id}`)).toEqual([
+        "user:s0:cu1",
+        "assistant:s0:ca1#0",
+        "notice:seg-0-switch",
+        "user:s1:s1",
+        "assistant:s1:s2",
+        "notice:seg-1-switch",
+        "user:s2:xu1",
+        "tool:s2:xc1",
+        "assistant:s2:xa1",
+        "notice:seg-2-switch",
+        "user:s3:lu1",
+        expect.stringMatching(/^notice:sw-/),
+        "assistant:s3:la1",
+      ]);
+      const codexTool = combined.find((m) => m.id === "s2:xc1") as any;
+      expect(codexTool).toMatchObject({ name: "Bash", summary: "Ran `bun test`", output: "Process exited with code 0\nOutput:\nok" });
+      const codexReply = combined.find((m) => m.id === "s2:xa1") as any;
+      expect(codexReply).toMatchObject({ model: "gpt-6.2-astra", text: "codex reply" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -1,0 +1,408 @@
+// A Codex (codex-cli 0.170) rollout JSONL transcript as chat messages (same ChatMessage shape as chat.ts
+// and agychat.ts, so the chat socket and the apps treat all three harnesses alike).
+
+import { isAbsolute, resolve } from "node:path";
+import { cap, type ChatMessage, type ChatScan, cut, type DiffPreview, newScan, rel, str, type ToolMessage } from "./chat";
+import { MAX_DIFF_LINES } from "./chatdiff";
+import { costOf, readPrices } from "./usage/prices";
+
+export const newCodexScan = (dir: string): ChatScan => ({ ...newScan(dir), parse: codexMessagesFromLine });
+
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+
+function unwrapCommand(v: unknown): string {
+  if (typeof v === "string") return v;
+  if (!Array.isArray(v)) return "";
+  const parts = v.filter((x): x is string => typeof x === "string");
+  if (!parts.length) return "";
+  if (parts.length >= 3 && /^(?:bash|sh|zsh)$/.test(parts[0]) && (parts[1] === "-c" || parts[1] === "-lc")) {
+    return parts[2];
+  }
+  return parts.join(" ");
+}
+
+function parseArgs(raw: unknown): any {
+  if (raw && typeof raw === "object") return raw;
+  if (typeof raw === "string") {
+    try {
+      const v = JSON.parse(raw);
+      if (v && typeof v === "object") return v;
+    } catch {}
+  }
+  return undefined;
+}
+
+type PatchInfo = {
+  files: { action: "Add" | "Update" | "Delete"; path: string }[];
+  diff?: DiffPreview;
+};
+
+function parseApplyPatch(patchText: string, dir: string): PatchInfo {
+  const files: { action: "Add" | "Update" | "Delete"; path: string }[] = [];
+  const diffLines: string[] = [];
+  let collecting = false;
+  for (const line of patchText.split("\n")) {
+    const m = /^\*\*\* (Add|Update|Delete) File:\s*(.+)$/.exec(line);
+    if (m) {
+      files.push({ action: m[1] as "Add" | "Update" | "Delete", path: m[2].trim() });
+      collecting = files.length === 1;
+      continue;
+    }
+    if (line.startsWith("*** ")) {
+      collecting = false;
+      continue;
+    }
+    if (collecting && (line.startsWith("@@") || line.startsWith("+") || line.startsWith("-") || line.startsWith(" "))) {
+      diffLines.push(line);
+    }
+  }
+  let diff: DiffPreview | undefined;
+  if (files.length === 1 && diffLines.length > 0) {
+    const rawPath = files[0].path;
+    const fullPath = isAbsolute(rawPath) ? rawPath : dir ? resolve(dir, rawPath) : rawPath;
+    let added = 0;
+    let removed = 0;
+    for (const l of diffLines) {
+      if (l.startsWith("+")) added++;
+      else if (l.startsWith("-")) removed++;
+    }
+    const lines = diffLines.slice(0, MAX_DIFF_LINES).map((l) => (l.length > 300 ? cut(l, 300) : l));
+    const more = diffLines.length > MAX_DIFF_LINES ? diffLines.length - MAX_DIFF_LINES : undefined;
+    diff = {
+      file: rel(fullPath, dir),
+      path: fullPath,
+      added,
+      removed,
+      lines,
+      ...(more !== undefined && { more }),
+    };
+  }
+  return { files, ...(diff && { diff }) };
+}
+
+const NAMES: Record<string, string> = {
+  exec: "Bash",
+  exec_command: "Bash",
+  shell: "Bash",
+  shell_command: "Bash",
+  apply_patch: "Edit",
+  read_file: "Read",
+  write_file: "Write",
+  web_search: "WebSearch",
+  spawn_agent: "Agent",
+};
+
+function codexToolMessage(id: string, at: number, name: string, rawInput: unknown, dir: string): ToolMessage {
+  const parsed = parseArgs(rawInput);
+  const rawStr = typeof rawInput === "string" ? rawInput : JSON.stringify(parsed ?? rawInput ?? {}, null, 2);
+  let summary = name || "tool";
+  let title = "";
+  let input = rawStr;
+  let diff: DiffPreview | undefined;
+  let agent: ToolMessage["agent"];
+
+  switch (name) {
+    case "exec":
+    case "exec_command":
+    case "shell_command":
+    case "shell":
+    case "local_shell":
+    case "container.exec": {
+      const cmd = str(parsed?.cmd) || unwrapCommand(parsed?.command) || (parsed ? "" : rawStr);
+      if (cmd) {
+        summary = `Ran \`${cut(cmd.split("\n")[0], 80)}\``;
+        input = cmd;
+      }
+      title = cut(str(parsed?.justification ?? parsed?.description).trim(), 80);
+      break;
+    }
+    case "apply_patch": {
+      const patchText = str(parsed?.patch ?? parsed?.input) || rawStr;
+      input = patchText;
+      const info = parseApplyPatch(patchText, dir);
+      if (info.files.length === 1) {
+        const verb = info.files[0].action === "Add" ? "Wrote" : "Edited";
+        summary = `${verb} ${rel(info.files[0].path, dir)}`;
+        diff = info.diff;
+      } else if (info.files.length > 1) {
+        summary = `Edited ${info.files.length} files`;
+      }
+      break;
+    }
+    case "read_file":
+    case "read": {
+      const p = str(parsed?.file_path ?? parsed?.path ?? parsed?.file);
+      if (p) summary = `Read ${rel(p, dir)}`;
+      break;
+    }
+    case "write_file":
+    case "create_file": {
+      const p = str(parsed?.file_path ?? parsed?.path ?? parsed?.file);
+      if (p) summary = `Wrote ${rel(p, dir)}`;
+      break;
+    }
+    case "edit_file": {
+      const p = str(parsed?.file_path ?? parsed?.path ?? parsed?.file);
+      if (p) summary = `Edited ${rel(p, dir)}`;
+      break;
+    }
+    case "grep_files":
+    case "find_files": {
+      const pat = str(parsed?.pattern ?? parsed?.glob ?? parsed?.query);
+      if (pat) summary = `Searched for ${cut(pat, 80)}`;
+      break;
+    }
+    case "list_dir": {
+      const p = str(parsed?.dir_path ?? parsed?.path);
+      summary = p ? `Listed ${rel(p, dir)}` : "Listed directory";
+      break;
+    }
+    case "web_search": {
+      const q = str(parsed?.query ?? parsed?.q);
+      summary = q ? `Searched for ${cut(q, 80)}` : "Searched the web";
+      break;
+    }
+    case "view_image": {
+      const p = str(parsed?.path ?? parsed?.file_path);
+      if (p) summary = `Viewed ${rel(p, dir)}`;
+      break;
+    }
+    case "spawn_agent": {
+      const role = str(parsed?.agent_type ?? parsed?.role).trim();
+      const msg = str(parsed?.message ?? parsed?.prompt ?? parsed?.description).trim();
+      summary = msg ? `Agent: ${cut(msg.split("\n")[0], 80)}` : role ? `Agent: ${role}` : "Agent";
+      agent = { ...(role && { role }) };
+      break;
+    }
+    case "write_stdin":
+      summary = "Sent terminal input";
+      break;
+    case "update_plan":
+      summary = "Updated the plan";
+      break;
+    case "request_user_input": {
+      const n = Array.isArray(parsed?.questions) ? parsed.questions.length : 1;
+      summary = n > 1 ? `Asked ${n} questions` : "Asked a question";
+      break;
+    }
+  }
+
+  return {
+    id,
+    at,
+    role: "tool",
+    name: NAMES[name] ?? (name || "tool"),
+    summary,
+    ...(title && { title }),
+    input: cap(input),
+    ...(diff && { diff }),
+    ...(agent && { agent }),
+  };
+}
+
+function extractOutput(raw: unknown, p: any): { text: string; error: boolean } {
+  let text = "";
+  let exitCode: number | undefined;
+  if (typeof raw === "string") {
+    text = raw;
+    try {
+      const obj = JSON.parse(raw);
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+        if (typeof obj.output === "string") text = obj.output;
+        if (typeof obj.metadata?.exit_code === "number") exitCode = obj.metadata.exit_code;
+        else if (typeof obj.exit_code === "number") exitCode = obj.exit_code;
+      }
+    } catch {}
+  } else if (Array.isArray(raw)) {
+    text = raw
+      .map((b: any) =>
+        typeof b === "string"
+          ? b
+          : b?.type === "input_image" || b?.type === "image"
+            ? "[image]"
+            : str(b?.text ?? b?.output_text ?? b?.input_text),
+      )
+      .filter(Boolean)
+      .join("\n");
+  } else if (raw && typeof raw === "object") {
+    const obj = raw as any;
+    text = typeof obj.output === "string" ? obj.output : JSON.stringify(obj);
+    if (typeof obj.metadata?.exit_code === "number") exitCode = obj.metadata.exit_code;
+    else if (typeof obj.exit_code === "number") exitCode = obj.exit_code;
+  }
+
+  if (exitCode === undefined) {
+    const m = /^(?:Process|Command) exited with code (-?\d+)\b/m.exec(text) ?? /^Exit code:\s*(-?\d+)\b/m.exec(text);
+    if (m) exitCode = Number(m[1]);
+  }
+
+  const explicitErr = p?.is_error === true || p?.status === "error" || p?.status === "failed";
+  const textErr = exitCode !== undefined ? exitCode !== 0 : /^(?:apply_patch verification failed:|failed to |Execution error:|Error:|error:)/.test(text);
+  return { text, error: explicitErr || textErr };
+}
+
+export function userMessageText(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const c of content) {
+    if (typeof c === "string") {
+      if (c) parts.push(c);
+    } else if (c && typeof c === "object") {
+      const t = (c as any).type;
+      if ((t === "text" || t === "input_text" || t === undefined) && typeof (c as any).text === "string") {
+        if ((c as any).text) parts.push((c as any).text);
+      } else if (typeof (c as any).input_text === "string" && (c as any).input_text) {
+        parts.push((c as any).input_text);
+      }
+    }
+  }
+  return parts.join("\n").trim();
+}
+
+export function assistantMessageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .filter((c: any) => c && typeof c === "object" && (c.type === "output_text" || c.type === "text") && typeof c.text === "string")
+    .map((c: any) => c.text)
+    .join("\n");
+}
+
+export function codexMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
+  let r: any;
+  try {
+    r = JSON.parse(line);
+  } catch {
+    return [];
+  }
+  if (!r || typeof r !== "object") return [];
+  const at = typeof r.timestamp === "string" ? Date.parse(r.timestamp) || 0 : 0;
+  const p = r.payload;
+
+  if (r.type === "compacted") {
+    s.lastAssistant = undefined;
+    return [{ id: `compact-${at}`, at, role: "compacted" }];
+  }
+  if (!p || typeof p !== "object") return [];
+
+  if (r.type === "turn_context") {
+    if (typeof p.model === "string" && p.model.trim()) s.codexModel = p.model.trim();
+    const eff = typeof p.effort === "string" ? p.effort : typeof p.reasoning_effort === "string" ? p.reasoning_effort : "";
+    if (eff.trim()) s.effort = eff.trim().toLowerCase();
+    return [];
+  }
+
+  if (r.type === "event_msg") {
+    switch (p.type) {
+      case "thread_settings_applied": {
+        if (typeof p.model === "string" && p.model.trim()) s.codexModel = p.model.trim();
+        const eff = typeof p.reasoning_effort === "string" ? p.reasoning_effort : typeof p.effort === "string" ? p.effort : "";
+        if (eff.trim()) s.effort = eff.trim().toLowerCase();
+        return [];
+      }
+      case "item_completed": {
+        const item = p.item;
+        if (item?.type !== "UserMessage") return [];
+        const text = userMessageText(item.content);
+        if (!text) return [];
+        s.lastAssistant = undefined;
+        const id = (typeof item.id === "string" && item.id.trim()) || `u-${at}`;
+        return [{ id, at, role: "user", text }];
+      }
+      case "token_count": {
+        const t = p.info?.total_token_usage;
+        if (t && typeof t === "object") {
+          const total = { input: num(t.input_tokens), cached: num(t.cached_input_tokens), output: num(t.output_tokens) };
+          const prev = s.codexTotals ?? { input: 0, cached: 0, output: 0 };
+          const grown = { input: total.input - prev.input, cached: total.cached - prev.cached, output: total.output - prev.output };
+          const down = grown.input < 0 || grown.cached < 0 || grown.output < 0;
+          const model = (typeof p.info?.model === "string" && p.info.model.trim()) || s.codexModel;
+          if (!down && (grown.input || grown.cached || grown.output) && model) {
+            const c = costOf(
+              {
+                replies: 1,
+                input: Math.max(0, grown.input - grown.cached),
+                output: grown.output,
+                cacheRead: grown.cached,
+                write5m: 0,
+                write1h: 0,
+              },
+              model,
+              "",
+              (s.prices ??= readPrices().extra),
+            );
+            if (c !== undefined) s.cost = (s.cost ?? 0) + c;
+          }
+          s.codexTotals = total;
+        }
+        return [];
+      }
+      case "task_complete": {
+        if (typeof p.duration_ms === "number" && p.duration_ms >= 0 && s.lastAssistant) {
+          const updated = { ...s.lastAssistant, durationMs: p.duration_ms };
+          s.lastAssistant = undefined;
+          return [updated];
+        }
+        return [];
+      }
+      case "context_compacted":
+      case "compacted": {
+        s.lastAssistant = undefined;
+        return [{ id: `compact-${at}`, at, role: "compacted" }];
+      }
+      default:
+        return [];
+    }
+  }
+
+  if (r.type === "response_item") {
+    switch (p.type) {
+      case "message": {
+        if (p.role !== "assistant") return [];
+        const text = assistantMessageText(p.content);
+        if (!text.trim()) return [];
+        const model = (typeof p.model === "string" && p.model.trim()) || s.codexModel;
+        const id = (typeof p.id === "string" && p.id.trim()) || `a-${at}`;
+        const m: Extract<ChatMessage, { role: "assistant" }> = {
+          id,
+          at,
+          role: "assistant",
+          text,
+          ...(model && { model }),
+        };
+        s.lastAssistant = m;
+        return [{ ...m }];
+      }
+      case "custom_tool_call":
+      case "function_call": {
+        const callId = str(p.call_id) || str(p.id);
+        const id = callId || `t-${at}`;
+        const rawInput = p.type === "custom_tool_call" ? (p.input ?? p.arguments) : (p.arguments ?? p.input);
+        const t = codexToolMessage(id, at, str(p.name), rawInput, s.dir);
+        if (callId) s.tools.set(callId, t);
+        return [{ ...t }];
+      }
+      case "custom_tool_call_output":
+      case "function_call_output": {
+        const callId = str(p.call_id);
+        const t = callId ? s.tools.get(callId) : undefined;
+        if (!t) return [];
+        s.tools.delete(callId);
+        const { text, error } = extractOutput(p.output, p);
+        t.output = cap(text);
+        if (at > 0) t.doneAt = at;
+        if (error) t.error = true;
+        if (t.agent || t.name === "spawn_agent" || t.name === "Agent") {
+          const aid = /"(?:agent_id|id)"\s*:\s*"([^"]+)"/.exec(t.output)?.[1];
+          if (aid) t.agent = { ...t.agent, id: aid };
+        }
+        return [{ ...t }];
+      }
+      default:
+        return [];
+    }
+  }
+
+  return [];
+}

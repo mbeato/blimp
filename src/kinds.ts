@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import { homedir } from "node:os";
 import { dirname, join, basename } from "node:path";
 import { antigravityModelLabel } from "./antigravity";
+import { codexAuthFile, codexModelLabel } from "./codex";
 import { HttpError } from "./files";
 import { browserReady } from "./browser/service";
 import { browserMcpConfigPath, mcpConfigPath, selfCommand } from "./browser/mcp";
@@ -38,7 +39,6 @@ const SHORT: Record<string, string> = { "claude-glm": "GLM", codex: "Codex", ant
 
 export const kindsFile = () => join(blimpDir(), "kinds.json");
 export const zaiKeyFile = (home = homedir()) => join(home, ".config", "zai", "key");
-const codexAuth = (home = homedir()) => join(process.env.CODEX_HOME || join(home, ".codex"), "auth.json");
 
 // The user's kinds. A file that's there but wrong is ignored as a whole, with a note saying why.
 export function readKindsFile(file = kindsFile()): KindsFile {
@@ -167,7 +167,7 @@ export function listKinds(have: Set<string>, home = homedir(), file = kindsFile(
       id: "codex",
       label: "Codex",
       available: have.has("codex"),
-      note: !have.has("codex") ? missing("codex") : existsSync(codexAuth(home)) ? "signed in" : "not signed in",
+      note: !have.has("codex") ? missing("codex") : existsSync(codexAuthFile(home)) ? "signed in" : "not signed in",
     },
     ...(have.has("agy") ? [{ id: "antigravity", label: "Antigravity", available: true }] : []),
     ...custom.kinds.map((k) => ({ id: k.id, label: k.label, available: have.has(k.command[0]), ...(!have.has(k.command[0]) && { note: missing(k.command[0]) }) })),
@@ -230,7 +230,15 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
       "-c",
       `mcp_servers.${name}.env_vars=["ZMX_SESSION","BLIMPD_SOCKET"]`,
     ];
-    return { script: 'exec codex "$@"', args: ["codex", ...server("blimp", "visuals-mcp"), ...(browserMcp ? server("blimp-browser", "browser-mcp") : [])] };
+    const mcpFlags = [...server("blimp", "visuals-mcp"), ...(browserMcp ? server("blimp-browser", "browser-mcp") : [])];
+    const modelEffortFlags = [
+      ...(allowModel && opts.model ? ["-m", opts.model] : []),
+      ...(allowModel && opts.effort ? ["-c", `model_reasoning_effort=${JSON.stringify(opts.effort)}`] : []),
+    ];
+    return {
+      script: 'exec codex "$@"',
+      args: ["codex", ...mcpFlags, ...(resume ? ["resume"] : []), ...modelEffortFlags, ...(resume ? [resume] : [])],
+    };
   }
   if (id === "claude-glm") {
     // What claude-glm sets. The login profile runs before the script, so these are set in the script,
@@ -339,8 +347,11 @@ export function pillFor(kind: string, model: string | undefined, custom: Custom[
     }
     case "glm":
       return { harness, text: kind === "claude-glm" ? glmLabel(trimmed || glmModel?.trim()) : (entry?.label ?? kind) };
-    case "codex":
-      return { harness, text: kind === "codex-login" ? "Codex sign-in" : "Codex" };
+    case "codex": {
+      if (kind === "codex-login") return { harness, text: "Codex sign-in" };
+      const short = codexModelLabel(trimmed);
+      return { harness, text: short ? `Codex · ${short}` : "Codex" };
+    }
     case "antigravity": {
       const short = antigravityModelLabel(trimmed || (entry ? customKindModel(entry.command) : undefined));
       return { harness, text: short ? `AGY · ${short}` : "AGY" };
