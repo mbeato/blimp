@@ -5805,6 +5805,300 @@ body.dragging-session * {
   color: var(--danger);
 }
 
+/* Settings > Integrations: per-server MCP connectors with write-only secrets. */
+.integrations h4 {
+  margin: 10px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.integrations > .settings-note {
+  margin: 4px 0 8px;
+}
+
+.integrations button {
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--hover);
+  font-size: 12px;
+}
+
+.integrations button:hover:not(:disabled) {
+  background: var(--selected);
+}
+
+.integrations button:disabled {
+  opacity: 0.45;
+}
+
+.integrations button.primary {
+  background: var(--fg);
+  color: var(--bg);
+  border-color: transparent;
+}
+
+.integrations button.primary:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--fg);
+}
+
+.integrations button.danger {
+  color: var(--danger);
+}
+
+.integration-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.integration-item {
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 10px;
+  background: var(--bg-side);
+}
+
+.integration-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.integration-row input[type="checkbox"] {
+  flex: none;
+  margin-top: 3px;
+}
+
+.integration-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.integration-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.integration-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.integration-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--pill-neutral-bg);
+  color: var(--pill-neutral-fg);
+}
+
+.integration-summary {
+  font-size: 12px;
+  color: var(--fg-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.integration-secrets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.integration-secret {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--fg-dim);
+}
+
+.integration-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.integration-test-ok {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--add-fg);
+}
+
+.integration-test-names {
+  color: var(--fg-dim);
+}
+
+.integration-test-err {
+  margin: 6px 0 0;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+}
+
+.integration-footer {
+  margin-top: 6px;
+}
+
+.integration-form {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-side);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.integration-form-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.integration-form-head h5 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.integration-kind {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-input);
+}
+
+.integration-kind button {
+  border: 0;
+  background: transparent;
+  color: var(--fg-dim);
+  padding: 2px 8px;
+  border-radius: 4px;
+}
+
+.integration-kind button[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--fg);
+}
+
+.integration-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.integration-field input[type="text"],
+.integration-field input[type="password"] {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--bg-input);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: none;
+}
+
+.integration-field input[type="text"]:focus,
+.integration-field input[type="password"]:focus {
+  border-color: var(--focus);
+}
+
+.integration-field input[type="text"]:disabled,
+.integration-field input[type="password"]:disabled {
+  opacity: 0.55;
+}
+
+.integration-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.integration-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.integration-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg-raised);
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.integration-chip button {
+  padding: 0 5px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.integration-kv {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.integration-kv input[type="text"],
+.integration-kv input[type="password"] {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+
+.integration-kv button {
+  flex: none;
+  padding: 2px 7px;
+}
+
+.integration-add-kv {
+  align-self: flex-start;
+}
+
+.integration-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 2px;
+}
+
 /* ---- bottom bar (components/StatusBar.tsx) ---- */
 
 /* Under every workbench, 24 px: the workbench above keeps the rest (.wb is flex: 1). Left, where you are; right, usage.

@@ -156,6 +156,16 @@ export type AssistantJob = { reason: string; at: number };
 export type RecentFolder = { dir: string; lastUsed: number };
 // A secret given to sessions (GET /secrets): its name and when it was last saved (ms). Never its value.
 export type Secret = { name: string; mtime: number };
+
+// Shared MCP integrations (GET /integrations): write-only secrets.
+export type IntegrationKind = "http" | "stdio";
+export type IntegrationView =
+  | { id: string; kind: "http"; enabled: boolean; url: string; hasBearerToken: boolean; headerNames: string[]; updatedAt: number }
+  | { id: string; kind: "stdio"; enabled: boolean; command: string; args: string[]; envNames: string[]; updatedAt: number };
+export type IntegrationInput =
+  | { kind: "http"; enabled?: boolean; url: string; bearerToken?: string; clearBearerToken?: boolean; headers?: Record<string, string>; removeHeaders?: string[] }
+  | { kind: "stdio"; enabled?: boolean; command: string; args?: string[]; env?: Record<string, string>; removeEnv?: string[] };
+export type IntegrationTestResult = { ok: true; tools: number; names: string[] } | { ok: false; error: string };
 // Haiku's note on a Claude session's last turn: done, still going, or asking you something.
 export type Note = { status: "done" | "progress" | "question"; text: string; at: number };
 export type Conversation = {
@@ -312,6 +322,35 @@ export class Api {
   // Types the session's Claude a note saying where the secret is (409 while Claude asks something).
   async tellSecret(name: string, session: string) {
     await this.req(`/secrets/${encodeURIComponent(name)}/tell`, { method: "POST", body: JSON.stringify({ session }), headers: { "Content-Type": "application/json" } });
+  }
+
+  // Shared MCP integrations (older blimpd: 404). Secrets go in via PUT only, never out.
+  integrations() {
+    return this.json<{ integrations: IntegrationView[] }>("/integrations");
+  }
+
+  saveIntegration(id: string, body: IntegrationInput) {
+    return this.json<IntegrationView>(`/integrations/${encodeURIComponent(id)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  toggleIntegration(id: string, enabled: boolean) {
+    return this.json<IntegrationView>(`/integrations/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  async removeIntegration(id: string) {
+    await this.req(`/integrations/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  testIntegration(id: string) {
+    return this.json<IntegrationTestResult>(`/integrations/${encodeURIComponent(id)}/test`, { method: "POST" });
   }
 
   // Ends the session (zmx kill). Claude's conversation stays resumable.

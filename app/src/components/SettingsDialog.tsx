@@ -5,9 +5,10 @@ import { changeSettings, DEFAULTS, useSettings, type Settings } from "../lib/set
 import { relTime } from "../lib/time";
 import { appVersion } from "../lib/version";
 import { Dialog } from "./Dialog";
+import { IntegrationsSection } from "./IntegrationsSection";
 
 // Settings (⌘,): every change applies at once, in every window, and is kept on this Mac.
-// Models and Assistant are the exceptions: keys, sign-ins and the assistant belong to each server, where sessions run.
+// Models, Integrations and Assistant are the exceptions: keys, sign-ins, integrations and the assistant belong to each server, where sessions run.
 // at: open scrolled to that section (the session chevron's "Models and keys…").
 // onCodexSignIn: start Codex's sign-in in a session on that server.
 export function SettingsDialog(props: { onClose: () => void; at?: "models"; links: ServerLink[]; onCodexSignIn: (l: ServerLink) => void }) {
@@ -85,6 +86,13 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models"; link
           {props.links.length === 0 && <p className="settings-note">Connect to a server to set its keys.</p>}
           {props.links.map((l) => (
             <Models key={l.key} link={l} named={props.links.length > 1} onCodexSignIn={() => props.onCodexSignIn(l)} />
+          ))}
+        </section>
+        <section aria-label="Integrations">
+          <h3>Integrations</h3>
+          {props.links.length === 0 && <p className="settings-note">Connect to a server to manage shared integrations.</p>}
+          {props.links.map((l) => (
+            <IntegrationsSection key={l.key} link={l} named={props.links.length > 1} />
           ))}
         </section>
         <section aria-label="Assistant">
