@@ -191,7 +191,7 @@ The Home tab shows its server: a dot and its name. A solid dot means connected, 
 - **Top right:** the files you opened, one tab each. With no file open, the terminal fills the right side (on Home, the Welcome page shows instead).
 - **Bottom right:** the terminal, with the folder's sessions next to it. Drag the line above it to make it taller or shorter.
 - **Bottom:** a thin bar for the tab in front. On the left: the server, the branch and its pull request (click to open the pull request), how many sessions are working and waiting (click to go to Home), the focused session's model and how full its context is, and running jobs. On the right: the Claude account in use, its limits, Codex's limit and today's cost. A meter turns red over 80%. Hover for when each limit resets. Click the usage part to open the Usage window.
-- **The three buttons at the top right** show or hide the files (⌘B), the terminal (⌘J) and the session list (⌘⌥B), as in VS Code.
+- **The layout buttons at the top right** show or hide the file tree (⌘B), editor (⌥⌘J), terminal (⌘J) and session list (⌘⌥B). Hide the editor to give the terminal the whole pane. Your open tabs and edits stay in place.
 
 **Sessions**
 
@@ -403,6 +403,7 @@ Sometimes Claude needs a key or a password, for example to call an API. Do not p
 | ⌘W | Close the open file tab. The session and the window stay. |
 | ⌘, | Settings: theme, text sizes, terminal cursor and scrollback, Option as Meta, autosave, word wrap, minimap, notifications, Dock badge, models and keys, automatic update checks. |
 | ⌘B | Show or hide the files on the left. |
+| ⌥⌘J | Show or hide the editor and its tabs. |
 | ⌘J | Show or hide the terminal. |
 | ⌥⌘C / ⌥⇧⌘C | On the focused row in the files: copy its path / its path from the project folder. |
 | Enter or F2 | On the focused row in the files: rename it. |

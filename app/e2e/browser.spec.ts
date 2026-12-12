@@ -235,6 +235,14 @@ test("the globe hides the browser tabs, and that and a hidden window stop the st
   await expect(frontTab(page).locator(".ftabs .page-tab.active")).toHaveText(/Form page/);
   await expect.poll(live).toBe(1);
 
+  // Collapsing the whole editor pauses streams too. The globe can bring it back.
+  await page.getByRole("button", { name: "Editor", exact: true }).click();
+  await expect(tab).toBeHidden();
+  await expect.poll(live).toBe(0);
+  await globe(page, "Show browser tabs");
+  await expect(tab).toBeVisible();
+  await expect.poll(live).toBe(1);
+
   // The window hidden, then seen again.
   const visibility = (hidden: boolean) =>
     page.evaluate((h) => {

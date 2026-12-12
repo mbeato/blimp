@@ -156,7 +156,7 @@ let workbenches = 0;
 // top right, and the terminal pane (props.terminal) below them. With no file open the terminal
 // takes the whole right side, except on Home, where props.welcome fills the top.
 // front: this tab is the one shown (the others stay mounted, hidden, so nothing is lost).
-// showFiles, showTerm: the window's show/hide buttons for the tree and the terminal.
+// showFiles, showEditor, showTerm: the window's layout buttons.
 export function Workbench(props: {
   link: ServerLink;
   root: string;
