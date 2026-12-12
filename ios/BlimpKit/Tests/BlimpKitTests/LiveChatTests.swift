@@ -37,9 +37,15 @@ import Testing
 
     let codexJSON = #"{"name":"x-1","created":1,"dir":"/w","kind":"codex","harness":"codex","title":"Codex","state":"done"}"#
     let codex = try JSONDecoder().decode(Session.self, from: Data(codexJSON.utf8))
-    #expect(!codex.isChatCapable)
+    #expect(codex.isCodex)
+    #expect(codex.isChatCapable)
     #expect(!codex.supportsHandoff)
     #expect(codex.agentName == "Codex")
+
+    let codexLoginJSON = #"{"name":"xl-1","created":1,"dir":"/w","kind":"codex-login","harness":"codex","label":"Codex Sign-In","title":"Sign in","state":"done"}"#
+    let codexLogin = try JSONDecoder().decode(Session.self, from: Data(codexLoginJSON.utf8))
+    #expect(!codexLogin.isCodex)
+    #expect(!codexLogin.isChatCapable)
 
     let customJSON = #"{"name":"k-1","created":1,"dir":"/w","kind":"custom","label":"MyAgent","title":"Custom","state":"done"}"#
     let custom = try JSONDecoder().decode(Session.self, from: Data(customJSON.utf8))

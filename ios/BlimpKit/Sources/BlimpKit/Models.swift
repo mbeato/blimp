@@ -175,6 +175,215 @@ public struct SessionKind: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// In-chat model or harness switch progress (blimpd's switcher.ts).
+public struct SwitchView: Codable, Equatable, Sendable {
+    public let state: String
+    public let targetKind: String
+    public let targetModel: String?
+    public let targetEffort: String?
+    public let targetLabel: String
+    public let mode: String
+    public let error: String?
+
+    public init(
+        state: String,
+        targetKind: String,
+        targetModel: String? = nil,
+        targetEffort: String? = nil,
+        targetLabel: String,
+        mode: String,
+        error: String? = nil
+    ) {
+        self.state = state
+        self.targetKind = targetKind
+        self.targetModel = targetModel
+        self.targetEffort = targetEffort
+        self.targetLabel = targetLabel
+        self.mode = mode
+        self.error = error
+    }
+}
+
+/// A selectable model option inside a harness group (GET /models, src/models.ts).
+public struct SwitchModelOption: Codable, Equatable, Sendable, Identifiable {
+    public let kind: String
+    public let model: String?
+    public let label: String
+    public let pill: String
+    public let efforts: [String]?
+
+    public var id: String { "\(kind):\(model ?? "")" }
+
+    public init(kind: String, model: String? = nil, label: String, pill: String, efforts: [String]? = nil) {
+        self.kind = kind
+        self.model = model
+        self.label = label
+        self.pill = pill
+        self.efforts = efforts
+    }
+}
+
+/// A harness group of switchable models (GET /models, src/models.ts).
+public struct SwitchModelGroup: Codable, Equatable, Sendable, Identifiable {
+    public let harness: String
+    public let label: String
+    public let options: [SwitchModelOption]
+
+    public var id: String { harness }
+
+    public init(harness: String, label: String, options: [SwitchModelOption]) {
+        self.harness = harness
+        self.label = label
+        self.options = options
+    }
+}
+
+/// Response from `GET /models`: available model groups and supported effort levels per harness.
+public struct SwitchModelsResponse: Codable, Equatable, Sendable {
+    public let groups: [SwitchModelGroup]
+    public let efforts: [String: [String]]?
+
+    public init(groups: [SwitchModelGroup], efforts: [String: [String]]? = nil) {
+        self.groups = groups
+        self.efforts = efforts
+    }
+}
+
+/// Response from `POST /sessions/:name/switch`: either 200 `{ status: "unchanged" }` or 202 `SwitchView`.
+public struct SwitchResult: Codable, Equatable, Sendable {
+    public let status: String?
+    public let state: String?
+    public let targetKind: String?
+    public let targetModel: String?
+    public let targetEffort: String?
+    public let targetLabel: String?
+    public let mode: String?
+    public let error: String?
+
+    public init(
+        status: String? = nil,
+        state: String? = nil,
+        targetKind: String? = nil,
+        targetModel: String? = nil,
+        targetEffort: String? = nil,
+        targetLabel: String? = nil,
+        mode: String? = nil,
+        error: String? = nil
+    ) {
+        self.status = status
+        self.state = state
+        self.targetKind = targetKind
+        self.targetModel = targetModel
+        self.targetEffort = targetEffort
+        self.targetLabel = targetLabel
+        self.mode = mode
+        self.error = error
+    }
+}
+
+/// Redacted public view of a shared MCP integration (GET /integrations, src/integrations/store.ts).
+public struct IntegrationView: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public let kind: String
+    public let enabled: Bool
+    public let url: String?
+    public let hasBearerToken: Bool?
+    public let headerNames: [String]?
+    public let command: String?
+    public let args: [String]?
+    public let envNames: [String]?
+    public let updatedAt: Double
+
+    public init(
+        id: String,
+        kind: String,
+        enabled: Bool,
+        url: String? = nil,
+        hasBearerToken: Bool? = nil,
+        headerNames: [String]? = nil,
+        command: String? = nil,
+        args: [String]? = nil,
+        envNames: [String]? = nil,
+        updatedAt: Double
+    ) {
+        self.id = id
+        self.kind = kind
+        self.enabled = enabled
+        self.url = url
+        self.hasBearerToken = hasBearerToken
+        self.headerNames = headerNames
+        self.command = command
+        self.args = args
+        self.envNames = envNames
+        self.updatedAt = updatedAt
+    }
+}
+
+/// Wrapper returned by `GET /integrations`.
+public struct IntegrationsResponse: Codable, Equatable, Sendable {
+    public let integrations: [IntegrationView]
+
+    public init(integrations: [IntegrationView]) {
+        self.integrations = integrations
+    }
+}
+
+/// Write-only payload sent to `PUT /integrations/:id` (omitted optional secrets are preserved by the server).
+public struct IntegrationInput: Codable, Equatable, Sendable {
+    public let kind: String
+    public let enabled: Bool?
+    public let url: String?
+    public let bearerToken: String?
+    public let clearBearerToken: Bool?
+    public let headers: [String: String]?
+    public let removeHeaders: [String]?
+    public let command: String?
+    public let args: [String]?
+    public let env: [String: String]?
+    public let removeEnv: [String]?
+
+    public init(
+        kind: String,
+        enabled: Bool? = nil,
+        url: String? = nil,
+        bearerToken: String? = nil,
+        clearBearerToken: Bool? = nil,
+        headers: [String: String]? = nil,
+        removeHeaders: [String]? = nil,
+        command: String? = nil,
+        args: [String]? = nil,
+        env: [String: String]? = nil,
+        removeEnv: [String]? = nil
+    ) {
+        self.kind = kind
+        self.enabled = enabled
+        self.url = url
+        self.bearerToken = bearerToken
+        self.clearBearerToken = clearBearerToken
+        self.headers = headers
+        self.removeHeaders = removeHeaders
+        self.command = command
+        self.args = args
+        self.env = env
+        self.removeEnv = removeEnv
+    }
+}
+
+/// Live MCP connection test result from `POST /integrations/:id/test`.
+public struct IntegrationTestResult: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let tools: Int?
+    public let names: [String]?
+    public let error: String?
+
+    public init(ok: Bool, tools: Int? = nil, names: [String]? = nil, error: String? = nil) {
+        self.ok = ok
+        self.tools = tools
+        self.names = names
+        self.error = error
+    }
+}
+
 public struct Session: Codable, Sendable, Equatable, Identifiable {
     public let name: String
     public let created: Double
@@ -227,6 +436,12 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     public var model: String? = nil
     /// Manual color dot or icon marker, if set.
     public var marker: SessionMarker? = nil
+    /// Current reasoning/effort level, if set.
+    public var effort: String? = nil
+    /// Whether this session is an isolated worker (cannot switch models).
+    public var worker: Bool? = nil
+    /// Active or failed in-chat model/harness switch state, decoded from `"switch"`.
+    public var switchView: SwitchView? = nil
 
     public var id: String { name }
     /// Key used by blimpd's marker routes: conversation UUID when known, else `name:<zmx name>`.
@@ -235,14 +450,20 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     public var isClaude: Bool { sessionId != nil }
     /// Whether this session runs Antigravity.
     public var isAntigravity: Bool { harness == "antigravity" || kind == "antigravity" }
-    /// Whether this session can be shown and used as a chat (Claude, GLM, Antigravity, or server-marked `chat`).
-    public var isChatCapable: Bool { chat == true || isClaude || isAntigravity || kind == "claude" || kind.hasPrefix("claude-") }
-    /// Whether "Continue in new session" handoff is supported (Claude only, not Antigravity).
-    public var supportsHandoff: Bool { isClaude && !isAntigravity }
+    /// Whether this session runs Codex (excluding the `codex-login` sign-in helper).
+    public var isCodex: Bool { kind != "codex-login" && (harness == "codex" || kind == "codex") }
+    /// Whether this session can be shown and used as a chat (Claude, GLM, Antigravity, Codex, or server-marked `chat`).
+    public var isChatCapable: Bool { chat == true || isClaude || isAntigravity || isCodex || kind == "claude" || kind.hasPrefix("claude-") }
+    /// Whether "Continue in new session" handoff is supported (Claude only, not Antigravity or Codex).
+    public var supportsHandoff: Bool { isClaude && !isAntigravity && !isCodex }
+    /// Whether in-chat model/effort switching is allowed for this session.
+    public var canSwitchModel: Bool { isChatCapable && worker != true }
+    /// Whether a model/effort switch is currently writing a handoff or swapping sessions.
+    public var isSwitching: Bool { switchView?.state == "writing" || switchView?.state == "swapping" }
     /// The agent name used in chat copy ("Antigravity", "Codex", "Claude", …).
     public var agentName: String {
         if isAntigravity { return "Antigravity" }
-        if harness == "codex" || kind == "codex" { return "Codex" }
+        if isCodex { return "Codex" }
         if harness == "claude" || harness == "glm" || kind == "claude" || kind.hasPrefix("claude-") || isClaude { return "Claude" }
         return label ?? "Claude"
     }
@@ -254,7 +475,8 @@ extension Session {
     private enum CodingKeys: String, CodingKey {
         case name, created, dir, kind, label, sessionId, title, updatedAt, state, stateSince, prompt, unread, note
         case jobs, context, git, handoff, parent, runnable, runnableAt, run, work, assistant, job, limit
-        case chat, harness, pill, model, marker
+        case chat, harness, pill, model, marker, effort, worker
+        case switchView = "switch"
     }
 
     // The fields before blimpd 0.3 as the synthesized decoding had them; the newer ones each on their own.
@@ -291,6 +513,9 @@ extension Session {
         pill = try? c.decodeIfPresent(SessionPill.self, forKey: .pill)
         model = try? c.decodeIfPresent(String.self, forKey: .model)
         marker = try? c.decodeIfPresent(SessionMarker.self, forKey: .marker)
+        effort = try? c.decodeIfPresent(String.self, forKey: .effort)
+        worker = try? c.decodeIfPresent(Bool.self, forKey: .worker)
+        switchView = try? c.decodeIfPresent(SwitchView.self, forKey: .switchView)
     }
 }
 
@@ -494,6 +719,8 @@ public struct ChatMessage: Codable, Sendable, Equatable, Identifiable {
     /// Assistant reply metadata: model id and server-measured turn duration in ms (0.3+).
     public var model: String? = nil
     public var durationMs: Double? = nil
+    /// Switch notice metadata: true when switched in-place (renders as a compact caption rather than a divider).
+    public var inPlace: Bool? = nil
 }
 
 public enum ChatEvent: Sendable, Equatable {

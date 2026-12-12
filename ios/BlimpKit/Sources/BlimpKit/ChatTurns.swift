@@ -89,6 +89,7 @@ public enum ChatFormat {
         case "high": return "High effort"
         case "xhigh": return "Extra high effort"
         case "max": return "Max effort"
+        case "ultra": return "Ultra effort"
         default:
             return "\(capitalizeWord(Substring(lower))) effort"
         }
