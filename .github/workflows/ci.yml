@@ -3,6 +3,14 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "ios/**"
+      - "docs/**"
+      - "notes/**"
+      - "brand/**"
+      - "README.md"
+      - "SPEC.md"
+      - "LICENSE"
   workflow_dispatch:
 
 # Actions pinned to commits and tool versions as in release.yml, so CI tests what ships.
@@ -19,6 +27,11 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       # The server tests run real zmx sessions. Same pinned release and checksum as install.sh.
       - name: Install zmx
@@ -30,10 +43,35 @@ jobs:
           install -D -m 755 "$RUNNER_TEMP/zmx" "$HOME/.local/bin/zmx"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # Only blimpd's tests; the app's tests run in app-macos, where its packages are installed.
-      # One file at a time: with --parallel on this 4-core runner, two timing-sensitive tests failed (run
-      # 40015725124). It's 1.6 min, and the iPhone e2e takes longer anyway; bun run test is parallel on yours.
-      - run: bun test ./test
+      # test/server.test.ts runs isolated in blimpd-server so timing-sensitive server tests have zero CPU contention.
+      - run: bun test --parallel=4 $(find test -maxdepth 1 -name '*.test.ts' ! -name 'server.test.ts' | sort)
       - run: bun run build
+
+  blimpd-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      # The server tests run real zmx sessions. Same pinned release and checksum as install.sh.
+      - name: Install zmx
+        run: |
+          f=zmx-0.8.1-linux-x86_64.tar.gz
+          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/neurosnap/zmx/releases/download/v0.8.1/$f"
+          echo "dfd75720b942466f28870731cc86dbc07afa72fb8f3bd5eeb4ff707e4eecebe8  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" zmx
+          install -D -m 755 "$RUNNER_TEMP/zmx" "$HOME/.local/bin/zmx"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - run: bun test test/server.test.ts
 
   app-macos:
     runs-on: macos-latest
@@ -44,6 +82,11 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 (master, 2026-10-16)
         with:
           toolchain: 1.99.1
@@ -121,7 +164,12 @@ jobs:
         run: cargo test --locked
 
   app-e2e-webkit:
+    name: app-e2e-webkit (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -129,6 +177,11 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       - working-directory: app
         run: bun install --frozen-lockfile
@@ -141,17 +194,27 @@ jobs:
           tar xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" zmx
           install -D -m 755 "$RUNNER_TEMP/zmx" "$HOME/.local/bin/zmx"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: pw-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+      - name: Install Playwright OS dependencies
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        working-directory: app
+        run: bunx playwright install-deps webkit chromium
       - name: Install Playwright WebKit and Chromium
+        if: steps.pw-cache.outputs.cache-hit != 'true'
         working-directory: app
         run: bunx playwright install --with-deps webkit chromium
       - name: Run WebKit e2e tests
         working-directory: app
         env:
           BLIMP_E2E_DIRECT: "1"
-        run: bun run e2e:webkit
+        run: bun run e2e:webkit -- --shard=${{ matrix.shard }}/4
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: app-e2e-webkit-results
+          name: app-e2e-webkit-results-${{ matrix.shard }}
           path: app/test-results
           if-no-files-found: ignore
