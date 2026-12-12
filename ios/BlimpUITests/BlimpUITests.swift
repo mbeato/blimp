@@ -29,10 +29,14 @@ final class BlimpUITests: XCTestCase {
         // Pair
         let field = element("pairField")
         try wait(field, "the pairing field")
-        field.tap()
-        field.typeText(link)
         let connect = app.buttons["connectButton"]
         try wait(connect, "Connect")
+        if connect.isEnabled { throw failed("Connect disabled without a pairing link") }
+        if field.frame.height < 44 || connect.frame.height < 44 { throw failed("44-point pairing targets") }
+        shot("0-pair")
+        field.tap()
+        field.typeText(link)
+        try until(connect, "isHittable == true", "Connect with the keyboard up")
         connect.tap()
 
         // A project's inbox; the drawer lists blimp-demo's session by title, with a reply not seen yet

@@ -19,72 +19,102 @@ struct PairView: View {
             && (DataScannerViewController.isAvailable || AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined)
     }
 
+    private var canConnect: Bool {
+        !busy && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
-        NavigationStack {
-            Form {
-                // The blimp, as on the icon.
-                Section {
-                    VStack(spacing: 8) {
-                        BlimpMark(width: 190, onDark: true)
-                        Wordmark().foregroundStyle(.white)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 36)
-                    .background(Brand.graphite, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                }
-                if canScan {
-                    Section {
+        ScrollView {
+            VStack(spacing: 0) {
+                OpeningMark()
+                    .padding(.bottom, 72)
+                VStack(spacing: 16) {
+                    Text("Connect to your server")
+                        .font(.title2.bold())
+                    Text(canScan
+                         ? "Run `blimpd pair` on your server, then scan the QR code or paste the link."
+                         : "Run `blimpd pair` on your server and paste the link below.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, 8)
+                    if canScan {
                         Button {
                             Task { await scan() }
                         } label: {
                             Label("Scan QR code", systemImage: "qrcode.viewfinder")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity, minHeight: 52)
+                                .foregroundStyle(.black)
+                                .background(.white, in: Capsule())
                         }
+                        .buttonStyle(.plain)
                         .disabled(busy)
                         .accessibilityIdentifier("scanButton")
-                    } footer: {
-                        Text("Run blimpd pair on your server and scan the code it shows.")
                     }
-                }
-                Section {
-                    TextField("Paste the blimp:// link", text: $text, axis: .vertical)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .accessibilityIdentifier("pairField")
-                    Button {
-                        Task { await connect() }
-                    } label: {
-                        if busy { ProgressView() } else { Text("Connect") }
-                    }
-                    .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("connectButton")
-                } footer: {
-                    Text("Or paste the blimp:// link that blimpd pair prints.")
-                }
-                if let message = error ?? (store.connection == .unauthorized ? "blimpd didn't accept the token" : nil) {
-                    Section {
-                        Text(message).foregroundStyle(.red)
-                    }
-                }
-            }
-            .navigationTitle("Connect")
-            .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $scanning) {
-                NavigationStack {
-                    QRScanner { scanned in
-                        scanning = false
-                        text = scanned
-                        Task { await connect() }
-                    }
-                    .ignoresSafeArea()
-                    .navigationTitle("Scan the code")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { scanning = false }
+                    HStack(spacing: 8) {
+                        TextField("Paste the blimp:// link", text: $text)
+                            .multilineTextAlignment(.leading)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .submitLabel(.go)
+                            .onSubmit { if canConnect { Task { await connect() } } }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("pairField")
+                        Button {
+                            Task { await connect() }
+                        } label: {
+                            Group {
+                                if busy {
+                                    ProgressView()
+                                } else {
+                                    Image(systemName: "arrow.right.circle.fill")
+                                        .font(.system(size: 34))
+                                }
+                            }
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
                         }
+                        .buttonStyle(.plain)
+                        .disabled(!canConnect)
+                        .accessibilityLabel("Connect")
+                        .accessibilityIdentifier("connectButton")
+                    }
+                    .padding(.leading, 20)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 4)
+                    .background(.white.opacity(0.08), in: Capsule())
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.15)).allowsHitTesting(false) }
+                    if let message = error ?? (store.connection == .unauthorized ? "blimpd didn't accept the token" : nil) {
+                        Text(message).font(.callout).foregroundStyle(.red)
+                    }
+                }
+                .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: 360)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 32)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.center, for: .alignment)
+        .scrollDismissesKeyboard(.interactively)
+        .background { OpeningSky(horizon: 0.46) }
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $scanning) {
+            NavigationStack {
+                QRScanner { scanned in
+                    scanning = false
+                    text = scanned
+                    Task { await connect() }
+                }
+                .ignoresSafeArea()
+                .navigationTitle("Scan the code")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { scanning = false }
                     }
                 }
             }

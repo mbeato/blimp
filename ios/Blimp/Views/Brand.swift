@@ -1,7 +1,3 @@
-// The blimp in the app (docs/superpowers/specs/2026-10-25-brand-refresh-design.md): the mark (the BlimpGlyph asset,
-// ink in light mode and silver in dark; BlimpGlyphOnDark, always silver), the wordmark in the system's rounded font,
-// the graphite the icon sits on, an empty inbox's flight path, and a gentle drift that stays still with Reduce Motion
-// or when the app was launched with -noAnimations YES (the UI tests do, and an endless animation would keep them waiting).
 import SwiftUI
 import UIKit
 
@@ -21,28 +17,67 @@ enum Brand {
         })
     }
 
-    /// The icon's graphite, top to bottom (#2b2c33 → #0c0c0f).
-    static let graphite = LinearGradient(
-        colors: [Color(red: 0x2b / 255, green: 0x2c / 255, blue: 0x33 / 255), Color(red: 0x0c / 255, green: 0x0c / 255, blue: 0x0f / 255)],
-        startPoint: .top, endPoint: .bottom)
+    static let graphite = Color("LaunchGraphite")
 }
 
-/// "blimp" in the system's rounded font, heavy.
-struct Wordmark: View {
-    var size: CGFloat = 34
+/// A thin, lit horizon behind the airship. The first frame is the same solid graphite as iOS shows
+/// at launch. Only the light fades in, so authentication and pairing never wait for the animation.
+struct OpeningSky: View {
+    let horizon: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lit = false
 
     var body: some View {
-        Text(verbatim: "blimp").font(.system(size: size, weight: .heavy, design: .rounded))
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let height = proxy.size.height
+            let y = height * horizon
+            ZStack(alignment: .top) {
+                RadialGradient(colors: [.white.opacity(0.16), .white.opacity(0.045), .clear],
+                               center: UnitPoint(x: 0.5, y: horizon), startRadius: 0, endRadius: width * 0.85)
+                    .frame(width: width, height: height)
+                Ellipse()
+                    .fill(LinearGradient(colors: [Color(white: 0.035), Brand.graphite],
+                                         startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.18)))
+                    .stroke(LinearGradient(colors: [.clear, .white.opacity(0.42), .clear],
+                                           startPoint: UnitPoint(x: 0.34, y: 0.5), endPoint: UnitPoint(x: 0.66, y: 0.5)),
+                            lineWidth: 0.7)
+                    .frame(width: width * 3, height: height)
+                    .offset(y: y)
+            }
+            .frame(width: width, height: height)
+            .clipped()
+            .opacity(lit ? 1 : 0)
+            .onAppear {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.55)) { lit = true }
+            }
+        }
+        .background(Brand.graphite)
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
     }
 }
 
-/// The mark, `width` points wide (it's 650 × 300). onDark: the silver one whatever the appearance.
+/// The asset's intrinsic size also sets the launch image size.
+struct OpeningMark: View {
+    var body: some View {
+        VStack(spacing: 8) {
+            Image("BlimpGlyphOnDark")
+                .accessibilityHidden(true)
+                .drift(2, every: 5)
+            Text(verbatim: "blimp")
+                .font(.system(size: 32, weight: .semibold, design: .rounded))
+                .tracking(-1)
+                .foregroundStyle(.white)
+        }
+    }
+}
+
 struct BlimpMark: View {
     var width: CGFloat
-    var onDark = false
 
     var body: some View {
-        Image(onDark ? "BlimpGlyphOnDark" : "BlimpGlyph")
+        Image("BlimpGlyph")
             .resizable()
             .aspectRatio(contentMode: .fit)
             .frame(width: width)

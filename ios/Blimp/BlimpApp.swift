@@ -31,6 +31,7 @@ struct BlimpApp: App {
 private struct Root: View {
     @Environment(Store.self) private var store
     @Environment(Lock.self) private var lock
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -47,7 +48,13 @@ private struct Root: View {
                 HomeView().accessibilityHidden(covered).opacity(covered ? 0 : 1).environment(\.covered, covered)
             }
         }
-        .overlay { if covered { LockedView() } }
+        .overlay {
+            // Cover immediately for privacy. Only the reveal after authentication fades.
+            ZStack {
+                if covered { LockedView().transition(.asymmetric(insertion: .identity, removal: .opacity)) }
+            }
+            .animation(reduceMotion || lock.locked ? nil : .easeOut(duration: 0.2), value: covered)
+        }
         .onReturnFromBackground {
             store.reconnectNow()
             // Back from iOS Settings, notifications may be on now (or off).
