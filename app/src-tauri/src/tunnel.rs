@@ -1773,9 +1773,16 @@ Host -oProxyCommand=sh \"quoted name\"
             drop(first);
             // Second connection answers with resolved home and version.
             let (mut second, _) = listener.accept().unwrap();
-            let mut req = [0u8; 256];
-            let n = second.read(&mut req).unwrap();
-            let req_str = String::from_utf8_lossy(&req[..n]);
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 256];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = second.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&chunk[..n]);
+            }
+            let req_str = String::from_utf8_lossy(&req);
             assert!(req_str.contains("Authorization: Bearer tok123"));
             let body = r#"{"home":"/real/home","version":"0.3.35"}"#;
             write!(
