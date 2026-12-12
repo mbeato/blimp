@@ -55,6 +55,7 @@ private struct Root: View {
             }
             .animation(reduceMotion || lock.locked ? nil : .easeOut(duration: 0.2), value: covered)
         }
+        .statusBarHidden(covered || store.waitingForKeychain)
         .onReturnFromBackground {
             store.reconnectNow()
             // Back from iOS Settings, notifications may be on now (or off).

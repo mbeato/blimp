@@ -112,7 +112,7 @@ struct LockedView: View {
                 .padding(.bottom, 28)
             }
         }
-        .preferredColorScheme(.dark)
+        .environment(\.colorScheme, .dark)
         // Over a live Home, .accessibilityHidden doesn't reach Home's UIKit-hosted parts (the navigation bar,
         // the chat), so the cover itself shuts VoiceOver and the UI tests out of everything beside it.
         .accessibilityElement(children: .contain)
