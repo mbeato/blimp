@@ -693,3 +693,297 @@ describe("Antigravity subagent hooks", () => {
     expect(read("cl-1")).toMatchObject({ state: "done", sessionId: "claude-main-uuid", event: "Stop" });
   });
 });
+
+describe("sibling context and overlap warnings", () => {
+  test("UserPromptSubmit injects once, stays silent when unchanged, re-injects on change, and respects config/subagent/stale guards", () => {
+    const dir = join(tmp, "sib-prompt");
+    const statusDir = join(dir, "status");
+    const wbFile = join(dir, "whiteboard.json");
+    const cfgFile = join(dir, "config.json");
+    const note = join(dir, "auth-success.json");
+    mkdirSync(dir, { recursive: true });
+
+    const t0 = 1_800_000_000_000;
+    setSystemTime(new Date(t0));
+    try {
+      const writeWb = (files: string[], updatedAt = t0, overlaps: any[] = []) =>
+        writeFileSync(
+          wbFile,
+          JSON.stringify({
+            updatedAt,
+            bySession: {
+              "s-main": {
+                repoKey: "/u/repo",
+                repoName: "repo",
+                workRoot: "/u/repo",
+                siblings: [
+                  {
+                    name: "s-codex",
+                    harness: "codex",
+                    title: "Fix queue",
+                    branch: "eng-1514",
+                    state: "working",
+                    updatedAt: t0 - 60_000,
+                    files,
+                  },
+                ],
+                overlaps,
+              },
+            },
+          }),
+        );
+
+      // Missing whiteboard fails open silently
+      const outMissing = writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "conv-1" }), "s-main", statusDir, false, note, undefined, undefined, wbFile, cfgFile);
+      expect(outMissing).toBeUndefined();
+
+      // Corrupt whiteboard fails open silently
+      writeFileSync(wbFile, "{not json");
+      expect(writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "conv-1" }), "s-main", statusDir, false, note, undefined, undefined, wbFile, cfgFile)).toBeUndefined();
+
+      // Stale (>5 min) whiteboard stays silent
+      writeWb(["src/a.ts"], t0 - 6 * 60_000);
+      expect(writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "conv-1" }), "s-main", statusDir, false, note, undefined, undefined, wbFile, cfgFile)).toBeUndefined();
+
+      // Fresh whiteboard injects once
+      writeWb(["src/a.ts"], t0);
+      const first = writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "conv-1" }), "s-main", statusDir, false, note, undefined, undefined, wbFile, cfgFile);
+      expect(first).toBeDefined();
+      const parsed = JSON.parse(first!);
+      expect(parsed.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit");
+      expect(parsed.hookSpecificOutput.additionalContext).toContain("[blimp: active siblings in repo]");
+      expect(parsed.hookSpecificOutput.additionalContext).toContain("s-codex");
+
+      // Second prompt with identical whiteboard hash stays silent
+      const second = writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "conv-1" }), "s-main", statusDir, false, note, undefined, undefined, wbFile, cfgFile);
+      expect(second).toBeUndefined();
+
+      // Sibling edits a new file -> hash changes -> re-injects
+      writeWb(["src/a.ts", "src/b.ts"], t0);
+      const third = writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "conv-1" }), "s-main", statusDir, false, note, undefined, undefined, wbFile, cfgFile);
+      expect(third).toBeDefined();
+      expect(JSON.parse(third!).hookSpecificOutput.additionalContext).toContain("src/b.ts");
+
+      // Subagent calls (agent_id present) are skipped even when hash changes
+      writeWb(["src/c.ts"], t0);
+      const subOut = writeHookStatus(
+        JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "conv-1", agent_id: "sub-1" }),
+        "s-main",
+        statusDir,
+        false,
+        note,
+        undefined,
+        undefined,
+        wbFile,
+        cfgFile,
+      );
+      expect(subOut).toBeUndefined();
+
+      // Sibling disappears -> hash cleared -> returning sibling with identical state re-injects
+      writeFileSync(wbFile, JSON.stringify({ updatedAt: t0, bySession: {} }));
+      expect(writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "conv-1" }), "s-main", statusDir, false, note, undefined, undefined, wbFile, cfgFile)).toBeUndefined();
+      writeWb(["src/a.ts", "src/b.ts"], t0);
+      const returned = writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "conv-1" }), "s-main", statusDir, false, note, undefined, undefined, wbFile, cfgFile);
+      expect(returned).toBeDefined();
+
+      // Config siblings: false suppresses injection
+      writeFileSync(cfgFile, JSON.stringify({ siblings: false }));
+      const offOut = writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "conv-1" }), "s-main", statusDir, false, note, undefined, undefined, wbFile, cfgFile);
+      expect(offOut).toBeUndefined();
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("PostToolUse warns once per (sibling, file) on Claude Edit/Write and Codex apply_patch, ignores repeats/lockfiles/subagents", () => {
+    const dir = join(tmp, "sib-edit");
+    const repo = join(dir, "repo");
+    const statusDir = join(dir, "status");
+    const wbFile = join(dir, "whiteboard.json");
+    const cfgFile = join(dir, "config.json");
+    const note = join(dir, "auth-success.json");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    writeFileSync(join(repo, "src", "qualify.py"), "x = 1\n");
+    writeFileSync(join(repo, "package-lock.json"), "{}\n");
+
+    const t0 = 1_800_000_000_000;
+    setSystemTime(new Date(t0));
+    try {
+      writeFileSync(
+        wbFile,
+        JSON.stringify({
+          updatedAt: t0,
+          bySession: {
+            "s-claude": {
+              repoKey: repo,
+              repoName: "repo",
+              workRoot: repo,
+              siblings: [
+                {
+                  name: "s-codex",
+                  harness: "codex",
+                  title: "Qualify refactor",
+                  branch: "eng-1514",
+                  sameCheckout: false,
+                  state: "working",
+                  updatedAt: t0 - 120_000,
+                  files: ["src/qualify.py"],
+                },
+              ],
+              overlaps: [],
+            },
+            "s-codex": {
+              repoKey: repo,
+              repoName: "repo",
+              workRoot: repo,
+              siblings: [
+                {
+                  name: "s-claude",
+                  harness: "claude",
+                  title: "Main work",
+                  branch: "main",
+                  sameCheckout: true,
+                  state: "working",
+                  updatedAt: t0 - 30_000,
+                  files: ["src/qualify.py"],
+                },
+              ],
+              overlaps: [],
+            },
+          },
+        }),
+      );
+
+      // Lockfile edit -> silent
+      const lockOut = writeHookStatus(
+        JSON.stringify({ hook_event_name: "PostToolUse", session_id: "c1", tool_name: "Edit", tool_input: { file_path: join(repo, "package-lock.json") } }),
+        "s-claude",
+        statusDir,
+        false,
+        note,
+        undefined,
+        undefined,
+        wbFile,
+        cfgFile,
+      );
+      expect(lockOut).toBeUndefined();
+
+      // Subagent edit -> silent
+      const subOut = writeHookStatus(
+        JSON.stringify({ hook_event_name: "PostToolUse", session_id: "c1", agent_id: "a1", tool_name: "Edit", tool_input: { file_path: join(repo, "src/qualify.py") } }),
+        "s-claude",
+        statusDir,
+        false,
+        note,
+        undefined,
+        undefined,
+        wbFile,
+        cfgFile,
+      );
+      expect(subOut).toBeUndefined();
+
+      // Main Claude edit on overlapping file -> warns once
+      const warn1 = writeHookStatus(
+        JSON.stringify({ hook_event_name: "PostToolUse", session_id: "c1", tool_name: "Edit", tool_input: { file_path: join(repo, "src/qualify.py") } }),
+        "s-claude",
+        statusDir,
+        false,
+        note,
+        undefined,
+        undefined,
+        wbFile,
+        cfgFile,
+      );
+      expect(warn1).toBeDefined();
+      const p1 = JSON.parse(warn1!);
+      expect(p1.hookSpecificOutput.hookEventName).toBe("PostToolUse");
+      expect(p1.hookSpecificOutput.additionalContext).toContain("[blimp: file overlap]");
+      expect(p1.hookSpecificOutput.additionalContext).toContain("s-codex");
+      expect(p1.hookSpecificOutput.additionalContext).toContain("src/qualify.py");
+
+      // Repeated edit on same file in same conversation -> silent
+      const warn2 = writeHookStatus(
+        JSON.stringify({ hook_event_name: "PostToolUse", session_id: "c1", tool_name: "Write", tool_input: { file_path: join(repo, "src/qualify.py") } }),
+        "s-claude",
+        statusDir,
+        false,
+        note,
+        undefined,
+        undefined,
+        wbFile,
+        cfgFile,
+      );
+      expect(warn2).toBeUndefined();
+
+      // Codex apply_patch edit -> warns once with same-checkout scope
+      const patch = "*** Begin Patch\n*** Update File: src/qualify.py\n@@\n-x = 1\n+x = 2\n*** End Patch";
+      const codexWarn = writeHookStatus(
+        JSON.stringify({ hook_event_name: "PostToolUse", session_id: "cx1", cwd: repo, tool_name: "apply_patch", tool_input: { input: patch } }),
+        "s-codex",
+        statusDir,
+        true,
+        note,
+        undefined,
+        undefined,
+        wbFile,
+        cfgFile,
+      );
+      expect(codexWarn).toBeDefined();
+      expect(JSON.parse(codexWarn!).hookSpecificOutput.additionalContext).toContain("in this same checkout");
+
+      // Verify touchedFiles persisted in status file
+      const saved = JSON.parse(readFileSync(join(statusDir, "s-claude.json"), "utf8"));
+      expect(saved.touchedFiles.map((t: any) => t.path)).toContain(join(repo, "src/qualify.py"));
+      expect(saved.warnedOverlaps).toContain("s-codex:src/qualify.py");
+
+      // New conversation session_id resets warnedOverlaps
+      const newConvWarn = writeHookStatus(
+        JSON.stringify({ hook_event_name: "PostToolUse", session_id: "c2", tool_name: "Edit", tool_input: { file_path: join(repo, "src/qualify.py") } }),
+        "s-claude",
+        statusDir,
+        false,
+        note,
+        undefined,
+        undefined,
+        wbFile,
+        cfgFile,
+      );
+      expect(newConvWarn).toBeDefined();
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("blimpd hook subprocess flushes hookSpecificOutput JSON to stdout before exit", async () => {
+    const dir = join(tmp, "sib-cli-hook");
+    mkdirSync(dir, { recursive: true });
+    const sock = join(dir, "blimpd.sock");
+    writeFileSync(
+      join(dir, "whiteboard.json"),
+      JSON.stringify({
+        updatedAt: Date.now(),
+        bySession: {
+          "cli-s": {
+            repoKey: "/u/repo",
+            repoName: "repo",
+            workRoot: "/u/repo",
+            siblings: [{ name: "cli-peer", harness: "codex", title: "Peer", branch: "feat", state: "working", updatedAt: Date.now(), files: ["src/a.ts"] }],
+            overlaps: [],
+          },
+        },
+      }),
+    );
+    const p = Bun.spawn([process.execPath, "src/main.ts", "hook"], {
+      cwd: join(import.meta.dir, ".."),
+      env: { ...process.env, BLIMPD_SOCKET: sock, ZMX_SESSION: "cli-s" },
+      stdin: new Response(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "cli-1" })),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
+    expect(code).toBe(0);
+    const out = JSON.parse(stdout.trim());
+    expect(out.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit");
+    expect(out.hookSpecificOutput.additionalContext).toContain("cli-peer");
+  });
+});

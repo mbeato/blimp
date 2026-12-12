@@ -63,6 +63,7 @@ import { isUnread, readSeen, type Seen } from "./seen";
 import { allSwappingSnapshots, clearSwitch, swappingSnapshot, switchView, type SwitchView } from "./switcher";
 import { forgetThread, readThreads, threadsFile } from "./threads";
 import { type Work, withWork } from "./work";
+import { type Overlap, withSiblings } from "./siblings";
 import { isWorker, readWorkers, rememberWorker, type Workers } from "./worker";
 
 export type ZmxSession = { name: string; pid: number; clients: number; created: number; dir: string; cmd: string };
@@ -116,6 +117,9 @@ export type Session = ZmxSession & {
   limit?: { until?: number };
   // In-chat model/tool switch state (switcher.ts), when writing, swapping, or failed.
   switch?: SwitchView;
+  // Active siblings in the same git repo and any detected file/branch overlaps (siblings.ts).
+  siblingCount?: number;
+  overlaps?: Overlap[];
 };
 
 export type State = "working" | "waiting" | "done" | "unknown";
@@ -879,7 +883,7 @@ export function listSessions(
     const savedEffort = threads[snap.name]?.effort?.level ?? snap.effort;
     rows.push({ ...snap, state: "working", ...(savedEffort && { effort: savedEffort }), ...(sw && { switch: sw }) });
   }
-  return work ? withWork(rows) : rows;
+  return work ? withSiblings(withWork(rows)) : rows;
 }
 
 // The list without jobs, context, git or work, for the background loops and the lookups that use none

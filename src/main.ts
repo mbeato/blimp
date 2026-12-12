@@ -18,6 +18,7 @@
 //   blimpd assistant on|off|status  the assistant: one Claude session blimpd keeps running (assistant.ts)
 //   blimpd messages on|off|status|revoke  texting the assistant through a relay on a Mac (messages/cli.ts)
 //   blimpd overview            every project's sessions and unread past conversations, for the assistant (overview.ts)
+//   blimpd siblings [session] [--json]  active sibling sessions in the same git repo and any file/branch overlaps (siblings.ts)
 //   blimpd read <session or conversation id> [--last N]  its latest messages (overview.ts)
 //   blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message>  a new Claude session there with that first message, a worker with --worker (act.ts, worker.ts)
 //   blimpd answer <session> <n>      pick option n of what a session asks (act.ts)
@@ -48,6 +49,7 @@ import { runRedditKey } from "./feed/reddit";
 import { runSend } from "./send";
 import { serve } from "./server";
 import { formatList, listSessions } from "./sessions";
+import { runSiblings } from "./siblings";
 import { runUsage } from "./usage/cli";
 import { runUsageScan } from "./usage/scan";
 import { installStatusline, runStatusline, uninstallStatusline } from "./usage/statusline";
@@ -125,6 +127,8 @@ if (cmd === "sessions") {
   process.exit(runMessages(args));
 } else if (cmd === "overview") {
   process.exit(await runOverview());
+} else if (cmd === "siblings") {
+  process.exit(await runSiblings(args));
 } else if (cmd === "read") {
   process.exit(await runRead(args));
 } else if (cmd === "start") {
@@ -153,6 +157,6 @@ if (cmd === "sessions") {
 } else if (cmd === "--version" || cmd === "version") {
   console.log(pkg.version);
 } else {
-  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | read <session or conversation id> [--last N] | start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
+  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | siblings [session] [--json] | read <session or conversation id> [--last N] | start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
   process.exit(cmd ? 1 : 0);
 }

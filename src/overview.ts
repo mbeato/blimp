@@ -14,6 +14,7 @@ import type { ShownNote } from "./notes";
 import type { Prompt } from "./prompt";
 import { claudeDir, listSessionsLite, realDir, type Session, transcriptPath, zmxListAsync } from "./sessions";
 import { type WidgetState, widgetState } from "./widget";
+import type { Overlap } from "./siblings";
 import type { PR } from "./work";
 
 export type Past = { sessionId: string; title: string; updatedAt: number; unread: boolean; note?: ShownNote };
@@ -67,6 +68,11 @@ const limitPart = ({ until }: { until?: number }, now: number) =>
 const prPart = (p: PR) =>
   ` | PR #${p.number} ${p.state.toLowerCase()}${p.checks ? `, checks ${p.checks}` : ""}${p.review ? `, review ${p.review}` : ""}${p.conflict ? ", conflict" : ""}`;
 
+const overlapPart = (o: Overlap) =>
+  o.kind === "merge-conflict"
+    ? ` | merge conflict: ${o.with} (${o.files.slice(0, 3).join(", ")}${o.files.length > 3 ? ` +${o.files.length - 3}` : ""})`
+    : ` | overlaps: ${o.with} (${o.files.length} ${o.files.length === 1 ? "file" : "files"})`;
+
 function sessionLine(s: Session, now: number): string {
   const state = widgetState(s);
   const word = state ? WORDS[state] : s.kind === "shell" ? "shell" : s.state === "done" ? "idle" : s.state;
@@ -76,6 +82,7 @@ function sessionLine(s: Session, now: number): string {
   if (s.work?.branch) line += ` | branch: ${s.work.branch}${s.work.worktree ? " (worktree)" : ""}`;
   if (s.worker) line += " | worker";
   for (const p of s.work?.prs ?? []) line += prPart(p);
+  for (const o of s.overlaps ?? []) line += overlapPart(o);
   if (s.state === "waiting" && s.prompt) line += `\n    asks: ${asks(s.prompt)}`;
   return line;
 }

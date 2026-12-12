@@ -17,6 +17,16 @@ export type Kind = { id: string; label: string; available: boolean; note?: strin
 
 export type Harness = "claude" | "glm" | "codex" | "antigravity" | "shell" | "run" | "custom";
 export type Pill = { harness: Harness; text: string };
+export type OverlapKind = "same-checkout" | "file-overlap" | "merge-conflict";
+export type Overlap = {
+  with: string;
+  withTitle: string;
+  withHarness: Harness;
+  withBranch?: string;
+  kind: OverlapKind;
+  files: string[];
+  at: number;
+};
 export type MarkerColor = "red" | "orange" | "yellow" | "green" | "blue" | "purple";
 export type MarkerIcon = "star" | "bolt" | "bug" | "lock" | "flask" | "palette" | "rocket" | "pin";
 export type Marker = { kind: "color"; value: MarkerColor } | { kind: "icon"; value: MarkerIcon };
@@ -102,6 +112,8 @@ export type Session = {
   switch?: SwitchView; // in-chat model/tool switch status (blimpd's switcher.ts; older blimpd: absent)
   job?: AssistantJob; // a session the assistant started or messaged: why, and when (older blimpd, or none: absent)
   limit?: { until?: number }; // its turn stopped on a usage limit; until: when the limit resets (ms), if known (older blimpd: absent)
+  siblingCount?: number; // other live sessions in the same git repo (blimpd's siblings.ts; older blimpd: absent)
+  overlaps?: Overlap[]; // live file overlaps or branch merge conflicts with sibling sessions (older blimpd: absent)
 };
 
 // What a waiting Claude asks (blimpd's prompt.ts), and when the wait began (at, ms). kind: "permission", "question",
@@ -508,5 +520,14 @@ export class Api {
   // The bottom bar's numbers: each account's limits, Codex's, and today's cost (older blimpd: 404).
   usageNow(tz: number) {
     return this.json<NowView>("/usage/now", { query: { tz } });
+  }
+
+  // Live conflict radar & sibling awareness toggle (blimpd's siblings.ts; older blimpd: 404).
+  siblings() {
+    return this.json<{ on: boolean }>("/siblings");
+  }
+
+  async setSiblings(on: boolean) {
+    await this.req("/siblings", { method: "PUT", body: JSON.stringify({ on }), headers: { "Content-Type": "application/json" } });
   }
 }

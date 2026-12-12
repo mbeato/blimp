@@ -5,7 +5,7 @@ import type { ServerLink } from "../lib/connection";
 import { home, type HomeLine } from "../lib/home";
 import { openWebLink } from "../lib/links";
 import { relTime } from "../lib/time";
-import { prWords, shownPr } from "../lib/work";
+import { overlapLabel, overlapTooltip, prWords, shownPr } from "../lib/work";
 import { Mark } from "./TerminalPane";
 
 const OTHER_KEY = "blimp.homeOtherOpen";
@@ -147,6 +147,8 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
     const s = l.session;
     const pr = prWords(s.work);
     const prUrl = shownPr(s.work)?.url;
+    const ov = overlapLabel(s.overlaps);
+    const ovTip = overlapTooltip(s.overlaps);
     const input = s.state === "waiting" ? s.prompt?.input : undefined;
     const age = group === "limited" ? "" : relTime(group === "needs" || group === "working" ? l.since : l.activity, now);
     return (
@@ -164,7 +166,7 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
           <span className="home-where">{l.where}</span>
           {age && <span className="home-age">{age}</span>}
         </button>
-        {(l.words || pr) && (
+        {(l.words || pr || ov) && (
           <div className="home-sub">
             {l.words && (
               <span className="home-words" title={l.words}>
@@ -175,6 +177,11 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
               <button className="home-pr link-button" title={pr} onClick={() => prUrl && openWebLink(prUrl)}>
                 {pr}
               </button>
+            )}
+            {ov && (
+              <span className={"overlap-pill" + (ov === "Conflict" ? " conflict" : "")} title={ovTip}>
+                {ov}
+              </span>
             )}
           </div>
         )}

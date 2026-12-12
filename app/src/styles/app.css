@@ -801,6 +801,10 @@ h2 {
     z-index: 1;
   }
 
+  .tsplit:has(> .overlap-banner) .tsplit-head .view-switch {
+    top: 66px;
+  }
+
   .grouped > .chat-on {
     --header-height: 28px;
   }
@@ -7435,4 +7439,94 @@ button.sb-item:hover .sb-pr {
   height: 100%;
   border-radius: inherit;
   background: var(--sky);
+}
+
+/* Live conflict radar: compact pill on Home / sidebar rows and dismissible strip on open sessions. */
+.overlap-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border: 1px solid var(--shell-border);
+  border-radius: 4px;
+  background: var(--shell-badge-bg);
+  color: var(--shell-fg);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+}
+
+.overlap-pill.conflict {
+  border-color: var(--danger);
+  background: var(--del-bg);
+  color: var(--danger);
+}
+
+.overlap-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 3px 6px 3px 10px;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--shell-bg);
+  border-bottom: 1px solid var(--shell-border);
+}
+
+.overlap-banner.conflict {
+  background: var(--del-bg);
+  border-bottom-color: var(--danger);
+}
+
+.overlap-banner-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overlap-banner-text strong {
+  color: var(--shell-fg);
+  font-weight: 600;
+}
+
+.overlap-banner.conflict .overlap-banner-text strong {
+  color: var(--danger);
+}
+
+.overlap-banner-text code {
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+.overlap-switch {
+  flex: none;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--shell-border);
+  border-radius: 5px;
+  background: var(--shell-badge-bg);
+  color: var(--shell-fg);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.overlap-switch:hover {
+  background: var(--selected);
+}
+
+.overlap-banner.conflict .overlap-switch {
+  border-color: var(--danger);
+  background: var(--del-bg);
+  color: var(--danger);
+}
+
+.overlap-banner .tab-close {
+  visibility: visible;
 }
