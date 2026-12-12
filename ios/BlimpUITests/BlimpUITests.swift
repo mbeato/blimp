@@ -743,6 +743,11 @@ final class BlimpUITests: XCTestCase {
         if app.buttons["Unlock"].firstMatch.waitForExistence(timeout: 5) { try unlockWithFace() }
         let card = message("message.visual", "Test results")
         try wait(card, "the visual's card in demo-chat", timeout: 30)
+        // Newer replies can leave the first card behind the translucent navigation bar.
+        if !card.isHittable || card.frame.minY < app.navigationBars.firstMatch.frame.maxY {
+            app.swipeDown()
+        }
+        try until(card, "isHittable == true", "the visual's card in reach")
         shot("46-visual-card")
         card.tap()
         let page = app.webViews.firstMatch
