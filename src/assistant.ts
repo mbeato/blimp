@@ -116,6 +116,7 @@ export const SECRET_FILES = [
   "Read(~/.blimp/secrets/**)",
   "Read(~/.blimp/browser/key)",
   "Read(~/.blimp/apns.p8)",
+  "Read(~/.blimp/integrations.json)",
   "Read(~/.config/zai/**)",
   "Read(~/.claude/.credentials.json)",
   "Read(~/.codex/auth.json)",

@@ -31,6 +31,9 @@ import { startDigests } from "./digests";
 import { startFeed } from "./feed/job";
 import { FEED_ID, feedMessage, markFeedSeen, onFeedChange, setFeedSaved, shownFeed } from "./feed/store";
 import { listSecrets, removeSecret, saveSecret, tellSecret } from "./secrets";
+import { testIntegration } from "./integrations/bridge";
+import { type IntegrationInput, listIntegrations, removeIntegration, saveIntegration, toggleIntegration } from "./integrations/store";
+import { syncIntegrations } from "./integrations/sync";
 import { startNotes } from "./notes";
 import { addDevice, addWidget, isDeviceToken, isPushEnv, isWidgetToken, removeDevice, removeWidget } from "./push/store";
 import { startPush } from "./push/watch";
@@ -308,6 +311,29 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   }
   if (secret && secret[2] && req.method === "POST") {
     await tellSecret(decodeURIComponent(secret[1]), ((await req.json()) as Record<string, unknown> | null)?.session);
+    return new Response(null, { status: 204 });
+  }
+
+  // Shared MCP integrations (integrations/): secrets go in, never out; harness configs sync on change.
+  if (path === "/integrations" && get) return Response.json({ integrations: listIntegrations() });
+  const integTest = path.match(/^\/integrations\/([^/]+)\/test$/);
+  if (integTest && req.method === "POST") return Response.json(await testIntegration(decodeURIComponent(integTest[1])));
+  const integ = path.match(/^\/integrations\/([^/]+)$/);
+  if (integ && req.method === "PUT") {
+    const view = saveIntegration(decodeURIComponent(integ[1]), (await req.json()) as IntegrationInput);
+    syncIntegrations();
+    return Response.json(view);
+  }
+  if (integ && req.method === "PATCH") {
+    const body = (await req.json()) as Record<string, unknown>;
+    if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "expected JSON object");
+    const view = toggleIntegration(decodeURIComponent(integ[1]), body.enabled as boolean);
+    syncIntegrations();
+    return Response.json(view);
+  }
+  if (integ && req.method === "DELETE") {
+    removeIntegration(decodeURIComponent(integ[1]));
+    syncIntegrations();
     return new Response(null, { status: 204 });
   }
 
@@ -670,7 +696,7 @@ export function serve(): Server {
           headers: {
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Headers": "Authorization, Content-Type",
-            "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
           },
         });
       const url = new URL(req.url);
@@ -730,6 +756,7 @@ export function serve(): Server {
   // Sessions get blimp's own MCP (the show tool) from the start, and the browser's once the gate is up (it writes
   // the file again); without the gate, sessions just don't get the browser.
   writeMcpConfig(false);
+  syncIntegrations();
   writeWorkerSettings(); // the workers' profile (worker.ts), written again before each worker starts
   startBrowserGate().catch((e) => console.log(`browser: ${(e as Error).message}`));
   startNaming(); // off with {"names": false} in <socket dir>/config.json

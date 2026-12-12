@@ -10,8 +10,9 @@
 // which other users could see in ps, but they can't pass the uid check.
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { enabledIntegrations, type IntegrationRecord } from "../integrations/store";
 import { blimpDir } from "../sessions";
 
 export const MCP_PACKAGE = "chrome-devtools-mcp@1.11.0";
@@ -36,14 +37,39 @@ export function gateKey(): string {
 // This blimpd, as a command: the built binary, or bun and the script while developing.
 export const selfCommand = (): string[] => (Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main]);
 
-export function mcpConfig(self: string[], browser: boolean): string {
-  const server = (sub: string) => ({ command: self[0], args: [...self.slice(1), sub] });
-  return JSON.stringify({ mcpServers: { blimp: server("visuals-mcp"), ...(browser && { "blimp-browser": server("browser-mcp") }) } }, null, 2) + "\n";
+export function mcpConfig(self: string[], browser: boolean, integrations: IntegrationRecord[] = enabledIntegrations()): string {
+  const server = (sub: string, ...extra: string[]) => ({ command: self[0], args: [...self.slice(1), sub, ...extra] });
+  const extra: Record<string, { command: string; args: string[] }> = {};
+  for (const i of integrations) extra[i.id] = server("integration-mcp", i.id);
+  return (
+    JSON.stringify(
+      {
+        mcpServers: {
+          blimp: server("visuals-mcp"),
+          ...(browser && { "blimp-browser": server("browser-mcp") }),
+          ...extra,
+        },
+      },
+      null,
+      2,
+    ) + "\n"
+  );
 }
 
 // Written when blimpd starts (blimp's only) and again once the gate is up (blimp's and the browser's).
-export const writeMcpConfig = (browser: boolean) =>
-  writeFileSync(browser ? browserMcpConfigPath() : mcpConfigPath(), mcpConfig(selfCommand(), browser), { mode: 0o600 });
+export const writeMcpConfig = (browser: boolean, integrations: IntegrationRecord[] = enabledIntegrations()) => {
+  const file = browser ? browserMcpConfigPath() : mcpConfigPath();
+  const dir = dirname(file);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = join(dir, `.tmp-${randomBytes(6).toString("hex")}`);
+  try {
+    writeFileSync(tmp, mcpConfig(selfCommand(), browser, integrations), { mode: 0o600, flag: "wx" });
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+};
 
 // What npx runs: the MCP, at the gate, as this session. No usage statistics, and no trace URLs
 // sent to Google's CrUX API.

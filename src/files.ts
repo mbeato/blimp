@@ -98,6 +98,7 @@ export function secretPaths(home = realHome(), dir = socketDir()): string[] {
     join(dir, "apns.p8.tmp"),
     join(dir, "reddit.json"),
     join(dir, "reddit.json.tmp"),
+    join(dir, "integrations.json"),
     join(home, ".config", "zai", "key"),
     join(dir, "secrets"),
     join(dir, "accounts"),

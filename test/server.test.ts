@@ -253,7 +253,7 @@ describe("token", () => {
     const r = await api("/sessions", { method: "OPTIONS" }, false);
     expect(r.status).toBe(204);
     expect(r.headers.get("access-control-allow-headers")).toBe("Authorization, Content-Type");
-    expect(r.headers.get("access-control-allow-methods")).toBe("GET, POST, PUT, DELETE, OPTIONS");
+    expect(r.headers.get("access-control-allow-methods")).toBe("GET, POST, PUT, PATCH, DELETE, OPTIONS");
   });
 });
 

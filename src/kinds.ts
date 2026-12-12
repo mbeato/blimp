@@ -13,6 +13,8 @@ import { codexAuthFile, codexModelLabel } from "./codex";
 import { HttpError } from "./files";
 import { browserReady } from "./browser/service";
 import { browserMcpConfigPath, mcpConfigPath, selfCommand } from "./browser/mcp";
+import { enabledIntegrations } from "./integrations/store";
+import { codexIntegrationArgs } from "./integrations/sync";
 import { blimpDir, loginShell } from "./sessions";
 import { workerArgs } from "./worker";
 
@@ -230,7 +232,11 @@ export async function launchFor(id: string, resume?: string, home = homedir(), f
       "-c",
       `mcp_servers.${name}.env_vars=["ZMX_SESSION","BLIMPD_SOCKET"]`,
     ];
-    const mcpFlags = [...server("blimp", "visuals-mcp"), ...(browserMcp ? server("blimp-browser", "browser-mcp") : [])];
+    const mcpFlags = [
+      ...server("blimp", "visuals-mcp"),
+      ...(browserMcp ? server("blimp-browser", "browser-mcp") : []),
+      ...codexIntegrationArgs(selfCommand(), enabledIntegrations()),
+    ];
     const modelEffortFlags = [
       ...(allowModel && opts.model ? ["-m", opts.model] : []),
       ...(allowModel && opts.effort ? ["-c", `model_reasoning_effort=${JSON.stringify(opts.effort)}`] : []),

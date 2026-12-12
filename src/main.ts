@@ -13,6 +13,7 @@
 //   blimpd browser             which Chrome the server browser runs, if any
 //   blimpd browser-mcp         the browser MCP a session runs (browser/mcp.ts)
 //   blimpd visuals-mcp         blimp's own MCP a session runs: the show tool (visuals/mcp.ts)
+//   blimpd integration-mcp <id>  shared MCP bridge for a configured integration (integrations/bridge.ts)
 //   blimpd send <session> <message>  type a message into another session's Claude (send.ts)
 //   blimpd assistant on|off|status  the assistant: one Claude session blimpd keeps running (assistant.ts)
 //   blimpd messages on|off|status|revoke  texting the assistant through a relay on a Mac (messages/cli.ts)
@@ -38,6 +39,7 @@ import { runAssistant } from "./assistant";
 import { chromeHint, findChrome } from "./browser/chrome";
 import { runBrowserMcp } from "./browser/mcp";
 import { CODEX_HOOKS, codexHooksFile, installHooks, runHook, uninstallHooks } from "./hooks";
+import { runIntegrationMcp } from "./integrations/bridge";
 import { runMessages } from "./messages/cli";
 import { runOverview, runRead } from "./overview";
 import { runPair } from "./pair";
@@ -113,6 +115,8 @@ if (cmd === "sessions") {
   process.exit(await runBrowserMcp());
 } else if (cmd === "visuals-mcp") {
   process.exit(await runVisualsMcp());
+} else if (cmd === "integration-mcp") {
+  process.exit(await runIntegrationMcp(args[0] ?? ""));
 } else if (cmd === "send") {
   process.exit(await runSend(args));
 } else if (cmd === "assistant") {
@@ -149,6 +153,6 @@ if (cmd === "sessions") {
 } else if (cmd === "--version" || cmd === "version") {
   console.log(pkg.version);
 } else {
-  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | read <session or conversation id> [--last N] | start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
+  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | read <session or conversation id> [--last N] | start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
   process.exit(cmd ? 1 : 0);
 }
