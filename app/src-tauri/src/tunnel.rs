@@ -509,7 +509,11 @@ fn stop(mut child: Child) {
 
 fn live(map: &mut HashMap<String, Tunnel>, id: &str) -> Option<Conn> {
     let t = map.get_mut(id)?;
-    matches!(t.child.try_wait(), Ok(None)).then(|| t.conn.clone())
+    // SSH can outlive a blimpd restart. Omit the old version so the app asks /health again.
+    matches!(t.child.try_wait(), Ok(None)).then(|| Conn {
+        version: None,
+        ..t.conn.clone()
+    })
 }
 
 /// `attempt`: Add server's token for one try (see Tries); a server's link passes none.
@@ -1480,6 +1484,21 @@ Host -oProxyCommand=sh \"quoted name\"
         };
         tunnels.inner.lock().unwrap().map.insert(id.into(), tunnel);
         pid
+    }
+
+    #[test]
+    fn reusing_a_tunnel_leaves_the_server_version_to_a_fresh_health_check() {
+        let tunnels = Tunnels::default();
+        let pid = live_tunnel(&tunnels, "claude1", 4000);
+        let reused = {
+            let mut inner = tunnels.inner.lock().unwrap();
+            inner.map.get_mut("claude1").unwrap().conn.version = Some("0.3.41".into());
+            live(&mut inner.map, "claude1").unwrap()
+        };
+        assert!(running(pid));
+        tunnels.close_all();
+        assert_eq!(reused.port, 4000);
+        assert_eq!(reused.version, None);
     }
 
     #[test]
