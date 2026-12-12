@@ -488,6 +488,12 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     public var worker: Bool? = nil
     /// Active or failed in-chat model/harness switch state, decoded from `"switch"`.
     public var switchView: SwitchView? = nil
+    /// Number of other active sibling sessions in the same git repository (blimpd's siblings.ts).
+    public var siblingCount: Int? = nil
+    /// Live file overlaps or branch merge conflicts with sibling sessions (blimpd's siblings.ts).
+    public var overlaps: [SessionOverlap]? = nil
+    /// Targeted semantic relevance heads-ups from related sibling sessions (blimpd's pings.ts).
+    public var pings: [RelevancePing]? = nil
 
     public var id: String { name }
     /// Key used by blimpd's marker routes: conversation UUID when known, else `name:<zmx name>`.
@@ -500,8 +506,8 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     public var isCodex: Bool { kind != "codex-login" && (harness == "codex" || kind == "codex") }
     /// Whether this session can be shown and used as a chat (Claude, GLM, Antigravity, Codex, or server-marked `chat`).
     public var isChatCapable: Bool { chat == true || isClaude || isAntigravity || isCodex || kind == "claude" || kind.hasPrefix("claude-") }
-    /// Whether "Continue in new session" handoff is supported (Claude only, not Antigravity or Codex).
-    public var supportsHandoff: Bool { isClaude && !isAntigravity && !isCodex }
+    /// Whether "Continue in new session" / cross-model handoff is supported (any non-worker agent session with a conversation).
+    public var supportsHandoff: Bool { isChatCapable && sessionId != nil && worker != true }
     /// Whether in-chat model/effort switching is allowed for this session.
     public var canSwitchModel: Bool { isChatCapable && worker != true }
     /// Whether a model/effort switch is currently writing a handoff or swapping sessions.
@@ -523,6 +529,7 @@ extension Session {
         case jobs, context, git, handoff, parent, runnable, runnableAt, run, work, assistant, job, limit
         case chat, harness, pill, model, marker, effort, worker
         case switchView = "switch"
+        case siblingCount, overlaps, pings
     }
 
     // The fields before blimpd 0.3 as the synthesized decoding had them; the newer ones each on their own.
@@ -562,6 +569,9 @@ extension Session {
         effort = try? c.decodeIfPresent(String.self, forKey: .effort)
         worker = try? c.decodeIfPresent(Bool.self, forKey: .worker)
         switchView = try? c.decodeIfPresent(SwitchView.self, forKey: .switchView)
+        siblingCount = try? c.decodeIfPresent(Int.self, forKey: .siblingCount)
+        overlaps = (try? c.decodeIfPresent([Each<SessionOverlap>].self, forKey: .overlaps))?.compactMap(\.value)
+        pings = (try? c.decodeIfPresent([Each<RelevancePing>].self, forKey: .pings))?.compactMap(\.value)
     }
 }
 
@@ -627,7 +637,7 @@ public enum HandoffState: String, Codable, Sendable, Equatable {
     }
 }
 
-/// Continue in new session (blimpd's handoff.ts): Claude writes the handoff file, then a new session reads it.
+/// Continue in new session (blimpd's handoff.ts): agent writes a handoff file, then a new session reads it.
 public struct Handoff: Codable, Sendable, Equatable {
     public let state: HandoffState
     /// Once started: the new session's zmx name, and the handoff file.
@@ -635,6 +645,98 @@ public struct Handoff: Codable, Sendable, Equatable {
     public var file: String? = nil
     /// Once failed: why, in words for the user.
     public var error: String? = nil
+    /// Cross-model handoff target kind when continuing on a different harness (e.g. "codex", "antigravity").
+    public var targetKind: String? = nil
+}
+
+/// Kind of live overlap between two active sessions in the same git repository (blimpd's siblings.ts).
+public enum OverlapKind: String, Codable, Sendable, Equatable {
+    case sameCheckout = "same-checkout"
+    case fileOverlap = "file-overlap"
+    case mergeConflict = "merge-conflict"
+    case other
+
+    public init(from decoder: Decoder) throws {
+        self = OverlapKind(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .other
+    }
+}
+
+/// A live file overlap or branch merge conflict with another active sibling session (blimpd's siblings.ts).
+public struct SessionOverlap: Codable, Sendable, Equatable {
+    public let with: String
+    public let withTitle: String
+    public let withHarness: String
+    public var withBranch: String? = nil
+    public let kind: OverlapKind
+    public let files: [String]
+    public let at: Double
+
+    public init(
+        with: String,
+        withTitle: String,
+        withHarness: String,
+        withBranch: String? = nil,
+        kind: OverlapKind,
+        files: [String],
+        at: Double
+    ) {
+        self.with = with
+        self.withTitle = withTitle
+        self.withHarness = withHarness
+        self.withBranch = withBranch
+        self.kind = kind
+        self.files = files
+        self.at = at
+    }
+}
+
+/// A targeted cross-session heads-up generated when a related sibling session finishes a turn (blimpd's pings.ts).
+public struct RelevancePing: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let from: String
+    public let fromTitle: String
+    public let fromHarness: String
+    public var fromBranch: String? = nil
+    public let to: String
+    public let text: String
+    public let at: Double
+    public var injectedAt: Double? = nil
+    public var dismissed: Bool? = nil
+
+    public init(
+        id: String,
+        from: String,
+        fromTitle: String,
+        fromHarness: String,
+        fromBranch: String? = nil,
+        to: String,
+        text: String,
+        at: Double,
+        injectedAt: Double? = nil,
+        dismissed: Bool? = nil
+    ) {
+        self.id = id
+        self.from = from
+        self.fromTitle = fromTitle
+        self.fromHarness = fromHarness
+        self.fromBranch = fromBranch
+        self.to = to
+        self.text = text
+        self.at = at
+        self.injectedAt = injectedAt
+        self.dismissed = dismissed
+    }
+}
+
+/// Response from `GET /siblings`: server-side toggles for overlap awareness and smart cross-session heads-ups.
+public struct SiblingsStatus: Codable, Sendable, Equatable {
+    public let on: Bool
+    public let pings: Bool?
+
+    public init(on: Bool, pings: Bool? = nil) {
+        self.on = on
+        self.pings = pings
+    }
 }
 
 /// A command Claude handed over, run in a session of its own (blimpd's runs.ts). Times in ms.

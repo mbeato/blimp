@@ -1,6 +1,7 @@
 // Settings: which server this phone is paired with, notifications, the assistant's switch, the voice replies are read
 // in, and sign out.
 import AVFoundation
+import BlimpKit
 import SwiftUI
 
 struct SettingsView: View {
@@ -14,6 +15,12 @@ struct SettingsView: View {
     /// The Assistant switch going off asks first (its chat ends); a refusal from blimpd shows in an alert.
     @State private var confirmOff = false
     @State private var assistantFailure: String?
+    /// Live conflict radar & smart cross-session heads-ups (GET/PUT /siblings); nil on older blimpd servers.
+    @State private var siblingsOn: Bool?
+    @State private var pingsOn: Bool?
+    @State private var savingSiblings = false
+    @State private var savingPings = false
+    @State private var siblingsFailure: String?
 
     var body: some View {
         NavigationStack {
@@ -48,6 +55,24 @@ struct SettingsView: View {
                 } footer: {
                     Text("One Claude chat that isn't a project. It can look at every project and asks before it acts.")
                 }
+                if let on = siblingsOn {
+                    Section {
+                        Toggle("Cross-session overlap awareness", isOn: Binding(get: { on }, set: { setSiblings($0) }))
+                            .tint(.green)
+                            .disabled(savingSiblings)
+                            .accessibilityIdentifier("siblingsSwitch")
+                        if let pings = pingsOn {
+                            Toggle("Smart cross-session heads-ups", isOn: Binding(get: { on && pings }, set: { setPings($0) }))
+                                .tint(.green)
+                                .disabled(!on || savingSiblings || savingPings)
+                                .accessibilityIdentifier("pingsSwitch")
+                        }
+                    } footer: {
+                        Text(pingsOn != nil
+                            ? "Warns sessions when two live sessions edit the same files or branches, and checks finished turns with a fast background model to share relevant findings."
+                            : "Warns sessions and shows badges when two live sessions edit the same files or branches in a repo.")
+                    }
+                }
                 Section {
                     NavigationLink {
                         IntegrationsView()
@@ -80,8 +105,58 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .toolbar { Button("Done") { dismiss() } }
             .onAppear { voices = Speaker.installed }
+            .task { await loadSiblings() }
             .onDisappear { Speaker.shared.stop() }
             .plainAlert("Couldn't change the assistant", message: $assistantFailure)
+            .plainAlert("Couldn't update cross-session settings", message: $siblingsFailure)
+        }
+    }
+
+    private func loadSiblings() async {
+        do {
+            let status = try await store.siblings()
+            if !Task.isCancelled {
+                siblingsOn = status.on
+                pingsOn = status.pings
+            }
+        } catch {
+            // Older server without /siblings or offline: keep hidden.
+        }
+    }
+
+    private func setSiblings(_ on: Bool) {
+        guard !savingSiblings else { return }
+        savingSiblings = true
+        let prev = siblingsOn
+        siblingsOn = on
+        Task {
+            defer { savingSiblings = false }
+            do {
+                try await store.setSiblings(on: on)
+            } catch {
+                siblingsOn = prev
+                siblingsFailure = Store.words(for: error)
+                return
+            }
+            if on, let status = try? await store.siblings(), let pings = status.pings {
+                pingsOn = pings
+            }
+        }
+    }
+
+    private func setPings(_ on: Bool) {
+        guard !savingPings && !savingSiblings else { return }
+        savingPings = true
+        let prev = pingsOn
+        pingsOn = on
+        Task {
+            defer { savingPings = false }
+            do {
+                try await store.setSiblings(pings: on)
+            } catch {
+                pingsOn = prev
+                siblingsFailure = Store.words(for: error)
+            }
         }
     }
 

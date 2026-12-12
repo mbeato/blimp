@@ -188,13 +188,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.e2e-check.outputs.runs-on == '"macos-latest"'
+        with:
+          path: ~/.cache/blimp-zmx
+          key: zmx-v0.8.1-${{ runner.os }}-${{ runner.arch }}
       - name: Install zmx
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           f=zmx-0.8.1-macos-aarch64.tar.gz
-          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/neurosnap/zmx/releases/download/v0.8.1/$f"
-          echo "1d86b1c9fba47fa707a6f0e976b20510b07c1c26d0ed010b9414b2a2c5e6beef  $RUNNER_TEMP/$f" | shasum -a 256 -c -
+          sha=1d86b1c9fba47fa707a6f0e976b20510b07c1c26d0ed010b9414b2a2c5e6beef
+          if [ "$RUNNER_ENVIRONMENT" = self-hosted ]; then
+            cache="$HOME/Library/Caches/blimp-e2e.noindex/$SHARD/zmx"
+          else
+            cache="$HOME/.cache/blimp-zmx"
+          fi
+          mkdir -p "$cache"
+          if ! echo "$sha  $cache/$f" | shasum -a 256 -c - >/dev/null 2>&1; then
+            rm -f "$cache/$f"
+            (command -v gh >/dev/null 2>&1 && gh release download v0.8.1 --repo neurosnap/zmx --pattern "$f" --dir "$RUNNER_TEMP" --clobber) \
+              || curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$RUNNER_TEMP/$f" "https://github.com/neurosnap/zmx/releases/download/v0.8.1/$f"
+            echo "$sha  $RUNNER_TEMP/$f" | shasum -a 256 -c -
+            mv -f "$RUNNER_TEMP/$f" "$cache/$f"
+          fi
           mkdir -p "$RUNNER_TEMP/zmx-bin"
-          tar xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/zmx-bin" zmx
+          tar xzf "$cache/$f" -C "$RUNNER_TEMP/zmx-bin" zmx
           echo "$RUNNER_TEMP/zmx-bin" >> "$GITHUB_PATH"
       # On the Mac, the last run's folders and anything a cancelled run left. Its compiled app stays (DD), so
       # only what changed is built again.

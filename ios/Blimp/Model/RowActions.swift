@@ -85,12 +85,13 @@ final class RowActions {
         }
     }
 
-    /// Continue in new session: Claude writes a handoff, then a new session reads it (`handoffNews` says when).
-    func handoff(_ s: Session, api: API?) async {
+    /// Continue in new session (same kind by default, or `kind` for cross-model handoff): the agent writes a
+    /// handoff, then a new session reads it (`handoffNews` says when).
+    func handoff(_ s: Session, kind: String? = nil, api: API?) async {
         guard let api else { return offline() }
         handoffs.watch(s.name)
         do {
-            _ = try await api.handoff(name: s.name)
+            _ = try await api.handoff(name: s.name, kind: kind)
         } catch {
             handoffs.forget(s.name)
             if case .notFound? = error as? APIError {
