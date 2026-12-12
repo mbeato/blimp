@@ -182,11 +182,10 @@ function markHtml(mark: Mark): string {
   return '<span class="state-dot"></span>';
 }
 
-// The chat's additions to Claude's sanitized HTML: each code block in a frame with its language and Copy (the
-// label and the button's word are drawn by CSS, so they're never part of the text a selection or Copy takes), and
-// each whole-word session name outside code and links as a chip that opens that session. Built with DOM calls on
-// already-sanitized HTML: no text becomes markup.
-function decorate(html: string, links: ChatLinks): string {
+// Stage 1 of chat decoration: wrap each code block in a frame with its language and Copy (the label and the button's
+// word are drawn by CSS, so they're never part of the text a selection or Copy takes). Independent of session links.
+function decorateCode(html: string): string {
+  if (!html.includes("<pre")) return html;
   const t = document.createElement("template");
   t.innerHTML = html;
   for (const pre of t.content.querySelectorAll("pre")) {
@@ -204,41 +203,49 @@ function decorate(html: string, links: ChatLinks): string {
     pre.replaceWith(fig);
     fig.append(head, pre);
   }
-  if (links.names.length) {
-    const walker = document.createTreeWalker(t.content, NodeFilter.SHOW_TEXT);
-    const texts: Text[] = [];
-    for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement?.closest("code, pre, a, button")) texts.push(n as Text);
-    for (const node of texts) {
-      const s = node.data;
-      const found = findSessionNames(s, links.names);
-      if (!found.length) continue;
-      const frag = document.createDocumentFragment();
-      let at = 0;
-      for (const f of found) {
-        frag.append(s.slice(at, f.start));
-        const label = links.title(f.name);
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "chat-sess";
-        chip.dataset.session = f.name;
-        chip.title = `Open ${label}`;
-        chip.innerHTML = markHtml(links.mark(f.name));
-        const text = document.createElement("span");
-        text.className = "chat-sess-label";
-        text.textContent = label;
-        chip.append(text);
-        frag.append(chip);
-        at = f.end;
-      }
-      frag.append(s.slice(at));
-      node.replaceWith(frag);
-    }
-  }
   return t.innerHTML;
 }
 
+// Stage 2 of chat decoration: each whole-word session name outside code and links as a chip that opens that session.
+// Built with DOM calls on already-sanitized HTML: no text becomes markup.
+function decorateLinks(html: string, names: string[], links: ChatLinks): string {
+  const t = document.createElement("template");
+  t.innerHTML = html;
+  const walker = document.createTreeWalker(t.content, NodeFilter.SHOW_TEXT);
+  const texts: Text[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement?.closest("code, pre, a, button")) texts.push(n as Text);
+  let changed = false;
+  for (const node of texts) {
+    const s = node.data;
+    const found = findSessionNames(s, names);
+    if (!found.length) continue;
+    changed = true;
+    const frag = document.createDocumentFragment();
+    let at = 0;
+    for (const f of found) {
+      frag.append(s.slice(at, f.start));
+      const label = links.title(f.name);
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chat-sess";
+      chip.dataset.session = f.name;
+      chip.title = `Open ${label}`;
+      chip.innerHTML = markHtml(links.mark(f.name));
+      const text = document.createElement("span");
+      text.className = "chat-sess-label";
+      text.textContent = label;
+      chip.append(text);
+      frag.append(chip);
+      at = f.end;
+    }
+    frag.append(s.slice(at));
+    node.replaceWith(frag);
+  }
+  return changed ? t.innerHTML : html;
+}
+
 // Markdown (Claude's text, a plan to approve): the plain text until it's ready (or if it can't be rendered), then
-// the sanitized HTML. chat: with the chat's code frames and session chips (decorate).
+// the sanitized HTML. chat: with the chat's code frames (decorateCode) and session chips (decorateLinks).
 export function MarkdownText(props: { className: string; id?: string; text: string; chat?: boolean; ref?: Ref<HTMLDivElement> }) {
   const [html, setHtml] = useState<string | null>(null);
   const links = useContext(LinksContext);
@@ -252,7 +259,19 @@ export function MarkdownText(props: { className: string; id?: string; text: stri
       );
     return () => ac.abort();
   }, [props.text]);
-  const shown = useMemo(() => (html !== null && props.chat ? decorate(html, links) : html), [html, props.chat, links]);
+  const framedHtml = useMemo(() => (html !== null && props.chat ? decorateCode(html) : html), [html, props.chat]);
+  const matchedNames = useMemo(() => {
+    if (framedHtml === null || !props.chat || !links.names.length) return [];
+    return links.names.filter((name) => framedHtml.includes(name));
+  }, [framedHtml, props.chat, links.names]);
+  const relevantLinksKey =
+    framedHtml !== null && props.chat && matchedNames.length > 0
+      ? matchedNames.map((n) => `${n}\0${links.mark(n)}\0${links.title(n)}`).join("\n")
+      : "";
+  const shown = useMemo(
+    () => (framedHtml !== null && props.chat && relevantLinksKey ? decorateLinks(framedHtml, matchedNames, links) : framedHtml),
+    [framedHtml, props.chat, relevantLinksKey],
+  );
   if (shown === null)
     return (
       <div className={props.className + " plain"} data-id={props.id} ref={props.ref}>
@@ -373,7 +392,7 @@ function ToolRow(props: { m: Tool; onOpenPath?: (path: string) => void }) {
 
 // A run of tool calls as one line on the rail: "9 steps", what they did in a few words, and how many failed; a
 // click opens them as a timeline. Keyed by its first tool's id, it stays open or closed while the run grows.
-export function StepsRow(props: { tools: Tool[]; onOpenPath?: (path: string) => void }) {
+export const StepsRow = memo(function StepsRow(props: { tools: Tool[]; onOpenPath?: (path: string) => void }) {
   const { tools } = props;
   const [open, setOpen] = useState(false);
   const failed = tools.filter((t) => t.error).length;
@@ -400,7 +419,7 @@ export function StepsRow(props: { tools: Tool[]; onOpenPath?: (path: string) => 
       )}
     </div>
   );
-}
+});
 
 // A message from another Claude session (lib/chatrows.ts peerMessage): one folded line on the rail, "Message from"
 // and the session (a chip when it's in the app's list), its length; a click shows what it said, its result as

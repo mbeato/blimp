@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useEffect, useState } from "react";
 import type { Job } from "../lib/api";
 import type { DiffPreview, ToolMessage } from "../lib/chat";
 import { clockTime, formatDuration, type ChangedFile, type ModelChange, type ModelSwatch, type TurnFooterInfo } from "../lib/chatdoc";
@@ -73,7 +73,7 @@ export function DiffBlock(props: { diffs: DiffPreview[]; onOpenPath?: (path: str
 }
 
 // End-of-turn changed files strip: clickable file chips (+N −M) that toggle an inline DiffBlock below.
-export function ChangedFilesRow(props: { files: ChangedFile[]; onOpenPath?: (path: string) => void }) {
+export const ChangedFilesRow = memo(function ChangedFilesRow(props: { files: ChangedFile[]; onOpenPath?: (path: string) => void }) {
   const { files, onOpenPath } = props;
   const [openPath, setOpenPath] = useState<string | null>(null);
   if (!files.length) return null;
@@ -105,7 +105,7 @@ export function ChangedFilesRow(props: { files: ChangedFile[]; onOpenPath?: (pat
       </div>
     </div>
   );
-}
+});
 
 const ASYNC_BOILERPLATE = /^(?:Async agent launched\b|Workflow launched in background\b)/i;
 
@@ -132,14 +132,23 @@ function agentPromptText(input: string): string {
 }
 
 // Quiet Document helper-agent card (a.html:577-580), cross-linked with the session's live Job state when present.
-export function AgentCard(props: { m: ToolMessage; job?: Job; now: number }) {
-  const { m, job, now } = props;
+export const AgentCard = memo(function AgentCard(props: { m: ToolMessage; job?: Job; now?: number }) {
+  const { m, job } = props;
   const [open, setOpen] = useState(false);
 
   const title = m.summary.replace(/^Agent:\s*/, "").trim() || m.agent?.role || "Helper agent";
   const running = job?.status === "running";
   const failed = job?.status === "failed" || (!running && !!m.error);
   const stopped = job?.status === "stopped";
+
+  const [tick, setTick] = useState(Date.now);
+  useEffect(() => {
+    if (!running || props.now !== undefined) return;
+    setTick(Date.now());
+    const t = setInterval(() => setTick(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [running, props.now]);
+  const now = props.now ?? tick;
 
   const durMs = running
     ? Math.max(1000, now - job.startedAt)
@@ -197,10 +206,10 @@ export function AgentCard(props: { m: ToolMessage; job?: Job; now: number }) {
       {m.at > 0 && <time className="chat-c3 chat-when">{clockTime(m.at)}</time>}
     </div>
   );
-}
+});
 
 // Quiet Document turn footer: swatch + model · Worked 2m 14s · 12 steps (a.html:531).
-export function TurnFooter(props: { footer: TurnFooterInfo }) {
+export const TurnFooter = memo(function TurnFooter(props: { footer: TurnFooterInfo }) {
   const { footer } = props;
   const parts: string[] = [];
   if (footer.model) parts.push(footer.model);
@@ -215,7 +224,7 @@ export function TurnFooter(props: { footer: TurnFooterInfo }) {
       </div>
     </div>
   );
-}
+});
 
 const PILL_CLASS: Record<ModelSwatch, string> = {
   claude: "harness-claude",
@@ -226,7 +235,7 @@ const PILL_CLASS: Record<ModelSwatch, string> = {
 };
 
 // Model change divider between turns (a.html:584).
-export function ModelChangeRow(props: { change: ModelChange }) {
+export const ModelChangeRow = memo(function ModelChangeRow(props: { change: ModelChange }) {
   const { change } = props;
   const pillClass = PILL_CLASS[change.swatch];
   return (
@@ -238,4 +247,4 @@ export function ModelChangeRow(props: { change: ModelChange }) {
       </div>
     </div>
   );
-}
+});

@@ -301,8 +301,12 @@ export function TerminalView(props: {
     };
 
     // Refit whenever the pane changes size (window resize, dragging a divider, ⌘B).
+    let fitFrame = 0;
     const ro = new ResizeObserver(() => {
-      if (box.current?.offsetWidth) f.fit();
+      cancelAnimationFrame(fitFrame);
+      fitFrame = requestAnimationFrame(() => {
+        if (!disposed && box.current?.offsetWidth) f.fit();
+      });
     });
     ro.observe(box.current!);
 
@@ -317,6 +321,7 @@ export function TerminalView(props: {
       props.pastes.delete(props.name);
       disposed = true;
       clearTimeout(retryTimer);
+      cancelAnimationFrame(fitFrame);
       ws?.close();
       ro.disconnect();
       offSettings();

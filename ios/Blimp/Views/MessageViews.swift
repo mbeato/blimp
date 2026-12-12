@@ -6,6 +6,70 @@ import BlimpKit
 import SwiftUI
 import UIKit
 
+/// Bounded FIFO cache for parsed Markdown blocks and syntax-highlighted code spans.
+@MainActor
+private struct BoundedCache<Key: Hashable, Value> {
+    private let limit: Int
+    private var storage: [Key: Value]
+    private var order: [Key]
+    private var head = 0
+
+    init(limit: Int = 256) {
+        let cap = max(1, limit)
+        self.limit = cap
+        self.storage = Dictionary(minimumCapacity: cap)
+        self.order = []
+        self.order.reserveCapacity(cap)
+    }
+
+    mutating func value(for key: Key, compute: @MainActor () -> Value) -> Value {
+        if let hit = storage[key] {
+            return hit
+        }
+        let value = compute()
+        if storage.count >= limit {
+            let evicted = order[head]
+            storage.removeValue(forKey: evicted)
+            order[head] = key
+            head = (head + 1) % limit
+        } else {
+            order.append(key)
+        }
+        storage[key] = value
+        return value
+    }
+}
+
+/// Main-actor cache for expensive pure parsing/tokenizing done during SwiftUI message rendering.
+@MainActor
+private enum MessageRenderCache {
+    private static var markdown = BoundedCache<String, [MarkdownBlock]>(limit: 256)
+    private static var codeTokens = BoundedCache<String, [CodeToken]>(limit: 256)
+    private static var highlightedCode = BoundedCache<String, AttributedString>(limit: 256)
+
+    static func blocks(for text: String) -> [MarkdownBlock] {
+        markdown.value(for: text) { MarkdownBlock.parse(text) }
+    }
+
+    static func tokens(for code: String, language: String) -> [CodeToken] {
+        codeTokens.value(for: "\(language)\0\(code)") {
+            CodeHighlight.tokenize(code, language: language)
+        }
+    }
+
+    static func highlighted(
+        code: String,
+        language: String,
+        dark: Bool,
+        render: @MainActor ([CodeToken]) -> AttributedString
+    ) -> AttributedString {
+        let key = "\(dark ? "D" : "L")\0\(language)\0\(code)"
+        return highlightedCode.value(for: key) {
+            render(tokens(for: code, language: language))
+        }
+    }
+}
+
 private struct SessionLinksKey: EnvironmentKey {
     static let defaultValue: [String: String] = [:]
 }
@@ -126,7 +190,7 @@ private struct PeerNoticeRow: View {
             .buttonStyle(.plain)
             if open && !content.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(MarkdownBlock.parse(content).enumerated()), id: \.offset) { _, block in
+                    ForEach(Array(MessageRenderCache.blocks(for: content).enumerated()), id: \.offset) { _, block in
                         BlockView(block: block)
                     }
                 }
@@ -269,7 +333,7 @@ struct AssistantText: View {
         let folded = long && !open
         VStack(alignment: .leading, spacing: 6) {
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(Array(MarkdownBlock.parse(text).enumerated()), id: \.offset) { _, block in
+                ForEach(Array(MessageRenderCache.blocks(for: text).enumerated()), id: \.offset) { _, block in
                     BlockView(block: block, runs: runs)
                 }
             }
@@ -432,9 +496,15 @@ struct HighlightedCodeBox: View {
     }
 
     private var highlighted: AttributedString {
-        var out = AttributedString()
         let dark = scheme == .dark
-        for token in CodeHighlight.tokenize(code, language: language) {
+        return MessageRenderCache.highlighted(code: code, language: language, dark: dark) { tokens in
+            Self.render(tokens: tokens, dark: dark)
+        }
+    }
+
+    private static func render(tokens: [CodeToken], dark: Bool) -> AttributedString {
+        var out = AttributedString()
+        for token in tokens {
             var part = AttributedString(token.text)
             switch token.kind {
             case .plain:

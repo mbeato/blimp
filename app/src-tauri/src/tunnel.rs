@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 // Apps opened from Finder get a bare PATH, so use the system ssh by its full path on macOS.
@@ -292,6 +292,8 @@ pub struct Conn {
     port: u16,
     token: String,
     home: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
 }
 
 #[derive(Clone, Serialize)]
@@ -327,6 +329,9 @@ struct Inner {
     /// ssh children still waiting for /health, by serial, with their id. Kept here so
     /// disconnect and close_all can stop them too.
     starting: HashMap<u64, (String, Child)>,
+    /// Cached `(home, token)` per server id from the last `info_args()` call, so reconnects
+    /// skip the first SSH handshake. Invalidated if a cached connect fails.
+    info_cache: HashMap<String, (String, String)>,
     /// Set once the app is exiting; no tunnel may start after that.
     closing: bool,
     /// Port forwards: (server id, host, port on the server) -> the forward. Two
@@ -401,6 +406,7 @@ impl Tunnels {
     pub fn close_all(&self) {
         let mut inner = self.inner.lock().unwrap();
         inner.closing = true;
+        inner.info_cache.clear();
         for (_, t) in inner.map.drain() {
             stop(t.child);
         }
@@ -473,6 +479,26 @@ impl Tunnels {
     /// Whether the connect with this token (if any) still may open its tunnel.
     fn wanted(&self, token: Option<&str>) -> bool {
         self.inner.lock().unwrap().tries.may_go_on(token)
+    }
+
+    fn cached_info(&self, id: &str) -> Option<(String, String)> {
+        self.inner.lock().unwrap().info_cache.get(id).cloned()
+    }
+
+    fn cache_info(&self, id: &str, home: String, token: String) {
+        self.inner
+            .lock()
+            .unwrap()
+            .info_cache
+            .insert(id.to_string(), (home, token));
+    }
+
+    fn invalidate_info(&self, id: &str) {
+        self.inner.lock().unwrap().info_cache.remove(id);
+    }
+
+    fn is_closing(&self) -> bool {
+        self.inner.lock().unwrap().closing
     }
 }
 
@@ -705,15 +731,22 @@ pub fn unforward_port(tunnels: State<'_, Tunnels>, server: String, host: String,
     }
 }
 
-/// `attempt`: the try's token, checked before the tunnel is spawned, while it waits for /health
-/// and before it goes into the map, so a cancelled try leaves no tunnel and no ssh behind.
-fn open(app: &AppHandle, t: &Target, attempt: Option<&str>) -> Result<Conn, String> {
-    let tunnels = app.state::<Tunnels>();
-    let id = t.id();
-    if let Some(conn) = live(&mut tunnels.inner.lock().unwrap().map, &id) {
-        return Ok(conn);
-    }
+enum OpenErr {
+    /// Cancelled or app quitting: do not fall back or invalidate the cache.
+    Stop(String),
+    /// Tunnel failed or `/health` failed: a cached attempt may invalidate and fall back once.
+    Retryable(String),
+}
 
+impl OpenErr {
+    fn into_message(self) -> String {
+        match self {
+            OpenErr::Stop(m) | OpenErr::Retryable(m) => m,
+        }
+    }
+}
+
+fn fetch_info(t: &Target) -> Result<(String, String), String> {
     let out = ssh()
         .args(t.info_args())
         .stdin(Stdio::null())
@@ -736,18 +769,84 @@ fn open(app: &AppHandle, t: &Target, attempt: Option<&str>) -> Result<Conn, Stri
             ))
         }
     }
-    let (home, token) = parse_info(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
+    parse_info(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
         format!(
             "{} didn't send back its home folder and blimp token.",
             t.host
         )
-    })?;
+    })
+}
 
+/// Tries the cached `(home, token)` first to skip the info SSH handshake; if that attempt
+/// fails for a retryable reason (not cancelled/quitting), invalidates the cache and falls
+/// back once to fetching fresh info.
+fn open_with_cache<T>(
+    tunnels: &Tunnels,
+    id: &str,
+    mut try_open: impl FnMut(String, String) -> Result<T, OpenErr>,
+    mut fetch: impl FnMut() -> Result<(String, String), String>,
+    mut can_fallback: impl FnMut() -> Result<Option<T>, String>,
+) -> Result<T, String> {
+    if let Some((home, token)) = tunnels.cached_info(id) {
+        match try_open(home, token) {
+            Ok(conn) => return Ok(conn),
+            Err(OpenErr::Stop(e)) => return Err(e),
+            Err(OpenErr::Retryable(_)) => {
+                tunnels.invalidate_info(id);
+                if let Some(conn) = can_fallback()? {
+                    return Ok(conn);
+                }
+            }
+        }
+    }
+    let (home, token) = fetch()?;
+    if let Some(conn) = can_fallback()? {
+        return Ok(conn);
+    }
+    tunnels.cache_info(id, home.clone(), token.clone());
+    try_open(home, token).map_err(OpenErr::into_message)
+}
+
+/// `attempt`: the try's token, checked before the tunnel is spawned, while it waits for /health
+/// and before it goes into the map, so a cancelled try leaves no tunnel and no ssh behind.
+fn open(app: &AppHandle, t: &Target, attempt: Option<&str>) -> Result<Conn, String> {
+    let tunnels = app.state::<Tunnels>();
+    let id = t.id();
+    if let Some(conn) = live(&mut tunnels.inner.lock().unwrap().map, &id) {
+        return Ok(conn);
+    }
+    open_with_cache(
+        &tunnels,
+        &id,
+        |home, token| open_with_info(app, t, &id, home, token, attempt),
+        || fetch_info(t),
+        || {
+            if tunnels.is_closing() {
+                return Err("blimp is quitting.".into());
+            }
+            if !tunnels.wanted(attempt) {
+                return Err(cancelled(t));
+            }
+            Ok(live(&mut tunnels.inner.lock().unwrap().map, &id))
+        },
+    )
+}
+
+fn open_with_info(
+    app: &AppHandle,
+    t: &Target,
+    id: &str,
+    home: String,
+    token: String,
+    attempt: Option<&str>,
+) -> Result<Conn, OpenErr> {
+    let tunnels = app.state::<Tunnels>();
     // The info step isn't registered anywhere, so a cancel during it is only seen here.
     if !tunnels.wanted(attempt) {
-        return Err(cancelled(t));
+        return Err(OpenErr::Stop(cancelled(t)));
     }
-    let port = free_port().map_err(|e| format!("Couldn't find a free local port: {e}"))?;
+    let port = free_port()
+        .map_err(|e| OpenErr::Stop(format!("Couldn't find a free local port: {e}")))?;
     // ssh's stdin stays in `child` (never written) until the tunnel is stopped: see TUNNEL_CMD.
     let mut child = ssh()
         .args(t.tunnel_args(port, &home))
@@ -755,18 +854,18 @@ fn open(app: &AppHandle, t: &Target, attempt: Option<&str>) -> Result<Conn, Stri
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Couldn't run ssh: {e}"))?;
+        .map_err(|e| OpenErr::Stop(format!("Couldn't run ssh: {e}")))?;
     let stderr = child.stderr.take().unwrap();
     let serial = tunnels.next_serial.fetch_add(1, Ordering::Relaxed);
-    if let Err(child) = tunnels.start(serial, &id, child) {
+    if let Err(child) = tunnels.start(serial, id, child) {
         stop(child);
-        return Err("blimp is quitting.".into());
+        return Err(OpenErr::Stop("blimp is quitting.".into()));
     }
     let ended = Arc::new(AtomicBool::new(false));
     let last = Arc::new(Mutex::new(String::new()));
     let watcher = watch(
         app.clone(),
-        id.clone(),
+        id.to_string(),
         serial,
         stderr,
         ended.clone(),
@@ -774,49 +873,66 @@ fn open(app: &AppHandle, t: &Target, attempt: Option<&str>) -> Result<Conn, Stri
     );
 
     // A cancelled try stops waiting at the next poll.
-    let healthy = wait_healthy(|| tunnels.starting_alive(serial) && tunnels.wanted(attempt), port, &token, &t.host);
+    let healthy = wait_healthy(
+        || tunnels.starting_alive(serial) && tunnels.wanted(attempt),
+        port,
+        &token,
+        &t.host,
+    );
 
     let mut inner = tunnels.inner.lock().unwrap();
     // disconnect or close_all already stopped it: nobody wants this tunnel any more.
     let Some((_, child)) = inner.starting.remove(&serial) else {
-        return Err(cancelled(t));
+        return Err(OpenErr::Stop(cancelled(t)));
     };
+    if inner.closing {
+        drop(inner);
+        stop(child);
+        return Err(OpenErr::Stop("blimp is quitting.".into()));
+    }
     // Under the same lock as the insert below, so a cancel either lands before this (and the
     // tunnel goes) or after the connect is over.
     if !inner.tries.may_go_on(attempt) {
         drop(inner);
         stop(child);
-        return Err(cancelled(t));
+        return Err(OpenErr::Stop(cancelled(t)));
     }
-    if let Err(msg) = healthy {
-        drop(inner);
-        stop(child);
-        return Err(with_detail(msg, &stderr_after_stop(&watcher, &last)));
-    }
+    let health_info = match healthy {
+        Ok(info) => info,
+        Err(msg) => {
+            drop(inner);
+            stop(child);
+            return Err(OpenErr::Retryable(with_detail(
+                msg,
+                &stderr_after_stop(&watcher, &last),
+            )));
+        }
+    };
     // The watcher sets `ended` under this lock, so it either saw nothing to report yet
     // (and we notice here) or will find this tunnel in the map and report it.
     if ended.load(Ordering::SeqCst) {
         drop(inner);
         stop(child);
-        return Err(with_detail(
+        return Err(OpenErr::Retryable(with_detail(
             format!("SSH tunnel to {} closed right away", t.host),
             &stderr_after_stop(&watcher, &last),
-        ));
+        )));
     }
     // Two connects for the same server can race; keep the one that finished first.
-    if let Some(theirs) = live(&mut inner.map, &id) {
+    if let Some(theirs) = live(&mut inner.map, id) {
         drop(inner);
         stop(child);
         return Ok(theirs);
     }
     let conn = Conn {
-        id: id.clone(),
+        id: id.to_string(),
         port,
         token,
-        home,
+        home: health_info.home.unwrap_or(home),
+        version: health_info.version,
     };
     inner.map.insert(
-        id,
+        id.to_string(),
         Tunnel {
             serial,
             child,
@@ -879,46 +995,187 @@ fn free_port() -> io::Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
 
+const HEALTH_POLL_DELAYS_MS: &[u64] = &[25, 50, 100, 200];
+const MAX_HEALTH_BYTES: usize = 16 * 1024;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct HealthInfo {
+    home: Option<String>,
+    version: Option<String>,
+}
+
+fn health_poll_delay(attempt: usize) -> Duration {
+    let ms = HEALTH_POLL_DELAYS_MS[attempt.min(HEALTH_POLL_DELAYS_MS.len() - 1)];
+    Duration::from_millis(ms)
+}
+
 /// Polls GET /health through the tunnel until blimpd answers, ssh exits, or 10 s pass.
 fn wait_healthy(
     mut ssh_alive: impl FnMut() -> bool,
     port: u16,
     token: &str,
     host: &str,
-) -> Result<(), String> {
+) -> Result<HealthInfo, String> {
     let deadline = Instant::now() + HEALTH_TIMEOUT;
+    let mut attempt = 0usize;
     loop {
         if !ssh_alive() {
             return Err(format!("SSH tunnel to {host} failed"));
         }
         match health(port, token) {
-            Ok(200) => return Ok(()),
-            Ok(401) => return Err(format!("blimpd on {host} didn't accept the token")),
-            Ok(code) => {
+            Ok((200, info)) => return Ok(info),
+            Ok((401, _)) => return Err(format!("blimpd on {host} didn't accept the token")),
+            Ok((code, _)) => {
                 return Err(format!(
                     "blimpd on {host} answered /health with HTTP {code}"
                 ))
             }
             // Not listening yet, or ssh couldn't reach the socket (blimpd not running).
-            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(200)),
-            Err(_) => return Err(format!("blimpd on {host} didn't answer within 10 seconds")),
+            Err(_) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return Err(format!("blimpd on {host} didn't answer within 10 seconds"));
+                }
+                let delay = health_poll_delay(attempt).min(deadline - now);
+                attempt = attempt.saturating_add(1);
+                thread::sleep(delay);
+            }
         }
     }
 }
 
-/// One plain HTTP request; returns the status code.
-fn health(port: u16, token: &str) -> io::Result<u16> {
+fn parse_content_length(headers: &[u8]) -> Option<usize> {
+    let text = std::str::from_utf8(headers).ok()?;
+    for line in text.lines().skip(1) {
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                return val.trim().parse().ok();
+            }
+        }
+    }
+    None
+}
+
+fn is_chunked(headers: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(headers) else {
+        return false;
+    };
+    text.lines().skip(1).any(|line| {
+        line.split_once(':').is_some_and(|(name, val)| {
+            name.trim().eq_ignore_ascii_case("transfer-encoding")
+                && val.to_ascii_lowercase().contains("chunked")
+        })
+    })
+}
+
+fn decode_chunked(mut data: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let crlf = data.windows(2).position(|w| w == b"\r\n")?;
+        let size_str = std::str::from_utf8(&data[..crlf])
+            .ok()?
+            .split(';')
+            .next()?
+            .trim();
+        let size = usize::from_str_radix(size_str, 16).ok()?;
+        data = &data[crlf + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        if data.len() < size + 2 {
+            return None;
+        }
+        out.extend_from_slice(&data[..size]);
+        data = &data[size + 2..];
+    }
+}
+
+fn parse_health_body(body: &[u8]) -> HealthInfo {
+    #[derive(Deserialize)]
+    struct Raw {
+        home: Option<String>,
+        version: Option<String>,
+    }
+    let Ok(raw) = serde_json::from_slice::<Raw>(body) else {
+        return HealthInfo::default();
+    };
+    HealthInfo {
+        home: raw.home.filter(|s| !s.is_empty()),
+        version: raw.version.filter(|s| !s.is_empty()),
+    }
+}
+
+fn parse_health_response(buf: &[u8]) -> io::Result<(u16, HealthInfo)> {
+    let (head_bytes, body_bytes) = match buf.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(pos) => (&buf[..pos], &buf[pos + 4..]),
+        None => (buf, &[][..]),
+    };
+    let code: u16 = String::from_utf8_lossy(head_bytes)
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .ok_or_else(|| io::Error::other("no HTTP status line"))?;
+    if code != 200 {
+        return Ok((code, HealthInfo::default()));
+    }
+    let info = if is_chunked(head_bytes) {
+        decode_chunked(body_bytes)
+            .as_deref()
+            .map(parse_health_body)
+            .unwrap_or_default()
+    } else if let Some(len) = parse_content_length(head_bytes) {
+        parse_health_body(&body_bytes[..body_bytes.len().min(len)])
+    } else {
+        parse_health_body(body_bytes)
+    };
+    Ok((code, info))
+}
+
+/// One plain HTTP request; returns the status code and parsed `/health` fields (when 200).
+fn health(port: u16, token: &str) -> io::Result<(u16, HealthInfo)> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
     s.set_read_timeout(Some(Duration::from_secs(1)))?;
-    write!(s, "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n")?;
-    let mut head = Vec::new();
-    s.take(64).read_to_end(&mut head)?;
-    String::from_utf8_lossy(&head)
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .ok_or_else(|| io::Error::other("no HTTP status line"))
+    write!(
+        s,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    let mut header_end = None;
+    let mut content_len = None;
+    let mut chunked = false;
+    loop {
+        let n = match s.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) if header_end.is_some() => break,
+            Err(e) => return Err(e),
+        };
+        let space = MAX_HEALTH_BYTES.saturating_sub(buf.len());
+        buf.extend_from_slice(&tmp[..n.min(space)]);
+        if header_end.is_none() {
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                header_end = Some(pos + 4);
+                content_len = parse_content_length(&buf[..pos]);
+                chunked = is_chunked(&buf[..pos]);
+            }
+        }
+        if let Some(end) = header_end {
+            if let Some(len) = content_len {
+                if buf.len() >= end.saturating_add(len) {
+                    break;
+                }
+            } else if chunked && decode_chunked(&buf[end..]).is_some() {
+                break;
+            }
+        }
+        if buf.len() >= MAX_HEALTH_BYTES {
+            break;
+        }
+    }
+    parse_health_response(&buf)
 }
 
 #[cfg(test)]
@@ -1212,6 +1469,7 @@ Host -oProxyCommand=sh \"quoted name\"
             port,
             token: "t".into(),
             home: "/h".into(),
+            version: None,
         };
         let target = Target::new(id.into(), None, None).unwrap();
         let tunnel = Tunnel {
@@ -1433,5 +1691,245 @@ Host -oProxyCommand=sh \"quoted name\"
             with_detail("SSH to claude1 failed".into(), last_line("")),
             "SSH to claude1 failed."
         );
+    }
+
+    #[test]
+    fn parses_health_json_and_handles_minimal_or_chunked_responses() {
+        let full_body = r#"{"ok":true,"home":"/real/max","version":"0.3.35"}"#;
+        let full = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            full_body.len(),
+            full_body
+        );
+        assert_eq!(
+            parse_health_response(full.as_bytes()).unwrap(),
+            (
+                200,
+                HealthInfo {
+                    home: Some("/real/max".into()),
+                    version: Some("0.3.35".into()),
+                }
+            )
+        );
+
+        // Older/mock server returning only {"ok":true} stays compatible.
+        let minimal = b"HTTP/1.1 200 OK\r\n\r\n{\"ok\":true}";
+        assert_eq!(
+            parse_health_response(minimal).unwrap(),
+            (200, HealthInfo::default())
+        );
+
+        // Empty strings are treated as absent so Conn falls back to SSH $HOME.
+        let empty_fields = b"HTTP/1.1 200 OK\r\n\r\n{\"home\":\"\",\"version\":\"\"}";
+        assert_eq!(
+            parse_health_response(empty_fields).unwrap(),
+            (200, HealthInfo::default())
+        );
+
+        // Chunked Transfer-Encoding decodes cleanly.
+        let chunk1 = b"{\"home\":\"/home/max\",";
+        let chunk2 = b"\"version\":\"0.3.35\"}";
+        let chunked_exact = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{}\r\n{:x}\r\n{}\r\n0\r\n\r\n",
+            chunk1.len(),
+            std::str::from_utf8(chunk1).unwrap(),
+            chunk2.len(),
+            std::str::from_utf8(chunk2).unwrap()
+        );
+        assert_eq!(
+            parse_health_response(chunked_exact.as_bytes()).unwrap(),
+            (
+                200,
+                HealthInfo {
+                    home: Some("/home/max".into()),
+                    version: Some("0.3.35".into()),
+                }
+            )
+        );
+
+        assert_eq!(
+            parse_health_response(b"HTTP/1.1 401 Unauthorized\r\n\r\n{\"error\":\"nope\"}").unwrap(),
+            (401, HealthInfo::default())
+        );
+        assert!(parse_health_response(b"").is_err());
+    }
+
+    #[test]
+    fn health_poll_delay_ramps_smoothly_and_caps_at_200ms() {
+        assert_eq!(health_poll_delay(0), Duration::from_millis(25));
+        assert_eq!(health_poll_delay(1), Duration::from_millis(50));
+        assert_eq!(health_poll_delay(2), Duration::from_millis(100));
+        assert_eq!(health_poll_delay(3), Duration::from_millis(200));
+        assert_eq!(health_poll_delay(10), Duration::from_millis(200));
+    }
+
+    #[test]
+    fn wait_healthy_returns_parsed_info_and_retries_fast() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            // First connection closes immediately (simulating ssh -L before socket is ready).
+            let (first, _) = listener.accept().unwrap();
+            drop(first);
+            // Second connection answers with resolved home and version.
+            let (mut second, _) = listener.accept().unwrap();
+            let mut req = [0u8; 256];
+            let n = second.read(&mut req).unwrap();
+            let req_str = String::from_utf8_lossy(&req[..n]);
+            assert!(req_str.contains("Authorization: Bearer tok123"));
+            let body = r#"{"home":"/real/home","version":"0.3.35"}"#;
+            write!(
+                second,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+
+        let started = Instant::now();
+        let info = wait_healthy(|| true, port, "tok123", "box").unwrap();
+        assert_eq!(
+            info,
+            HealthInfo {
+                home: Some("/real/home".into()),
+                version: Some("0.3.35".into()),
+            }
+        );
+        // First retry delay is 25ms, well under the old fixed 200ms sleep.
+        assert!(started.elapsed() < Duration::from_millis(150));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn info_cache_skips_fetch_on_reconnect_and_falls_back_once_on_failure() {
+        let tunnels = Tunnels::default();
+        let mut fetches = 0;
+
+        // First connect: cache miss -> fetches info and caches it.
+        let got = open_with_cache(
+            &tunnels,
+            "claude1",
+            |home, token| Ok((home, token)),
+            || {
+                fetches += 1;
+                Ok(("/home/max".into(), "tok1".into()))
+            },
+            || Ok(None),
+        )
+        .unwrap();
+        assert_eq!(got, ("/home/max".into(), "tok1".into()));
+        assert_eq!(fetches, 1);
+        assert_eq!(
+            tunnels.cached_info("claude1"),
+            Some(("/home/max".into(), "tok1".into()))
+        );
+
+        // Reconnect: cache hit -> skips fetch completely.
+        let got = open_with_cache(
+            &tunnels,
+            "claude1",
+            |home, token| Ok((home, token)),
+            || {
+                fetches += 1;
+                Ok(("/home/max".into(), "unused".into()))
+            },
+            || Ok(None),
+        )
+        .unwrap();
+        assert_eq!(got, ("/home/max".into(), "tok1".into()));
+        assert_eq!(fetches, 1);
+
+        // Cached token rotated: first attempt fails retryably -> invalidates cache and falls back once.
+        let mut attempts = Vec::new();
+        let got = open_with_cache(
+            &tunnels,
+            "claude1",
+            |home, token| {
+                attempts.push((home.clone(), token.clone()));
+                if token == "tok1" {
+                    Err(OpenErr::Retryable("401".into()))
+                } else {
+                    Ok((home, token))
+                }
+            },
+            || {
+                fetches += 1;
+                Ok(("/home/max".into(), "tok2".into()))
+            },
+            || Ok(None),
+        )
+        .unwrap();
+        assert_eq!(got, ("/home/max".into(), "tok2".into()));
+        assert_eq!(fetches, 2);
+        assert_eq!(
+            attempts,
+            vec![
+                ("/home/max".into(), "tok1".into()),
+                ("/home/max".into(), "tok2".into()),
+            ]
+        );
+        assert_eq!(
+            tunnels.cached_info("claude1"),
+            Some(("/home/max".into(), "tok2".into()))
+        );
+
+        // Cancelled / quitting stop never falls back and keeps cache intact.
+        let err = open_with_cache::<(String, String)>(
+            &tunnels,
+            "claude1",
+            |_, _| Err(OpenErr::Stop("cancelled".into())),
+            || {
+                fetches += 1;
+                Ok(("/home/max".into(), "tok3".into()))
+            },
+            || Ok(None),
+        )
+        .unwrap_err();
+        assert_eq!(err, "cancelled");
+        assert_eq!(fetches, 2);
+        assert_eq!(
+            tunnels.cached_info("claude1"),
+            Some(("/home/max".into(), "tok2".into()))
+        );
+
+        // Retryable failure when fallback is cancelled invalidates cache and does not fetch.
+        let err = open_with_cache::<(String, String)>(
+            &tunnels,
+            "claude1",
+            |_, _| Err(OpenErr::Retryable("dead".into())),
+            || {
+                fetches += 1;
+                Ok(("/home/max".into(), "tok3".into()))
+            },
+            || Err("blimp is quitting.".into()),
+        )
+        .unwrap_err();
+        assert_eq!(err, "blimp is quitting.");
+        assert_eq!(fetches, 2);
+        assert_eq!(tunnels.cached_info("claude1"), None);
+    }
+
+    #[test]
+    fn conn_serializes_version_only_when_present() {
+        let with_v = serde_json::to_value(Conn {
+            id: "box".into(),
+            port: 1234,
+            token: "t".into(),
+            home: "/h".into(),
+            version: Some("0.3.35".into()),
+        })
+        .unwrap();
+        assert_eq!(with_v["version"], "0.3.35");
+
+        let without_v = serde_json::to_value(Conn {
+            id: "box".into(),
+            port: 1234,
+            token: "t".into(),
+            home: "/h".into(),
+            version: None,
+        })
+        .unwrap();
+        assert!(without_v.get("version").is_none());
     }
 }

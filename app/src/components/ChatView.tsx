@@ -1,5 +1,5 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Session } from "../lib/api";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Job, Session } from "../lib/api";
 import { ChatClient, initial, type ChatState } from "../lib/chat";
 import { errorText, type ServerLink } from "../lib/connection";
 import { useSettings } from "../lib/settings";
@@ -7,7 +7,7 @@ import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
 import { agentName, chatPrompt, isQueued } from "../lib/chatview";
-import { dayLabel, effortLabel, newMessages, sameDay, turnMeta } from "../lib/chatdoc";
+import { dayLabel, effortLabel, newMessages, sameDay, turnMeta, type TurnMeta } from "../lib/chatdoc";
 import { insertMention, markLastShown, mentionAt, readLastShown, sinceYouLeftFirst } from "../lib/chatrules";
 import { sessionTitle } from "../lib/sessions";
 import { money } from "../lib/usage";
@@ -24,6 +24,61 @@ import { PromptCard } from "./PromptCard";
 const NEAR_END = 24;
 // blimpd takes at most this many files on one message (docs/DESIGN.md, Chat).
 const MAX_FILES = 10;
+const EMPTY_JOBS = new Map<string, Job>();
+const rowAt = (r: Row) => (r.kind === "steps" ? r.tools[0].at : r.m.at);
+
+// The rendered message list, isolated from composer/clock state so typing, caret moves, mention navigation,
+// and the 1s activity clock never re-render the conversation rows.
+const ChatRows = memo(function ChatRows(props: {
+  list: Row[];
+  meta: TurnMeta;
+  sinceId?: string;
+  jobsById: Map<string, Job>;
+  openVisual: (id: string, title: string) => void;
+  openPath?: (path: string) => void;
+  fileUrl: (path: string) => string | null;
+}) {
+  const { list, meta, sinceId, jobsById, openVisual, openPath, fileUrl } = props;
+  let lastAt = 0;
+  const today = Date.now();
+  return (
+    <>
+      {list.map((r) => {
+        const id = r.kind === "steps" ? r.id : r.m.id;
+        const at = rowAt(r);
+        const day = at > 0 && (!lastAt || !sameDay(lastAt, at));
+        if (at > 0) lastAt = at;
+        const since = !!sinceId && (r.kind === "steps" ? r.tools.some((t) => t.id === sinceId) : r.m.id === sinceId);
+        const change = meta.modelChanges.get(id);
+        const end = meta.turnEnds.get(id);
+        return (
+          <Fragment key={id}>
+            {day && (
+              <div className="chat-r chat-day">
+                <div className="chat-sep">{dayLabel(at, today)}</div>
+              </div>
+            )}
+            {change && <ModelChangeRow change={change} />}
+            {since && (
+              <div className="chat-r chat-day chat-since">
+                <div className="chat-sep new">New since you left</div>
+              </div>
+            )}
+            {r.kind === "steps" ? (
+              <StepsRow tools={r.tools} onOpenPath={openPath} />
+            ) : r.kind === "agent" ? (
+              <AgentCard m={r.m} job={r.m.agent?.id ? jobsById.get(r.m.agent.id) : undefined} />
+            ) : (
+              <ChatMessageView m={r.m} onOpenVisual={openVisual} onOpenPath={openPath} fileUrl={fileUrl} />
+            )}
+            {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={openPath} />}
+            {end && end.footer && <TurnFooter footer={end.footer} />}
+          </Fragment>
+        );
+      })}
+    </>
+  );
+});
 
 // A session's conversation as chat (lib/chat.ts), drawn over its terminal, which stays mounted under it
 // (TerminalPane). The socket is open only while the chat is the view on screen (visible).
@@ -438,7 +493,7 @@ export function ChatView(props: {
   // What runs now: Claude's pending tools are named in the activity block, not in the rows; its background jobs
   // are listed under the message box.
   const working = session.state === "working";
-  const pending = pendingTools(state.messages, working && !asked);
+  const pending = useMemo(() => pendingTools(state.messages, working && !asked), [state.messages, working, asked]);
   const doing = activity({ messages: state.messages, working, draft: !!state.draft, asked, jobs: session.jobs });
   const doingAny = doing.front.length + doing.back.length > 0;
   const reconnecting = state.phase === "reconnecting";
@@ -453,12 +508,10 @@ export function ChatView(props: {
   const retrySecs = reconnecting && state.retryAt ? Math.max(0, Math.ceil((state.retryAt - Date.now()) / 1000)) : 0;
 
   // The rows, each day's first under a day line.
-  const list = rows(state.messages, pending);
+  const list = useMemo(() => rows(state.messages, pending), [state.messages, pending]);
   const meta = useMemo(() => turnMeta(state.messages, list, working), [state.messages, list, working]);
-  const jobsById = useMemo(() => new Map((session.jobs ?? []).map((j) => [j.id, j])), [session.jobs]);
-  const rowAt = (r: Row) => (r.kind === "steps" ? r.tools[0].at : r.m.at);
-  let lastAt = 0;
-  const today = Date.now();
+  const hasJobs = !!session.jobs?.length;
+  const jobsById = useMemo(() => (hasJobs ? new Map(session.jobs!.map((j) => [j.id, j])) : EMPTY_JOBS), [hasJobs, hasJobs ? session.jobs : null]);
   // What the box's line says about the session: its model, effort, context, and session cost, when blimpd says.
   const model = session.pill?.text ?? session.label;
   const effort = effortLabel(activeEffort);
@@ -493,39 +546,15 @@ export function ChatView(props: {
         <div className="chat-scroll">
           <div className="chat-list" ref={scroller} onScroll={onScroll}>
             <div className="chat-items" ref={items}>
-              {list.map((r) => {
-                const id = r.kind === "steps" ? r.id : r.m.id;
-                const at = rowAt(r);
-                const day = at > 0 && (!lastAt || !sameDay(lastAt, at));
-                if (at > 0) lastAt = at;
-                const since = !!sinceId && (r.kind === "steps" ? r.tools.some((t) => t.id === sinceId) : r.m.id === sinceId);
-                const change = meta.modelChanges.get(id);
-                const end = meta.turnEnds.get(id);
-                return (
-                  <Fragment key={id}>
-                    {day && (
-                      <div className="chat-r chat-day">
-                        <div className="chat-sep">{dayLabel(at, today)}</div>
-                      </div>
-                    )}
-                    {change && <ModelChangeRow change={change} />}
-                    {since && (
-                      <div className="chat-r chat-day chat-since">
-                        <div className="chat-sep new">New since you left</div>
-                      </div>
-                    )}
-                    {r.kind === "steps" ? (
-                      <StepsRow tools={r.tools} onOpenPath={openPath} />
-                    ) : r.kind === "agent" ? (
-                      <AgentCard m={r.m} job={r.m.agent?.id ? jobsById.get(r.m.agent.id) : undefined} now={now} />
-                    ) : (
-                      <ChatMessageView m={r.m} onOpenVisual={openVisual} onOpenPath={openPath} fileUrl={fileUrl} />
-                    )}
-                    {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={openPath} />}
-                    {end && end.footer && <TurnFooter footer={end.footer} />}
-                  </Fragment>
-                );
-              })}
+              <ChatRows
+                list={list}
+                meta={meta}
+                sinceId={sinceId}
+                jobsById={jobsById}
+                openVisual={openVisual}
+                openPath={openPath}
+                fileUrl={fileUrl}
+              />
               {state.outgoing.filter((o) => !(o.state === "sent" && isQueued(o.text, queued))).map((o) => (
                 <div key={o.id} className="chat-r chat-turn">
                   <div className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>

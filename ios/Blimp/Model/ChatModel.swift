@@ -69,6 +69,10 @@ final class ChatModel {
     @ObservationIgnored private var watching = false
     @ObservationIgnored private var replies: [String: CheckedContinuation<Reply, Never>] = [:]
     @ObservationIgnored private var timers: [String: Task<Void, Never>] = [:]
+    /// Bumped whenever `log.messages` changes, so derived layout recomputes only on real message/state updates.
+    @ObservationIgnored private var logRevision = 0
+    @ObservationIgnored private var cachedLayoutKey: LayoutKey?
+    @ObservationIgnored private var cachedLayout = ChatLayout.empty
     /// Called with each new reply from Claude as it arrives (by `append`, never from a history), to read it aloud.
     @ObservationIgnored var onReply: ((ChatMessage) -> Void)?
     /// Called with queued text pulled back from the session (`unqueue`), so the view can put it into the input box.
@@ -147,6 +151,66 @@ final class ChatModel {
     var answered: Bool { prompt != nil && prompt?.at == answeredAt }
     var stopping: Bool { stopId != nil }
     var unqueuing: Bool { unqueueId != nil }
+
+    /// Derived rows, turn annotations, day dividers, and newest reply id for the message list.
+    struct ChatLayout: Sendable {
+        let rows: [ChatRow]
+        let turns: TurnAnnotations
+        let dayBefore: [String: String]
+        let newestId: String?
+
+        static let empty = ChatLayout(rows: [], turns: TurnAnnotations(), dayBefore: [:], newestId: nil)
+    }
+
+    private struct LayoutKey: Equatable {
+        let revision: Int
+        let working: Bool
+        let dayStart: Date
+    }
+
+    /// Cached derived chat rows, turn annotations, and day dividers; recomputes only when `log.messages`,
+    /// `working`, or the calendar day changes.
+    var layout: ChatLayout {
+        let messages = log.messages
+        let isWorking = working
+        let now = Date()
+        let dayStart = Calendar.current.startOfDay(for: now)
+        let key = LayoutKey(revision: logRevision, working: isWorking, dayStart: dayStart)
+        if key == cachedLayoutKey {
+            return cachedLayout
+        }
+        let rows = ChatRows.build(messages: messages, working: isWorking)
+        let turns = ChatTurns.analyze(messages: messages, rows: rows, working: isWorking)
+        let dayBefore = Self.computeDayBefore(rows: rows, nowMs: now.timeIntervalSince1970 * 1000)
+        let newestId = ChatFold.newest(messages)
+        let built = ChatLayout(rows: rows, turns: turns, dayBefore: dayBefore, newestId: newestId)
+        cachedLayoutKey = key
+        cachedLayout = built
+        return built
+    }
+
+    private static func rowTimestamp(_ row: ChatRow) -> Double {
+        switch row {
+        case .message(let m): m.at
+        case .steps(_, let tools): tools.first?.at ?? 0
+        case .agent(let m): m.at
+        }
+    }
+
+    private static func computeDayBefore(rows: [ChatRow], nowMs: Double) -> [String: String] {
+        var out: [String: String] = [:]
+        var prevAt: Double = 0
+        for row in rows {
+            let at = rowTimestamp(row)
+            if at > 0 {
+                if prevAt == 0 || !ChatDates.sameDay(prevAt, at) {
+                    out[row.id] = ChatDates.dayLabel(at, now: nowMs)
+                }
+                prevAt = at
+            }
+        }
+        return out
+    }
 
     /// Opens the chat socket (again, after close()). The screen calls it on appear: a new visit.
     func open() {
@@ -432,6 +496,14 @@ final class ChatModel {
                 if messages.contains(where: { $0.role == .assistant }) {
                     liveDraft = ""
                 }
+            }
+            switch event {
+            case .history, .reset:
+                logRevision &+= 1
+            case .append(let messages) where !messages.isEmpty:
+                logRevision &+= 1
+            default:
+                break
             }
             log.apply(event)
             switch event {

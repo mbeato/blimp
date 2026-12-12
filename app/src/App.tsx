@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { AddServerDialog } from "./components/AddServerDialog";
 import { ManageServersDialog } from "./components/ManageServersDialog";
 import { OpenFolderDialog } from "./components/OpenFolderDialog";
@@ -10,7 +10,6 @@ import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { StatusBar } from "./components/StatusBar";
 import { TransferList } from "./components/TransferList";
 import { UpdateBars } from "./components/UpdateBars";
-import { UsageDialog } from "./components/UsageDialog";
 import { Welcome } from "./components/Welcome";
 import { Workbench, type FileDrop, type Opener, type PageOpener } from "./components/Workbench";
 import { commandForKey, inChord, REPO, runner, type Action } from "./lib/commands";
@@ -55,6 +54,8 @@ import { notify, setBadge, toMarkSeen, WaitWatcher } from "./lib/waiting";
 import { jobsOpen, JobWatcher, viewingList } from "./lib/jobs";
 import blimpSilver from "./assets/blimp-silver.svg";
 import blimpInk from "./assets/blimp-ink.svg";
+
+const UsageDialog = lazy(() => import("./components/UsageDialog").then((m) => ({ default: m.UsageDialog })));
 
 type DialogKind = "palette" | "open" | "add" | "manage" | "settings" | "shortcuts" | "usage" | null;
 
@@ -944,7 +945,11 @@ export function App() {
         <ManageServersDialog links={linkList} onRename={renameServer} onRemove={removeServer} onAdd={() => setDialog("add")} onNotice={setNotice} onClose={() => setDialog(null)} />
       )}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
-      {dialog === "usage" && <UsageDialog link={link} onClose={() => setDialog(null)} />}
+      {dialog === "usage" && (
+        <Suspense fallback={null}>
+          <UsageDialog link={link} onClose={() => setDialog(null)} />
+        </Suspense>
+      )}
       {dialog === "settings" && (
         <SettingsDialog
           at={settingsAt}

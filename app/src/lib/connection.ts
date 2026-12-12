@@ -90,22 +90,22 @@ export function tryConnect(s: Server): { done: Promise<Conn>; cancel: () => void
 async function connectServer(s: Server, attempt?: string): Promise<Conn> {
   let conn: Conn;
   if (inTauri()) {
-    const r = await invoke<{ id: string; port: number; token: string; home: string }>("connect", {
+    const r = await invoke<{ id: string; port: number; token: string; home?: string; version?: string }>("connect", {
       host: s.host,
       user: s.user,
       port: s.port,
       ...(attempt && { attempt }),
     });
-    conn = { id: r.id, base: `http://127.0.0.1:${r.port}`, token: r.token, home: "" };
+    conn = { id: r.id, base: `http://127.0.0.1:${r.port}`, token: r.token, home: r.home ?? "" };
+    if (r.home && r.version) return { ...conn, home: r.home, version: r.version };
   } else {
     const t = browserTarget();
     if (!t) throw new Error("A browser can't open SSH. Open blimp with ?blimpd=http://127.0.0.1:PORT&token=TOKEN.");
     conn = { id: serverKey(s), base: t.base, token: t.token, home: "" };
   }
-  // blimpd's home has symlinks resolved, like the session folders it reports, so "~" matches
-  // them. The shell's $HOME (what connect returns) may not.
+  // Browser mode, or a connect reply without /health's resolved home and version: ask blimpd directly.
   const { home, version } = await new Api(conn).health();
-  return { ...conn, home, version };
+  return { ...conn, home: home || conn.home, version };
 }
 
 // Retry after 1, 2, 5, 10 s, then every 10 s.

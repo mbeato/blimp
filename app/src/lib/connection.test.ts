@@ -82,7 +82,9 @@ test("stop() during a connect still disconnects that tunnel", () => {
 // empty session list, then that the assistant is on, as soon as it opens. The base URL's port (1) is the tunnel's
 // local port.
 let healthy = true;
-globalThis.fetch = (async () => {
+const fetchCalls: string[] = [];
+globalThis.fetch = (async (input: string | URL | Request) => {
+  fetchCalls.push(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
   if (!healthy) throw new TypeError("Load failed");
   return new Response(JSON.stringify({ version: "0.2.6", home: "/h" }));
 }) as unknown as typeof fetch;
@@ -184,4 +186,51 @@ test("assistantOn is null until the events socket says, then what it says; setAs
   await link.setAssistant(false);
   expect(link.assistantOn).toBe(false);
   link.stop();
+});
+
+test("skips a second /health request when connect already returns home and version", async () => {
+  connectReply = () => Promise.resolve({ id: "fast", port: 4321, token: "t", home: "/real/home", version: "0.3.35" });
+  fetchCalls.length = 0;
+  healthy = false;
+  try {
+    const conn = await tryConnect({ host: "fast" }).done;
+    expect(conn).toEqual({
+      id: "fast",
+      base: "http://127.0.0.1:4321",
+      token: "t",
+      home: "/real/home",
+      version: "0.3.35",
+    });
+    expect(fetchCalls).toEqual([]);
+  } finally {
+    healthy = true;
+  }
+});
+
+test("falls back to /health when connect omits home or version", async () => {
+  healthy = true;
+
+  connectReply = () => Promise.resolve({ id: "no-home", port: 4322, token: "t", home: "" });
+  fetchCalls.length = 0;
+  const fromEmptyHome = await tryConnect({ host: "no-home" }).done;
+  expect(fromEmptyHome).toEqual({
+    id: "no-home",
+    base: "http://127.0.0.1:4322",
+    token: "t",
+    home: "/h",
+    version: "0.2.6",
+  });
+  expect(fetchCalls).toEqual(["http://127.0.0.1:4322/health"]);
+
+  connectReply = () => Promise.resolve({ id: "no-version", port: 4323, token: "t", home: "/ssh/home" });
+  fetchCalls.length = 0;
+  const fromNoVersion = await tryConnect({ host: "no-version" }).done;
+  expect(fromNoVersion).toEqual({
+    id: "no-version",
+    base: "http://127.0.0.1:4323",
+    token: "t",
+    home: "/h",
+    version: "0.2.6",
+  });
+  expect(fetchCalls).toEqual(["http://127.0.0.1:4323/health"]);
 });

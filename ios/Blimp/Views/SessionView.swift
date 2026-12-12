@@ -138,10 +138,10 @@ private struct ChatContent: View {
             .onChange(of: showsWorking) {
                 if atBottom { proxy.scrollTo(Self.bottom, anchor: .bottom) }
             }
-            .onChange(of: model.liveDraft) { _, text in
-                if !text.isEmpty, atBottom { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+            .background {
+                LiveDraftScrollObserver(model: model, atBottom: atBottom, proxy: proxy, bottomId: Self.bottom)
             }
-            .overlay { empty }
+            .overlay { EmptyChatOverlay(model: model, showsWorking: showsWorking) }
             .safeAreaInset(edge: .top, spacing: 0) { top }
             .overlay(alignment: .top) {
                 if let banner {
@@ -267,44 +267,18 @@ private struct ChatContent: View {
         )
     }
 
-    private static func rowTimestamp(_ row: ChatRow) -> Double {
-        switch row {
-        case .message(let m): m.at
-        case .steps(_, let tools): tools.first?.at ?? 0
-        case .agent(let m): m.at
-        }
-    }
-
     /// The messages, folded steps, helper agent cards, turn footers, changed-file strips, and model-change
     /// dividers; the newest reply unfolded, the "since you left" line above the first new one; and the working
     /// row where it isn't pinned.
     @ViewBuilder private var messages: some View {
-        let working = model.session?.state == .working
-        let rows = ChatRows.build(messages: model.log.messages, working: working)
-        let turns = ChatTurns.analyze(messages: model.log.messages, rows: rows, working: working)
+        let layout = model.layout
         let jobsById = Dictionary((model.session?.jobs ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
-        let newest = ChatFold.newest(model.log.shown)
-        let nowMs = Date().timeIntervalSince1970 * 1000
-        let dayBefore: [String: String] = {
-            var out: [String: String] = [:]
-            var prevAt: Double = 0
-            for row in rows {
-                let at = Self.rowTimestamp(row)
-                if at > 0 {
-                    if prevAt == 0 || !ChatDates.sameDay(prevAt, at) {
-                        out[row.id] = ChatDates.dayLabel(at, now: nowMs)
-                    }
-                    prevAt = at
-                }
-            }
-            return out
-        }()
-        ForEach(rows) { row in
+        ForEach(layout.rows) { row in
             VStack(alignment: .leading, spacing: 10) {
-                if let day = dayBefore[row.id] {
+                if let day = layout.dayBefore[row.id] {
                     DayDivider(label: day)
                 }
-                if let change = turns.modelBefore[row.id] {
+                if let change = layout.turns.modelBefore[row.id] {
                     ModelChangeDivider(change: change)
                 }
                 if let since, row.contains(messageId: since) {
@@ -312,34 +286,22 @@ private struct ChatContent: View {
                 }
                 switch row {
                 case .message(let message):
-                    MessageRow(message: message, fold: message.id != newest, runs: runs(for: message))
+                    MessageRow(message: message, fold: message.id != layout.newestId, runs: runs(for: message))
                         .modifier(BeingRead(reading: Speaker.shared.speakingId == message.id))
                 case .steps(_, let tools):
                     StepsFoldRow(tools: tools)
                 case .agent(let message):
                     AgentCardView(message: message, job: message.agent?.id.flatMap { jobsById[$0] })
                 }
-                if let files = turns.filesAfter[row.id] {
+                if let files = layout.turns.filesAfter[row.id] {
                     ChangedFilesStrip(files: files)
                 }
-                if let footer = turns.footerAfter[row.id] {
+                if let footer = layout.turns.footerAfter[row.id] {
                     TurnFooterView(footer: footer)
                 }
             }
         }
-        if !model.liveDraft.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.liveDraft)
-                    .font(.callout)
-                    .foregroundStyle(.primary.opacity(0.85))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("Writing…")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityIdentifier("message.draft")
-        }
+        LiveDraftRow(model: model)
         if !typable { workingRow }
     }
 
@@ -514,16 +476,6 @@ private struct ChatContent: View {
     @ViewBuilder private var errorLine: some View {
         if let error = model.lastError {
             Text(error).font(.caption).foregroundStyle(.red)
-        }
-    }
-
-    @ViewBuilder private var empty: some View {
-        if model.log.shown.isEmpty && model.liveDraft.isEmpty && !showsWorking && !model.ended && !model.macOnly && !model.noChat && !model.starting {
-            if !model.loaded {
-                ProgressView()
-            } else {
-                Text("No messages yet.").foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -703,6 +655,60 @@ private struct ChatContent: View {
         resuming = true
         defer { resuming = false }
         if let name = await model.resume() { onResumed(name) }
+    }
+}
+
+/// Streaming draft preview isolated in its own View so `ChatContent` does not observe `model.liveDraft`.
+private struct LiveDraftRow: View {
+    let model: ChatModel
+
+    var body: some View {
+        if !model.liveDraft.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.liveDraft)
+                    .font(.callout)
+                    .foregroundStyle(.primary.opacity(0.85))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text("Writing…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityIdentifier("message.draft")
+        }
+    }
+}
+
+/// Auto-scrolls on live draft updates while at the bottom, without causing `ChatContent` to observe `liveDraft`.
+private struct LiveDraftScrollObserver: View {
+    let model: ChatModel
+    let atBottom: Bool
+    let proxy: ScrollViewProxy
+    let bottomId: String
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: model.liveDraft) { _, text in
+                if !text.isEmpty, atBottom { proxy.scrollTo(bottomId, anchor: .bottom) }
+            }
+    }
+}
+
+/// Empty-state overlay isolated so `ChatContent` does not observe `model.liveDraft`.
+private struct EmptyChatOverlay: View {
+    let model: ChatModel
+    let showsWorking: Bool
+
+    var body: some View {
+        if model.log.shown.isEmpty && model.liveDraft.isEmpty && !showsWorking && !model.ended && !model.macOnly && !model.noChat && !model.starting {
+            if !model.loaded {
+                ProgressView()
+            } else {
+                Text("No messages yet.").foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
