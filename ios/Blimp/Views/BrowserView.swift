@@ -124,18 +124,18 @@ struct BrowserView: View {
             let k = PageFit.scale(pageWidth: model.page.map { Double($0.width) }, viewWidth: Double(geo.size.width))
             ZStack(alignment: .topLeading) {
                 Color(.secondarySystemBackground)
-                if let image = model.image, let size = model.page {
-                    Image(uiImage: image)
-                        .resizable()
-                        .frame(width: size.width * k, height: size.height * k)
-                }
-                PageSurface(scale: k, wantsKeyboard: $model.wantsKeyboard, drawn: model.image != nil,
+                PageSurface(scale: k, wantsKeyboard: $model.wantsKeyboard, drawn: model.hasFrame,
+                            bind: { sink in
+                                model.onImage = sink
+                                if let img = model.lastImage, let page = model.page { return (img, page) }
+                                return nil
+                            },
                             onTouch: model.touch, onText: model.type, onKey: model.press)
             }
             .opacity(model.state == .open ? 1 : 0.5)
             .overlay {
                 if model.state != .open {
-                    if model.image == nil {
+                    if !model.hasFrame {
                         ProgressView()
                     } else {
                         Text("Reconnecting").font(.subheadline.weight(.semibold))
@@ -150,12 +150,13 @@ struct BrowserView: View {
     }
 }
 
-/// The page's surface: every finger, in the page's pixels (through `scale`), as touch messages, and the keyboard
-/// (a UIKeyInput, so each key goes to the page as it's typed instead of into a field here).
+/// The page's surface: renders decoded frames directly into a CALayer (no SwiftUI diffing per frame),
+/// maps every finger into page pixels (through `scale`) as touch messages, and takes keyboard input.
 private struct PageSurface: UIViewRepresentable {
     let scale: Double
     @Binding var wantsKeyboard: Bool
     let drawn: Bool
+    let bind: @MainActor (@escaping @MainActor (UIImage, CGSize) -> Void) -> (UIImage, CGSize)?
     let onTouch: @MainActor (TouchPhase, [TouchPoint]) -> Void
     let onText: @MainActor (String) -> Void
     let onKey: @MainActor (BrowserKey) -> Void
@@ -167,11 +168,18 @@ private struct PageSurface: UIViewRepresentable {
         v.isAccessibilityElement = true
         v.accessibilityIdentifier = "browserPage"
         v.accessibilityLabel = "Page"
+        v.scale = scale
+        if let initial = bind({ [weak v] image, page in v?.display(image, page: page) }) {
+            v.display(initial.0, page: initial.1)
+        }
         return v
     }
 
     func updateUIView(_ v: SurfaceView, context: Context) {
-        v.scale = scale
+        if v.scale != scale {
+            v.scale = scale
+            v.updateImageFrame()
+        }
         v.onTouch = onTouch
         v.onText = onText
         v.onKey = onKey
@@ -193,13 +201,51 @@ final class SurfaceView: UIView, UIKeyInput {
     var onText: @MainActor (String) -> Void = { _ in }
     var onKey: @MainActor (BrowserKey) -> Void = { _ in }
     var onKeyboardGone: @MainActor () -> Void = {}
+    private let imageLayer: CALayer = {
+        let l = CALayer()
+        l.contentsGravity = .resize
+        l.isOpaque = true
+        return l
+    }()
+    private var pageSize: CGSize?
     /// The fingers down, each with the id it keeps until it lifts. Chrome works out which finger went down, moved
     /// or lifted from the ones it's sent: a lift that leaves others down is a move with those, and the last
     /// lift is an end with none (Input.dispatchTouchEvent).
     private var down: [ObjectIdentifier: (touch: UITouch, id: Int)] = [:]
     private var nextId = 0
+    private var lastMoveSent: CFTimeInterval = 0
+    private var pendingMove: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.addSublayer(imageLayer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func display(_ image: UIImage, page: CGSize) {
+        pageSize = page
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let target = CGRect(x: 0, y: 0, width: page.width * scale, height: page.height * scale)
+        if imageLayer.frame != target { imageLayer.frame = target }
+        imageLayer.contents = image.cgImage
+        CATransaction.commit()
+    }
+
+    func updateImageFrame() {
+        guard let page = pageSize else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.frame = CGRect(x: 0, y: 0, width: page.width * scale, height: page.height * scale)
+        CATransaction.commit()
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        pendingMove?.cancel()
+        pendingMove = nil
+        lastMoveSent = 0
         for t in touches {
             down[ObjectIdentifier(t)] = (t, nextId)
             nextId += 1
@@ -207,13 +253,35 @@ final class SurfaceView: UIView, UIKeyInput {
         onTouch(.start, points())
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { onTouch(.move, points()) }
+    /// Leading-edge immediate, then coalesced to ~60Hz so 120Hz ProMotion touch streams don't
+    /// back up Chrome's input queue over cellular or high-RTT links.
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let now = CACurrentMediaTime()
+        let elapsed = now - lastMoveSent
+        if elapsed >= 0.016 {
+            pendingMove?.cancel()
+            pendingMove = nil
+            lastMoveSent = now
+            onTouch(.move, points())
+        } else if pendingMove == nil {
+            let delayMs = max(1, Int(((0.016 - elapsed) * 1000).rounded(.up)))
+            pendingMove = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(delayMs))
+                guard !Task.isCancelled, let self, !self.down.isEmpty else { return }
+                self.pendingMove = nil
+                self.lastMoveSent = CACurrentMediaTime()
+                self.onTouch(.move, self.points())
+            }
+        }
+    }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { lifted(touches, last: .end) }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { lifted(touches, last: .cancel) }
 
     private func lifted(_ touches: Set<UITouch>, last: TouchPhase) {
+        pendingMove?.cancel()
+        pendingMove = nil
         for t in touches { down[ObjectIdentifier(t)] = nil }
         onTouch(down.isEmpty ? last : .move, points())
     }

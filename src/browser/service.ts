@@ -18,7 +18,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { browserDir, gateKey, portFile, writeMcpConfig } from "./mcp";
 import { keepPasskeyDialogsOff } from "./passkeys";
 import { macPeerUid, peerUid } from "./peer";
-import { openView, type ViewSocket } from "./view";
+import { openView, type ViewSize, type ViewSocket } from "./view";
 
 export type { Tab };
 type Saved = { folder: string; url: string; openedBy?: string; usedAt?: number; madeAt?: number; id?: string; title?: string; asleep?: boolean };
@@ -273,7 +273,7 @@ export function wakeTab(id: string): Promise<string> {
 
 // A live view of tab `id` for the app (view.ts). It counts the view and touches the tab as it opens
 // and closes.
-export async function viewTab(id: string, sock: ViewSocket) {
+export async function viewTab(id: string, sock: ViewSocket, initialSize?: ViewSize) {
   const g = gate;
   if (!chrome || !g?.tabs().some((t) => t.id === id) || asleep.has(id)) throw new Error("That browser tab is closed.");
   // A tab with a view open doesn't sleep; the hour starts when the last view closes.
@@ -288,8 +288,8 @@ export async function viewTab(id: string, sock: ViewSocket) {
     g.touch(id);
   };
   try {
-    const v = await openView(chrome, (t) => g.attachDirect(t), id, sock);
-    return { message: v.message, close: () => (leave(), v.close()) };
+    const v = await openView(chrome, (t) => g.attachDirect(t), id, sock, initialSize);
+    return { message: v.message, drain: v.drain, close: () => (leave(), v.close()) };
   } catch (e) {
     leave();
     throw e;

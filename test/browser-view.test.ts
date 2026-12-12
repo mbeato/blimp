@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findChrome, launchChrome, type Chrome } from "../src/browser/chrome";
 import { Gate } from "../src/browser/gate";
-import { macEdit, openView } from "../src/browser/view";
+import { macEdit, openView, parseViewSize } from "../src/browser/view";
 
 const path = findChrome();
 const live = path ? test : test.skip;
@@ -348,4 +348,56 @@ live("a swipe scrolls the page and keeps gliding; a tap says whether a text fiel
   tap(200, 400);
   await until(() => phone.msgs.filter((m) => m.type === "focus").at(-1)?.editable === false, "no text field focused");
   phone.v.close();
+}, 30_000);
+
+test("parseViewSize reads and clamps optional initial viewport query params", () => {
+  expect(parseViewSize(new URLSearchParams(""))).toBeUndefined();
+  expect(parseViewSize(new URLSearchParams("w=0&h=600"))).toBeUndefined();
+  expect(parseViewSize(new URLSearchParams("w=1200&h=800&scale=2"))).toEqual({ width: 1200, height: 800, scale: 2, mobile: false });
+  expect(parseViewSize(new URLSearchParams("w=390.4&h=700.6&scale=2&mobile=1"))).toEqual({ width: 390, height: 701, scale: 2, mobile: true });
+  expect(parseViewSize(new URLSearchParams("w=99999&h=50&scale=9"))).toEqual({ width: 8000, height: 50, scale: 4, mobile: false });
+});
+
+live("initialSize starts streaming immediately and uses sendFrame; backpressure holds only the newest frame until drain", async () => {
+  const id = await gate.createTab("/f", base + "/");
+  await until(async () => (await title(id)) === "start", "the page");
+  const frames: Uint8Array[] = [];
+  let corked = 0;
+  let buffered = 0;
+  let v!: Awaited<ReturnType<typeof openView>>;
+  v = await openView(
+    chrome,
+    (t) => gate.attachDirect(t),
+    id,
+    {
+      send() {},
+      sendFrame(_meta, data) {
+        corked++;
+        frames.push(data);
+        queueMicrotask(() => v.message(JSON.stringify({ type: "ack" })));
+      },
+      bufferedAmount: () => buffered,
+      close() {},
+    },
+    { width: 400, height: 300, scale: 1, mobile: false },
+  );
+  // Streams immediately from initialSize without any size message.
+  await until(() => frames.length > 0, "first frame from initialSize");
+  expect(corked).toBe(frames.length);
+  expect(await evalIn(id, "innerWidth")).toBe(400);
+
+  // Under socket backpressure (>64 KiB queued), frames are held on the server instead of sent,
+  // and draining releases only the latest held frame.
+  buffered = 128 * 1024;
+  const before = frames.length;
+  await evalIn(id, "document.body.style.background='green'");
+  await Bun.sleep(150);
+  await evalIn(id, "document.body.style.background='purple'");
+  await Bun.sleep(150);
+  expect(frames.length).toBe(before);
+
+  buffered = 0;
+  v.drain();
+  await until(() => frames.length === before + 1, "flushed single latest frame after drain");
+  v.close();
 }, 30_000);

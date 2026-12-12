@@ -8,7 +8,30 @@
 
 import { phoneUserAgentFor, type CdpMessage, type Chrome } from "./chrome";
 
-export type ViewSocket = { send(data: string | Uint8Array): void; close(code?: number, reason?: string): void };
+export type ViewSocket = {
+  send(data: string | Uint8Array): void;
+  close(code?: number, reason?: string): void;
+  // Optional: send frame metadata and JPEG bytes in one corked write, and report send-buffer backlog.
+  sendFrame?(meta: string, data: Uint8Array): void;
+  bufferedAmount?(): number;
+};
+export type ViewSize = { width: number; height: number; scale: number; mobile: boolean };
+
+// Optional initial viewport size on the view WebSocket URL (?w=...&h=...&scale=...&mobile=1), so
+// blimpd starts the screencast immediately on connect without waiting a round-trip for a size message.
+export function parseViewSize(q: URLSearchParams): ViewSize | undefined {
+  const w = Number(q.get("w"));
+  const h = Number(q.get("h"));
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1) return undefined;
+  const s = Number(q.get("scale"));
+  const m = q.get("mobile");
+  return {
+    width: Math.round(clamp(w, 1, 8000, 800)),
+    height: Math.round(clamp(h, 1, 8000, 600)),
+    scale: clamp(Number.isFinite(s) && s > 0 ? s : 1, 0.5, 4, 1),
+    mobile: m === "1" || m === "true",
+  };
+}
 
 const MOUSE = new Set(["mousePressed", "mouseReleased", "mouseMoved", "mouseWheel"]);
 const KEY = new Set(["keyDown", "keyUp", "rawKeyDown", "char"]);
@@ -62,36 +85,118 @@ function phoneAgent(chrome: Chrome) {
 // last and drops it when that session leaves, so blimpd sets the next one itself: when the owner
 // closes, the newest view with a size takes over. `pending`: the last change of owner, which input
 // waits for, so a click lands on the page laid out for the screen it came from.
-type Owner = { size(): Size | null; take(): Promise<unknown>; drop(): Promise<unknown> };
-type Size = { width: number; height: number; scale: number; mobile: boolean };
+type Owner = { size(): ViewSize | null; take(): Promise<unknown>; drop(): Promise<unknown> };
 const tabs = new Map<string, { views: Owner[]; owner: Owner | null; pending: Promise<unknown> }>();
 
+const BACKPRESSURE_BYTES = 64 * 1024;
+const LIGHT_QUALITY = 55;
+const SHARP_QUALITY = 70;
+
 // attach: the gate's attachDirect, so the view's session is never taken for a client's.
-export async function openView(chrome: Chrome, attach: (targetId: string) => Promise<string | undefined>, targetId: string, sock: ViewSocket): Promise<{ message(text: string): void; close(): void }> {
+export async function openView(
+  chrome: Chrome,
+  attach: (targetId: string) => Promise<string | undefined>,
+  targetId: string,
+  sock: ViewSocket,
+  initialSize?: ViewSize,
+): Promise<{ message(text: string): void; drain(): void; close(): void }> {
   const s = await attach(targetId);
   if (!s) throw new Error("That browser tab is closed.");
   const call = (method: string, params: any = {}) => chrome.call(method, params, s);
   let closed = false;
   // Chrome keeps up to 3 frames unacked. They carry the screencast's id, not their own, and every
   // ack lets one more out, so each of the app's acks is passed on, even two that come together.
+  // When the socket or link is queuing (measured from sent -> ack delay above baseline, or socket
+  // send-buffer backlog), we hold only the newest frame on the server instead of piling stale JPEGs
+  // into the SSH/TCP buffer.
   let frame: number | null = null; // the screencast's id, from its frames
   let owed = 0; // frames sent to the app it hasn't acked
+  const sentAt: number[] = [];
+  let ackCount = 0;
+  let minAck = Infinity;
+  let minAckAt = 0;
+  let ewmaAck: number | null = null;
+  let held: { sessionId: number; meta: string; data: Uint8Array } | null = null;
   // Sharp, and light while in use: Chrome draws at 2x and the screencast sends frames at the
   // screen's ratio, but from a scroll, click, drag or key until 400 ms after the last, at the
-  // page's size (a quarter of the pixels), so what you do shows sooner on a slow link.
-  let size: Size | null = null;
+  // page's size (a quarter of the pixels) and lighter JPEG quality, so what you do shows sooner.
+  let size: ViewSize | null = null;
   let light = false;
   let idle: ReturnType<typeof setTimeout> | undefined;
-  const cast = async () => {
-    if (!size) return;
-    const k = light ? 1 : size.scale;
-    frame = null;
-    owed = 0;
-    await call("Page.stopScreencast");
-    await call("Page.startScreencast", { format: "jpeg", quality: 70, maxWidth: Math.round(size.width * k), maxHeight: Math.round(size.height * k), everyNthFrame: 1 });
+  let activeCast: string | null = null;
+  let casting: Promise<void> | null = null;
+  let castQueued = false;
+  let switching = false;
+
+  const maxInFlight = () => {
+    if (ackCount < 6 || ewmaAck === null || !Number.isFinite(minAck)) return 3;
+    const queue = ewmaAck - minAck;
+    if (queue > 90) return 1;
+    if (queue > 40) return 2;
+    return 3;
+  };
+  const congested = () => (sock.bufferedAmount?.() ?? 0) > BACKPRESSURE_BYTES || owed >= maxInFlight();
+  const sendFrame = (sessionId: number, meta: string, data: Uint8Array) => {
+    frame = sessionId;
+    owed++;
+    sentAt.push(performance.now());
+    if (sock.sendFrame) sock.sendFrame(meta, data);
+    else {
+      sock.send(meta);
+      sock.send(data);
+    }
+  };
+  const flushHeld = () => {
+    if (!held || closed || switching || congested()) return;
+    const h = held;
+    held = null;
+    sendFrame(h.sessionId, h.meta, h.data);
+  };
+
+  // Serialized and deduplicated: concurrent size/busy changes coalesce to the latest parameters,
+  // and Page.stopScreencast is skipped on the initial start.
+  const cast = () => {
+    if (!size || closed) return;
+    if (casting) {
+      castQueued = true;
+      return;
+    }
+    casting = (async () => {
+      while (size && !closed) {
+        castQueued = false;
+        const k = light ? 1 : size.scale;
+        const maxWidth = Math.round(size.width * k);
+        const maxHeight = Math.round(size.height * k);
+        const quality = light ? LIGHT_QUALITY : SHARP_QUALITY;
+        const key = `${maxWidth}x${maxHeight}@${quality}`;
+        if (key === activeCast) break;
+        const wasCasting = activeCast !== null;
+        activeCast = key;
+        held = null;
+        if (wasCasting) {
+          switching = true;
+          await call("Page.stopScreencast");
+          switching = false;
+        }
+        if (closed) break;
+        frame = null;
+        owed = 0;
+        sentAt.length = 0;
+        await call("Page.startScreencast", { format: "jpeg", quality, maxWidth, maxHeight, everyNthFrame: 1 });
+        if (!castQueued) break;
+      }
+    })()
+      .catch(() => {
+        switching = false;
+        activeCast = null;
+      })
+      .finally(() => {
+        casting = null;
+        if (castQueued && !closed) cast();
+      });
   };
   // What this view set on the page, while it's the owner, and taking it off again for the next one.
-  let set: Size | null = null;
+  let set: ViewSize | null = null;
   const me: Owner = {
     size: () => size,
     async take() {
@@ -165,6 +270,7 @@ export async function openView(chrome: Chrome, attach: (targetId: string) => Pro
   const close = () => {
     if (closed) return;
     closed = true;
+    held = null;
     clearTimeout(idle);
     off();
     void call("Page.stopScreencast");
@@ -190,11 +296,22 @@ export async function openView(chrome: Chrome, attach: (targetId: string) => Pro
     switch (m.method) {
       // Each frame's page size (CSS pixels) comes just before it: headless Chrome's frames are at
       // that size whatever the device scale, so the app can't tell it from the frame's pixels.
-      case "Page.screencastFrame":
-        frame = p.sessionId;
-        owed++;
-        text({ type: "frame", width: p.metadata?.deviceWidth, height: p.metadata?.deviceHeight });
-        return sock.send(Buffer.from(p.data, "base64"));
+      case "Page.screencastFrame": {
+        if (switching) return;
+        const meta = JSON.stringify({ type: "frame", width: p.metadata?.deviceWidth, height: p.metadata?.deviceHeight });
+        const data = Buffer.from(p.data, "base64");
+        if (congested()) {
+          if (held) void call("Page.screencastFrameAck", { sessionId: held.sessionId });
+          held = { sessionId: p.sessionId, meta, data };
+          return;
+        }
+        if (held) {
+          void call("Page.screencastFrameAck", { sessionId: held.sessionId });
+          held = null;
+        }
+        sendFrame(p.sessionId, meta, data);
+        return;
+      }
       case "Page.frameNavigated":
         if (!p.frame?.parentId) void info();
         return;
@@ -213,11 +330,17 @@ export async function openView(chrome: Chrome, attach: (targetId: string) => Pro
     }
   });
 
-  await call("Page.enable");
-  await info();
+  const enable = call("Page.enable");
+  if (initialSize) {
+    size = initialSize;
+    claim();
+    void shared.pending.then(cast);
+  }
+  await Promise.all([enable, info()]);
 
   return {
     close,
+    drain: flushHeld,
     message(raw: string) {
       if (closed) return;
       let m: any;
@@ -227,14 +350,32 @@ export async function openView(chrome: Chrome, attach: (targetId: string) => Pro
         return;
       }
       switch (m?.type) {
-        case "ack":
-          if (frame !== null && owed > 0) owed--, void call("Page.screencastFrameAck", { sessionId: frame });
+        case "ack": {
+          if (frame !== null && owed > 0) {
+            owed--;
+            const started = sentAt.shift();
+            if (started !== undefined) {
+              const now = performance.now();
+              const rtt = Math.max(0, now - started);
+              ackCount++;
+              ewmaAck = ewmaAck === null ? rtt : ewmaAck * 0.75 + rtt * 0.25;
+              if (rtt < minAck || now - minAckAt > 15_000) {
+                minAck = rtt;
+                minAckAt = now;
+              }
+            }
+            void call("Page.screencastFrameAck", { sessionId: frame });
+          }
+          flushHeld();
           return;
+        }
         case "size": {
           const width = Math.round(clamp(m.width, 1, 8000, 800));
           const height = Math.round(clamp(m.height, 1, 8000, 600));
           const scale = clamp(m.scale, 0.5, 4, 1);
-          size = { width, height, scale, mobile: m.mobile === true };
+          const mobile = m.mobile === true;
+          if (size && size.width === width && size.height === height && size.scale === scale && size.mobile === mobile && shared.owner === me && activeCast !== null) return;
+          size = { width, height, scale, mobile };
           claim();
           void shared.pending.then(cast);
           return;

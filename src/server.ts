@@ -13,6 +13,7 @@ import { ASSISTANT, assistantDir, assistantOn, setAssistantOn, startAssistant } 
 import { newScan, readLast } from "./chat";
 import { writeMcpConfig } from "./browser/mcp";
 import { browserTabs, closeTab, hasTab, onBrowserChange, openTab, startBrowserGate, viewTab, wakeTab } from "./browser/service";
+import { parseViewSize, type ViewSize } from "./browser/view";
 import { type ChatData, chatData, chatMessage, closeChat, openChat } from "./chatsocket";
 import { sessionCommands } from "./commands";
 import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishSessionsNow } from "./events";
@@ -99,7 +100,7 @@ function usageTz(q: URLSearchParams): number {
 }
 
 // A live view of a server browser tab (browser/view.ts): input waits in queue until it's open.
-type ViewData = { kind: "view"; id: string; view?: Awaited<ReturnType<typeof viewTab>>; queue: string[]; gone?: boolean };
+type ViewData = { kind: "view"; id: string; size?: ViewSize; view?: Awaited<ReturnType<typeof viewTab>>; queue: string[]; gone?: boolean };
 // `phone`: the phone token a socket came in with. It is closed once that token is gone (see serve).
 type WsData = (AttachData | EventsData | ChatData | ViewData) & { phone?: string };
 
@@ -617,7 +618,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     const id = decodeURIComponent(view[1]);
     if (!hasTab(id)) throw new HttpError(404, "no such browser tab");
     // Through upgrade(), so a view the phone opened closes when its token is revoked.
-    if (upgrade({ kind: "view", id, queue: [] })) return;
+    if (upgrade({ kind: "view", id, size: parseViewSize(q), queue: [] })) return;
     throw new HttpError(400, "expected a WebSocket");
   }
   // A sleeping tab opens again: the new tab's id, for the app to put where the old one was.
@@ -739,7 +740,18 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
 
 function openViewSocket(ws: ServerWebSocket<ViewData>) {
   Promise.resolve()
-    .then(() => viewTab(ws.data.id, { send: (d) => void ws.send(d), close: (code, reason) => ws.close(code, reason) }))
+    .then(() =>
+      viewTab(
+        ws.data.id,
+        {
+          send: (d) => void ws.send(d),
+          sendFrame: (meta, data) => void ws.cork(() => (ws.send(meta), ws.send(data))),
+          bufferedAmount: () => ws.getBufferedAmount(),
+          close: (code, reason) => ws.close(code, reason),
+        },
+        ws.data.size,
+      ),
+    )
     .then(
       (v) => {
         if (ws.data.gone) return v.close();
@@ -831,6 +843,9 @@ export function serve(): Server {
           if (d.view) d.view.message(String(msg));
           else d.queue.push(String(msg));
         } else eventsMessage(ws as any, msg);
+      },
+      drain(ws) {
+        if (ws.data.kind === "view") ws.data.view?.drain();
       },
       close(ws) {
         phoneSockets.delete(ws);

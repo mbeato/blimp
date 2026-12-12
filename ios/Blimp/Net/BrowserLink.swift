@@ -19,16 +19,19 @@ final class BrowserLink {
     private let onText: @MainActor (Data) -> Void
     private let onFrame: @MainActor (Data) -> Void
     private let onState: @MainActor (State) -> Void
+    private let onConnect: @MainActor () -> Void
+    private let encoder = JSONEncoder()
     private var loop: Task<Void, Never>?
     private var task: URLSessionWebSocketTask?
     private var pongDue = false
 
     init(url: URL, onText: @escaping @MainActor (Data) -> Void, onFrame: @escaping @MainActor (Data) -> Void,
-         onState: @escaping @MainActor (State) -> Void) {
+         onState: @escaping @MainActor (State) -> Void, onConnect: @escaping @MainActor () -> Void = {}) {
         self.url = url
         self.onText = onText
         self.onFrame = onFrame
         self.onState = onState
+        self.onConnect = onConnect
     }
 
     func start() {
@@ -45,7 +48,7 @@ final class BrowserLink {
 
     /// Dropped while there's no link: the view sends its size again once it's back.
     func send(_ command: BrowserCommand) {
-        guard let task, let data = try? JSONEncoder().encode(command) else { return }
+        guard let task, let data = try? encoder.encode(command) else { return }
         task.send(.string(String(decoding: data, as: UTF8.self))) { _ in }
     }
 
@@ -57,6 +60,9 @@ final class BrowserLink {
             t.maximumMessageSize = 16 * 1024 * 1024
             task = t
             t.resume()
+            // Send initial size right away so URLSession queues it for the handshake instead of
+            // waiting an extra round-trip for the server's first message.
+            onConnect()
             let pinger = Task { await ping(t) }
             var opened = false
             do {

@@ -185,23 +185,17 @@ public enum BrowserEvent: Sendable, Equatable {
     case focus(editable: Bool)
     case other
 
-    private struct Wire: Decodable {
-        let type: String
-        let width: Double?
-        let height: Double?
-        let editable: Bool?
-    }
-
     public static func decode(_ data: Data) -> BrowserEvent {
-        guard let w = try? JSONDecoder().decode(Wire.self, from: data) else { return .other }
-        switch w.type {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let type = obj["type"] as? String else { return .other }
+        switch type {
         case "frame":
-            guard let width = w.width, let height = w.height else { return .other }
+            guard let width = obj["width"] as? Double, let height = obj["height"] as? Double else { return .other }
             return .frame(width: width, height: height)
         case "info": return (try? JSONDecoder().decode(BrowserInfo.self, from: data)).map { .info($0) } ?? .other
         case "dialog": return (try? JSONDecoder().decode(BrowserDialog.self, from: data)).map { .dialog($0) } ?? .other
         case "dialog-closed": return .dialogClosed
-        case "focus": return .focus(editable: w.editable == true)
+        case "focus": return .focus(editable: (obj["editable"] as? Bool) == true)
         default: return .other
         }
     }

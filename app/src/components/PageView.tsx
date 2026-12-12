@@ -4,7 +4,7 @@ import { serverTabTarget, typedUrl } from "../lib/browser";
 import type { ServerLink } from "../lib/connection";
 import { openWebLink } from "../lib/links";
 import { closePort, openPort } from "../lib/ports";
-import { keyMessage, mouseMessage, ServerView, wheelMessage, type ViewDialog, type ViewInfo } from "../lib/serverview";
+import { InputCoalescer, keyMessage, mouseMessage, ServerView, wheelMessage, type ViewDialog, type ViewInfo } from "../lib/serverview";
 
 // A session Send to session can paste into.
 export type Target = { name: string; title: string };
@@ -46,9 +46,15 @@ export function PageView(props: {
   const [menu, setMenu] = useState<Target[] | null>(null);
   const area = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const cssSizeRef = useRef("");
+  const openRef = useRef(false);
+  const drawnRef = useRef(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const keys = useRef<HTMLTextAreaElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const view = useRef<ServerView | null>(null);
+  const coalescer = useRef<InputCoalescer | null>(null);
   const forwarded = useRef(new Set<number>());
 
   useEffect(() => {
@@ -72,11 +78,16 @@ export function PageView(props: {
   // The page is laid out at the area's width and down to the window's bottom, at this screen's
   // pixel ratio: the terminal below covers the page's bottom rather than resizing it.
   const lastSize = useRef("");
-  const sendSize = () => {
+  const measureSize = () => {
     const r = area.current?.getBoundingClientRect();
     const bottom = area.current?.closest(".wb-right")?.getBoundingClientRect().bottom ?? r?.bottom ?? 0;
-    if (!r || !r.width || bottom <= r.top || !view.current) return;
-    const m = { type: "size", width: Math.round(r.width), height: Math.round(bottom - r.top), scale: window.devicePixelRatio || 1 };
+    if (!r || !r.width || bottom <= r.top) return undefined;
+    return { width: Math.round(r.width), height: Math.round(bottom - r.top), scale: window.devicePixelRatio || 1 };
+  };
+  const sendSize = () => {
+    const s = measureSize();
+    if (!s || !view.current) return;
+    const m = { type: "size", ...s };
     const k = JSON.stringify(m);
     if (k === lastSize.current) return;
     lastSize.current = k;
@@ -89,9 +100,11 @@ export function PageView(props: {
     if (!props.shown || !seen || !api) return;
     // Only the tab on screen wakes, never one in the background.
     if (tab.asleep) return props.onWake();
+    openRef.current = false;
     setState("connecting");
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const v = new ServerView(api.viewUrl(tab.id), {
+    const initial = measureSize();
+    const v = new ServerView(api.viewUrl(tab.id, initial), {
       frame(b, size) {
         const c = canvas.current;
         if (!c) return b.close();
@@ -101,18 +114,34 @@ export function PageView(props: {
         }
         // At the page's size: the canvas's CSS pixels are then the page's, for the mouse.
         const dpr = window.devicePixelRatio || 1;
-        c.style.width = `${size?.width ?? b.width / dpr}px`;
-        c.style.height = `${size?.height ?? b.height / dpr}px`;
-        c.getContext("2d")?.drawImage(b, 0, 0);
+        const w = size?.width ?? b.width / dpr;
+        const h = size?.height ?? b.height / dpr;
+        const css = `${w}x${h}`;
+        if (css !== cssSizeRef.current) {
+          cssSizeRef.current = css;
+          c.style.width = `${w}px`;
+          c.style.height = `${h}px`;
+        }
+        const ctx = (ctxRef.current ??= c.getContext("2d", { alpha: false }));
+        ctx?.drawImage(b, 0, 0);
         b.close();
-        setState("open");
-        setDrawn(true);
+        if (!openRef.current) {
+          openRef.current = true;
+          setState("open");
+        }
+        if (!drawnRef.current) {
+          drawnRef.current = true;
+          setDrawn(true);
+        }
       },
       info: (i) => {
         failures.current = 0;
         setInfo(i);
-        setState("open");
-        askSelection();
+        if (!openRef.current) {
+          openRef.current = true;
+          setState("open");
+        }
+        askSelection(true);
       },
       dialog: (d) => (setDialog(d), setAnswer(d?.defaultPrompt ?? "")),
       // The page's selection, kept selected in the typing field: the Mac's Copy and Cut (the Edit
@@ -127,19 +156,25 @@ export function PageView(props: {
       // Tried again after 1 s, then longer each time in a row it fails, up to 10 s. A tab that's
       // gone leaves the strip (the server stops listing it), and this view with it.
       closed: (reason) => {
+        openRef.current = false;
         setState("lost");
         if (reason === "Tab closed") return;
         const wait = Math.min(10_000, 1000 * 2 ** failures.current++);
         timer = setTimeout(() => setRetry((n) => n + 1), wait);
       },
     });
+    const ic = new InputCoalescer((m) => v.send(m));
     view.current = v;
+    coalescer.current = ic;
     lastSize.current = "";
     sendSize();
     return () => {
       clearTimeout(timer);
+      clearTimeout(copyTimer.current);
+      ic.dispose();
       v.close();
       if (view.current === v) view.current = null;
+      if (coalescer.current === ic) coalescer.current = null;
     };
   }, [props.shown, seen, tab.id, link.api, retry, tab.asleep]);
 
@@ -157,7 +192,7 @@ export function PageView(props: {
     return () => (ro.disconnect(), cancelAnimationFrame(frame));
   }, []);
 
-  const send = (m: object) => view.current?.send(m);
+  const send = (m: object) => (coalescer.current ? coalescer.current.send(m) : view.current?.send(m));
   const go = (text: string) => {
     const to = typedUrl(text);
     if (!to) return;
@@ -168,10 +203,14 @@ export function PageView(props: {
   };
 
   // After anything that may change what's selected, the server says what is (see copied above).
-  // Until it does, there's nothing to copy, rather than what was selected before.
-  const askSelection = () => {
+  // Until it does, there's nothing to copy, rather than what was selected before. Debounced during
+  // plain typing so Runtime.evaluate doesn't stall Chrome's main thread on every keystroke; immediate
+  // after clicks, pastes, cuts, page loads and selection shortcuts (⌘A, Shift+Arrow).
+  const askSelection = (immediate = false) => {
     if (keys.current) keys.current.value = "";
-    send({ type: "copy" });
+    clearTimeout(copyTimer.current);
+    if (immediate) return send({ type: "copy" });
+    copyTimer.current = setTimeout(() => send({ type: "copy" }), 150);
   };
 
   const openOutside = () => {
@@ -296,7 +335,7 @@ export function PageView(props: {
             const move = (ev: MouseEvent) => send(mouseMessage(ev, "mouseMoved", canvasRect()));
             const up = (ev: MouseEvent) => {
               send(mouseMessage(ev, "mouseReleased", canvasRect()));
-              askSelection();
+              askSelection(true);
               window.removeEventListener("mousemove", move);
               window.removeEventListener("mouseup", up);
             };
@@ -323,7 +362,10 @@ export function PageView(props: {
           }}
           onKeyUp={(e) => {
             const m = keyMessage(e.nativeEvent, "up");
-            if (m) (send(m), askSelection());
+            if (!m) return;
+            send(m);
+            const selecting = !!(m.modifiers & 10) && (m.key === "a" || m.key === "A" || m.key.startsWith("Arrow") || m.key === "Home" || m.key === "End");
+            askSelection(selecting);
           }}
           // The Mac's Cut: the selection onto the clipboard here (the field is cleared below, before
           // the Cut itself would copy it), then the page cuts it as Linux does, with Ctrl+X.
@@ -333,10 +375,10 @@ export function PageView(props: {
             if (k.selectionStart === k.selectionEnd) return;
             e.clipboardData.setData("text/plain", k.value.slice(k.selectionStart, k.selectionEnd));
             for (const event of ["rawKeyDown", "keyUp"]) send({ type: "key", event, key: "x", code: "KeyX", keyCode: 88, modifiers: 2 });
-            askSelection();
+            askSelection(true);
           }}
           onCompositionEnd={(e) => {
-            if (e.data) (send({ type: "text", text: e.data }), askSelection());
+            if (e.data) (send({ type: "text", text: e.data }), askSelection(false));
             e.currentTarget.value = "";
           }}
           onInput={(e) => {
@@ -346,12 +388,12 @@ export function PageView(props: {
             // What was typed, not the selection the field holds around it.
             send({ type: "text", text: n.data ?? t.value });
             t.value = "";
-            askSelection();
+            askSelection(false);
           }}
           onPaste={(e) => {
             e.preventDefault();
             const text = e.clipboardData.getData("text/plain");
-            if (text) (send({ type: "text", text }), askSelection());
+            if (text) (send({ type: "text", text }), askSelection(true));
           }}
         />
         {tab.asleep && (

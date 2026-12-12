@@ -76,6 +76,95 @@ export function wheelMessage(e: WheelEvent, rect: DOMRect): MouseMsg {
   return { type: "mouse", event: "mouseWheel", x: e.clientX - rect.left, y: e.clientY - rect.top, button: "none", buttons: 0, clickCount: 0, modifiers: modifiers(e), deltaX: e.deltaX * k, deltaY: e.deltaY * k };
 }
 
+// Coalesces high-frequency pointer moves and trackpad wheel events to animation-frame cadence
+// (leading-edge immediate after idle, then accumulated until the next frame), flushing pending
+// input before discrete events so clicks and drag releases stay in order.
+export class InputCoalescer {
+  private move: MouseMsg | null = null;
+  private wheel: MouseMsg | null = null;
+  private moveCool = false;
+  private wheelCool = false;
+  private raf: number | null = null;
+
+  constructor(
+    private out: (m: object) => void,
+    private schedule: (cb: () => void) => number = (cb) => requestAnimationFrame(cb),
+    private cancel: (id: number) => void = (id) => cancelAnimationFrame(id),
+  ) {}
+
+  send(m: object) {
+    const msg = m as MouseMsg;
+    if (msg.type === "mouse" && msg.event === "mouseMoved") {
+      if (!this.moveCool && !this.move) {
+        this.moveCool = true;
+        this.out(msg);
+        this.arm();
+      } else {
+        this.move = msg;
+        this.arm();
+      }
+      return;
+    }
+    if (msg.type === "mouse" && msg.event === "mouseWheel") {
+      if (!this.wheelCool && !this.wheel) {
+        this.wheelCool = true;
+        this.out(msg);
+        this.arm();
+      } else if (this.wheel) {
+        this.wheel = { ...msg, deltaX: (this.wheel.deltaX ?? 0) + (msg.deltaX ?? 0), deltaY: (this.wheel.deltaY ?? 0) + (msg.deltaY ?? 0) };
+      } else {
+        this.wheel = msg;
+        this.arm();
+      }
+      return;
+    }
+    this.flush();
+    this.out(m);
+  }
+
+  flush() {
+    if (this.raf !== null) {
+      this.cancel(this.raf);
+      this.raf = null;
+    }
+    const move = this.move;
+    const wheel = this.wheel;
+    this.move = null;
+    this.wheel = null;
+    this.moveCool = false;
+    this.wheelCool = false;
+    if (move) this.out(move);
+    if (wheel) this.out(wheel);
+  }
+
+  dispose() {
+    if (this.raf !== null) {
+      this.cancel(this.raf);
+      this.raf = null;
+    }
+    this.move = null;
+    this.wheel = null;
+    this.moveCool = false;
+    this.wheelCool = false;
+  }
+
+  private arm() {
+    if (this.raf !== null) return;
+    this.raf = this.schedule(() => {
+      this.raf = null;
+      const move = this.move;
+      const wheel = this.wheel;
+      this.move = null;
+      this.wheel = null;
+      if (move) this.out(move);
+      if (wheel) this.out(wheel);
+      this.moveCool = !!move;
+      this.wheelCool = !!wheel;
+      if (this.moveCool || this.wheelCool) this.arm();
+    });
+  }
+}
+
 export type ViewHandlers = {
   // size: the page's, in CSS pixels, to draw the frame at (null: not said).
   frame(image: ImageBitmap, size: { width: number; height: number } | null): void;
@@ -85,11 +174,14 @@ export type ViewHandlers = {
   closed(reason: string): void;
 };
 
-// The view socket. Each frame is acked once drawn, so blimpd sends the next.
+// The view socket. Frames decode strictly in order, dropping superseded frames if a newer one
+// arrives mid-decode, and each frame is acked once drawn or dropped so blimpd keeps streaming.
 export class ServerView {
   private ws: WebSocket;
   private done = false;
   private size: { width: number; height: number } | null = null; // the next frame's
+  private decoding = false;
+  private pending: { data: ArrayBuffer; size: { width: number; height: number } | null } | null = null;
 
   constructor(url: string, private h: ViewHandlers) {
     this.ws = new WebSocket(url);
@@ -98,13 +190,12 @@ export class ServerView {
       if (typeof e.data !== "string") {
         const size = this.size;
         this.size = null;
-        createImageBitmap(new Blob([e.data], { type: "image/jpeg" })).then(
-          (b) => {
-            if (!this.done) this.h.frame(b, size);
-            this.send({ type: "ack" });
-          },
-          () => this.send({ type: "ack" }),
-        );
+        if (this.decoding) {
+          if (this.pending) this.send({ type: "ack" });
+          this.pending = { data: e.data, size };
+          return;
+        }
+        this.decode(e.data, size);
         return;
       }
       let m: any;
@@ -122,7 +213,38 @@ export class ServerView {
     this.ws.onclose = (e) => {
       if (!this.done) this.h.closed(e.reason || "Lost the connection");
       this.done = true;
+      this.pending = null;
     };
+  }
+
+  private decode(data: ArrayBuffer, size: { width: number; height: number } | null) {
+    this.decoding = true;
+    createImageBitmap(new Blob([data], { type: "image/jpeg" })).then(
+      (b) => {
+        if (!this.done) {
+          this.h.frame(b, size);
+          this.send({ type: "ack" });
+        } else {
+          b.close();
+        }
+        this.nextDecode();
+      },
+      () => {
+        if (!this.done) this.send({ type: "ack" });
+        this.nextDecode();
+      },
+    );
+  }
+
+  private nextDecode() {
+    if (this.done || !this.pending) {
+      this.pending = null;
+      this.decoding = false;
+      return;
+    }
+    const next = this.pending;
+    this.pending = null;
+    this.decode(next.data, next.size);
   }
 
   send(m: object) {
@@ -132,6 +254,7 @@ export class ServerView {
 
   close() {
     this.done = true;
+    this.pending = null;
     this.ws.close();
   }
 }

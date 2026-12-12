@@ -85,6 +85,10 @@ export function chromeArgs(profileDir: string, ua: string): string[] {
     // view at 1x gets frames scaled down to its size (view.ts), and screenshots come at 2x.
     "--force-device-scale-factor=2",
     "--no-default-browser-check",
+    "--disable-background-timer-throttling",
+    "--disable-renderer-backgrounding",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-ipc-flooding-protection",
     "--disable-blink-features=AutomationControlled",
     `--user-agent=${ua}`,
     "about:blank",

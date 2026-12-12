@@ -428,9 +428,10 @@ export class Api {
     return this.wsUrl(`/sessions/${encodeURIComponent(name)}/chat`, { draft: 1 });
   }
 
-  // A live view of a server browser tab (lib/serverview.ts).
-  viewUrl(id: string) {
-    return this.wsUrl(`/browser/tabs/${encodeURIComponent(id)}/view`);
+  // A live view of a server browser tab (lib/serverview.ts). Initial size rides in the query so
+  // blimpd can start the screencast immediately (older blimpd ignores it and uses the size message).
+  viewUrl(id: string, size?: { width: number; height: number; scale: number }) {
+    return this.wsUrl(`/browser/tabs/${encodeURIComponent(id)}/view`, size ? { w: size.width, h: size.height, scale: size.scale } : {});
   }
 
   openBrowserTab(dir: string, url: string) {

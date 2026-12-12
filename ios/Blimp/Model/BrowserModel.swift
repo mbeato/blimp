@@ -9,8 +9,9 @@ import UIKit
 @Observable @MainActor
 final class BrowserModel {
     let tabId: String
-    private(set) var image: UIImage?
-    /// The page's size (CSS pixels) that `image` shows.
+    /// True once at least one frame has been drawn (only flips once, avoiding 60fps SwiftUI diffs).
+    private(set) var hasFrame = false
+    /// The page's size (CSS pixels) that the last frame shows.
     private(set) var page: CGSize?
     private(set) var info: BrowserInfo?
     private(set) var state: BrowserLink.State = .connecting
@@ -19,24 +20,39 @@ final class BrowserModel {
     /// A text field on the page has focus (after a tap), or Keyboard in the menu.
     var wantsKeyboard = false
 
+    @ObservationIgnored private(set) var lastImage: UIImage?
+    /// Direct CALayer sink on SurfaceView so frames swap textures without re-evaluating SwiftUI.
+    @ObservationIgnored var onImage: (@MainActor (UIImage, CGSize) -> Void)?
     @ObservationIgnored private var link: BrowserLink?
     /// The size the next frame is at (blimpd sends it just before the frame).
     @ObservationIgnored private var next: CGSize?
     /// The page's area on screen, in points: sent on open, again on each reconnect, and when it changes.
     @ObservationIgnored private var size: (width: Int, height: Int)?
     @ObservationIgnored private var resizing: Task<Void, Never>?
-    /// The last frame being decoded: the next waits for it.
-    @ObservationIgnored private var drawing: Task<Void, Never>?
+    /// Single active off-main-thread decode + 1-slot latest pending frame so stale frames are skipped.
+    @ObservationIgnored private var decoding = false
+    @ObservationIgnored private var pending: (Data, CGSize?)?
+    @ObservationIgnored private var decoder: Task<Void, Never>?
 
     init(tabId: String) { self.tabId = tabId }
 
     func start(api: API) {
         guard link == nil else { return }
+        var query: [URLQueryItem] = []
+        if let size {
+            query = [
+                URLQueryItem(name: "w", value: String(size.width)),
+                URLQueryItem(name: "h", value: String(size.height)),
+                URLQueryItem(name: "scale", value: "2"),
+                URLQueryItem(name: "mobile", value: "1"),
+            ]
+        }
         let link = BrowserLink(
-            url: api.socketURL("/browser/tabs/" + tabId + "/view"),
+            url: api.socketURL("/browser/tabs/" + tabId + "/view", query: query),
             onText: { [weak self] data in self?.received(BrowserEvent.decode(data)) },
             onFrame: { [weak self] data in self?.frame(data) },
-            onState: { [weak self] state in self?.changed(state) })
+            onState: { [weak self] state in self?.changed(state) },
+            onConnect: { [weak self] in self?.sendSize() })
         self.link = link
         link.start()
     }
@@ -45,6 +61,10 @@ final class BrowserModel {
         link?.stop()
         link = nil
         resizing?.cancel()
+        decoder?.cancel()
+        decoder = nil
+        pending = nil
+        decoding = false
         wantsKeyboard = false
     }
 
@@ -85,7 +105,12 @@ final class BrowserModel {
 
     private func changed(_ s: BrowserLink.State) {
         state = s
-        if s == .open { sendSize() }
+        if s == .lost || s == .gone {
+            decoder?.cancel()
+            decoder = nil
+            pending = nil
+            decoding = false
+        }
     }
 
     private func received(_ event: BrowserEvent) {
@@ -99,21 +124,40 @@ final class BrowserModel {
         }
     }
 
-    /// Decoded off the main thread, which keeps the keys and fingers (a frame comes with every change while you
-    /// scroll or type), and drawn in the order they came. Acked even when it can't be read, or no frame would come
-    /// again.
+    /// Decoded completely off the main thread (including JPEG parsing and display preparation), coalescing to
+    /// the newest frame if a burst arrives while decoding so CPU isn't spent on stale frames.
     private func frame(_ data: Data) {
         let size = next
-        let before = drawing
-        drawing = Task { [weak self] in
-            let image = await UIImage(data: data)?.byPreparingForDisplay()
-            await before?.value
-            guard let self else { return }
-            if let image {
-                self.image = image
-                page = size ?? CGSize(width: image.size.width / 2, height: image.size.height / 2)
+        next = nil
+        if decoding {
+            if pending != nil { link?.send(.ack) }
+            pending = (data, size)
+            return
+        }
+        decode(data, size: size)
+    }
+
+    private func decode(_ data: Data, size: CGSize?) {
+        decoding = true
+        decoder = Task.detached(priority: .userInitiated) { [weak self] in
+            let image = UIImage(data: data)?.preparingForDisplay()
+            await MainActor.run {
+                guard !Task.isCancelled, let self, self.link != nil else { return }
+                if let image {
+                    let pageSize = size ?? CGSize(width: image.size.width / 2, height: image.size.height / 2)
+                    self.lastImage = image
+                    if self.page != pageSize { self.page = pageSize }
+                    if !self.hasFrame { self.hasFrame = true }
+                    self.onImage?(image, pageSize)
+                }
+                self.link?.send(.ack)
+                if let queued = self.pending {
+                    self.pending = nil
+                    self.decode(queued.0, size: queued.1)
+                } else {
+                    self.decoding = false
+                }
             }
-            link?.send(.ack)
         }
     }
 }
