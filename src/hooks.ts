@@ -30,6 +30,7 @@ import {
   whiteboardFile,
   whiteboardHashOf,
 } from "./siblings";
+import { packPingsContext, pendingPingsFor, pingsFile, pingsOn, readPings } from "./pings";
 
 const EVENTS = ["Notification", "Stop", "UserPromptSubmit", "PostToolUse", "PermissionRequest", "PreToolUse", "Elicitation", "StopFailure"];
 
@@ -144,11 +145,12 @@ export function writeSettings(settingsPath: string, settings: unknown) {
 }
 
 const MAX_WARNED_OVERLAPS = 50;
+const MAX_DELIVERED_PINGS = 50;
 const OVERLAP_REMIND_MS = 30 * 60_000;
 
 // Runs inside Claude or Codex (which zmx started, so ZMX_SESSION names the session). Never fails their
 // turn: any problem is swallowed. Returns optional hookSpecificOutput JSON for stdout when sibling
-// context or a live file-overlap warning should be injected.
+// context, a relevance heads-up, or a live file-overlap warning should be injected.
 export function writeHookStatus(
   input: string,
   session: string | undefined,
@@ -159,6 +161,7 @@ export function writeHookStatus(
   agyDir = antigravityDir(),
   wbFile = whiteboardFile(dirname(statusDir)),
   cfgFile = join(dirname(statusDir), "config.json"),
+  pFile = pingsFile(dirname(statusDir)),
 ): string | undefined {
   let ev: any;
   try {
@@ -247,6 +250,9 @@ export function writeHookStatus(
   let warnedOverlaps: string[] = sameConv && Array.isArray(prev.warnedOverlaps)
     ? prev.warnedOverlaps.filter((k: unknown): k is string => typeof k === "string").slice(-MAX_WARNED_OVERLAPS)
     : [];
+  let deliveredPings: string[] = sameConv && Array.isArray(prev.deliveredPings)
+    ? prev.deliveredPings.filter((k: unknown): k is string => typeof k === "string").slice(-MAX_DELIVERED_PINGS)
+    : [];
 
   const editedPaths =
     ev.hook_event_name === "PostToolUse" && isEditTool(ev.tool_name)
@@ -269,7 +275,7 @@ export function writeHookStatus(
     } catch {}
   }
 
-  // Advisory sibling context & live file-overlap warning (skip for subagents or when disabled/stale).
+  // Advisory sibling context, relevance heads-ups & live file-overlap warning (skip for subagents or when disabled/stale).
   let output: string | undefined;
   if (!agent && (ev.hook_event_name === "UserPromptSubmit" || editedPaths.length > 0)) {
     try {
@@ -277,11 +283,12 @@ export function writeHookStatus(
         const wb = readWhiteboard(wbFile);
         const freshWb = wb && now - wb.updatedAt <= WHITEBOARD_STALE_MS ? wb : undefined;
         const sw = freshWb?.bySession[session];
-        if (ev.hook_event_name === "UserPromptSubmit" && freshWb && (!sw || !sw.siblings.length)) {
-          whiteboardHash = undefined;
-          whiteboardAt = undefined;
-        } else if (sw && sw.siblings.length) {
-          if (ev.hook_event_name === "UserPromptSubmit") {
+        if (ev.hook_event_name === "UserPromptSubmit") {
+          const parts: string[] = [];
+          if (freshWb && (!sw || !sw.siblings.length)) {
+            whiteboardHash = undefined;
+            whiteboardAt = undefined;
+          } else if (sw && sw.siblings.length) {
             const hash = whiteboardHashOf(sw);
             const remind = sw.overlaps.length > 0 && now - (whiteboardAt ?? 0) >= OVERLAP_REMIND_MS;
             if (hash !== whiteboardHash || remind) {
@@ -289,26 +296,42 @@ export function writeHookStatus(
               if (ctx) {
                 whiteboardHash = hash;
                 whiteboardAt = now;
-                output = JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: ctx } });
+                parts.push(ctx);
               }
             }
-          } else if (editedPaths.length) {
-            const warnings: string[] = [];
-            for (const p of editedPaths) {
-              const rel = normalizeRepoPath(p, sw.workRoot);
-              if (!rel) continue;
-              for (const sib of sw.siblings) {
-                if (!sib.files.includes(rel)) continue;
-                const key = `${sib.name}:${rel}`;
-                if (warnedOverlaps.includes(key)) continue;
-                warnedOverlaps.push(key);
-                warnings.push(formatOverlapWarning(sib, rel, !!sib.sameCheckout, now));
+          }
+          if (pingsOn(cfgFile)) {
+            const pending = pendingPingsFor(session, deliveredPings, readPings(pFile), now);
+            if (pending.length) {
+              const packed = packPingsContext(pending, now);
+              if (packed.text) {
+                parts.push(packed.text);
+                for (const id of packed.deliveredIds) {
+                  if (!deliveredPings.includes(id)) deliveredPings.push(id);
+                }
+                if (deliveredPings.length > MAX_DELIVERED_PINGS) deliveredPings = deliveredPings.slice(-MAX_DELIVERED_PINGS);
               }
             }
-            if (warnedOverlaps.length > MAX_WARNED_OVERLAPS) warnedOverlaps = warnedOverlaps.slice(-MAX_WARNED_OVERLAPS);
-            if (warnings.length) {
-              output = JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: warnings.join("\n") } });
+          }
+          if (parts.length) {
+            output = JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: parts.join("\n\n") } });
+          }
+        } else if (editedPaths.length && sw && sw.siblings.length) {
+          const warnings: string[] = [];
+          for (const p of editedPaths) {
+            const rel = normalizeRepoPath(p, sw.workRoot);
+            if (!rel) continue;
+            for (const sib of sw.siblings) {
+              if (!sib.files.includes(rel)) continue;
+              const key = `${sib.name}:${rel}`;
+              if (warnedOverlaps.includes(key)) continue;
+              warnedOverlaps.push(key);
+              warnings.push(formatOverlapWarning(sib, rel, !!sib.sameCheckout, now));
             }
+          }
+          if (warnedOverlaps.length > MAX_WARNED_OVERLAPS) warnedOverlaps = warnedOverlaps.slice(-MAX_WARNED_OVERLAPS);
+          if (warnings.length) {
+            output = JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: warnings.join("\n") } });
           }
         }
       }
@@ -331,6 +354,7 @@ export function writeHookStatus(
       ...(whiteboardHash && { whiteboardHash }),
       ...(whiteboardAt !== undefined && { whiteboardAt }),
       ...(warnedOverlaps.length && { warnedOverlaps }),
+      ...(deliveredPings.length && { deliveredPings }),
       ...failure,
     }),
   );

@@ -50,6 +50,7 @@ import { runRedditKey } from "./feed/reddit";
 import { runSend } from "./send";
 import { serve } from "./server";
 import { formatList, listSessions } from "./sessions";
+import { pingsOn, readPings } from "./pings";
 import { runSiblings } from "./siblings";
 import { runUsage } from "./usage/cli";
 import { runUsageScan } from "./usage/scan";
@@ -129,7 +130,7 @@ if (cmd === "sessions") {
 } else if (cmd === "overview") {
   process.exit(await runOverview());
 } else if (cmd === "siblings") {
-  process.exit(await runSiblings(args));
+  process.exit(await runSiblings(args, pingsOn() ? readPings().pings : []));
 } else if (cmd === "read") {
   process.exit(await runRead(args));
 } else if (cmd === "start") {

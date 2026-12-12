@@ -721,12 +721,35 @@ export function startSiblings(intervalMs = 15_000): () => void {
   };
 }
 
-export function formatSiblingsCli(wb: Whiteboard | undefined, session?: string, now = Date.now()): string {
-  if (!wb || !Object.keys(wb.bySession).length) return "No active sibling sessions sharing a git repository.";
+export type CliPing = {
+  id: string;
+  from: string;
+  fromHarness: Harness;
+  fromBranch?: string;
+  to: string;
+  text: string;
+  at: number;
+  dismissed?: boolean;
+};
+
+const CLI_PING_TTL_MS = 2 * 3600_000;
+
+export function formatSiblingsCli(wb: Whiteboard | undefined, session?: string, now = Date.now(), pings: CliPing[] = []): string {
+  const activePings = pings.filter((p) => !p.dismissed && now - p.at <= CLI_PING_TTL_MS);
+  const pingLinesFor = (target?: string) =>
+    activePings
+      .filter((p) => !target || p.to === target)
+      .map((p) => `  - [${p.from} -> ${p.to}, ${shortAgo(p.at, now)}] ${p.text}`);
+  if (!wb || !Object.keys(wb.bySession).length) {
+    const pl = pingLinesFor(session);
+    return pl.length ? `Active heads-ups:\n${pl.join("\n")}` : "No active sibling sessions sharing a git repository.";
+  }
   if (session) {
     const sw = wb.bySession[session];
-    if (!sw) return `No active siblings in the same repository as ${session}.`;
-    return formatWhiteboardContext(sw, now);
+    const pl = pingLinesFor(session);
+    if (!sw) return pl.length ? `Active heads-ups for ${session}:\n${pl.join("\n")}` : `No active siblings in the same repository as ${session}.`;
+    const base = formatWhiteboardContext(sw, now);
+    return pl.length ? `${base}\n\nHeads-ups:\n${pl.join("\n")}` : base;
   }
   const seenRepos = new Set<string>();
   const blocks: string[] = [];
@@ -748,20 +771,28 @@ export function formatSiblingsCli(wb: Whiteboard | undefined, session?: string, 
     }
     blocks.push(lines.join("\n"));
   }
+  const pl = pingLinesFor();
+  if (pl.length) blocks.push(`Heads-ups:\n${pl.join("\n")}`);
   return blocks.join("\n\n");
 }
 
-export async function runSiblings(argv: string[]): Promise<number> {
+export async function runSiblings(argv: string[], pings: CliPing[] = []): Promise<number> {
   const json = argv.includes("--json");
   const name = argv.find((a) => !a.startsWith("-")) ?? process.env.ZMX_SESSION;
+  const now = Date.now();
   let wb = readWhiteboard();
-  if (!wb || Date.now() - wb.updatedAt > WHITEBOARD_STALE_MS) {
+  if (!wb || now - wb.updatedAt > WHITEBOARD_STALE_MS) {
     wb = await siblingsTick();
   }
+  const activePings = pings.filter((p) => !p.dismissed && now - p.at <= CLI_PING_TTL_MS && (!name || p.to === name));
   if (json) {
-    console.log(JSON.stringify(name ? (wb?.bySession[name] ?? null) : (wb ?? null), null, 2));
+    if (name) {
+      console.log(JSON.stringify(wb?.bySession[name] ? { ...wb.bySession[name], ...(activePings.length && { pings: activePings }) } : activePings.length ? { pings: activePings } : null, null, 2));
+    } else {
+      console.log(JSON.stringify(wb ? { ...wb, ...(activePings.length && { pings: activePings }) } : activePings.length ? { pings: activePings } : null, null, 2));
+    }
     return 0;
   }
-  console.log(formatSiblingsCli(wb, name));
+  console.log(formatSiblingsCli(wb, name, now, activePings));
   return 0;
 }
