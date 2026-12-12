@@ -1,6 +1,6 @@
 [package]
 name = "blimp"
-version = "0.3.43"
+version = "0.3.44"
 description = "Run Claude Code on a remote server"
 license = "MIT"
 edition = "2021"
