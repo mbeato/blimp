@@ -485,6 +485,7 @@ describe("Codex hooks", () => {
 
   test("states: prompt and every tool call are working, a permission request waiting, Stop done", () => {
     const dir = join(tmp, "codex-status");
+    const codexEmpty = join(tmp, "codex-empty");
     const read = () => JSON.parse(readFileSync(join(dir, "cx-1.json"), "utf8")).state;
     const ev = (name: string, extra = {}) => JSON.stringify({ hook_event_name: name, session_id: "t1", ...extra });
     for (const [event, state] of [
@@ -494,11 +495,116 @@ describe("Codex hooks", () => {
       ["Stop", "done"],
       ["PostToolUse", "working"],
     ]) {
-      writeHookStatus(ev(event, { tool_name: "shell" }), "cx-1", dir, true);
+      writeHookStatus(ev(event, { tool_name: "shell" }), "cx-1", dir, true, undefined, codexEmpty);
       expect(read()).toBe(state);
     }
-    writeHookStatus(ev("SessionStart"), "cx-1", dir, true);
+    writeHookStatus(ev("SessionStart"), "cx-1", dir, true, undefined, codexEmpty);
     expect(read()).toBe("working");
+  });
+
+  test("PermissionRequest in auto-approve modes stays working and preserves since; user mode waits", () => {
+    const statusDir = join(tmp, "codex-auto-status");
+    const codexEmpty = join(tmp, "codex-none");
+    const cfgAuto = join(tmp, "codex-cfg-auto");
+    const cfgNever = join(tmp, "codex-cfg-never");
+    const cfgUser = join(tmp, "codex-cfg-user");
+    mkdirSync(cfgAuto, { recursive: true });
+    mkdirSync(cfgNever, { recursive: true });
+    mkdirSync(cfgUser, { recursive: true });
+    writeFileSync(join(cfgAuto, "config.toml"), 'approvals_reviewer = "auto_review"\napproval_policy = "on-request"\n');
+    writeFileSync(join(cfgNever, "config.toml"), 'approval_policy = "never"\n');
+    writeFileSync(join(cfgUser, "config.toml"), 'approvals_reviewer = "user"\napproval_policy = "on-request"\n');
+
+    const rolloutAuto = join(tmp, "rollout-auto.jsonl");
+    const rolloutNever = join(tmp, "rollout-never.jsonl");
+    const rolloutUser = join(tmp, "rollout-user.jsonl");
+    writeFileSync(rolloutAuto, JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "auto_review", approval_policy: "on-request" } }) + "\n");
+    writeFileSync(rolloutNever, JSON.stringify({ type: "turn_context", payload: { approval_policy: "never", approvals_reviewer: "user" } }) + "\n");
+    writeFileSync(rolloutUser, JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "user", approval_policy: "on-request" } }) + "\n");
+
+    const read = (name: string) => JSON.parse(readFileSync(join(statusDir, `${name}.json`), "utf8"));
+    const t0 = 1_800_000_500_000;
+    try {
+      // 1. auto_review from rollout keeps state working and preserves since across the turn
+      setSystemTime(new Date(t0));
+      writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s-auto" }), "cx-auto-rollout", statusDir, true, undefined, cfgUser);
+      setSystemTime(new Date(t0 + 4_000));
+      writeHookStatus(
+        JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s-auto", tool_name: "Bash", transcript_path: rolloutAuto }),
+        "cx-auto-rollout",
+        statusDir,
+        true,
+        undefined,
+        cfgUser,
+      );
+      expect(read("cx-auto-rollout")).toMatchObject({ state: "working", at: t0 + 4_000, since: t0, event: "PermissionRequest" });
+
+      // 2. auto_review from config.toml (no transcript_path) keeps working and preserves since
+      setSystemTime(new Date(t0));
+      writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s-cfg" }), "cx-auto-cfg", statusDir, true, undefined, cfgAuto);
+      setSystemTime(new Date(t0 + 3_000));
+      writeHookStatus(JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s-cfg", tool_name: "Bash" }), "cx-auto-cfg", statusDir, true, undefined, cfgAuto);
+      expect(read("cx-auto-cfg")).toMatchObject({ state: "working", at: t0 + 3_000, since: t0, event: "PermissionRequest" });
+
+      // 3. approval_policy = "never" (from rollout or config.toml) keeps working and preserves since
+      setSystemTime(new Date(t0));
+      writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s-nev" }), "cx-never-rollout", statusDir, true, undefined, cfgUser);
+      setSystemTime(new Date(t0 + 2_000));
+      writeHookStatus(
+        JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s-nev", transcript_path: rolloutNever }),
+        "cx-never-rollout",
+        statusDir,
+        true,
+        undefined,
+        cfgUser,
+      );
+      expect(read("cx-never-rollout")).toMatchObject({ state: "working", at: t0 + 2_000, since: t0 });
+
+      setSystemTime(new Date(t0));
+      writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s-nevc" }), "cx-never-cfg", statusDir, true, undefined, cfgNever);
+      setSystemTime(new Date(t0 + 2_500));
+      writeHookStatus(JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s-nevc" }), "cx-never-cfg", statusDir, true, undefined, cfgNever);
+      expect(read("cx-never-cfg")).toMatchObject({ state: "working", at: t0 + 2_500, since: t0 });
+
+      // 4. permission_mode: "dontAsk" or "bypassPermissions" keeps working and preserves since
+      for (const mode of ["dontAsk", "bypassPermissions"]) {
+        const name = `cx-${mode}`;
+        setSystemTime(new Date(t0));
+        writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: name }), name, statusDir, true, undefined, codexEmpty);
+        setSystemTime(new Date(t0 + 6_000));
+        writeHookStatus(
+          JSON.stringify({ hook_event_name: "PermissionRequest", session_id: name, permission_mode: mode }),
+          name,
+          statusDir,
+          true,
+          undefined,
+          codexEmpty,
+        );
+        expect(read(name)).toMatchObject({ state: "working", at: t0 + 6_000, since: t0 });
+      }
+
+      // 5. approvals_reviewer = "user" (even overriding config auto_review) and default missing config still write waiting and reset since
+      setSystemTime(new Date(t0));
+      writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s-user" }), "cx-user", statusDir, true, undefined, cfgAuto);
+      setSystemTime(new Date(t0 + 5_000));
+      writeHookStatus(
+        JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s-user", transcript_path: rolloutUser }),
+        "cx-user",
+        statusDir,
+        true,
+        undefined,
+        cfgAuto,
+      );
+      expect(read("cx-user")).toMatchObject({ state: "waiting", at: t0 + 5_000, since: t0 + 5_000, event: "PermissionRequest" });
+
+      setSystemTime(new Date(t0));
+      writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s-def" }), "cx-default", statusDir, true, undefined, codexEmpty);
+      setSystemTime(new Date(t0 + 5_000));
+      writeHookStatus(JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s-def" }), "cx-default", statusDir, true, undefined, codexEmpty);
+      expect(read("cx-default")).toMatchObject({ state: "waiting", at: t0 + 5_000, since: t0 + 5_000, event: "PermissionRequest" });
+    } finally {
+      setSystemTime();
+    }
   });
 
   test("StopFailure writes nothing (Codex has no such event)", () => {

@@ -1031,7 +1031,17 @@ describe("live Codex sessions: auto-detection, codexSummary enrichment, and thre
 
       writeFileSync(
         rHook,
-        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { model_context_window: 272_000 } } }) + "\n",
+        JSON.stringify({
+          type: "event_msg",
+          payload: {
+            type: "token_count",
+            info: {
+              model_context_window: 272_000,
+              last_token_usage: { input_tokens: 40_000, cached_input_tokens: 30_000, output_tokens: 2_000, total_tokens: 42_000 },
+              total_token_usage: { total_tokens: 900_000 },
+            },
+          },
+        }) + "\n",
       );
       writeFileSync(rWalk, "{}\n");
       writeFileSync(rCwd, "{}\n");
@@ -1056,7 +1066,7 @@ describe("live Codex sessions: auto-detection, codexSummary enrichment, and thre
       const ins = db.prepare(
         "INSERT INTO threads (id, rollout_path, cwd, title, model, reasoning_effort, tokens_used, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       );
-      ins.run(idHook, rHook, proj, "Fix Codex auth", "gpt-6.2-astra", "ULTRA", 42_000, createdMs, createdMs + 5_000);
+      ins.run(idHook, rHook, proj, "Fix Codex auth", "gpt-6.2-astra", "ULTRA", 900_000, createdMs, createdMs + 5_000);
       ins.run(idMemo, null, projNoCtx, "Read notes/2026-12-11/HANDOFF-a.md and do it", "gpt-6-luna", "high", 15_000, createdMs, createdMs + 9_000);
       ins.run(idCwd, rCwd, projNoCtx, "Auto matched by cwd", "gpt-6.1-terra", "medium", 8_000, createdMs + 1000, createdMs + 12_000);
       db.close();
@@ -1175,6 +1185,143 @@ describe("live Codex sessions: auto-detection, codexSummary enrichment, and thre
         pill: { harness: "codex", text: "Codex sign-in" },
       });
       expect(byName["cx-login"].chat).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("uses last_token_usage for context (never cumulative tokens_used) and treats stale PermissionRequest hooks as working when auto-approving", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-codex-fix-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const codexAutoDir = join(home, "codex-auto");
+      const codexDefaultDir = join(home, "codex-default");
+      const rolloutAutoDir = join(codexAutoDir, "sessions", "2026", "12", "12");
+      const rolloutDefDir = join(codexDefaultDir, "sessions", "2026", "12", "12");
+      mkdirSync(rolloutAutoDir, { recursive: true });
+      mkdirSync(rolloutDefDir, { recursive: true });
+
+      const idAuto = "019c0000-0000-7000-8000-000000000101";
+      const idCompact = "019c0000-0000-7000-8000-000000000102";
+      const idCfgAuto = "019c0000-0000-7000-8000-000000000103";
+      const idUser = "019c0000-0000-7000-8000-000000000104";
+      const idDef = "019c0000-0000-7000-8000-000000000105";
+
+      const rAuto = join(rolloutAutoDir, `rollout-${idAuto}.jsonl`);
+      writeFileSync(
+        rAuto,
+        [
+          JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "auto_review", approval_policy: "on-request", model_context_window: 258_400 } }),
+          JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { model_context_window: 258_400, last_token_usage: { total_tokens: 64_000 }, total_token_usage: { total_tokens: 2_798_323 } } } }),
+        ].join("\n") + "\n",
+      );
+
+      const rCompact = join(rolloutAutoDir, `rollout-${idCompact}.jsonl`);
+      writeFileSync(
+        rCompact,
+        [
+          JSON.stringify({ type: "turn_context", payload: { approval_policy: "never", model_context_window: 258_400 } }),
+          JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { model_context_window: 258_400, last_token_usage: { total_tokens: 200_000 } } } }),
+          JSON.stringify({ type: "compacted" }),
+        ].join("\n") + "\n",
+      );
+
+      const rCfgAuto = join(rolloutAutoDir, `rollout-${idCfgAuto}.jsonl`);
+      writeFileSync(rCfgAuto, "{}\n");
+
+      const rUser = join(rolloutAutoDir, `rollout-${idUser}.jsonl`);
+      writeFileSync(
+        rUser,
+        JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "user", approval_policy: "on-request" } }) + "\n",
+      );
+
+      const rDef = join(rolloutDefDir, `rollout-${idDef}.jsonl`);
+      writeFileSync(rDef, "{}\n");
+
+      // codexAutoDir has config.toml auto_review
+      writeFileSync(join(codexAutoDir, "config.toml"), 'approvals_reviewer = "auto_review"\napproval_policy = "on-request"\n');
+
+      const createdSec = 1_796_000_000;
+      const createdMs = createdSec * 1000;
+      const hookAt = createdMs + 10_000;
+      const since = createdMs + 2_000;
+
+      const makeDb = (dir: string, rows: [string, string, number][]) => {
+        const db = new Database(join(dir, "state_5.sqlite"));
+        db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, tokens_used INTEGER, created_at_ms INTEGER, updated_at_ms INTEGER);");
+        const ins = db.prepare("INSERT INTO threads (id, rollout_path, cwd, tokens_used, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)");
+        for (const [id, rp, tok] of rows) ins.run(id, rp, home, tok, createdMs, createdMs + 5000);
+        db.close();
+      };
+      makeDb(codexAutoDir, [
+        [idAuto, rAuto, 2_798_323],
+        [idCompact, rCompact, 2_798_323],
+        [idCfgAuto, rCfgAuto, 50_000],
+        [idUser, rUser, 50_000],
+      ]);
+      makeDb(codexDefaultDir, [[idDef, rDef, 50_000]]);
+
+      for (const [name, sid] of [
+        ["cx-auto", idAuto],
+        ["cx-compact", idCompact],
+        ["cx-cfg", idCfgAuto],
+        ["cx-user", idUser],
+        ["cx-def", idDef],
+      ]) {
+        writeFileSync(
+          join(home, "status", `${name}.json`),
+          JSON.stringify({ state: "waiting", at: hookAt, since, sessionId: sid, event: "PermissionRequest" }),
+        );
+      }
+
+      const { listSessions } = await import("../src/sessions");
+      const listWith = (zmxOut: string, cxDir: string) =>
+        Object.fromEntries(
+          listSessions(
+            home,
+            zmxOut,
+            join(home, "status"),
+            join(home, "no-memo.json"),
+            {},
+            { since: 0, seen: {} },
+            {},
+            true,
+            false,
+            {},
+            {},
+            join(home, "no-agy"),
+            join(home, "no-conv.json"),
+            join(home, "markers.json"),
+            join(home, "no-kinds.json"),
+            {},
+            join(home, "threads.json"),
+            cxDir,
+          ).map((s) => [s.name, s]),
+        );
+
+      const autoMap = listWith(
+        [
+          `  name=cx-auto\tpid=81\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+          `  name=cx-compact\tpid=82\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+          `  name=cx-cfg\tpid=83\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+          `  name=cx-user\tpid=84\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+        ].join("\n"),
+        codexAutoDir,
+      );
+
+      expect(autoMap["cx-auto"]).toMatchObject({
+        state: "working",
+        stateSince: since,
+        context: { used: 64_000, limit: 258_400 },
+      });
+      expect(autoMap["cx-compact"]).toMatchObject({ state: "working", stateSince: since });
+      expect(autoMap["cx-compact"]).not.toHaveProperty("context");
+      expect(autoMap["cx-cfg"]).toMatchObject({ state: "working", stateSince: since });
+      expect(autoMap["cx-user"]).toMatchObject({ state: "waiting", stateSince: since });
+
+      const defMap = listWith(`  name=cx-def\tpid=85\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`, codexDefaultDir);
+      expect(defMap["cx-def"]).toMatchObject({ state: "waiting", stateSince: since });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

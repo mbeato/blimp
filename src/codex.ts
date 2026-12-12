@@ -25,7 +25,10 @@ export type CodexSummary = {
   model?: string;
   effort?: string;
   tokensUsed?: number;
+  contextUsed?: number;
   contextWindow?: number;
+  approvalsReviewer?: string;
+  approvalPolicy?: string;
   updatedAt?: number;
 };
 
@@ -157,78 +160,229 @@ type ThreadQueryRow = {
   updated_at?: number | null;
 };
 
-const CONTEXT_CHUNK = 64 * 1024;
-const CONTEXT_HEAD = 16 * 1024;
+type RolloutMeta = {
+  contextUsed?: number;
+  contextWindow?: number;
+  approvalsReviewer?: string;
+  approvalPolicy?: string;
+};
+
+type ConfigApprovals = {
+  approvalsReviewer?: string;
+  approvalPolicy?: string;
+};
+
+const CONTEXT_CHUNK = 256 * 1024;
+const CONTEXT_HEAD = 32 * 1024;
 const CONTEXT_CACHE_MAX = 500;
-const contextWindowCache = new Map<string, number | undefined>();
+const rolloutMetaCache = new Map<string, RolloutMeta>();
+const CONFIG_CACHE_MAX = 64;
+const configApprovalsCache = new Map<string, ConfigApprovals>();
 
 function posInt(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : undefined;
 }
 
-function scanContextWindow(text: string): number | undefined {
+function usageTokens(u: unknown): number | undefined {
+  if (!u || typeof u !== "object") return undefined;
+  const r = u as Record<string, unknown>;
+  const total = posInt(r.total_tokens);
+  if (total !== undefined) return total;
+  const input = posInt(r.input_tokens);
+  if (input === undefined) return undefined;
+  return input + (posInt(r.output_tokens) ?? 0);
+}
+
+function scanRolloutMeta(text: string, meta: RolloutMeta, allowContextUsed: boolean): void {
+  let sawCompaction = false;
   const lines = text.split("\n");
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i];
-    if (!line.includes("context_window")) continue;
+    if (
+      !line.includes("token_count") &&
+      !line.includes("token_usage_record") &&
+      !line.includes("turn_context") &&
+      !line.includes("thread_settings_applied") &&
+      !line.includes("session_meta") &&
+      !line.includes("compacted")
+    ) {
+      continue;
+    }
     let o: any;
     try {
       o = JSON.parse(line);
     } catch {
       continue;
     }
-    const p = o?.payload;
+    if (!o || typeof o !== "object") continue;
+
+    if (o.type === "compacted") {
+      if (allowContextUsed && meta.contextUsed === undefined) sawCompaction = true;
+      continue;
+    }
+
+    const p = o.payload;
     if (!p || typeof p !== "object") continue;
-    const win =
-      o.type === "event_msg" && p.type === "token_count"
-        ? posInt(p.info?.model_context_window)
-        : o.type === "session_meta" || o.type === "turn_context"
-          ? (posInt(p.model_context_window) ?? posInt(p.context_window))
-          : undefined;
-    if (win !== undefined) return win;
+
+    if (o.type === "event_msg") {
+      if (p.type === "context_compacted" || p.type === "compacted") {
+        if (allowContextUsed && meta.contextUsed === undefined) sawCompaction = true;
+      } else if (p.type === "token_count") {
+        meta.contextWindow ??= posInt(p.info?.model_context_window);
+        if (allowContextUsed && !sawCompaction && meta.contextUsed === undefined) {
+          meta.contextUsed = usageTokens(p.info?.last_token_usage);
+        }
+      } else if (p.type === "thread_settings_applied") {
+        const ts = p.thread_settings && typeof p.thread_settings === "object" ? p.thread_settings : undefined;
+        meta.approvalsReviewer ??= (strOrUndef(ts?.approvals_reviewer) ?? strOrUndef(p.approvals_reviewer))?.toLowerCase();
+        meta.approvalPolicy ??= (strOrUndef(ts?.approval_policy) ?? strOrUndef(p.approval_policy))?.toLowerCase();
+      }
+    } else if (o.type === "token_usage_record") {
+      if (allowContextUsed && !sawCompaction && meta.contextUsed === undefined) {
+        meta.contextUsed = usageTokens(p.usage);
+      }
+    } else if (o.type === "turn_context") {
+      meta.contextWindow ??= posInt(p.model_context_window) ?? posInt(p.context_window);
+      meta.approvalsReviewer ??= strOrUndef(p.approvals_reviewer)?.toLowerCase();
+      meta.approvalPolicy ??= strOrUndef(p.approval_policy)?.toLowerCase();
+    } else if (o.type === "session_meta") {
+      meta.contextWindow ??= posInt(p.model_context_window) ?? posInt(p.context_window);
+    }
+
+    if (
+      (!allowContextUsed || sawCompaction || meta.contextUsed !== undefined) &&
+      meta.contextWindow !== undefined &&
+      meta.approvalsReviewer !== undefined &&
+      meta.approvalPolicy !== undefined
+    ) {
+      break;
+    }
   }
-  return undefined;
 }
 
-function readRolloutContextWindow(file: string): number | undefined {
+function readRolloutMeta(file: string): RolloutMeta {
   let st;
   try {
     st = statSync(file);
   } catch {
-    return undefined;
+    return {};
   }
-  if (!st.isFile() || st.size === 0) return undefined;
+  if (!st.isFile() || st.size === 0) return {};
   const key = `${file}\0${st.mtimeMs}\0${st.size}`;
-  if (contextWindowCache.has(key)) return contextWindowCache.get(key);
+  const hit = rolloutMetaCache.get(key);
+  if (hit !== undefined) {
+    rolloutMetaCache.delete(key);
+    rolloutMetaCache.set(key, hit);
+    return hit;
+  }
 
-  let found: number | undefined;
+  const meta: RolloutMeta = {};
   try {
     const fd = openSync(file, "r");
     try {
       const tailStart = Math.max(0, st.size - CONTEXT_CHUNK);
-      const tailLen = st.size - tailStart;
+      const readFrom = tailStart > 0 ? tailStart - 1 : 0;
+      const tailLen = st.size - readFrom;
       const buf = Buffer.alloc(tailLen);
-      const n = readSync(fd, buf, 0, tailLen, tailStart);
-      if (n > 0) found = scanContextWindow(buf.subarray(0, n).toString("utf8"));
-      if (found === undefined && tailStart > 0) {
+      const n = readSync(fd, buf, 0, tailLen, readFrom);
+      if (n > 0) {
+        let slice = buf.subarray(0, n);
+        if (tailStart > 0) {
+          if (slice[0] === 10) slice = slice.subarray(1);
+          else {
+            const nl = slice.indexOf(10);
+            slice = nl >= 0 ? slice.subarray(nl + 1) : slice.subarray(slice.length);
+          }
+        }
+        if (slice.length > 0) scanRolloutMeta(slice.toString("utf8"), meta, true);
+      }
+      if (
+        tailStart > 0 &&
+        (meta.contextWindow === undefined || meta.approvalsReviewer === undefined || meta.approvalPolicy === undefined)
+      ) {
         const headLen = Math.min(st.size, CONTEXT_HEAD);
         const headBuf = Buffer.alloc(headLen);
         const hn = readSync(fd, headBuf, 0, headLen, 0);
-        if (hn > 0) found = scanContextWindow(headBuf.subarray(0, hn).toString("utf8"));
+        if (hn > 0) {
+          let slice = headBuf.subarray(0, hn);
+          if (headLen < st.size) {
+            const nl = slice.lastIndexOf(10);
+            if (nl >= 0) slice = slice.subarray(0, nl);
+          }
+          if (slice.length > 0) scanRolloutMeta(slice.toString("utf8"), meta, false);
+        }
       }
     } finally {
       closeSync(fd);
     }
   } catch {
-    found = undefined;
+    // Ignore read errors and cache empty/partial meta for this stat stamp.
   }
 
-  if (contextWindowCache.size >= CONTEXT_CACHE_MAX) {
-    const firstKey = contextWindowCache.keys().next().value;
-    if (firstKey !== undefined) contextWindowCache.delete(firstKey);
+  if (rolloutMetaCache.size >= CONTEXT_CACHE_MAX) {
+    const firstKey = rolloutMetaCache.keys().next().value;
+    if (firstKey !== undefined) rolloutMetaCache.delete(firstKey);
   }
-  contextWindowCache.set(key, found);
-  return found;
+  rolloutMetaCache.set(key, meta);
+  return meta;
+}
+
+export function codexConfigApprovals(dir = codexDir()): ConfigApprovals {
+  const path = join(dir, "config.toml");
+  let st;
+  try {
+    st = statSync(path);
+  } catch {
+    return {};
+  }
+  if (!st.isFile() || st.size === 0) return {};
+  const key = `${path}\0${st.mtimeMs}\0${st.size}`;
+  const hit = configApprovalsCache.get(key);
+  if (hit !== undefined) {
+    configApprovalsCache.delete(key);
+    configApprovalsCache.set(key, hit);
+    return hit;
+  }
+
+  let approvalsReviewer: string | undefined;
+  let approvalPolicy: string | undefined;
+  try {
+    const text = readFileSync(path, "utf8");
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      if (trimmed.startsWith("[")) break;
+      const m = /^([A-Za-z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/.exec(trimmed);
+      if (!m) continue;
+      const k = m[1];
+      const v = strOrUndef(m[2] ?? m[3])?.toLowerCase();
+      if (!v) continue;
+      if (k === "approvals_reviewer") approvalsReviewer = v;
+      else if (k === "approval_policy") approvalPolicy = v;
+    }
+  } catch {
+    return {};
+  }
+
+  const out: ConfigApprovals = {
+    ...(approvalsReviewer && { approvalsReviewer }),
+    ...(approvalPolicy && { approvalPolicy }),
+  };
+  if (configApprovalsCache.size >= CONFIG_CACHE_MAX) {
+    const firstKey = configApprovalsCache.keys().next().value;
+    if (firstKey !== undefined) configApprovalsCache.delete(firstKey);
+  }
+  configApprovalsCache.set(key, out);
+  return out;
+}
+
+export function codexAutoApproves(rolloutPath?: string, dir = codexDir()): boolean {
+  const meta = rolloutPath ? readRolloutMeta(rolloutPath) : undefined;
+  if (meta?.approvalPolicy === "never") return true;
+  if (meta?.approvalsReviewer !== undefined) return meta.approvalsReviewer === "auto_review";
+  const cfg = codexConfigApprovals(dir);
+  const approvalPolicy = meta?.approvalPolicy ?? cfg.approvalPolicy;
+  return approvalPolicy === "never" || cfg.approvalsReviewer === "auto_review";
 }
 
 function strOrUndef(v: unknown): string | undefined {
@@ -242,10 +396,11 @@ function toSummary(row: ThreadQueryRow): CodexSummary {
   const model = strOrUndef(row.model);
   const effort = strOrUndef(row.reasoning_effort)?.toLowerCase();
   const tokensUsed = typeof row.tokens_used === "number" && Number.isFinite(row.tokens_used) && row.tokens_used >= 0 ? row.tokens_used : undefined;
-  const contextWindow =
-    posInt(row.model_context_window) ??
-    posInt(row.context_window) ??
-    (rolloutPath ? readRolloutContextWindow(rolloutPath) : undefined);
+  const meta = rolloutPath ? readRolloutMeta(rolloutPath) : undefined;
+  const contextUsed = meta?.contextUsed;
+  const contextWindow = posInt(row.model_context_window) ?? posInt(row.context_window) ?? meta?.contextWindow;
+  const approvalsReviewer = meta?.approvalsReviewer;
+  const approvalPolicy = meta?.approvalPolicy;
   const ms = typeof row.updated_at_ms === "number" && row.updated_at_ms > 0 ? row.updated_at_ms : 0;
   const sec = typeof row.updated_at === "number" && row.updated_at > 0 ? row.updated_at * 1000 : 0;
   const updatedAt = ms || sec || undefined;
@@ -257,7 +412,10 @@ function toSummary(row: ThreadQueryRow): CodexSummary {
     ...(model && { model }),
     ...(effort && { effort }),
     ...(tokensUsed !== undefined && { tokensUsed }),
+    ...(contextUsed !== undefined && { contextUsed }),
     ...(contextWindow !== undefined && { contextWindow }),
+    ...(approvalsReviewer !== undefined && { approvalsReviewer }),
+    ...(approvalPolicy !== undefined && { approvalPolicy }),
     ...(updatedAt !== undefined && { updatedAt }),
   };
 }

@@ -25,7 +25,7 @@ import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
 import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
-import { codexDir, codexFindSessionForCwd, codexSummary, codexTranscriptPath } from "./codex";
+import { codexAutoApproves, codexDir, codexFindSessionForCwd, codexSummary, codexTranscriptPath } from "./codex";
 import { type Handoffs, type HandoffView, handoffLinks, readHandoffs } from "./handoff";
 import { type Jobs, readJobs } from "./jobs";
 import {
@@ -586,6 +586,17 @@ export function listSessions(
     // A trust question waits from the session's start: it's the first thing Claude shows.
     const trust = !info.sessionId && z.pid > 0 && (isClaude || /\bclaude\b/.test(z.cmd)) ? trustFor(z.name) : undefined;
     let st = trust ? { state: "waiting" as const, stateSince: z.created * 1000 } : deriveState(isCodex ? {} : info, hook, z.created);
+    if (
+      isCodex &&
+      st.state === "waiting" &&
+      hookFresh &&
+      hook.event === "PermissionRequest" &&
+      (cx?.approvalPolicy === "never" ||
+        cx?.approvalsReviewer === "auto_review" ||
+        (!cx?.approvalsReviewer && codexAutoApproves(codexTranscript, codexDataDir)))
+    ) {
+      st = { state: "working", stateSince: st.stateSince };
+    }
     if (isAgy && st.state === "unknown" && agy?.status) {
       if (agy.status === "CASCADE_RUN_STATUS_RUNNING") st = { state: "working", stateSince: agy.updatedAt || undefined };
       else if (agy.status === "CASCADE_RUN_STATUS_IDLE") st = { state: "done", stateSince: agy.updatedAt || undefined };
@@ -663,8 +674,8 @@ export function listSessions(
     const savedEffort = threads[z.name]?.effort?.level ?? (sw?.state === "swapping" ? swappingSnapshot(z.name)?.effort : undefined);
     const effort = savedEffort ?? (isCodex ? cx?.effort : undefined);
     const codexContext =
-      activity && isCodex && cx?.tokensUsed && cx.tokensUsed > 0 && cx?.contextWindow && cx.contextWindow > 0
-        ? { used: cx.tokensUsed, limit: cx.contextWindow }
+      activity && isCodex && cx?.contextUsed && cx.contextUsed > 0 && cx?.contextWindow && cx.contextWindow > 0
+        ? { used: cx.contextUsed, limit: cx.contextWindow }
         : undefined;
     const title =
       savedTitle && (!rawTitle || rawTitle === z.name || rawTitle === "(new session)" || rawTitle.startsWith("Read notes/"))

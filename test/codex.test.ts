@@ -5,6 +5,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   codexAuthFile,
+  codexAutoApproves,
+  codexConfigApprovals,
   codexDir,
   codexFindSessionForCwd,
   codexModelLabel,
@@ -344,7 +346,9 @@ describe("SQLite thread queries and transcript path", () => {
     ]);
 
     expect(codexSummary("c-token", dir)).toMatchObject({ tokensUsed: 50_000, contextWindow: 272_000 });
+    expect(codexSummary("c-token", dir)?.contextUsed).toBeUndefined();
     expect(codexSummary("c-meta", dir)).toMatchObject({ tokensUsed: 12_000, contextWindow: 400_000 });
+    expect(codexSummary("c-meta", dir)?.contextUsed).toBeUndefined();
 
     // Growing file invalidates stat cache and picks up updated model_context_window.
     writeFileSync(
@@ -355,6 +359,268 @@ describe("SQLite thread queries and transcript path", () => {
       ].join("\n") + "\n",
     );
     expect(codexSummary("c-token", dir)?.contextWindow).toBe(1_000_000);
+  });
+
+  test("codexSummary reads contextUsed from last_token_usage or token_usage_record, handles compaction, and never falls back to cumulative tokens", () => {
+    const dir = join(root, "sqlite-context-used");
+    const sessionsDir = join(dir, "sessions");
+    mkdirSync(sessionsDir, { recursive: true });
+
+    const rLastTotal = join(sessionsDir, "r-last-total.jsonl");
+    writeFileSync(
+      rLastTotal,
+      [
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { model_context_window: 258_400, last_token_usage: { input_tokens: 10_000, output_tokens: 1_000, total_tokens: 11_000 }, total_token_usage: { total_tokens: 500_000 } } } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { model_context_window: 258_400, last_token_usage: { input_tokens: 52_000, cached_input_tokens: 40_000, output_tokens: 2_500, total_tokens: 54_500 }, total_token_usage: { total_tokens: 2_798_323 } } } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: null } }),
+      ].join("\n") + "\n",
+    );
+
+    const rInputPlusOutput = join(sessionsDir, "r-io.jsonl");
+    writeFileSync(
+      rInputPlusOutput,
+      JSON.stringify({
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: {
+            model_context_window: 258_400,
+            last_token_usage: { input_tokens: 30_000, cached_input_tokens: 25_000, output_tokens: 1_200 },
+            total_token_usage: { total_tokens: 1_200_000 },
+          },
+        },
+      }) + "\n",
+    );
+
+    const rRecord = join(sessionsDir, "r-record.jsonl");
+    writeFileSync(
+      rRecord,
+      [
+        JSON.stringify({ type: "session_meta", payload: { model_context_window: 200_000 } }),
+        JSON.stringify({ type: "token_usage_record", payload: { usage: { input_tokens: 18_000, output_tokens: 400 } } }),
+      ].join("\n") + "\n",
+    );
+
+    const rTotalOnly = join(sessionsDir, "r-total-only.jsonl");
+    writeFileSync(
+      rTotalOnly,
+      JSON.stringify({
+        type: "event_msg",
+        payload: {
+          type: "token_count",
+          info: { model_context_window: 258_400, total_token_usage: { input_tokens: 900_000, output_tokens: 50_000, total_tokens: 950_000 } },
+        },
+      }) + "\n",
+    );
+
+    const rCompactTop = join(sessionsDir, "r-compact-top.jsonl");
+    writeFileSync(
+      rCompactTop,
+      [
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { model_context_window: 258_400, last_token_usage: { total_tokens: 190_000 } } } }),
+        JSON.stringify({ type: "compacted" }),
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: null } }),
+      ].join("\n") + "\n",
+    );
+
+    const rCompactEvent = join(sessionsDir, "r-compact-event.jsonl");
+    writeFileSync(
+      rCompactEvent,
+      [
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { model_context_window: 258_400, last_token_usage: { total_tokens: 180_000 } } } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "context_compacted" } }),
+      ].join("\n") + "\n",
+    );
+
+    const rCompactThenNew = join(sessionsDir, "r-compact-new.jsonl");
+    writeFileSync(
+      rCompactThenNew,
+      [
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { model_context_window: 258_400, last_token_usage: { total_tokens: 210_000 } } } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "compacted" } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { model_context_window: 258_400, last_token_usage: { total_tokens: 22_000 } } } }),
+      ].join("\n") + "\n",
+    );
+
+    makeStateDb(dir, [
+      { id: "u-last", rollout_path: rLastTotal, tokens_used: 2_798_323 },
+      { id: "u-io", rollout_path: rInputPlusOutput, tokens_used: 1_200_000 },
+      { id: "u-rec", rollout_path: rRecord, tokens_used: 800_000 },
+      { id: "u-total-only", rollout_path: rTotalOnly, tokens_used: 950_000 },
+      { id: "u-compact-top", rollout_path: rCompactTop, tokens_used: 900_000 },
+      { id: "u-compact-ev", rollout_path: rCompactEvent, tokens_used: 900_000 },
+      { id: "u-compact-new", rollout_path: rCompactThenNew, tokens_used: 900_000 },
+    ]);
+
+    expect(codexSummary("u-last", dir)).toMatchObject({ tokensUsed: 2_798_323, contextUsed: 54_500, contextWindow: 258_400 });
+    expect(codexSummary("u-io", dir)).toMatchObject({ tokensUsed: 1_200_000, contextUsed: 31_200, contextWindow: 258_400 });
+    expect(codexSummary("u-rec", dir)).toMatchObject({ tokensUsed: 800_000, contextUsed: 18_400, contextWindow: 200_000 });
+
+    const totalOnly = codexSummary("u-total-only", dir);
+    expect(totalOnly).toMatchObject({ tokensUsed: 950_000, contextWindow: 258_400 });
+    expect(totalOnly?.contextUsed).toBeUndefined();
+
+    expect(codexSummary("u-compact-top", dir)?.contextUsed).toBeUndefined();
+    expect(codexSummary("u-compact-top", dir)?.contextWindow).toBe(258_400);
+    expect(codexSummary("u-compact-ev", dir)?.contextUsed).toBeUndefined();
+    expect(codexSummary("u-compact-new", dir)).toMatchObject({ contextUsed: 22_000, contextWindow: 258_400 });
+  });
+
+  test("codexSummary reads approvalsReviewer and approvalPolicy from turn_context and thread_settings_applied with head fallback", () => {
+    const dir = join(root, "sqlite-approvals");
+    const sessionsDir = join(dir, "sessions");
+    mkdirSync(sessionsDir, { recursive: true });
+
+    const rTurn = join(sessionsDir, "r-turn.jsonl");
+    writeFileSync(
+      rTurn,
+      [
+        JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "USER", approval_policy: "UNTRUSTED", model_context_window: 258_400 } }),
+        JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "AUTO_REVIEW", approval_policy: "ON-REQUEST" } }),
+      ].join("\n") + "\n",
+    );
+
+    const rSettings = join(sessionsDir, "r-settings.jsonl");
+    writeFileSync(
+      rSettings,
+      [
+        JSON.stringify({ type: "event_msg", payload: { type: "thread_settings_applied", thread_settings: { approvals_reviewer: "auto_review", approval_policy: "on-request" } } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "thread_settings_applied", approvals_reviewer: "USER", approval_policy: "never" } }),
+      ].join("\n") + "\n",
+    );
+
+    // >256KB tail of tool output: head provides contextWindow, approvalsReviewer, approvalPolicy,
+    // while stale contextUsed in head is NEVER read.
+    const rLargeNoTailTokens = join(sessionsDir, "r-large-head.jsonl");
+    const bigPad = JSON.stringify({ type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: "x".repeat(70_000) } });
+    writeFileSync(
+      rLargeNoTailTokens,
+      [
+        JSON.stringify({ type: "session_meta", payload: { model_context_window: 258_400 } }),
+        JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "auto_review", approval_policy: "on-request" } }),
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { total_tokens: 5_000 } } } }),
+        bigPad,
+        bigPad,
+        bigPad,
+        bigPad,
+      ].join("\n") + "\n",
+    );
+
+    const rLargeTailTokens = join(sessionsDir, "r-large-tail.jsonl");
+    writeFileSync(
+      rLargeTailTokens,
+      [
+        JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "auto_review", approval_policy: "on-request", model_context_window: 258_400 } }),
+        bigPad,
+        bigPad,
+        bigPad,
+        bigPad,
+        JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: { last_token_usage: { total_tokens: 91_000 } } } }),
+      ].join("\n") + "\n",
+    );
+
+    makeStateDb(dir, [
+      { id: "a-turn", rollout_path: rTurn },
+      { id: "a-settings", rollout_path: rSettings },
+      { id: "a-large-head", rollout_path: rLargeNoTailTokens },
+      { id: "a-large-tail", rollout_path: rLargeTailTokens },
+    ]);
+
+    expect(codexSummary("a-turn", dir)).toMatchObject({
+      contextWindow: 258_400,
+      approvalsReviewer: "auto_review",
+      approvalPolicy: "on-request",
+    });
+    expect(codexSummary("a-settings", dir)).toMatchObject({
+      approvalsReviewer: "user",
+      approvalPolicy: "never",
+    });
+
+    const largeHead = codexSummary("a-large-head", dir);
+    expect(largeHead).toMatchObject({
+      contextWindow: 258_400,
+      approvalsReviewer: "auto_review",
+      approvalPolicy: "on-request",
+    });
+    expect(largeHead?.contextUsed).toBeUndefined();
+
+    expect(codexSummary("a-large-tail", dir)).toMatchObject({
+      contextUsed: 91_000,
+      contextWindow: 258_400,
+      approvalsReviewer: "auto_review",
+      approvalPolicy: "on-request",
+    });
+  });
+
+  test("codexConfigApprovals and codexAutoApproves parse top-level config.toml, ignore sections, and respect rollout overrides", () => {
+    const emptyDir = join(root, "cfg-missing");
+    expect(codexConfigApprovals(emptyDir)).toEqual({});
+    expect(codexAutoApproves(undefined, emptyDir)).toBe(false);
+
+    const cfgDir = join(root, "cfg-auto");
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(
+      join(cfgDir, "config.toml"),
+      [
+        "# top-level settings",
+        "model = 'gpt-6.2-astra'",
+        'approvals_reviewer = "AUTO_REVIEW" # Guardian',
+        "approval_policy = 'on-request' # prompt only when escalated",
+        "",
+        '[projects."/tmp/p"]',
+        'approvals_reviewer = "user"',
+        'approval_policy = "never"',
+      ].join("\n") + "\n",
+    );
+    expect(codexConfigApprovals(cfgDir)).toEqual({ approvalsReviewer: "auto_review", approvalPolicy: "on-request" });
+    expect(codexAutoApproves(undefined, cfgDir)).toBe(true);
+
+    // Keys only inside a [section] are ignored for top-level approvals
+    const secDir = join(root, "cfg-section-only");
+    mkdirSync(secDir, { recursive: true });
+    writeFileSync(
+      join(secDir, "config.toml"),
+      [
+        'model = "gpt-6.2-astra"',
+        "[profiles.guardian]",
+        'approvals_reviewer = "auto_review"',
+        'approval_policy = "never"',
+      ].join("\n") + "\n",
+    );
+    expect(codexConfigApprovals(secDir)).toEqual({});
+    expect(codexAutoApproves(undefined, secDir)).toBe(false);
+
+    // approval_policy = "never" in config auto-approves even if reviewer is user
+    const neverDir = join(root, "cfg-never");
+    mkdirSync(neverDir, { recursive: true });
+    writeFileSync(join(neverDir, "config.toml"), 'approvals_reviewer = "user"\napproval_policy = "never"\n');
+    expect(codexAutoApproves(undefined, neverDir)).toBe(true);
+
+    // user + on-request returns false
+    const userDir = join(root, "cfg-user");
+    mkdirSync(userDir, { recursive: true });
+    writeFileSync(join(userDir, "config.toml"), 'approvals_reviewer = "user"\napproval_policy = "on-request"\n');
+    expect(codexAutoApproves(undefined, userDir)).toBe(false);
+
+    // Rollout overrides config
+    const rolloutUser = join(root, "rollout-user.jsonl");
+    writeFileSync(rolloutUser, JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "user", approval_policy: "on-request" } }) + "\n");
+    expect(codexAutoApproves(rolloutUser, cfgDir)).toBe(false);
+    expect(codexAutoApproves(rolloutUser, neverDir)).toBe(false);
+
+    const rolloutAuto = join(root, "rollout-auto.jsonl");
+    writeFileSync(rolloutAuto, JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "auto_review", approval_policy: "on-request" } }) + "\n");
+    expect(codexAutoApproves(rolloutAuto, userDir)).toBe(true);
+
+    const rolloutNever = join(root, "rollout-never.jsonl");
+    writeFileSync(rolloutNever, JSON.stringify({ type: "turn_context", payload: { approval_policy: "never", approvals_reviewer: "user" } }) + "\n");
+    expect(codexAutoApproves(rolloutNever, userDir)).toBe(true);
+
+    // Partial rollout falls back to config only for missing fields
+    const rolloutPolicyOnly = join(root, "rollout-policy-only.jsonl");
+    writeFileSync(rolloutPolicyOnly, JSON.stringify({ type: "turn_context", payload: { approval_policy: "on-request" } }) + "\n");
+    expect(codexAutoApproves(rolloutPolicyOnly, cfgDir)).toBe(true);
+    expect(codexAutoApproves(rolloutPolicyOnly, neverDir)).toBe(false);
   });
 
   test("codexSummary and codexFindSessionForCwd cache SQLite queries while DB/WAL are unchanged and invalidate on WAL writes", async () => {

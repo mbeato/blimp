@@ -10,6 +10,7 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { codexAutoApproves, codexDir } from "./codex";
 import { promptFromHook } from "./prompt";
 import { blimpDir, claudeDir, isSafeName } from "./sessions";
 
@@ -133,6 +134,7 @@ export function writeHookStatus(
   statusDir = join(blimpDir(), "status"),
   codex = false,
   loginNote = join(dirname(statusDir), "auth-success.json"), // read by accounts/store.ts readLoginNote
+  codexDataDir = codexDir(),
 ) {
   let ev: any;
   try {
@@ -150,8 +152,17 @@ export function writeHookStatus(
     } catch {}
   // The name becomes a file name: "../x" or "a/b" must not write anywhere else.
   if (!session || !isSafeName(session)) return;
-  const state = (codex ? CODEX_STATES : STATES)[ev?.hook_event_name];
+  let state = (codex ? CODEX_STATES : STATES)[ev?.hook_event_name];
   if (!state) return;
+  if (
+    codex &&
+    ev.hook_event_name === "PermissionRequest" &&
+    (ev.permission_mode === "dontAsk" ||
+      ev.permission_mode === "bypassPermissions" ||
+      codexAutoApproves(typeof ev.transcript_path === "string" ? ev.transcript_path : undefined, codexDataDir))
+  ) {
+    state = "working";
+  }
   // Codex has no Notification event or question tool to tell apart.
   if (!codex && ev.hook_event_name === "Notification" && !WAITING_NOTIFICATIONS.includes(ev.notification_type)) return;
   if (!codex && ev.hook_event_name === "PreToolUse" && ev.tool_name !== MATCHERS.PreToolUse) return;
