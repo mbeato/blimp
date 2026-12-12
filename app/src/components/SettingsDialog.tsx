@@ -15,6 +15,7 @@ const sections = {
   Models: "M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10",
   Integrations: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zm7 10v4",
   Assistant: "M10 4Q11 12 19 13 11 14 10 22 9 14 1 13 9 12 10 4ZM19 2v6m-3-3h6",
+  Overlap: "M9 9h11v11H9zM4 4h11v11H4z",
   Updates: "M20 10a8 8 0 1 0-2 8M20 4v6h-6m-2 6V9m-3 3 3-3 3 3",
 };
 type Section = keyof typeof sections;
@@ -139,6 +140,13 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models"; link
               <Assistant key={l.key} link={l} named={props.links.length > 1} />
             ))}
           </section>
+          <section aria-label="Overlap">
+            <h3>Overlap awareness</h3>
+            {props.links.length === 0 && <p className="settings-note">Connect to a server to configure sibling session overlap warnings.</p>}
+            {props.links.map((l) => (
+              <SiblingsToggle key={l.key} link={l} named={props.links.length > 1} />
+            ))}
+          </section>
           <section aria-label="Updates">
             <h3>Updates</h3>
             {check("autoUpdate", "Check for updates automatically", "To check now, choose blimp → Check for Updates…")}
@@ -187,6 +195,47 @@ function Assistant(props: { link: ServerLink; named: boolean }) {
           </button>
         </div>
       )}
+      {error && <p className="settings-error">{error}</p>}
+    </div>
+  );
+}
+
+// One server's live conflict radar & active siblings whiteboard (GET/PUT /siblings).
+// Silently hidden on older blimpd versions that return 404.
+function SiblingsToggle(props: { link: ServerLink; named: boolean }) {
+  const api = props.link.api;
+  const [on, setOn] = useState<boolean | null>(null);
+  const [error, setError] = useState("");
+  const reqId = useRef(0);
+  useEffect(() => {
+    if (!api) return;
+    let live = true;
+    api.siblings().then(
+      (r) => live && setOn(r.on),
+      () => live && setOn(null),
+    );
+    return () => void (live = false);
+  }, [api]);
+  if (!api || on === null) return null;
+  const toggle = (v: boolean) => {
+    const id = ++reqId.current;
+    setOn(v);
+    setError("");
+    api.setSiblings(v).catch((e) => {
+      if (reqId.current !== id) return;
+      setOn(!v);
+      setError(errorText(e));
+    });
+  };
+  return (
+    <div className="models" data-server={props.link.key}>
+      {props.named && <h4 title={props.link.key}>{props.link.name}</h4>}
+      <Row
+        label="Cross-session overlap awareness"
+        note="Warns sessions and shows badges when two live sessions edit the same files or branches in a repo."
+      >
+        <input type="checkbox" aria-label="Cross-session overlap awareness" checked={on} onChange={(e) => toggle(e.target.checked)} />
+      </Row>
       {error && <p className="settings-error">{error}</p>}
     </div>
   );

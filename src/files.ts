@@ -142,6 +142,8 @@ function resolveSecretCache(home: string, dir: string): SecretCache {
     join(dir, "reddit.json"),
     join(dir, "reddit.json.tmp"),
     join(dir, "integrations.json"),
+    join(dir, "whiteboard.json"),
+    join(dir, "whiteboard.json.tmp"),
     join(home, ".config", "zai", "key"),
     join(dir, "secrets"),
     join(dir, "accounts"),

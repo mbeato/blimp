@@ -133,6 +133,18 @@ test("nothing at all", () => {
   expect(overviewText(input())).toBe("Nothing is running, and nothing is unread.");
 });
 
+test("session overlaps and merge conflicts appear on the session line", () => {
+  const line = (o: Partial<Session>) => overviewText(input({ sessions: [s("blimp-1", { stateSince: T - 60_000, ...o })] })).split("\n")[1];
+  expect(
+    line({
+      overlaps: [
+        { with: "codex-1", withTitle: "Fix", withHarness: "codex", withBranch: "eng-1", kind: "file-overlap", files: ["src/a.ts", "src/b.ts"], at: T },
+        { with: "agy-2", withTitle: "Auth", withHarness: "antigravity", withBranch: "eng-2", kind: "merge-conflict", files: ["src/auth.ts"], at: T },
+      ],
+    }),
+  ).toBe('  blimp-1  "blimp-1"  idle, 1m ago | overlaps: codex-1 (2 files) | merge conflict: agy-2 (src/auth.ts)');
+});
+
 test("messages as you:, claude:, tool: and !, a long one cut", () => {
   const list: ChatMessage[] = [
     { id: "1", at: T, role: "user", text: "fix it" },

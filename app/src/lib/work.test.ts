@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { Session } from "./api";
-import { branchLine, place, prWords } from "./work";
+import type { Overlap, Session } from "./api";
+import { branchLine, overlapLabel, overlapSignature, overlapTooltip, place, primaryOverlap, prWords } from "./work";
 
 const s = (name: string, extra: Partial<Session> = {}): Session => ({
   name,
@@ -56,4 +56,24 @@ test("the first open pull request, else the newest; merged and closed say so", (
   expect(prWords({ prs: [] })).toBeUndefined();
   expect(prWords({ branch: "x" })).toBeUndefined();
   expect(prWords(undefined)).toBeUndefined();
+});
+
+test("overlap helpers prioritize merge-conflict over same-checkout over file-overlap and format tooltips", () => {
+  const fileOv: Overlap = { with: "codex-1", withTitle: "Queue", withHarness: "codex", withBranch: "eng-1", kind: "file-overlap", files: ["src/a.ts"], at: 1 };
+  const sameOv: Overlap = { with: "agy-1", withTitle: "UI", withHarness: "antigravity", withBranch: "main", kind: "same-checkout", files: ["src/b.ts"], at: 2 };
+  const confOv: Overlap = { with: "claude-2", withTitle: "Auth", withHarness: "claude", withBranch: "eng-2", kind: "merge-conflict", files: ["src/c.ts"], at: 3 };
+
+  expect(overlapLabel(undefined)).toBeUndefined();
+  expect(overlapLabel([])).toBeUndefined();
+  expect(overlapLabel([fileOv])).toBe("Overlap");
+  expect(overlapLabel([fileOv, sameOv])).toBe("Overlap");
+  expect(primaryOverlap([fileOv, sameOv])?.with).toBe("agy-1");
+  expect(overlapLabel([fileOv, confOv])).toBe("Conflict");
+  expect(primaryOverlap([fileOv, confOv])?.with).toBe("claude-2");
+  expect(overlapTooltip([fileOv, confOv])).toContain("File overlap with codex-1 (Codex, eng-1): src/a.ts");
+  expect(overlapTooltip([fileOv, confOv])).toContain("Merge conflict with claude-2 (Claude, eng-2): src/c.ts");
+  expect(overlapSignature([fileOv])).not.toBe(overlapSignature([fileOv, confOv]));
+  // Order-independent signature so sibling timestamp reordering doesn't reset dismissal
+  expect(overlapSignature([fileOv, confOv])).toBe(overlapSignature([confOv, fileOv]));
+  expect(overlapSignature([{ ...fileOv, files: ["b.ts", "a.ts"] }])).toBe(overlapSignature([{ ...fileOv, files: ["a.ts", "b.ts"] }]));
 });

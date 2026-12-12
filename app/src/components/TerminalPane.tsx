@@ -20,10 +20,11 @@ import { contextMeter, handoffError, handoffNews, handoffWords } from "../lib/ha
 import { RunBar } from "./RunBar";
 import { runBar } from "../lib/runs";
 import { openWebLink } from "../lib/links";
-import { branchLine } from "../lib/work";
+import { branchLine, overlapLabel, overlapTooltip } from "../lib/work";
 import { hasSwitch, pick as pickView, pickedKey, prune as pruneViews, readPicked, viewFor, whyNoChat, type View } from "../lib/chatview";
 import { useSettings } from "../lib/settings";
 import { ChatView } from "./ChatView";
+import { OverlapBanner } from "./OverlapBanner";
 import { ViewSwitch } from "./ViewSwitch";
 import { HarnessLogo, shortPillText } from "./HarnessLogo";
 
@@ -230,6 +231,8 @@ export function TerminalPane(props: {
   const [listWidth, setListWidth] = useState(230);
   // Run bars closed with ×, by their key (lib/runs.ts): until a reply with other commands.
   const [hiddenRuns, setHiddenRuns] = useState<string[]>([]);
+  // Dismissed overlap banner signatures, isolated per session name so switching sessions preserves state.
+  const [dismissedOverlaps, setDismissedOverlaps] = useState<Record<string, string>>({});
   // Chat or Terminal, per split (lib/chatview.ts): the setting, unless a view was picked for the session on
   // this Mac. Every tab and window shares the picks in localStorage, read again before each change so one
   // tab's pick doesn't undo another's. Each server's are kept apart: this pane reads, writes and prunes only its own.
@@ -775,7 +778,7 @@ export function TerminalPane(props: {
           (link.status !== "connected" ? " stale" : "") +
           (drag?.s.name === s.name ? " dragging" : "")
         }
-        title={`${s.kind === "shell" ? "Shell" : sessionTitle(s)}${pill && s.kind !== "shell" ? ` · ${pill.text}` : ""}\n${s.name}${STATE_LABEL[s.state] ? ` · ${STATE_LABEL[s.state]}` : ""}${branchLine(s) ? `\n${branchLine(s)}` : ""}${meter ? `\n${meter.label}` : ""}\nDrag onto the terminal to split, or out of the window; right-click for more`}
+        title={`${s.kind === "shell" ? "Shell" : sessionTitle(s)}${pill && s.kind !== "shell" ? ` · ${pill.text}` : ""}\n${s.name}${STATE_LABEL[s.state] ? ` · ${STATE_LABEL[s.state]}` : ""}${branchLine(s) ? `\n${branchLine(s)}` : ""}${overlapTooltip(s.overlaps) ? `\n${overlapTooltip(s.overlaps)}` : ""}${meter ? `\n${meter.label}` : ""}\nDrag onto the terminal to split, or out of the window; right-click for more`}
         onContextMenu={(e) => openMenu(e, s.name)}
       >
         {confirm === s.name ? (
@@ -875,6 +878,15 @@ export function TerminalPane(props: {
                   </button>
                 </div>
               )}
+              {session?.overlaps?.length ? (
+                <OverlapBanner
+                  key={session.name}
+                  overlaps={session.overlaps}
+                  dismissedSig={dismissedOverlaps[session.name]}
+                  onDismiss={(sig) => setDismissedOverlaps((d) => ({ ...d, [session.name]: sig }))}
+                  onSwitch={props.onPick}
+                />
+              ) : null}
               <div
                 // An agent session's terminal starts below the Run bar's place, bar or not: the bar comes and
                 // goes without resizing the terminal, and covers none of its rows. The strip also has the
@@ -1362,9 +1374,11 @@ function Doing(props: { s: Session; now?: number; onJobs?: (at: DOMRect) => void
   const { s, onJobs } = props;
   // Leave the full line to the waiting state. The model remains in the row's tooltip.
   const pill = s.state === "waiting" ? null : sessionPill(s);
+  const ov = overlapLabel(s.overlaps);
+  const ovTip = overlapTooltip(s.overlaps);
   const words = handoffWords(s) ?? doing(s, !!pill);
   const jobs = jobsWords(s.jobs, props.now);
-  if (!words && !jobs && !pill) return null;
+  if (!words && !jobs && !pill && !ov) return null;
   const hasLeft = !!(words || jobs);
   return (
     <span className={"srow-doing state-" + s.state}>
@@ -1391,6 +1405,16 @@ function Doing(props: { s: Session; now?: number; onJobs?: (at: DOMRect) => void
         </span>
       )}
       {pill && <HarnessPill pill={pill} />}
+      {(hasLeft || pill) && ov && (
+        <span className="srow-sep" aria-hidden>
+          ·
+        </span>
+      )}
+      {ov && (
+        <span className={"overlap-pill" + (ov === "Conflict" ? " conflict" : "")} title={ovTip}>
+          {ov}
+        </span>
+      )}
     </span>
   );
 }

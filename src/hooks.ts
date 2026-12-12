@@ -7,7 +7,7 @@
 // with its time and Claude folder beside the status folder, so blimpd knows a changed login file is a
 // login, not a renewal.
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { antigravityDir, antigravityRootId } from "./antigravity";
@@ -15,6 +15,21 @@ import { codexAutoApproves, codexDir } from "./codex";
 import { codexPromptFromHook } from "./codexprompt";
 import { promptFromHook } from "./prompt";
 import { blimpDir, claudeDir, isSafeName } from "./sessions";
+import {
+  ACTIVE_WINDOW_MS,
+  extractEditedPaths,
+  formatOverlapWarning,
+  formatWhiteboardContext,
+  isEditTool,
+  MAX_TOUCHED_FILES,
+  normalizeRepoPath,
+  readWhiteboard,
+  siblingsOn,
+  type TouchedFile,
+  WHITEBOARD_STALE_MS,
+  whiteboardFile,
+  whiteboardHashOf,
+} from "./siblings";
 
 const EVENTS = ["Notification", "Stop", "UserPromptSubmit", "PostToolUse", "PermissionRequest", "PreToolUse", "Elicitation", "StopFailure"];
 
@@ -128,8 +143,12 @@ export function writeSettings(settingsPath: string, settings: unknown) {
   renameSync(tmp, target);
 }
 
+const MAX_WARNED_OVERLAPS = 50;
+const OVERLAP_REMIND_MS = 30 * 60_000;
+
 // Runs inside Claude or Codex (which zmx started, so ZMX_SESSION names the session). Never fails their
-// turn: any problem is swallowed, and nothing is printed.
+// turn: any problem is swallowed. Returns optional hookSpecificOutput JSON for stdout when sibling
+// context or a live file-overlap warning should be injected.
 export function writeHookStatus(
   input: string,
   session: string | undefined,
@@ -138,7 +157,9 @@ export function writeHookStatus(
   loginNote = join(dirname(statusDir), "auth-success.json"), // read by accounts/store.ts readLoginNote
   codexDataDir = codexDir(),
   agyDir = antigravityDir(),
-) {
+  wbFile = whiteboardFile(dirname(statusDir)),
+  cfgFile = join(dirname(statusDir), "config.json"),
+): string | undefined {
   let ev: any;
   try {
     ev = JSON.parse(input);
@@ -215,14 +236,112 @@ export function writeHookStatus(
     ev.hook_event_name === "StopFailure"
       ? { failure: typeof ev.error === "string" ? ev.error : "unknown", details: cut(ev.error_details), message: cut(ev.last_assistant_message) }
       : undefined;
+  // Preserve sibling tracking state across events in the same conversation; reset on a new sessionId.
+  const sameConv = prev && prev.sessionId === ev.session_id;
+  const now = Date.now();
+  let touchedFiles: TouchedFile[] = sameConv && Array.isArray(prev.touchedFiles)
+    ? prev.touchedFiles.filter((f: any): f is TouchedFile => typeof f?.path === "string" && typeof f?.at === "number" && now - f.at <= ACTIVE_WINDOW_MS)
+    : [];
+  let whiteboardHash: string | undefined = sameConv && typeof prev.whiteboardHash === "string" ? prev.whiteboardHash : undefined;
+  let whiteboardAt: number | undefined = sameConv && typeof prev.whiteboardAt === "number" ? prev.whiteboardAt : undefined;
+  let warnedOverlaps: string[] = sameConv && Array.isArray(prev.warnedOverlaps)
+    ? prev.warnedOverlaps.filter((k: unknown): k is string => typeof k === "string").slice(-MAX_WARNED_OVERLAPS)
+    : [];
+
+  const editedPaths =
+    ev.hook_event_name === "PostToolUse" && isEditTool(ev.tool_name)
+      ? extractEditedPaths(ev.tool_name, ev.tool_input, typeof ev.cwd === "string" ? ev.cwd : undefined)
+      : [];
+  if (editedPaths.length) {
+    const byPath = new Map<string, number>();
+    for (const t of touchedFiles) byPath.set(t.path, t.at);
+    for (const p of editedPaths) byPath.set(p, now);
+    touchedFiles = [...byPath.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, MAX_TOUCHED_FILES)
+      .map(([path, t]) => ({ path, at: t }));
+    // Append-only POSIX O_APPEND log in a sibling dir so parallel Edit/Write hooks never clobber each other.
+    try {
+      const touchedDir = join(dirname(statusDir), "touched");
+      mkdirSync(touchedDir, { recursive: true, mode: 0o700 });
+      const lines = editedPaths.map((p) => JSON.stringify({ path: p, at: now, ...(ev.session_id && { sessionId: ev.session_id }) })).join("\n") + "\n";
+      appendFileSync(join(touchedDir, `${session}.jsonl`), lines, { mode: 0o600 });
+    } catch {}
+  }
+
+  // Advisory sibling context & live file-overlap warning (skip for subagents or when disabled/stale).
+  let output: string | undefined;
+  if (!agent && (ev.hook_event_name === "UserPromptSubmit" || editedPaths.length > 0)) {
+    try {
+      if (siblingsOn(cfgFile)) {
+        const wb = readWhiteboard(wbFile);
+        const freshWb = wb && now - wb.updatedAt <= WHITEBOARD_STALE_MS ? wb : undefined;
+        const sw = freshWb?.bySession[session];
+        if (ev.hook_event_name === "UserPromptSubmit" && freshWb && (!sw || !sw.siblings.length)) {
+          whiteboardHash = undefined;
+          whiteboardAt = undefined;
+        } else if (sw && sw.siblings.length) {
+          if (ev.hook_event_name === "UserPromptSubmit") {
+            const hash = whiteboardHashOf(sw);
+            const remind = sw.overlaps.length > 0 && now - (whiteboardAt ?? 0) >= OVERLAP_REMIND_MS;
+            if (hash !== whiteboardHash || remind) {
+              const ctx = formatWhiteboardContext(sw, now);
+              if (ctx) {
+                whiteboardHash = hash;
+                whiteboardAt = now;
+                output = JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: ctx } });
+              }
+            }
+          } else if (editedPaths.length) {
+            const warnings: string[] = [];
+            for (const p of editedPaths) {
+              const rel = normalizeRepoPath(p, sw.workRoot);
+              if (!rel) continue;
+              for (const sib of sw.siblings) {
+                if (!sib.files.includes(rel)) continue;
+                const key = `${sib.name}:${rel}`;
+                if (warnedOverlaps.includes(key)) continue;
+                warnedOverlaps.push(key);
+                warnings.push(formatOverlapWarning(sib, rel, !!sib.sameCheckout, now));
+              }
+            }
+            if (warnedOverlaps.length > MAX_WARNED_OVERLAPS) warnedOverlaps = warnedOverlaps.slice(-MAX_WARNED_OVERLAPS);
+            if (warnings.length) {
+              output = JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: warnings.join("\n") } });
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ state, at, since, sessionId: ev.session_id, event: ev.hook_event_name, ...(prompt && { prompt }), ...(waitAgent && { agent: waitAgent }), ...(waitCall && { call: waitCall }), ...failure }));
+  writeFileSync(
+    tmp,
+    JSON.stringify({
+      state,
+      at,
+      since,
+      sessionId: ev.session_id,
+      event: ev.hook_event_name,
+      ...(prompt && { prompt }),
+      ...(waitAgent && { agent: waitAgent }),
+      ...(waitCall && { call: waitCall }),
+      ...(touchedFiles.length && { touchedFiles }),
+      ...(whiteboardHash && { whiteboardHash }),
+      ...(whiteboardAt !== undefined && { whiteboardAt }),
+      ...(warnedOverlaps.length && { warnedOverlaps }),
+      ...failure,
+    }),
+  );
   renameSync(tmp, file); // the server never reads half a file
+  return output;
 }
 
 export async function runHook(codex = false) {
   try {
-    writeHookStatus(await Bun.stdin.text(), process.env.ZMX_SESSION, undefined, codex);
+    const out = writeHookStatus(await Bun.stdin.text(), process.env.ZMX_SESSION, undefined, codex);
+    if (out) await Bun.write(Bun.stdout, out + "\n");
   } catch {}
   process.exit(0);
 }

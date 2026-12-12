@@ -46,6 +46,7 @@ import { sessionPorts } from "./ports";
 import { cleanText } from "./prompt";
 import { checkCommand, sendResult, startRun } from "./runs";
 import { markSeen, startSeen } from "./seen";
+import { currentWhiteboard, setSiblingsOn, siblingsOn, siblingsTick, startSiblings } from "./siblings";
 import {
   checkZmxDir,
   blimpDir,
@@ -339,6 +340,15 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     const { on } = ((await req.json()) ?? {}) as Record<string, unknown>;
     if (typeof on !== "boolean") throw new HttpError(400, "on must be true or false");
     await setAssistantOn(on);
+    return new Response(null, { status: 204 });
+  }
+  // Live Conflict Radar & Active Siblings Whiteboard (siblings.ts): toggle + live snapshot.
+  if (path === "/siblings" && get) return Response.json({ on: siblingsOn(), whiteboard: currentWhiteboard() ?? null });
+  if (path === "/siblings" && req.method === "PUT") {
+    const { on } = ((await req.json()) ?? {}) as Record<string, unknown>;
+    if (typeof on !== "boolean") throw new HttpError(400, "on must be true or false");
+    setSiblingsOn(on);
+    if (on) void siblingsTick();
     return new Response(null, { status: 204 });
   }
   // Texting the assistant (messages/): the relay on a Mac, with its own key (serve lets nothing else here).
@@ -852,6 +862,7 @@ export function serve(): Server {
   });
   startFeed(); // off unless {"feed": {"on": true}} in <socket dir>/config.json
   startHandoffs();
+  startSiblings(); // off with {"siblings": false} in <socket dir>/config.json
   startAssistant(); // off unless {"assistant": true} in <socket dir>/config.json
   // Whether the assistant is on, published when it changes: PUT /assistant, `blimpd assistant on | off`, or
   // config.json edited by hand, each within a second.

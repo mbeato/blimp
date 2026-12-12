@@ -33,6 +33,7 @@ describe("assistantSettings", () => {
       "Read(~/.blimp/browser/key)",
       "Read(~/.blimp/apns.p8)",
       "Read(~/.blimp/integrations.json)",
+      "Read(~/.blimp/whiteboard.json)",
       "Read(~/.config/zai/**)",
       "Read(~/.claude/.credentials.json)",
       "Read(~/.codex/auth.json)",
