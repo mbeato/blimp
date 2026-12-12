@@ -113,6 +113,8 @@ test("the chat names the selected session and keeps its controls inside a narrow
   await expect(hints).toContainText("! shell");
   await expect(hints).toBeVisible();
   const row = sessionRow(page, frame);
+  await expect(row.locator(".srow-side .harness-logo")).toBeVisible();
+  await expect(row.locator(".srow-side")).not.toContainText(/Idle|Working/);
   const titleBox = (await row.locator(".srow-title").boundingBox())!;
   expect((await row.locator(".srow-side").boundingBox())!.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
   await page.setViewportSize({ width: 790, height: 680 });

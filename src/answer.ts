@@ -5,6 +5,7 @@
 // typing queue (typing.ts), so they never interleave with a message or another answer.
 
 import { agyAnswer } from "./agyanswer";
+import { codexAnswer } from "./codexanswer";
 import { HttpError } from "./files";
 import { answerKeys, answerSteps, choiceLabel, cleanText, type Expect, type Prompt, parseDialog, parseTrust, screenMeets, trustSteps } from "./prompt";
 import { zmxOutput } from "./sessions";
@@ -19,9 +20,12 @@ const DENY_WAIT = 5000;
 export async function answer(t: Typist, id: string, m: any): Promise<void> {
   const name = t.name;
   if (wasTyped(name, id)) return;
-  // An Antigravity session's approvals and questions, Dismiss and a deny on them, are typed as agy takes them.
-  if ((m.type === "answer" || m.type === "deny" || (m.type === "interrupt" && m.at !== undefined)) && (await findSession(name))?.harness === "antigravity")
-    return agyAnswer(t, id, m);
+  // An Antigravity or Codex session's approvals and questions, Dismiss and a deny on them, are typed as it takes them.
+  if (m.type === "answer" || m.type === "deny" || (m.type === "interrupt" && m.at !== undefined)) {
+    const harness = (await findSession(name))?.harness;
+    if (harness === "antigravity") return agyAnswer(t, id, m);
+    if (harness === "codex") return codexAnswer(t, id, m);
+  }
   if (m.type === "answer" && m.answers !== undefined) {
     // Every question of a dialog: blimpd types it step by step, each after the screen shows its place.
     let steps: { expect: Expect }[] = [];
@@ -139,10 +143,15 @@ const onTrust = (name: string, cursor: "yes" | "no") =>
 export async function answerOnce(name: string, id: string, m: any): Promise<void> {
   const s = await findSession(name);
   if (!s) throw new HttpError(404, `no session named ${name}`);
-  // Before Claude has a conversation, the one thing to answer is its folder trust question.
-  // An Antigravity session has no conversation until its first prompt, and nothing blimpd can answer before then.
-  if (!s.sessionId && s.harness === "antigravity") throw new HttpError(409, "Antigravity hasn't started a conversation yet. Use its terminal.");
-  if (!s.sessionId && !(m.type === "answer" && s.prompt?.kind === "trust")) throw new HttpError(409, "open this session on the Mac");
+  // Before Claude or Antigravity has a conversation, the one thing to answer is its folder trust question.
+  // Codex can also ask to review new hooks before any conversation starts.
+  const preSessionOk =
+    (m.type === "answer" && s.prompt?.kind === "trust") ||
+    (s.harness === "codex" && !!s.prompt?.answerable && (m.type === "answer" || m.type === "deny" || (m.type === "interrupt" && m.at !== undefined)));
+  if (!s.sessionId && !preSessionOk) {
+    if (s.harness === "antigravity") throw new HttpError(409, "Antigravity hasn't started a conversation yet. Use its terminal.");
+    throw new HttpError(409, "open this session on the Mac");
+  }
   const t = typist(name);
   try {
     await answer(t, id, m);

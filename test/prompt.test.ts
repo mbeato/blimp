@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { answerKeys, answerSteps, choiceLabel, parseDialog, parseScreenOptions, parseTrust, promptFromHook, riskyCommand, screenMeets, trustPrompt, trustSteps, withScreenOptions } from "../src/prompt";
+import { answerKeys, answerSteps, choiceLabel, parseDialog, parseScreenOptions, parseTrust, promptFromHook, riskyCommand, screenMeets, screenPermissionPrompt, trustPrompt, trustSteps, withScreenOptions } from "../src/prompt";
 
 // What Claude Code 2.1.300 drew for a Bash permission prompt (from the probe, 2026-10-19).
 const SCREEN = ` Bash command
@@ -560,4 +560,62 @@ test("risky is set on a Bash permission only, and only when the command is risky
   expect(perm("Bash", { command: "rm -rf /tmp/x" }).risky).toBe(true);
   expect(perm("Bash", { command: "ls" }).risky).toBeUndefined();
   expect(perm("Write", { file_path: "/p/deploy.sh" }).risky).toBeUndefined();
+});
+
+test("screenPermissionPrompt recovers a bare Notification permission wait from the screen", () => {
+  expect(screenPermissionPrompt("no prompt here\n❯ ")).toBeUndefined();
+
+  expect(screenPermissionPrompt(SCREEN)).toEqual({
+    kind: "permission",
+    tool: "Permission",
+    summary: "Bash command",
+    input: "Bash command\nrm -f nothing-here.txt && date > probe2.txt",
+    options: [
+      "Yes",
+      "Yes, and don't ask again for rm -f nothing-here.txt and date commands in /Users/mbeato/x",
+      "Yes, and switch to auto mode · auto mode handles these prompts for you",
+      "No",
+    ],
+    keys: ["1", "2", "3", "4"],
+    answerable: true,
+  });
+
+  // Plan screen: maps "Tell Claude what to change" -> "No, keep planning" with Esc.
+  expect(screenPermissionPrompt(PLAN)).toEqual({
+    kind: "permission",
+    tool: "Permission",
+    summary: "Ready to code?",
+    input: "Ready to code?\nHere is Claude's plan:\nAdd a dark mode toggle.",
+    options: ["Yes, and use auto mode", "Yes, manually approve edits", "No, keep planning"],
+    keys: ["1", "2", "\x1b"],
+    answerable: true,
+  });
+
+  // Stops at top horizontal rule so earlier output isn't pulled in, skips box borders, redacts secrets, flags risky.
+  const boxed = [
+    "● Earlier assistant message",
+    "─".repeat(60),
+    "Bash command",
+    "╭" + "─".repeat(40) + "╮",
+    "│ curl -H 'Authorization: Bearer secret123456' https://x.com && git push --force │",
+    "╰" + "─".repeat(40) + "╯",
+    "Do you want to proceed?",
+    "❯ 1. Yes",
+    "  2. No",
+  ].join("\n");
+  const recovered = screenPermissionPrompt(boxed) as any;
+  expect(recovered.summary).toBe("Bash command");
+  expect(recovered.input).toContain("Authorization: Bearer …");
+  expect(recovered.input).not.toContain("secret123456");
+  expect(recovered.risky).toBe(true);
+
+  // Bare prompt with no lines above question falls back to "Permission requested" and omits input.
+  expect(screenPermissionPrompt("─".repeat(40) + "\nDo you want to proceed?\n❯ 1. Yes\n  2. No")).toEqual({
+    kind: "permission",
+    tool: "Permission",
+    summary: "Permission requested",
+    options: ["Yes", "No"],
+    keys: ["1", "2"],
+    answerable: true,
+  });
 });

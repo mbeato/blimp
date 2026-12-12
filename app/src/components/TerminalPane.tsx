@@ -25,6 +25,7 @@ import { hasSwitch, pick as pickView, pickedKey, prune as pruneViews, readPicked
 import { useSettings } from "../lib/settings";
 import { ChatView } from "./ChatView";
 import { ViewSwitch } from "./ViewSwitch";
+import { HarnessLogo, shortPillText } from "./HarnessLogo";
 
 // Things the window reaches into the pane for: ⌘N, a kind of session started from elsewhere
 // (Settings' Codex sign-in), and a session dropped here from another window at (x, y) in the page.
@@ -112,12 +113,10 @@ function sessionPill(s: Session): Pill | null {
   return { harness, text: s.label };
 }
 
-// A running session's row says what it's doing under its title: its state, else its kind; and
-// the pill beside it (omitting redundant "Shell" / "Claude Code" when a pill is shown).
-const doing = (s: Session, hasPill: boolean) => {
-  if (hasPill) return s.state === "done" ? "" : STATE_LABEL[s.state];
-  return STATE_LABEL[s.state] || (s.kind === "shell" ? "Shell" : isClaude(s) ? "Claude Code" : "");
-};
+// A running session's row says when it's waiting on you, else its kind only if no pill is shown
+// ("Working" and "Idle" are omitted because the mark already shows them).
+const doing = (s: Session, hasPill: boolean) =>
+  s.state === "waiting" ? STATE_LABEL.waiting : hasPill ? "" : s.kind === "shell" ? "Shell" : isClaude(s) ? "Claude Code" : "";
 
 // A session being dragged from the list, and where it would land.
 // The row (or split header) being dragged is drawn at the pointer, as grabbed: (dx, dy) from
@@ -1275,7 +1274,12 @@ export function DragGhost(props: { s?: Session; label: string; x: number; y: num
 }
 
 function HarnessPill(props: { pill: Pill }) {
-  return <span className={`harness-pill harness-${props.pill.harness}`}>{props.pill.text}</span>;
+  return (
+    <span className={`harness-pill harness-${props.pill.harness}`} title={props.pill.text}>
+      <HarnessLogo harness={props.pill.harness} />
+      <span>{shortPillText(props.pill)}</span>
+    </span>
+  );
 }
 
 // bar: on a row of the list, a colour is a bar on the row's left edge, clear of the state mark beside the title.
@@ -1358,6 +1362,7 @@ function Doing(props: { s: Session; now?: number; onJobs?: (at: DOMRect) => void
   const pill = s.state === "waiting" ? null : sessionPill(s);
   const words = handoffWords(s) ?? doing(s, !!pill);
   const jobs = jobsWords(s.jobs, props.now);
+  if (!words && !jobs && !pill) return null;
   const hasLeft = !!(words || jobs);
   return (
     <span className={"srow-doing state-" + s.state}>

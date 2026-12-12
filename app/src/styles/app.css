@@ -4568,7 +4568,9 @@ body.dragging-session * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 0 5px;
   border-radius: 4px;
   font-size: 10px;
@@ -4576,6 +4578,17 @@ body.dragging-session * {
   line-height: 15px;
   background: var(--pill-neutral-bg);
   color: var(--pill-neutral-fg);
+}
+
+.harness-pill > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.harness-logo {
+  flex: none;
+  display: block;
 }
 
 .harness-pill.harness-claude {

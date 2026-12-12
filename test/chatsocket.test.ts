@@ -73,8 +73,8 @@ async function previewSession(suffix: string, drafts: boolean, screen: () => str
   }
 }
 
-const until = async (ok: () => boolean, what: string, ms = 3000) => {
-  for (const end = Date.now() + ms; !ok(); await Bun.sleep(25)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+const until = async (ok: () => Promise<boolean> | boolean, what: string, ms = 3000) => {
+  for (const end = Date.now() + ms; !(await ok()); await Bun.sleep(25)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
 };
 const drafts = (sent: any[]) => sent.filter((m) => m.type === "draft");
 
@@ -183,7 +183,7 @@ type Agy = { ws: any; sent: any[]; name: string; sid: string; blimp: string; agy
 async function agySession(
   suffix: string,
   run: (a: Agy) => Promise<void>,
-  o: { drafts?: boolean; screen?: () => string; fresh?: boolean; trusted?: boolean } = {},
+  o: { drafts?: boolean; screen?: () => string; fresh?: boolean; trusted?: boolean; cmd?: string[] } = {},
 ) {
   const zDir = mkdtempSync("/tmp/bz-agy-");
   chmodSync(zDir, 0o700);
@@ -213,7 +213,7 @@ async function agySession(
   const ws: any = { data: chatData(name, o.drafts), send: (raw: string) => sent.push(JSON.parse(raw)), close() {} };
   if (o.screen) ws.data.screen = async () => o.screen!();
   try {
-    Bun.spawnSync([zmxPath(), "attach", name, "cat"], { cwd: work, env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    Bun.spawnSync([zmxPath(), "attach", name, ...(o.cmd ?? ["cat"])], { cwd: work, env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     const pid = Number(/name=\S+\tpid=(\d+)/.exec(Bun.spawnSync([zmxPath(), "list"], { env: zmxEnv() }).stdout.toString())![1]);
     await run({ ws, sent, name, sid, blimp, agy, pid, log });
     expect(transcriptSpy).not.toHaveBeenCalled();
@@ -586,4 +586,180 @@ test("! shell-mode input sends raw '!' then bracketed paste of the command; bare
     expect(keys).toEqual(["!", "\x1b[200~pwd\x1b[201~\r"]);
     expect(sent.at(-1)).toEqual({ type: "ack", id: "ab1" });
   });
+});
+
+test("an Antigravity session with a rendered folder trust prompt accepts answer in chat before sessionId exists", async () => {
+  const trustText = [
+    "Accessing workspace:",
+    "",
+    "/tmp/agy-trust-chat",
+    "",
+    "Do you trust the contents of this project?",
+    "",
+    "Antigravity CLI requires permission to read, edit, and execute files here.",
+    "",
+    "> Yes, I trust this folder",
+    "  No, exit",
+    "",
+    "  ↑/↓ Navigate · enter Confirm",
+  ].join("\n");
+  await agySession(
+    "trust-answer",
+    async ({ ws, sent, name }) => {
+      await until(async () => (await sessions.zmxOutput("history", name)).includes("enter Confirm"), "trust screen");
+      await openChat(ws);
+      expect(sent).toEqual([{ type: "history", messages: [] }]);
+      expect(ws.data.session?.sessionId).toBeUndefined();
+      expect(ws.data.session?.prompt?.kind).toBe("trust");
+
+      const keys = fakeClient(ws);
+      // While trust prompt is rendered on screen, input asks to answer first (not "in the terminal").
+      await chatMessage(ws, JSON.stringify({ type: "input", id: "ti1", text: "hi" }));
+      expect(keys).toEqual([]);
+      expect(sent.at(-1)).toEqual({ type: "error", id: "ti1", error: "Antigravity is asking something. Answer it first." });
+
+      // Answer passes even before sessionId exists.
+      await chatMessage(
+        ws,
+        JSON.stringify({
+          type: "answer",
+          id: "ta1",
+          at: ws.data.session.prompt.at,
+          pick: 0,
+          label: "Yes, I trust this folder",
+        }),
+      );
+      expect(keys).toEqual(["\r"]);
+      expect(sent.at(-1)).toEqual({ type: "ack", id: "ta1" });
+
+      // Also verify the !d.session fallback path accepts answer and rejects input with Antigravity wording.
+      const savedSession = ws.data.session;
+      ws.data.session = undefined;
+      ws.data.find = async () => savedSession;
+      await chatMessage(ws, JSON.stringify({ type: "input", id: "ti2", text: "hi" }));
+      expect(sent.at(-1)).toEqual({ type: "error", id: "ti2", error: "Antigravity is asking something. Answer it first." });
+      await chatMessage(
+        ws,
+        JSON.stringify({
+          type: "answer",
+          id: "ta2",
+          at: savedSession.prompt.at,
+          pick: 0,
+          label: "Yes, I trust this folder",
+        }),
+      );
+      expect(sent.at(-1)).toEqual({ type: "ack", id: "ta2" });
+      expect(keys).toEqual(["\r", "\r"]);
+    },
+    {
+      fresh: true,
+      trusted: false,
+      cmd: [process.execPath, "-e", `process.stdout.write(${JSON.stringify(trustText + "\n")}); process.stdin.resume();`],
+    },
+  );
+});
+
+test("a Codex session accepts answer and interrupt on Hooks need review before sessionId exists, and refuses input while waiting", async () => {
+  const hooksText = (cursor: 1 | 2) =>
+    [
+      "  Hooks need review",
+      "  3 hooks are new or changed.",
+      "  Hooks can run outside the sandbox after you trust them.",
+      "",
+      `${cursor === 1 ? "›" : " "} 1. Review hooks`,
+      `${cursor === 2 ? "›" : " "} 2. Trust all and continue`,
+      "  3. Continue without trusting (hooks won't run)",
+      "",
+      "  enter confirm · esc skip",
+    ].join("\n");
+
+  const zDir = mkdtempSync("/tmp/bz-cx-chat-");
+  chmodSync(zDir, 0o700);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "blimp-chat-codex-")));
+  const blimp = join(root, "blimp");
+  const claude = join(root, "claude");
+  const codex = join(root, "codex");
+  const work = join(root, "work");
+  for (const d of [blimp, join(blimp, "status"), join(claude, "sessions"), codex, work]) mkdirSync(d, { recursive: true });
+  const name = `blimpunit-cxchat-${process.pid}`;
+  writeFileSync(join(blimp, "session-kinds.json"), JSON.stringify({ [name]: "codex" }));
+  const keysLog = join(root, "keys.log");
+  const ptyScript = join(root, "pty.ts");
+  writeFileSync(
+    ptyScript,
+    `
+import { appendFileSync } from "node:fs";
+if (process.stdin.isTTY) process.stdin.setRawMode(true);
+process.stdin.resume();
+process.stdout.write(${JSON.stringify(hooksText(1) + "\n")});
+process.stdin.on("data", (buf) => {
+  const s = buf.toString("utf8");
+  appendFileSync(${JSON.stringify(keysLog)}, s);
+  if (s.includes("2")) process.stdout.write("\\x1b[2J\\x1b[H" + ${JSON.stringify(hooksText(2))} + "\\n");
+});
+setInterval(() => {}, 60_000);
+`,
+  );
+
+  const prev = {
+    ZMX_DIR: process.env.ZMX_DIR,
+    BLIMPD_SOCKET: process.env.BLIMPD_SOCKET,
+    CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
+    CODEX_HOME: process.env.CODEX_HOME,
+  };
+  Object.assign(process.env, {
+    ZMX_DIR: zDir,
+    BLIMPD_SOCKET: join(blimp, "blimpd.sock"),
+    CLAUDE_CONFIG_DIR: claude,
+    CODEX_HOME: codex,
+  });
+  sessions.invalidateZmxListCache();
+
+  const sent: any[] = [];
+  const ws: any = { data: chatData(name), send: (raw: string) => sent.push(JSON.parse(raw)), close() {} };
+  try {
+    Bun.spawnSync([zmxPath(), "attach", name, process.execPath, ptyScript], {
+      cwd: work,
+      env: zmxEnv(),
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    await until(async () => (await sessions.zmxOutput("history", name)).includes("enter confirm"), "codex hooks screen");
+    await openChat(ws);
+    expect(sent).toEqual([{ type: "history", messages: [] }]);
+    expect(ws.data.session?.sessionId).toBeUndefined();
+    expect(ws.data.session?.prompt?.tool).toBe("CodexHooks");
+    const promptAt = ws.data.session.prompt.at;
+
+    // Input is refused while waiting on Hooks need review.
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "ci1", text: "hi" }));
+    expect(sent.at(-1)).toEqual({ type: "error", id: "ci1", error: "Codex is asking something. Answer it first." });
+
+    // Answer before sessionId exists drives 2-step digit -> cursor check -> Enter.
+    await chatMessage(ws, JSON.stringify({ type: "answer", id: "ca1", at: promptAt, pick: 0, label: "Trust all and continue" }));
+    expect(sent.at(-1)).toEqual({ type: "ack", id: "ca1" });
+    await until(() => fs.existsSync(keysLog) && readFileSync(keysLog, "utf8").endsWith("\r"), "2 + Enter");
+    expect(readFileSync(keysLog, "utf8")).toBe("2\r");
+
+    // Also verify the !d.session fallback path allows Codex interrupt (Dismiss) when prompt is answerable.
+    const savedSession = ws.data.session;
+    ws.data.session = undefined;
+    ws.data.find = async () => savedSession;
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "ci2", text: "hi" }));
+    expect(sent.at(-1)).toEqual({ type: "error", id: "ci2", error: "Codex is asking something. Answer it first." });
+    await chatMessage(ws, JSON.stringify({ type: "interrupt", id: "cd1", at: promptAt }));
+    expect(sent.at(-1)).toEqual({ type: "ack", id: "cd1" });
+    await until(() => readFileSync(keysLog, "utf8").endsWith("\x1b"), "Esc written");
+  } finally {
+    await closeChat(ws);
+    Bun.spawnSync([zmxPath(), "kill", name, "--force"], { env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    sessions.invalidateZmxListCache();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    rmSync(zDir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
 });

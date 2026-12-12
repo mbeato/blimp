@@ -28,6 +28,16 @@ public struct Question: Codable, Sendable, Equatable {
     public let header: String?
     public let multiSelect: Bool
     public let options: [QuestionOption]
+    /// Single-choice question whose options have previews on the Mac; blimpd refuses a typed answer on it.
+    public let preview: Bool?
+
+    public init(question: String, header: String? = nil, multiSelect: Bool, options: [QuestionOption], preview: Bool? = nil) {
+        self.question = question
+        self.header = header
+        self.multiSelect = multiSelect
+        self.options = options
+        self.preview = preview
+    }
 }
 
 public struct Prompt: Codable, Sendable, Equatable {

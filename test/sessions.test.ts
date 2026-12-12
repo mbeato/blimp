@@ -1865,4 +1865,541 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
       rmSync(zDir, { recursive: true, force: true });
     }
   });
+
+  test("warmSessionScreens warms Antigravity folder trust and listSessions emits kind: trust (falling back to ANTIGRAVITY_TRUST_NOTE if unrendered)", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-trust-warm-")));
+    const zDir = mkdtempSync(join(tmpdir(), "blimp-agy-trust-zmx-"));
+    chmodSync(zDir, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = zDir;
+
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    const work = join(home, "work");
+    const workBlank = join(home, "work-blank");
+    const workNoHead = join(home, "work-nohead");
+    mkdirSync(work);
+    mkdirSync(workBlank);
+    mkdirSync(workNoHead);
+    const agyDir = join(home, "antigravity");
+    mkdirSync(agyDir, { recursive: true });
+    writeFileSync(join(agyDir, "settings.json"), JSON.stringify({ trustedWorkspaces: [] }));
+
+    const memoFile = join(home, "session-kinds.json");
+    writeFileSync(memoFile, JSON.stringify({ "agy-t1": "antigravity", "agy-t2": "antigravity", "agy-t3": "antigravity" }));
+
+    const createdSec = Math.floor(Date.now() / 1000) - 20;
+    const zmxOut = [
+      `  name=agy-t1\tpid=901\tclients=1\tcreated=${createdSec}\tcwd=${work}\tcmd=agy`,
+      `  name=agy-t2\tpid=902\tclients=1\tcreated=${createdSec}\tcwd=${workBlank}\tcmd=agy`,
+      `  name=agy-t3\tpid=903\tclients=1\tcreated=${createdSec}\tcwd=${workNoHead}\tcmd=agy`,
+    ].join("\n");
+
+    const trustBody = (header?: string) =>
+      [
+        ...(header ? ["Accessing workspace:", "", header, ""] : []),
+        "Do you trust the contents of this project?",
+        "",
+        "Antigravity CLI requires permission to read, edit, and execute files here.",
+        "",
+        "> Yes, I trust this folder",
+        "  No, exit",
+        "",
+        "  ↑/↓ Navigate · enter Confirm",
+      ].join("\n");
+
+    const warmed: string[] = [];
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
+      const args = cmd as string[];
+      if (args[1] === "history") warmed.push(args[2]);
+      if (args[2] === "agy-t1") return fakeProc(trustBody(work));
+      if (args[2] === "agy-t3") return fakeProc(trustBody());
+      return fakeProc("Starting Antigravity...");
+    });
+    const syncSpy = spyOn(Bun, "spawnSync");
+    try {
+      await warmSessionScreens(
+        zmxOut,
+        home,
+        join(home, "status"),
+        agyDir,
+        memoFile,
+        join(home, "no-conv.json"),
+        join(home, "no-kinds.json"),
+      );
+      expect(warmed.sort()).toEqual(["agy-t1", "agy-t2", "agy-t3"]);
+
+      const { listSessions } = await import("../src/sessions");
+      const rows = listSessions(
+        home,
+        zmxOut,
+        join(home, "status"),
+        memoFile,
+        {},
+        { since: 0, seen: {} },
+        {},
+        false,
+        false,
+        {},
+        {},
+        agyDir,
+        join(home, "no-conv.json"),
+        join(home, "no-markers.json"),
+        join(home, "no-kinds.json"),
+      );
+      expect(syncSpy).not.toHaveBeenCalled();
+      const byName = Object.fromEntries(rows.map((r) => [r.name, r]));
+
+      expect(byName["agy-t1"]).toMatchObject({
+        state: "waiting",
+        stateSince: createdSec * 1000,
+        prompt: {
+          kind: "trust",
+          folder: work,
+          options: ["Yes, I trust this folder", "No, exit"],
+          answerable: true,
+          at: createdSec * 1000,
+        },
+      });
+      expect(byName["agy-t1"].note).toBeUndefined();
+
+      expect(byName["agy-t2"]).toMatchObject({
+        state: "waiting",
+        stateSince: createdSec * 1000,
+        note: { status: "question", text: "Asks whether to trust this folder", at: createdSec * 1000 },
+      });
+      expect(byName["agy-t2"].prompt).toBeUndefined();
+
+      // Missing "Accessing workspace:" falls back to z.dir.
+      expect(byName["agy-t3"].prompt).toEqual({
+        kind: "trust",
+        folder: workNoHead,
+        options: ["Yes, I trust this folder", "No, exit"],
+        answerable: true,
+        at: createdSec * 1000,
+      });
+    } finally {
+      spawnSpy.mockRestore();
+      syncSpy.mockRestore();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(home, { recursive: true, force: true });
+      rmSync(zDir, { recursive: true, force: true });
+    }
+  });
+
+  test("warmSessionScreens and listSessions recover a bare Claude Notification(permission_prompt) wait from screen, retrying up to 2s", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-bare-notif-")));
+    const zDir = mkdtempSync(join(tmpdir(), "blimp-bare-notif-zmx-"));
+    chmodSync(zDir, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = zDir;
+
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    const now = Date.now();
+    writeFileSync(join(home, "sessions", "910.json"), JSON.stringify({ sessionId: "s-bare-1", cwd: home, status: "waiting" }));
+    writeFileSync(join(home, "sessions", "911.json"), JSON.stringify({ sessionId: "s-bare-2", cwd: home, status: "waiting" }));
+    writeFileSync(join(home, "status", "bare-ready.json"), JSON.stringify({ state: "waiting", at: now, event: "Notification" }));
+    writeFileSync(join(home, "status", "bare-old.json"), JSON.stringify({ state: "waiting", at: now - 5000, event: "Notification" }));
+    writeFileSync(join(home, "status", "bare-shell.json"), JSON.stringify({ state: "waiting", at: now, event: "Notification" }));
+
+    const zmxOut = [
+      `  name=bare-ready\tpid=910\tclients=1\tcreated=${Math.floor(now / 1000) - 60}\tcwd=${home}\tcmd=claude`,
+      `  name=bare-old\tpid=911\tclients=1\tcreated=${Math.floor(now / 1000) - 60}\tcwd=${home}\tcmd=claude`,
+      `  name=bare-shell\tpid=912\tclients=0\tcreated=${Math.floor(now / 1000) - 60}\tcwd=${home}\tcmd=`,
+    ].join("\n");
+
+    const readyScreen = [
+      "Bash command",
+      "rm -rf /tmp/old-build",
+      "Do you want to proceed?",
+      "❯ 1. Yes",
+      "  2. No",
+    ].join("\n");
+
+    const warmed: string[] = [];
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
+      const args = cmd as string[];
+      if (args[1] === "history") warmed.push(args[2]);
+      return fakeProc(args[2] === "bare-ready" ? readyScreen : "still loading...");
+    });
+    const syncSpy = spyOn(Bun, "spawnSync");
+    try {
+      await warmSessionScreens(
+        zmxOut,
+        home,
+        join(home, "status"),
+        join(home, "no-agy"),
+        join(home, "no-memo.json"),
+        join(home, "no-conv.json"),
+        join(home, "no-kinds.json"),
+      );
+      expect(warmed.sort()).toEqual(["bare-old", "bare-ready"]);
+
+      const { listSessions } = await import("../src/sessions");
+      const list = () =>
+        Object.fromEntries(
+          listSessions(
+            home,
+            zmxOut,
+            join(home, "status"),
+            join(home, "no-memo.json"),
+            {},
+            { since: 0, seen: {} },
+            {},
+            false,
+            false,
+            {},
+            {},
+            join(home, "no-agy"),
+            join(home, "no-conv.json"),
+            join(home, "no-markers.json"),
+            join(home, "no-kinds.json"),
+          ).map((r) => [r.name, r]),
+        );
+
+      const first = list();
+      expect(syncSpy).not.toHaveBeenCalled();
+      expect(first["bare-ready"].prompt).toEqual({
+        kind: "permission",
+        tool: "Permission",
+        summary: "Bash command",
+        input: "Bash command\nrm -rf /tmp/old-build",
+        options: ["Yes", "No"],
+        keys: ["1", "2"],
+        answerable: true,
+        risky: true,
+        at: now,
+      });
+      expect(first["bare-old"].prompt).toBeUndefined();
+      expect(first["bare-shell"].prompt).toBeUndefined();
+
+      // After 2s passed for bare-old, it was cached as undefined so neither warmSessionScreens nor listSessions retries it.
+      warmed.length = 0;
+      await warmSessionScreens(
+        zmxOut,
+        home,
+        join(home, "status"),
+        join(home, "no-agy"),
+        join(home, "no-memo.json"),
+        join(home, "no-conv.json"),
+        join(home, "no-kinds.json"),
+      );
+      expect(warmed).toEqual([]);
+      list();
+      expect(syncSpy).not.toHaveBeenCalled();
+    } finally {
+      spawnSpy.mockRestore();
+      syncSpy.mockRestore();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(home, { recursive: true, force: true });
+      rmSync(zDir, { recursive: true, force: true });
+    }
+  });
+
+  test("warmSessionScreens and listSessions support Codex approvals, Hooks need review, request_user_input, and turn_aborted clearance", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-codex-prompts-")));
+    const zDir = mkdtempSync(join(tmpdir(), "blimp-codex-prompts-zmx-"));
+    chmodSync(zDir, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = zDir;
+
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    const codexDataDir = join(home, "codex");
+    const rolloutDir = join(codexDataDir, "sessions", "2026", "12", "12");
+    mkdirSync(rolloutDir, { recursive: true });
+
+    const now = Date.now();
+    const createdSec = Math.floor(now / 1000) - 60;
+    const hookAt = now;
+    const qAt = now - 1000;
+
+    const idPerm = "019c0000-0000-7000-8000-000000000201";
+    const idBare = "019c0000-0000-7000-8000-000000000202";
+    const idQuestion = "019c0000-0000-7000-8000-000000000203";
+    const idAborted = "019c0000-0000-7000-8000-000000000204";
+
+    const rPerm = join(rolloutDir, `rollout-${idPerm}.jsonl`);
+    const rBare = join(rolloutDir, `rollout-${idBare}.jsonl`);
+    const rQuestion = join(rolloutDir, `rollout-${idQuestion}.jsonl`);
+    const rAborted = join(rolloutDir, `rollout-${idAborted}.jsonl`);
+    writeFileSync(rPerm, "{}\n");
+    writeFileSync(rBare, "{}\n");
+    writeFileSync(
+      rQuestion,
+      JSON.stringify({
+        timestamp: new Date(qAt).toISOString(),
+        type: "response_item",
+        payload: {
+          type: "function_call",
+          call_id: "call_q1",
+          name: "request_user_input",
+          arguments: JSON.stringify({
+            questions: [
+              {
+                id: "env",
+                header: "Target",
+                question: "Which environment?",
+                options: [
+                  { label: "Staging", description: "Safe sandbox" },
+                  { label: "Production", description: "Live users" },
+                ],
+              },
+            ],
+          }),
+        },
+      }) + "\n",
+    );
+    writeFileSync(
+      rAborted,
+      JSON.stringify({
+        timestamp: new Date(hookAt + 200).toISOString(),
+        type: "event_msg",
+        payload: { type: "turn_aborted", reason: "interrupted" },
+      }) + "\n",
+    );
+
+    const db = new Database(join(codexDataDir, "state_5.sqlite"));
+    db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, updated_at_ms INTEGER);");
+    const ins = db.prepare("INSERT INTO threads (id, rollout_path, cwd, updated_at_ms) VALUES (?, ?, ?, ?)");
+    for (const [id, rp] of [
+      [idPerm, rPerm],
+      [idBare, rBare],
+      [idQuestion, rQuestion],
+      [idAborted, rAborted],
+    ]) {
+      ins.run(id, rp, home, now);
+    }
+    db.close();
+
+    writeFileSync(
+      join(home, "status", "cx-perm.json"),
+      JSON.stringify({
+        state: "waiting",
+        at: hookAt,
+        since: hookAt,
+        sessionId: idPerm,
+        event: "PermissionRequest",
+        prompt: {
+          kind: "permission",
+          tool: "Bash",
+          summary: "Ran `curl -sI https://example.com`",
+          input: "curl -sI https://example.com",
+          options: ["Yes, proceed", "No"],
+          keys: ["1", "\x1b"],
+          answerable: true,
+        },
+      }),
+    );
+    writeFileSync(
+      join(home, "status", "cx-bare.json"),
+      JSON.stringify({ state: "waiting", at: hookAt, since: hookAt, sessionId: idBare, event: "PermissionRequest" }),
+    );
+    writeFileSync(
+      join(home, "status", "cx-question.json"),
+      JSON.stringify({ state: "working", at: qAt - 500, since: qAt - 500, sessionId: idQuestion, event: "PreToolUse" }),
+    );
+    writeFileSync(
+      join(home, "status", "cx-aborted.json"),
+      JSON.stringify({ state: "waiting", at: hookAt, since: hookAt, sessionId: idAborted, event: "PermissionRequest" }),
+    );
+
+    const zmxOut = [
+      `  name=cx-perm\tpid=501\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+      `  name=cx-bare\tpid=502\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+      `  name=cx-hooks\tpid=503\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+      `  name=cx-question\tpid=504\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+      `  name=cx-aborted\tpid=505\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+    ].join("\n");
+
+    const approvalScreen = [
+      "  Would you like to run the following command?",
+      "    Environment: local",
+      "    $ curl -sI https://example.com",
+      "",
+      "› 1. Yes, proceed (y)",
+      "  2. Yes, and don't ask again for commands that start with `curl -sI https://example.com` (p)",
+      "  3. No, and tell Codex what to do differently (esc)",
+      "",
+      "  Press enter to confirm or esc to cancel",
+    ].join("\n");
+    const hooksScreen = [
+      "  Hooks need review",
+      "  3 hooks are new or changed.",
+      "  Hooks can run outside the sandbox after you trust them.",
+      "",
+      "› 1. Review hooks",
+      "  2. Trust all and continue",
+      "  3. Continue without trusting (hooks won't run)",
+      "",
+      "  enter confirm · esc skip",
+    ].join("\n");
+    const questionScreen = [
+      "  Question 1/1 (1 unanswered)",
+      "  Which environment?",
+      "",
+      "  › 1. Staging     Safe sandbox",
+      "    2. Production  Live users",
+      "    3. None of the above  Optionally, add details in notes (tab)",
+      "",
+      "  tab to add notes | enter to submit answer | esc to interrupt",
+    ].join("\n");
+
+    const warmed: string[] = [];
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
+      const args = cmd as string[];
+      if (args[1] === "history") warmed.push(args[2]);
+      const screen =
+        args[2] === "cx-perm" || args[2] === "cx-bare"
+          ? approvalScreen
+          : args[2] === "cx-hooks"
+            ? hooksScreen
+            : args[2] === "cx-question"
+              ? questionScreen
+              : "";
+      return fakeProc(screen);
+    });
+    const syncSpy = spyOn(Bun, "spawnSync");
+    try {
+      await warmSessionScreens(
+        zmxOut,
+        home,
+        join(home, "status"),
+        join(home, "no-agy"),
+        join(home, "no-memo.json"),
+        join(home, "no-conv.json"),
+        join(home, "no-kinds.json"),
+        codexDataDir,
+      );
+      expect(warmed.sort()).toEqual(["cx-bare", "cx-hooks", "cx-perm", "cx-question"]);
+
+      const { listSessions } = await import("../src/sessions");
+      const list = () =>
+        Object.fromEntries(
+          listSessions(
+            home,
+            zmxOut,
+            join(home, "status"),
+            join(home, "no-memo.json"),
+            {},
+            { since: 0, seen: {} },
+            {},
+            false,
+            false,
+            {},
+            {},
+            join(home, "no-agy"),
+            join(home, "no-conv.json"),
+            join(home, "no-markers.json"),
+            join(home, "no-kinds.json"),
+            {},
+            join(home, "no-threads.json"),
+            codexDataDir,
+          ).map((r) => [r.name, r]),
+        );
+
+      const first = list();
+      expect(syncSpy).not.toHaveBeenCalled();
+
+      expect(first["cx-perm"]).toMatchObject({
+        state: "waiting",
+        prompt: {
+          kind: "permission",
+          tool: "Bash",
+          summary: "Ran `curl -sI https://example.com`",
+          input: "curl -sI https://example.com",
+          options: [
+            "Yes, proceed",
+            "Yes, and don't ask again for commands that start with `curl -sI https://example.com`",
+            "No, cancel",
+          ],
+          keys: ["1", "2", "\x1b"],
+          answerable: true,
+          at: hookAt,
+        },
+      });
+
+      expect(first["cx-bare"]).toMatchObject({
+        state: "waiting",
+        prompt: {
+          kind: "permission",
+          tool: "Codex",
+          summary: "Would you like to run the following command?",
+          options: [
+            "Yes, proceed",
+            "Yes, and don't ask again for commands that start with `curl -sI https://example.com`",
+            "No, cancel",
+          ],
+          keys: ["1", "2", "\x1b"],
+          answerable: true,
+          at: hookAt,
+        },
+      });
+
+      expect(first["cx-hooks"]).toMatchObject({
+        state: "waiting",
+        stateSince: createdSec * 1000,
+        prompt: {
+          kind: "permission",
+          tool: "CodexHooks",
+          summary: "Hooks need review",
+          input: "3 hooks are new or changed.\nHooks can run outside the sandbox after you trust them.",
+          options: ["Trust all and continue", "Continue without trusting"],
+          keys: ["2", "3"],
+          answerable: true,
+          at: createdSec * 1000,
+        },
+      });
+
+      expect(first["cx-question"]).toMatchObject({
+        state: "waiting",
+        stateSince: qAt,
+        prompt: {
+          kind: "question",
+          answerable: true,
+          at: qAt,
+          questions: [
+            {
+              question: "Which environment?",
+              header: "Target",
+              multiSelect: false,
+              options: [
+                { label: "Staging", description: "Safe sandbox" },
+                { label: "Production", description: "Live users" },
+              ],
+            },
+          ],
+        },
+      });
+
+      expect(first["cx-aborted"]).toMatchObject({
+        state: "done",
+        stateSince: hookAt + 200,
+      });
+      expect(first["cx-aborted"].prompt).toBeUndefined();
+
+      // Once function_call_output lands, cx-question returns to working with no prompt.
+      appendFileSync(
+        rQuestion,
+        JSON.stringify({
+          timestamp: new Date(qAt + 1000).toISOString(),
+          type: "response_item",
+          payload: { type: "function_call_output", call_id: "call_q1", output: "{}" },
+        }) + "\n",
+      );
+      const afterOutput = list();
+      expect(afterOutput["cx-question"].state).toBe("working");
+      expect(afterOutput["cx-question"].prompt).toBeUndefined();
+    } finally {
+      spawnSpy.mockRestore();
+      syncSpy.mockRestore();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(home, { recursive: true, force: true });
+      rmSync(zDir, { recursive: true, force: true });
+    }
+  });
 });

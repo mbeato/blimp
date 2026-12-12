@@ -35,6 +35,25 @@ let sessionJSON = """
     #expect(p.questions?.first?.options.first?.description == "r")
 }
 
+@Test func questionDecodesOptionalPreviewFlag() throws {
+    let withPreview = #"{"question":"Pick a layout","multiSelect":false,"preview":true,"options":[{"label":"Compact"},{"label":"Wide"}]}"#
+    let withoutPreview = #"{"question":"Color?","multiSelect":false,"options":[{"label":"Red"},{"label":"Green"}]}"#
+    let qPreview = try JSONDecoder().decode(Question.self, from: Data(withPreview.utf8))
+    let qPlain = try JSONDecoder().decode(Question.self, from: Data(withoutPreview.utf8))
+    #expect(qPreview.preview == true)
+    #expect(qPlain.preview == nil)
+
+    let promptJSON = #"{"kind":"question","answerable":true,"at":7,"questions":[\#(withPreview)]}"#
+    let p = try JSONDecoder().decode(Prompt.self, from: Data(promptJSON.utf8))
+    #expect(p.questions?.first?.preview == true)
+    #expect(p.singleChoice)
+
+    let initDefault = Question(question: "Color?", multiSelect: false, options: [QuestionOption(label: "Red", description: nil)])
+    let initPreview = Question(question: "Layout?", header: "Layout", multiSelect: false, options: [QuestionOption(label: "Compact", description: nil)], preview: true)
+    #expect(initDefault.preview == nil)
+    #expect(initPreview.preview == true)
+}
+
 @Test func decodesAFolderTrustPrompt() throws {
     let json = #"{"name":"blimp-1","created":1792445000,"dir":"/home/u/blimp","kind":"claude","title":"(new session)","state":"waiting","stateSince":1792445000000,"prompt":{"kind":"trust","folder":"/home/u/blimp","options":["Yes, I trust this folder","No, exit"],"answerable":true,"at":1792445000000}}"#
     let s = try JSONDecoder().decode(Session.self, from: Data(json.utf8))

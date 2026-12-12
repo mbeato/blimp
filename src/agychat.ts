@@ -13,6 +13,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { antigravityDir, parseAntigravityTime } from "./antigravity";
+import { parseAgyQuestions } from "./agyprompt";
 import { type AgentInfo, cap, type ChatMessage, type ChatScan, cut, newScan, num, rel, str, type ToolMessage } from "./chat";
 import { diffFromAgyToolInput } from "./chatdiff";
 import { costOf, readPrices } from "./usage/prices";
@@ -67,7 +68,8 @@ export function agyToolSummary(name: string, args: any, dir: string): string {
     case "send_message":
       return "Sent a message";
     case "ask_question": {
-      const n = Array.isArray(args?.questions) ? args.questions.length : 1;
+      const qs = parseAgyQuestions(args?.questions);
+      const n = qs ? qs.length : 1;
       return n > 1 ? `Asked ${n} questions` : "Asked a question";
     }
     case "call_mcp_tool":
