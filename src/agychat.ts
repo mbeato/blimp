@@ -13,7 +13,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { antigravityDir, parseAntigravityTime } from "./antigravity";
-import { type AgentInfo, cap, type ChatMessage, type ChatScan, cut, newScan, rel, str, type ToolMessage } from "./chat";
+import { type AgentInfo, cap, type ChatMessage, type ChatScan, cut, newScan, num, rel, str, type ToolMessage } from "./chat";
 import { diffFromAgyToolInput } from "./chatdiff";
 import { costOf, readPrices } from "./usage/prices";
 import { agyFamily } from "./usage/scan";
@@ -121,8 +121,6 @@ function systemNotice(content: string): { text: string; body: string } | undefin
 
 // What agy logs for a command you declined, and what the chat says instead of agy's instructions to the model.
 const DECLINED = /user denied permission to run command/;
-
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 // A result's text without the "Created At:" and "Completed At:" lines agy starts it with.
 const HEADER = /^(?:(?:Created|Completed) At: [^\n]*(?:\n|$))+/;

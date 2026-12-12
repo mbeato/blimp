@@ -4,9 +4,9 @@
 // Whatever goes wrong in blimp's part, the user's command still runs. `blimpd install-statusline` keeps
 // the statusLine object that was in settings.json in <usage dir>/statusline.json, and uninstall puts it back.
 
-import { chmodSync, closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { accountsDir, readState, write } from "../accounts/store";
+import { accountsDir, privateDir, readState, write } from "../accounts/store";
 import { shellQuote, writeSettings } from "../hooks";
 import { claudeDir } from "../sessions";
 import { usageDir } from "./db";
@@ -21,11 +21,6 @@ const settingsFile = () => join(claudeDir(), "settings.json");
 // Ours: any blimpd's status line (an older install, another path), or this exact command whatever the binary is called.
 const isOurs = (s: any, command?: string) =>
   typeof s?.command === "string" && (s.command === command || s.command.includes("blimpd' statusline") || s.command.includes("blimpd statusline"));
-
-function privateDir(dir: string) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700); // mode only applies to a new folder
-}
 
 // By account id (the file name). A file that can't be read is skipped.
 export function readLimits(usage = usageDir()): Record<string, Limits> {

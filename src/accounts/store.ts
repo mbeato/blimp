@@ -42,7 +42,7 @@ export function checkId(id: string) {
   if (!ID.test(id)) throw new Error("an account id is 1 to 64 letters, digits or dashes");
 }
 
-function privateDir(dir: string) {
+export function privateDir(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700); // mode only applies to a new folder
 }

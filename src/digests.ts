@@ -4,8 +4,8 @@
 // n its number in `sessions`. Digests live in <socket dir>/digests.json; the names' switch
 // (`{"names": false}` in config.json) turns them off too.
 
-import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { readJsonMap, saveCappedJson } from "./jsonstore";
 import { CLAUDE_KINDS } from "./kinds";
 import { askClaude, clip, follow, namesOn, newSummary, type Summary } from "./names";
 import type { ShownNote } from "./notes";
@@ -22,15 +22,8 @@ export type DigestSession = { name: string; title: string; state: Session["state
 
 export const digestsFile = () => join(blimpDir(), "digests.json");
 
-export function readDigests(file = digestsFile()): Digests {
-  const out: Digests = {};
-  try {
-    const v = JSON.parse(readFileSync(file, "utf8"));
-    for (const [dir, d] of Object.entries(v && typeof v === "object" ? v : {}))
-      if (typeof (d as any)?.text === "string" && Array.isArray((d as any).sessions) && typeof (d as any).at === "number") out[dir] = d as Digest;
-  } catch {}
-  return out;
-}
+export const readDigests = (file = digestsFile()): Digests =>
+  readJsonMap<Digest>(file, (d) => typeof d?.text === "string" && Array.isArray(d.sessions) && typeof d.at === "number");
 
 // The paragraphs of these folders (the ones with sessions running), for the events socket: none while names are off.
 export function shownDigests(dirs: string[], on = () => namesOn(), file = digestsFile()): Record<string, ShownDigest> {
@@ -44,17 +37,7 @@ export function shownDigests(dirs: string[], on = () => namesOn(), file = digest
 const KEEP = 200;
 
 // Through a temp file and a rename, so it's never half written; 600; only the 200 newest kept.
-export function saveDigest(dir: string, d: Digest, file = digestsFile()) {
-  const all = readDigests(file);
-  all[dir] = d;
-  const keep = Object.entries(all)
-    .sort((a, b) => b[1].at - a[1].at)
-    .slice(0, KEEP);
-  const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify(Object.fromEntries(keep)), { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-}
+export const saveDigest = (dir: string, d: Digest, file = digestsFile()) => saveCappedJson(file, readDigests(file), dir, d, KEEP);
 
 const MIN = 60_000;
 const STILL = 15_000;

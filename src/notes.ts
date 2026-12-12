@@ -3,8 +3,8 @@
 // still in progress or asking you something, in a few words. Notes live in <socket dir>/notes.json; the
 // names' switch (`{"names": false}` in config.json) turns them off too.
 
-import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { readJsonMap, saveCappedJson } from "./jsonstore";
 import { type Custom, isClaudeKind, readKindsFile } from "./kinds";
 import { askClaude, clip, follow, namesOn, newSummary, type Summary } from "./names";
 import { blimpDir, claudeDir, listSessionsLite, type Session, transcriptPath, zmxListAsync } from "./sessions";
@@ -18,15 +18,7 @@ export type ShownNote = Omit<Note, "turn">;
 
 export const notesFile = () => join(blimpDir(), "notes.json");
 
-export function readNotes(file = notesFile()): Notes {
-  const out: Notes = {};
-  try {
-    const v = JSON.parse(readFileSync(file, "utf8"));
-    for (const [id, n] of Object.entries(v && typeof v === "object" ? v : {}))
-      if (typeof (n as any)?.text === "string" && typeof (n as any).at === "number") out[id] = n as Note;
-  } catch {}
-  return out;
-}
+export const readNotes = (file = notesFile()): Notes => readJsonMap<Note>(file, (n) => typeof n?.text === "string" && typeof n.at === "number");
 
 // The notes the session list and the Earlier lists carry: none while names are off.
 export const shownNotes = (): Notes => (namesOn() ? readNotes() : {});
@@ -35,17 +27,7 @@ export const shownNote = (n: Note | undefined): ShownNote | undefined => n && { 
 const KEEP = 500;
 
 // Through a temp file and a rename, so it's never half written; 600; only the 500 newest kept.
-export function saveNote(id: string, n: Note, file = notesFile()) {
-  const all = readNotes(file);
-  all[id] = n;
-  const keep = Object.entries(all)
-    .sort((a, b) => b[1].at - a[1].at)
-    .slice(0, KEEP);
-  const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify(Object.fromEntries(keep)), { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-}
+export const saveNote = (id: string, n: Note, file = notesFile()) => saveCappedJson(file, readNotes(file), id, n, KEEP);
 
 const MIN = 60_000;
 

@@ -4,10 +4,11 @@
 // again as the work moves on. Names live in <socket dir>/names.json; `{"names": false}` in
 // <socket dir>/config.json turns all of it off.
 
-import { chmodSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ChatMessage, type ChatScan, newScan, readAppended } from "./chat";
+import { readJsonMap, readJsonObject, saveCappedJson, writeJsonAtomic } from "./jsonstore";
 import { type Custom, isClaudeKind, readKindsFile } from "./kinds";
 import { blimpDir, claudeDir, listSessionsLite, loginShell, type Session, transcriptPath, transcriptTitles, zmxListAsync } from "./sessions";
 
@@ -17,33 +18,14 @@ export type Names = Record<string, Name>; // by Claude's sessionId
 export const namesFile = () => join(blimpDir(), "names.json");
 export const configFile = () => join(blimpDir(), "config.json");
 
-function readJson(file: string): any {
-  try {
-    const v = JSON.parse(readFileSync(file, "utf8"));
-    return v && typeof v === "object" && !Array.isArray(v) ? v : {};
-  } catch {
-    return {};
-  }
-}
-
 // <socket dir>/config.json: blimpd's settings. Missing or not a JSON object: all defaults.
-export const readConfig = (file = configFile()): { names?: unknown; assistant?: unknown } => readJson(file);
+export const readConfig = (file = configFile()): { names?: unknown; assistant?: unknown } => readJsonObject(file);
 export const namesOn = (file = configFile()) => readConfig(file).names !== false;
 
 // Changes some settings and keeps the rest: through a temp file and a rename, 600.
-export function saveConfig(patch: Record<string, unknown>, file = configFile()) {
-  const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify({ ...readJson(file), ...patch }), { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-}
+export const saveConfig = (patch: Record<string, unknown>, file = configFile()) => writeJsonAtomic(file, { ...readJsonObject(file), ...patch });
 
-export function readNames(file = namesFile()): Names {
-  const out: Names = {};
-  for (const [id, n] of Object.entries(readJson(file)))
-    if (typeof (n as any)?.name === "string" && typeof (n as any).at === "number") out[id] = n as Name;
-  return out;
-}
+export const readNames = (file = namesFile()): Names => readJsonMap<Name>(file, (n) => typeof n?.name === "string" && typeof n.at === "number");
 
 // The names the session list and the Earlier lists show: none while names are off.
 export const shownNames = (): Names => (namesOn() ? readNames() : {});
@@ -51,17 +33,7 @@ export const shownNames = (): Names => (namesOn() ? readNames() : {});
 const KEEP = 500;
 
 // Through a temp file and a rename, so it's never half written; 600; only the 500 newest kept.
-export function saveName(id: string, n: Name, file = namesFile()) {
-  const all = readNames(file);
-  all[id] = n;
-  const keep = Object.entries(all)
-    .sort((a, b) => b[1].at - a[1].at)
-    .slice(0, KEEP);
-  const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify(Object.fromEntries(keep)), { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-}
+export const saveName = (id: string, n: Name, file = namesFile()) => saveCappedJson(file, readNames(file), id, n, KEEP);
 
 // What a transcript has said so far, kept up to date as it grows (chat.ts reads it).
 export type Summary = { scan: ChatScan; prompts: number; replies: number; first?: string; last: string[]; reply?: string; replyId?: string };

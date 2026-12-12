@@ -5,7 +5,7 @@
 const TOOL_RESULT = /^\s+⎿/;
 
 // The first word of a line, after its indent.
-const firstWord = (line: string) => line.trimStart().split(/\s/, 1)[0];
+export const firstWord = (line: string) => line.trimStart().split(/\s/, 1)[0];
 
 // The reply Claude is writing now, read off its screen (`zmx history`), as plain text. undefined when there is none.
 export function draftFrom(screen: string): string | undefined {
@@ -56,7 +56,7 @@ const PLACEHOLDER = "Press up to edit queued messages";
 
 // Lines that each start with a 2-character mark or indent, as text: each line the terminal wrapped joined to the
 // next (the next line's first word wouldn't have fit on it), the way draftFrom joins a reply's.
-function unwrap(block: string[], cols: number): string {
+export function unwrap(block: string[], cols: number): string {
   const out: string[] = [];
   let joining = false;
   block.forEach((raw, i) => {

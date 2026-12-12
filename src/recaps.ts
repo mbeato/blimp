@@ -5,10 +5,11 @@
 // requests and replies. One is kept per conversation until Claude replies again. Recaps live in
 // <socket dir>/recaps.json; the names' switch (`{"names": false}` in config.json) turns them off too.
 
-import { chmodSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { type ChatMessage, type ChatScan, newScan, readAppended } from "./chat";
 import { HttpError } from "./files";
+import { readJsonMap, saveCappedJson } from "./jsonstore";
 import { CLAUDE_KINDS } from "./kinds";
 import { askClaude, clip, namesOn } from "./names";
 import { blimpDir, claudeDir, type Session, transcriptPath } from "./sessions";
@@ -29,33 +30,15 @@ const LISTS = ["done", "doing", "stuck", "next"] as const;
 
 // One kept by a blimpd from before doing, stuck and next ({ goal, done, open }) is left out: its open
 // mixed all three, so it's written again the next time it's asked for.
-export function readRecaps(file = recapsFile()): Recaps {
-  const out: Recaps = {};
-  try {
-    const v = JSON.parse(readFileSync(file, "utf8"));
-    for (const [id, r] of Object.entries(v && typeof v === "object" ? v : {}))
-      if (typeof (r as any)?.goal === "string" && LISTS.every((k) => Array.isArray((r as any)[k])) && typeof (r as any).at === "number")
-        out[id] = r as Stored;
-  } catch {}
-  return out;
-}
+export const readRecaps = (file = recapsFile()): Recaps =>
+  readJsonMap<Stored>(file, (r) => typeof r?.goal === "string" && LISTS.every((k) => Array.isArray(r[k])) && typeof r.at === "number");
 
 const toRecap = (c: Card, at: number): Recap => ({ goal: c.goal, done: c.done, doing: c.doing, stuck: c.stuck, next: c.next, open: [...c.doing, ...c.stuck, ...c.next], at });
 
 const KEEP = 200;
 
 // Through a temp file and a rename, so it's never half written; 600; only the 200 newest kept.
-export function saveRecap(id: string, r: Stored, file = recapsFile()) {
-  const all = readRecaps(file);
-  all[id] = r;
-  const keep = Object.entries(all)
-    .sort((a, b) => b[1].at - a[1].at)
-    .slice(0, KEEP);
-  const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify(Object.fromEntries(keep)), { mode: 0o600 });
-  chmodSync(tmp, 0o600);
-  renameSync(tmp, file);
-}
+export const saveRecap = (id: string, r: Stored, file = recapsFile()) => saveCappedJson(file, readRecaps(file), id, r, KEEP);
 
 // What a conversation has said so far, kept up to date as it grows: names.ts's Summary, plus the
 // last 6 replies (what was done is mostly in those).

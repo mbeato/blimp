@@ -120,8 +120,6 @@ export function choiceLabel(p: Prompt, pick: number): string | undefined {
 // keys are typed, so a dialog that isn't where blimpd expects it stops the answer instead of taking keys
 // meant for another place.
 
-export type QuestionAnswer = { picks: number[]; text?: string } | { picks?: undefined; text: string };
-
 // What has to be on the screen before a step: question `q` (0-based) as the current one, with the cursor
 // on that row (1-based, or the multi-choice "Next"/"Submit" row), exactly these rows ticked, the typed
 // answer in its row. Or the review screen.

@@ -2,13 +2,11 @@
 // and agychat.ts, so the chat socket and the apps treat all three harnesses alike).
 
 import { isAbsolute, resolve } from "node:path";
-import { cap, type ChatMessage, type ChatScan, cut, type DiffPreview, newScan, rel, str, type ToolMessage } from "./chat";
+import { cap, type ChatMessage, type ChatScan, cut, type DiffPreview, newScan, num, rel, str, type ToolMessage } from "./chat";
 import { MAX_DIFF_LINES } from "./chatdiff";
 import { costOf, readPrices } from "./usage/prices";
 
 export const newCodexScan = (dir: string): ChatScan => ({ ...newScan(dir), parse: codexMessagesFromLine });
-
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 function unwrapCommand(v: unknown): string {
   if (typeof v === "string") return v;

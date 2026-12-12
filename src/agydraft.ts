@@ -14,30 +14,14 @@
 //
 // and a footer that says "esc to cancel" while it works ("Press up to edit queued messages" while some are queued).
 
+import { unwrap } from "./draft";
+
 const SPINNER = /^[⠀-⣿] {2}/;
 const QUEUED = /^▸ (.*?)(?: \(alt\+m to send immediately\))?$/;
 const SEND_NOW = " (alt+m to send immediately)";
 const WORKING = ["esc to cancel", "Press up to edit queued messages"];
 // What the box shows when nothing was typed and agy has a hint for it ("Auto mode: … (shift+tab to cycle)").
 const PLACEHOLDER = /\(shift\+tab to cycle\)$/;
-
-const firstWord = (line: string) => line.trimStart().split(/\s/, 1)[0];
-
-// Lines with a 2-character indent or mark, as text: each line the terminal wrapped joined to the next (the next
-// line's first word wouldn't have fit on it), as draft.ts joins Claude's.
-function unwrap(block: string[], cols: number): string {
-  const out: string[] = [];
-  let joining = false;
-  block.forEach((raw, i) => {
-    const text = raw.slice(2);
-    if (joining) out[out.length - 1] += " " + text.trimStart();
-    else out.push(text);
-    const next = block[i + 1];
-    joining = next !== undefined && !!next.trim() && raw.length + 1 + firstWord(next).length > cols;
-  });
-  while (out.length && !out.at(-1)!.trim()) out.pop();
-  return out.join("\n");
-}
 
 // The screen's lines, and the input box's two rules (the last two lines that start with one). undefined for no box.
 function inputBox(screen: string) {

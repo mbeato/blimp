@@ -173,7 +173,7 @@ function resultText(c: unknown): string {
   return c.map((b: any) => (b?.type === "text" ? str(b.text) : b?.type === "image" ? "[image]" : "")).join("\n");
 }
 
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+export const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 // USD cost of a single Claude assistant reply line, deduped across multi-block lines (same rule as usage/scan.ts).
 export function claudeLineCost(r: any, seen: Set<string>, extra: Record<string, Entry>): number | undefined {
