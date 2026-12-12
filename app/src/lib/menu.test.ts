@@ -53,7 +53,7 @@ test("each menu holds what the plan lists", () => {
     "Close Window",
   ]);
   expect(outline(menuOf(spec, "Edit"))).toEqual(["undo", "redo", "—", "cut", "copy", "paste", "select-all"]);
-  expect(outline(menuOf(spec, "View"))).toEqual(["Files", "Terminal", "Sessions", "Browser Tabs", "—", "Show Chat or Terminal", "—", "Jump to Session…", "—", "Bigger Text", "Smaller Text", "Default Text Size", "—", "fullscreen"]);
+  expect(outline(menuOf(spec, "View"))).toEqual(["Files", "Editor", "Terminal", "Sessions", "Browser Tabs", "—", "Show Chat or Terminal", "—", "Jump to Session…", "—", "Bigger Text", "Smaller Text", "Default Text Size", "—", "fullscreen"]);
   expect(outline(menuOf(spec, "Server"))).toEqual(["claude1", "Lab", "gpu", "—", "Add Server…", "Manage Servers…", "—", "Reconnect", "Update Server…", "—", "Usage…"]);
   expect(outline(menuOf(spec, "Window"))).toEqual(["minimize", "zoom", "—", "Show Previous Tab", "Show Next Tab", "Go to Home", "—", "bring-all-to-front"]);
   expect(outline(menuOf(spec, "Help"))).toEqual(["Keyboard Shortcuts", "blimp Help", "Report a Problem…"]);
@@ -85,14 +85,14 @@ test("Jump to Session has no menu key: ⌘K stays the page's, for Monaco's chord
 });
 
 test("the panels are check items that follow the window", () => {
-  const spec = menuSpec(state({}, { "toggle-files": { run, checked: true }, "toggle-terminal": { run, checked: false }, "toggle-sessions": { run, checked: true }, "toggle-browsers": { run, checked: true, enabled: false } }));
+  const spec = menuSpec(state({}, { "toggle-files": { run, checked: true }, "toggle-editor": { run, checked: true }, "toggle-terminal": { run, checked: false }, "toggle-sessions": { run, checked: true }, "toggle-browsers": { run, checked: true, enabled: false } }));
   expect(byId(spec, "toggle-files").checked).toBe(true);
   expect(byId(spec, "toggle-terminal").checked).toBe(false);
   expect(byId(spec, "toggle-sessions").checked).toBe(true);
   expect(byId(spec, "toggle-browsers")).toMatchObject({ checked: true, enabled: false });
   // Only those and the servers carry a tick at all.
   const checkable = commands(spec).filter((c) => c.checked !== undefined).map((c) => c.id);
-  expect(checkable).toEqual(["toggle-files", "toggle-terminal", "toggle-sessions", "toggle-browsers", "server:0", "server:1", "server:2"]);
+  expect(checkable).toEqual(["toggle-files", "toggle-editor", "toggle-terminal", "toggle-sessions", "toggle-browsers", "server:0", "server:1", "server:2"]);
 });
 
 test("a command that's off, or not offered here, is greyed out; Close Window is Rust's", () => {

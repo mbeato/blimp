@@ -48,7 +48,7 @@ describe("closeTab", () => {
 
 describe("encode and decode", () => {
   test("round trip", () => {
-    const l = { ...openTab(two(), "s1", "/h/b", "x"), show: { files: false, term: true, sessions: false, browsers: true } };
+    const l = { ...openTab(two(), "s1", "/h/b", "x"), show: { files: false, editor: false, term: true, sessions: false, browsers: true } };
     expect(decodeLayout(encodeLayout(l))).toEqual(l);
   });
   test("anything malformed is null, and bad parts are dropped", () => {
@@ -63,7 +63,7 @@ describe("encode and decode", () => {
         { server: "s", dir: "/x", panes: [], focus: 0, groups: [] },
       ],
       active: 1,
-      show: { files: true, term: true, sessions: true, browsers: true },
+      show: { files: true, editor: true, term: true, sessions: true, browsers: true },
     });
   });
   test("kept split groups load, minus bad ones; layouts saved before them load with none", () => {

@@ -47,7 +47,7 @@ export type MenuState = {
 // Rust does these itself, so the page needs no action for them. Close Window: the page may not
 // close its window (no core:window:allow-close).
 const RUST_DOES = new Set(["close-window"]);
-const CHECKS = new Set(["toggle-files", "toggle-terminal", "toggle-sessions", "toggle-browsers"]);
+const CHECKS = new Set(["toggle-files", "toggle-editor", "toggle-terminal", "toggle-sessions", "toggle-browsers"]);
 // Rust refuses longer titles and control characters, and the whole menu with them.
 const MAX_TITLE = 200;
 const MAX_RECENT = 10;
@@ -110,6 +110,7 @@ export function menuSpec(s: MenuState): MenuItem[] {
     menu("Edit", [native("undo"), native("redo"), sep, native("cut"), native("copy"), native("paste"), native("select-all")]),
     menu("View", [
       cmd("toggle-files"),
+      cmd("toggle-editor"),
       cmd("toggle-terminal"),
       cmd("toggle-sessions"),
       cmd("toggle-browsers"),

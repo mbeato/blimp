@@ -425,7 +425,15 @@ export function App() {
       return p === t ? l : setPanes(l, i, p);
     });
 
-  const toggle = (k: keyof Show) => setLayout((l) => l && { ...l, show: { ...l.show, [k]: !l.show[k] } });
+  const toggle = (k: keyof Show) => setLayout((l) => {
+    if (!l) return l;
+    const show = { ...l.show, [k]: !l.show[k] };
+    // Keep a work surface visible. Browser tabs live in the editor pane.
+    if (k === "editor" && !show.editor) show.term = true;
+    if (k === "term" && !show.term) show.editor = true;
+    if (k === "browsers" && !show.editor) show.editor = show.browsers = true;
+    return { ...l, show };
+  });
 
   // Kept and saved; serversNow too, so a second change before the next render builds on this one.
   const keep = (next: Server[]) => {
@@ -646,11 +654,12 @@ export function App() {
       "open-folder": { run: () => setDialog("open"), enabled: connected.length > 0, off: () => setNotice("No server is connected yet.") },
       "close-project": { run: () => setLayout((l) => l && closeTab(l, l.active)), enabled: !!layout && layout.active > 0 },
       "toggle-files": { run: () => toggle("files"), checked: show?.files },
+      "toggle-editor": { run: () => toggle("editor"), checked: show?.editor },
       "toggle-terminal": { run: () => toggle("term"), checked: show?.term },
       // On only for a focused split whose session can be shown as chat.
       "toggle-view": { run: () => frontActions?.current.toggleView(), enabled: !!frontActions?.current.canToggleView() },
       "toggle-sessions": { run: () => toggle("sessions"), checked: show?.sessions },
-      "toggle-browsers": { run: () => toggle("browsers"), enabled: frontPages, checked: show?.browsers },
+      "toggle-browsers": { run: () => toggle("browsers"), enabled: frontPages, checked: show?.editor && show.browsers },
       "text-bigger": { run: () => void changeSettings(textSize(getSettings(), 1)) },
       "text-smaller": { run: () => void changeSettings(textSize(getSettings(), -1)) },
       "text-reset": { run: () => void changeSettings(textSize(getSettings(), 0)) },
@@ -761,7 +770,7 @@ export function App() {
     />
   );
   const show = layout.show;
-  const globe = !frontPages ? "New browser tab (⌘T)" : show.browsers ? "Hide browser tabs" : "Show browser tabs";
+  const globe = !frontPages ? "New browser tab (⌘T)" : show.editor && show.browsers ? "Hide browser tabs" : "Show browser tabs";
   const select = (i: number) => setLayout((l) => l && { ...l, active: i });
   const close = (i: number) => setLayout((l) => l && closeTab(l, i));
 
@@ -843,11 +852,12 @@ export function App() {
         )}
         <div className="layout-toggles">
           <LayoutToggle label="Files" keys="⌘B" on={show.files} onClick={() => toggle("files")} pane={<rect x="1.5" y="2.5" width="5" height="11" rx="1.5" />} />
+          <LayoutToggle label="Editor" keys="⌥⌘J" on={show.editor} onClick={() => toggle("editor")} pane={<rect x="1.5" y="2.5" width="13" height="4" rx="1.5" />} />
           <LayoutToggle label="Terminal" keys="⌘J" on={show.term} onClick={() => toggle("term")} pane={<rect x="1.5" y="9.5" width="13" height="4" rx="1.5" />} />
           <LayoutToggle label="Sessions" keys="⌘⌥B" on={show.sessions} onClick={() => toggle("sessions")} pane={<rect x="9.5" y="2.5" width="5" height="11" rx="1.5" />} />
           {/* Hides and shows the browser tabs (hidden, nothing streams; the pages stay open on the
               server), or opens one if this folder has none. */}
-          <button className="icon-button small" title={globe} aria-label={globe} aria-pressed={frontPages ? show.browsers : undefined} disabled={!frontKey} onClick={() => (frontPages ? toggle("browsers") : newBrowserTab())}>
+          <button className="icon-button small" title={globe} aria-label={globe} aria-pressed={frontPages ? show.editor && show.browsers : undefined} disabled={!frontKey} onClick={() => (frontPages ? toggle("browsers") : newBrowserTab())}>
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden fill="none" stroke="currentColor">
               <circle cx="8" cy="8" r="5.5" />
               <path d="M2.5 8h11M8 2.5c-2 2-2 9 0 11M8 2.5c2 2 2 9 0 11" />
@@ -880,11 +890,13 @@ export function App() {
             root={r}
             front={isFront}
             showFiles={show.files}
+            showEditor={show.editor}
+            onShowEditor={() => setLayout((l) => l && { ...l, show: { ...l.show, editor: true } })}
             showTerm={show.term}
             showBrowsers={show.browsers}
             pageOrder={t.pageOrder}
             onPageOrder={(o) => setLayout((x) => x && setPageOrder(x, x.tabs.findIndex((y) => tabKey(y) === tabKey(t)), o))}
-            onShowBrowsers={() => setLayout((l) => l && { ...l, show: { ...l.show, browsers: true } })}
+            onShowBrowsers={() => setLayout((l) => l && { ...l, show: { ...l.show, editor: true, browsers: true } })}
             welcome={i === 0 ? welcome : undefined}
             opener={opener}
             onDrop={refFor(fileDrops, key, () => {})}

@@ -162,6 +162,8 @@ export function Workbench(props: {
   root: string;
   front: boolean;
   showFiles: boolean;
+  showEditor: boolean;
+  onShowEditor: () => void;
   showTerm: boolean;
   // false: browser tabs are hidden (the globe at the top right); opening one shows them again (onShowBrowsers).
   showBrowsers: boolean;
@@ -413,6 +415,7 @@ export function Workbench(props: {
   };
 
   const openFile: Opener = (path, line, col, focus = true) => {
+    if (!props.showEditor) props.onShowEditor();
     let doc = docs.get(path);
     if (!doc) {
       doc = newDoc(path);
@@ -573,7 +576,7 @@ export function Workbench(props: {
   };
   // A server port (its tab, if one is open on it), an address, or (none) a new tab at Google.
   const openPage: PageOpener = (p) => {
-    if (!props.showBrowsers) (lastPage.current = null), props.onShowBrowsers();
+    if (!props.showEditor || !props.showBrowsers) (lastPage.current = null), props.onShowBrowsers();
     if (!p) return openTab(HOME);
     if (typeof p === "string") return openTab(p);
     const have = [...pages].find(([, t]) => {
@@ -637,6 +640,7 @@ export function Workbench(props: {
   // ---- galleries ----
 
   const openGallery = (dir: string) => {
+    if (!props.showEditor) props.onShowEditor();
     galleries.add(galleryKey(dir));
     setActive(galleryKey(dir));
     rerender();
@@ -1056,7 +1060,7 @@ export function Workbench(props: {
 
   // One Monaco editor; switching tabs swaps its model and keeps each file's view.
   useEffect(() => {
-    if (!inEditor(activeDoc) || !monaco) return;
+    if (!props.showEditor || !inEditor(activeDoc) || !monaco) return;
     const doc = activeDoc!;
     if (!editor.current) {
       editor.current = monaco.editor.create(editorBox.current!, {
@@ -1116,10 +1120,10 @@ export function Workbench(props: {
   // in the tab in front only. (Files and Terminal, ⌘B and ⌘J, are the window's.)
   props.commands.current = {
     "quick-open": { run: () => setQuick(true) },
-    save: { run: () => activeDoc && void save(activeDoc, { explicit: true }), enabled: !!activeDoc },
-    "close-tab": { run: () => (quick ? setQuick(false) : active && closeTab(active)), enabled: quick || !!active },
+    save: { run: () => activeDoc && void save(activeDoc, { explicit: true }), enabled: props.showEditor && !!activeDoc },
+    "close-tab": { run: () => (quick ? setQuick(false) : active && closeTab(active)), enabled: quick || (props.showEditor && !!active) },
   };
-  useEffect(() => props.onCommands(), [active, quick, !!activeDoc]);
+  useEffect(() => props.onCommands(), [active, quick, !!activeDoc, props.showEditor]);
 
   // ---- view ----
 
@@ -1133,7 +1137,7 @@ export function Workbench(props: {
     const t = tab.getBoundingClientRect();
     if (t.left < s.left) strip.current.scrollLeft -= Math.ceil(s.left - t.left);
     else if (t.right > s.right) strip.current.scrollLeft += Math.ceil(t.right - s.right);
-  }, [active, docs.size, galleries.size, visuals.size, toggleShown]);
+  }, [active, docs.size, galleries.size, visuals.size, toggleShown, props.showEditor]);
 
   const createRow = (depth: number) =>
     creating && (
@@ -1273,7 +1277,7 @@ export function Workbench(props: {
   // File tabs, galleries, visuals and browser tabs shown.
   const tabCount = docs.size + galleries.size + visuals.size + shownPages.size;
   // With the terminal hidden and no file open, the editor area shows how to open one.
-  const showEditor = tabCount > 0 || !!props.welcome || !showTerm;
+  const showEditor = props.showEditor && (tabCount > 0 || !!props.welcome || !showTerm);
   const treeOpen = props.showFiles;
 
   return (
