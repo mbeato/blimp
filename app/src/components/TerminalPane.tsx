@@ -536,14 +536,16 @@ export function TerminalPane(props: {
   const seenPorts = useRef<Set<number> | null>(null);
   const [fresh, setFresh] = useState<Port | null>(null);
   const portsKey = ports.map((x) => x.port).join(",");
+  // The link can receive its first ports between render and this effect. Read both from the same render.
+  const portsKnown = link.portsKnown;
   useEffect(() => {
-    if (!loaded || !link.portsKnown) return;
+    if (!loaded || !portsKnown) return;
     if (!seenPorts.current) return void (seenPorts.current = new Set(ports.map((x) => x.port)));
     const added = ports.find((x) => !seenPorts.current!.has(x.port));
     for (const x of ports) seenPorts.current.add(x.port);
     if (added) setFresh(added);
     else if (fresh && !ports.some((x) => x.port === fresh.port)) setFresh(null);
-  }, [portsKey, loaded, link.portsKnown]);
+  }, [portsKey, loaded, portsKnown]);
   useEffect(() => {
     if (!fresh) return;
     const t = setTimeout(() => setFresh(null), 20_000);

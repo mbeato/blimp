@@ -37,6 +37,10 @@ test("a session's port is listed, a new one is announced, and either opens in a 
   await expect(row1).toBeVisible({ timeout: 10_000 });
   // Already open when the pane loaded: listed, not announced.
   await expect(frontTab(page).locator(".port-notice")).toHaveCount(0);
+  // A reload takes a fresh initial snapshot, even if the ports arrive just after the sessions.
+  await page.reload();
+  await expect(row1).toBeVisible({ timeout: 10_000 });
+  await expect(frontTab(page).locator(".port-notice")).toHaveCount(0);
 
   await row1.click();
   const tabs = frontTab(page).locator(".ftabs .tab");
