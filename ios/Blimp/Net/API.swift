@@ -4,6 +4,7 @@ import Foundation
 
 enum APIError: Error, Equatable {
     case unauthorized
+    case notFound
     case server(String)
     case offline
     case other(String)
@@ -98,6 +99,71 @@ struct API {
     /// Session kinds blimpd can start (GET /kinds).
     func kinds() async throws -> [SessionKind] {
         try await decode(call("GET", "/kinds"))
+    }
+
+    /// Available switchable model groups and per-harness/per-model effort levels (GET /models).
+    func models() async throws -> SwitchModelsResponse {
+        try await decode(call("GET", "/models"))
+    }
+
+    /// Switches a chat session's model, effort, or harness (POST /sessions/<enc>/switch).
+    func switchSession(
+        name: String,
+        kind: String?,
+        model: String?,
+        effort: String?,
+        currentEffort: String?,
+        skipHandoff: Bool?
+    ) async throws -> SwitchResult {
+        struct Body: Encodable {
+            let kind: String?
+            let model: String?
+            let effort: String?
+            let currentEffort: String?
+            let skipHandoff: Bool?
+        }
+        let body = try JSONEncoder().encode(Body(
+            kind: kind,
+            model: model,
+            effort: effort,
+            currentEffort: currentEffort,
+            skipHandoff: skipHandoff
+        ))
+        return try await decode(call("POST", "/sessions/\(Self.encodeSegment(name))/switch", encodedPath: true, body: body))
+    }
+
+    /// Cancels an active or failed in-chat model/harness switch (DELETE /sessions/<enc>/switch).
+    func cancelSwitch(name: String) async throws {
+        _ = try await call("DELETE", "/sessions/\(Self.encodeSegment(name))/switch", encodedPath: true)
+    }
+
+    /// Shared MCP integrations (GET /integrations).
+    func integrations() async throws -> [IntegrationView] {
+        let response: IntegrationsResponse = try await decode(call("GET", "/integrations"))
+        return response.integrations
+    }
+
+    /// Creates or updates a shared MCP integration (PUT /integrations/<enc>).
+    func saveIntegration(id: String, input: IntegrationInput) async throws -> IntegrationView {
+        let body = try JSONEncoder().encode(input)
+        return try await decode(call("PUT", "/integrations/\(Self.encodeSegment(id))", encodedPath: true, body: body))
+    }
+
+    /// Enables or disables a shared MCP integration (PATCH /integrations/<enc>).
+    func toggleIntegration(id: String, enabled: Bool) async throws -> IntegrationView {
+        struct Body: Encodable { let enabled: Bool }
+        let body = try JSONEncoder().encode(Body(enabled: enabled))
+        return try await decode(call("PATCH", "/integrations/\(Self.encodeSegment(id))", encodedPath: true, body: body))
+    }
+
+    /// Removes a shared MCP integration (DELETE /integrations/<enc>).
+    func removeIntegration(id: String) async throws {
+        _ = try await call("DELETE", "/integrations/\(Self.encodeSegment(id))", encodedPath: true)
+    }
+
+    /// Runs a live MCP connection test against a saved integration (POST /integrations/<enc>/test).
+    func testIntegration(id: String) async throws -> IntegrationTestResult {
+        try await decode(call("POST", "/integrations/\(Self.encodeSegment(id))/test", encodedPath: true, timeout: 20))
     }
 
     /// Starts a session in `dir` (with `kind` if given, resuming a conversation if given, with `prompt` as
@@ -250,21 +316,38 @@ struct API {
         return c.url!
     }
 
-    private func components(_ path: String) -> URLComponents {
+    private static let pathSegmentAllowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+
+    private static func encodeSegment(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed) ?? value
+    }
+
+    private func components(_ path: String, encoded: Bool = false) -> URLComponents {
         var c = URLComponents(url: server.url, resolvingAgainstBaseURL: false)!
-        c.path += path
+        if encoded {
+            c.percentEncodedPath += path
+        } else {
+            c.path += path
+        }
         return c
     }
 
-    private func call(_ method: String, _ path: String, query: [URLQueryItem] = [], body: Data? = nil) async throws -> Data {
-        var c = components(path)
+    private func call(
+        _ method: String,
+        _ path: String,
+        encodedPath: Bool = false,
+        query: [URLQueryItem] = [],
+        body: Data? = nil,
+        timeout: TimeInterval = 10
+    ) async throws -> Data {
+        var c = components(path, encoded: encodedPath)
         if !query.isEmpty {
             c.queryItems = query
             // URLComponents leaves "+" as is, and blimpd reads it as a space
             c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
         guard let url = c.url else { throw APIError.other("bad address") }
-        var req = URLRequest(url: url, timeoutInterval: 10)
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
         req.setValue("Bearer \(server.token)", forHTTPHeaderField: "Authorization")
         if let body {
@@ -286,6 +369,13 @@ struct API {
     private static func checked(_ data: Data, _ response: URLResponse) throws -> Data {
         guard let http = response as? HTTPURLResponse else { throw APIError.other("not an HTTP reply") }
         if http.statusCode == 401 { throw APIError.unauthorized }
+        if http.statusCode == 404 {
+            struct Failure: Decodable { let error: String }
+            if let f = try? JSONDecoder().decode(Failure.self, from: data), f.error != "not found" {
+                throw APIError.server(f.error)
+            }
+            throw APIError.notFound
+        }
         guard (200..<300).contains(http.statusCode) else {
             struct Failure: Decodable { let error: String }
             if let f = try? JSONDecoder().decode(Failure.self, from: data) { throw APIError.server(f.error) }

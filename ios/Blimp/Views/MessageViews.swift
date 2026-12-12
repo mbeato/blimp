@@ -122,16 +122,25 @@ private struct NoticeRow: View {
         case "peer":
             PeerNoticeRow(title: message.text ?? "Message from another session", body: message.body ?? "")
         case "switch":
-            HStack(spacing: 8) {
-                Rectangle().fill(.quaternary).frame(height: 1)
+            if message.inPlace == true {
                 Text(message.text ?? "")
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .fixedSize()
-                Rectangle().fill(.quaternary).frame(height: 1)
+                    .frame(maxWidth: .infinity)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("message.notice.switch.inline")
+            } else {
+                HStack(spacing: 8) {
+                    Rectangle().fill(.quaternary).frame(height: 1)
+                    Text(message.text ?? "")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                    Rectangle().fill(.quaternary).frame(height: 1)
+                }
+                .frame(maxWidth: .infinity)
+                .accessibilityIdentifier("message.notice.switch")
             }
-            .frame(maxWidth: .infinity)
-            .accessibilityIdentifier("message.notice.switch")
         default:
             Text(message.text ?? "")
                 .font(.footnote)

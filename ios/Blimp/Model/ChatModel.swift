@@ -139,8 +139,8 @@ final class ChatModel {
     /// Claude Code was just started in it and asks whether to trust its folder: no conversation until it's answered.
     var trusting: Bool { prompt?.kind == .trust }
     /// Claude Code was just started in it and hasn't said which conversation it is yet.
-    /// Antigravity sessions open immediately (their conversation id is assigned on the first prompt).
-    var starting: Bool { session?.isChatCapable == true && session?.isAntigravity == false && session?.sessionId == nil && !trusting }
+    /// Antigravity and Codex sessions open immediately (their conversation id is assigned on the first prompt).
+    var starting: Bool { session?.isChatCapable == true && session?.isAntigravity == false && session?.isCodex == false && session?.sessionId == nil && !trusting }
     /// blimpd can't show or type into it (not chat-capable, or no transcript): only the Mac can.
     var macOnly: Bool { !starting && !trusting && (!log.readable || (session != nil && session?.isChatCapable == false)) }
     var agentName: String { (session ?? lastSeen)?.agentName ?? "Claude" }
@@ -452,6 +452,8 @@ final class ChatModel {
         lastError = nil
         do {
             _ = try await api.handoff(name: name)
+        } catch APIError.notFound {
+            lastError = HandoffText.failure("not found")
         } catch {
             lastError = HandoffText.failure(Store.words(for: error))
         }

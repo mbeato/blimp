@@ -87,6 +87,9 @@ private struct ChatContent: View {
     /// It opened under the lock (a cold launch back into it): the first unlock is its first look, not a return.
     @State private var openedLocked = false
     @State private var confirming: RunConfirm?
+    @State private var showModelPicker = false
+    @State private var modelsCache: SwitchModelsResponse?
+    @State private var switchBusy = false
 
     private static let bottom = "bottom"
     /// The screen's height (less the keyboard), so Claude's questions can take most of it.
@@ -238,6 +241,37 @@ private struct ChatContent: View {
         .sheet(item: $confirming) { c in
             RunConfirmSheet(command: c.command, folder: runFolder, agent: agent) { Task { await model.run(c.command) } }
         }
+        .sheet(isPresented: $showModelPicker) {
+            if let session = model.session ?? model.lastSeen {
+                ModelPickerSheet(
+                    session: session,
+                    label: activeModelLabel ?? session.agentName,
+                    hasMessages: !model.log.shown.isEmpty,
+                    currentEffort: activeEffort
+                ) {
+                    model.lastError = nil
+                }
+            }
+        }
+        .onChange(of: model.ended) { _, ended in
+            if ended { showModelPicker = false }
+        }
+        .task(id: ModelsKey(
+            canSwitch: model.session?.canSwitchModel == true,
+            harness: model.session?.harness,
+            model: model.session?.model,
+            online: store.connection == .online
+        )) {
+            guard model.session?.canSwitchModel == true, store.connection == .online else { return }
+            do {
+                let fetched = try await store.models()
+                if !Task.isCancelled { modelsCache = fetched }
+            } catch APIError.notFound {
+                // Older server without /models: keep nil so SwitchHelper uses fallback efforts.
+            } catch {
+                // Transient offline or server error: keep previous cache or fallback efforts.
+            }
+        }
         .task(id: banner) {
             guard banner != nil else { return }
             try? await Task.sleep(for: .seconds(4))
@@ -372,17 +406,45 @@ private struct ChatContent: View {
                 if !runningJobs.isEmpty {
                     RunningJobsStrip(jobs: runningJobs)
                 }
-                ComposerMetaLine(model: activeModelLabel, effort: model.effort, cost: model.cost)
+                if let switchView = model.session?.switchView {
+                    SwitchStatusBar(
+                        switchView: switchView,
+                        busy: switchBusy,
+                        onRetry: { retrySwitch(switchView) },
+                        onCancel: { cancelSwitch() }
+                    )
+                }
+                let canSwitch = model.session?.canSwitchModel == true
+                let showEffort = canSwitch && (model.session.map { SwitchHelper.harness(for: $0) != "glm" } ?? false)
+                let effortOptions = model.session.map {
+                    SwitchHelper.effortOptions(response: modelsCache, session: $0, label: activeModelLabel ?? "")
+                } ?? []
+                ComposerMetaLine(
+                    model: activeModelLabel ?? (canSwitch ? model.session?.agentName : nil),
+                    effort: canSwitch ? activeEffort : model.effort,
+                    cost: model.cost,
+                    canSwitch: canSwitch,
+                    switching: model.session?.isSwitching == true,
+                    showEffort: showEffort,
+                    effortOptions: effortOptions,
+                    disabledReason: switchDisabledReason,
+                    onTapModel: canSwitch ? { showModelPicker = true } : nil,
+                    onPickEffort: canSwitch ? { level in pickEffort(level) } : nil
+                )
                 InputBar(
                     text: $draft, sending: model.sendingText || model.redirecting || sendingFiles, listening: micOn || micStopping, onSend: send,
                     onMicDown: micDown, onMicUp: micUp,
                     chips: ReplyChips.row(after: model.log.shown, draft: draft, asking: model.prompt != nil || model.waitingUnknown),
-                    onChip: { chip in Task { _ = await model.send(chip) } },
+                    onChip: { chip in
+                        guard model.session?.isSwitching != true else { return }
+                        Task { _ = await model.send(chip) }
+                    },
                     attachments: model.attachments,
                     mentionDir: runFolder,
                     mentionSessions: store.sessions,
                     currentSession: model.name,
-                    fetchFiles: { dir in await store.files(root: dir) })
+                    fetchFiles: { dir in await store.files(root: dir) },
+                    disabled: model.session?.isSwitching == true)
             }
         }
     }
@@ -390,6 +452,86 @@ private struct ChatContent: View {
     private var activeModelLabel: String? {
         if let text = model.session?.pill?.text, !text.isEmpty { return text }
         return model.session?.model.map(ChatFormat.modelName)
+    }
+
+    private var activeEffort: String? {
+        guard let session = model.session else { return nil }
+        if SwitchHelper.harness(for: session) == "glm" { return nil }
+        let raw = (model.effort ?? session.effort)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return raw?.isEmpty == false ? raw : nil
+    }
+
+    private var switchDisabledReason: String? {
+        guard let session = model.session else { return nil }
+        if session.isSwitching || switchBusy { return "Switching models…" }
+        if session.state == .working { return "Wait for the reply to finish" }
+        if session.prompt != nil || session.state == .waiting { return "Answer the prompt first" }
+        return nil
+    }
+
+    private func pickEffort(_ level: String) {
+        guard let session = model.session, !switchBusy else { return }
+        let current = activeEffort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let target = level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if current == target { return }
+        switchBusy = true
+        model.lastError = nil
+        Task {
+            defer { switchBusy = false }
+            do {
+                _ = try await store.switchSession(
+                    name: session.name,
+                    kind: session.kind,
+                    model: nil,
+                    effort: level,
+                    currentEffort: activeEffort,
+                    skipHandoff: nil
+                )
+            } catch APIError.notFound {
+                model.lastError = "Update the server to switch effort."
+            } catch {
+                model.lastError = Store.words(for: error)
+            }
+        }
+    }
+
+    private func retrySwitch(_ sw: SwitchView) {
+        guard !switchBusy else { return }
+        switchBusy = true
+        model.lastError = nil
+        Task {
+            defer { switchBusy = false }
+            do {
+                _ = try await store.switchSession(
+                    name: model.name,
+                    kind: sw.targetKind,
+                    model: sw.targetModel,
+                    effort: sw.targetEffort,
+                    currentEffort: activeEffort,
+                    skipHandoff: sw.mode == "handoff" ? true : nil
+                )
+            } catch APIError.notFound {
+                model.lastError = "Update the server to switch models."
+            } catch {
+                model.lastError = Store.words(for: error)
+            }
+        }
+    }
+
+    private func cancelSwitch() {
+        guard !switchBusy else { return }
+        switchBusy = true
+        model.lastError = nil
+        Task {
+            defer { switchBusy = false }
+            do {
+                try await store.cancelSwitch(name: model.name)
+            } catch APIError.notFound {
+                model.lastError = "Update the server to cancel switching."
+            } catch {
+                model.lastError = Store.words(for: error)
+            }
+        }
     }
 
     /// The working row: while Claude works, or waits on something only the Mac can answer.
@@ -481,6 +623,7 @@ private struct ChatContent: View {
 
     /// Stop and send: the same, after Esc.
     private func stopAndSend() {
+        guard model.session?.isSwitching != true else { return }
         let text = draft
         Task {
             if await model.stopAndSend(text), draft.hasPrefix(text) {
@@ -493,7 +636,7 @@ private struct ChatContent: View {
     /// The box's words with the files picked for them. Files still uploading are waited for first; if one failed,
     /// nothing is sent (the row says why). The words and the files go once blimpd has the message.
     private func send() {
-        guard !sendingFiles else { return }
+        guard !sendingFiles, model.session?.isSwitching != true else { return }
         let text = draft
         sendingFiles = !model.attachments.isEmpty
         Task {
@@ -550,7 +693,7 @@ private struct ChatContent: View {
     }
 
     private func micDown() {
-        guard !micOn, !micStopping else { return }
+        guard !micOn, !micStopping, model.session?.isSwitching != true else { return }
         Speaker.shared.hushed = true
         voiceNote = nil
         guess = nil
@@ -868,6 +1011,13 @@ private struct SeenKey: Equatable {
     let conversation: String?
     let unread: Bool
     let looking: Bool
+}
+
+private struct ModelsKey: Equatable {
+    let canSwitch: Bool
+    let harness: String?
+    let model: String?
+    let online: Bool
 }
 
 /// A spoken answer's guess, for the prompt it was heard for: shown only while that prompt is.

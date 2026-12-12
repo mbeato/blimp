@@ -93,7 +93,9 @@ final class RowActions {
             _ = try await api.handoff(name: s.name)
         } catch {
             handoffs.forget(s.name)
-            if case .server(let message)? = error as? APIError {
+            if case .notFound? = error as? APIError {
+                failure = HandoffText.failure("not found")
+            } else if case .server(let message)? = error as? APIError {
                 failure = HandoffText.failure(message)
             } else {
                 failure = "Couldn't continue in a new session: " + Store.words(for: error)
@@ -115,6 +117,7 @@ final class RowActions {
 
     /// blimpd's refusal in the words to show; anything else as the app says it.
     static func words(_ error: Error) -> String {
+        if case .notFound? = error as? APIError { return PromptChoices.failure("not found") }
         if case .server(let message)? = error as? APIError { return PromptChoices.failure(message) }
         return Store.words(for: error)
     }

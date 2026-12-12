@@ -553,16 +553,29 @@ struct ModelChangeDivider: View {
     }
 }
 
-/// Thin caption line above the message box: active model · effort · session cost.
+/// Thin caption line above the message box: active model · effort · session cost (interactive when switching is allowed).
 struct ComposerMetaLine: View {
     let model: String?
     let effort: String?
     let cost: Double?
+    var canSwitch: Bool = false
+    var switching: Bool = false
+    var showEffort: Bool = false
+    var effortOptions: [String] = []
+    var disabledReason: String? = nil
+    var onTapModel: (() -> Void)? = nil
+    var onPickEffort: ((String) -> Void)? = nil
 
-    private var line: String {
+    private var trimmedModel: String? {
+        guard let model else { return nil }
+        let t = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+    }
+
+    private var plainLine: String {
         var parts: [String] = []
-        if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            parts.append(model)
+        if let trimmedModel {
+            parts.append(trimmedModel)
         }
         if let effortText = ChatFormat.effortLabel(effort) {
             parts.append(effortText)
@@ -574,14 +587,178 @@ struct ComposerMetaLine: View {
     }
 
     var body: some View {
-        if !line.isEmpty {
-            Text(line)
+        if canSwitch, onTapModel != nil || onPickEffort != nil {
+            interactiveBody
+        } else if !plainLine.isEmpty {
+            Text(plainLine)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("composerMetaLine")
+        }
+    }
+
+    private var interactiveBody: some View {
+        let modelLabel = trimmedModel ?? "Model"
+        let effortText = ChatFormat.effortLabel(effort) ?? "Effort"
+        let activeEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        return HStack(spacing: 6) {
+            if let onTapModel {
+                Button(action: onTapModel) {
+                    HStack(spacing: 3) {
+                        Text(switching ? "Switching…" : modelLabel)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.quaternary.opacity(0.7), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(disabledReason != nil)
+                .opacity(disabledReason != nil ? 0.5 : 1)
+                .accessibilityLabel(switching ? "Switching model" : "Model: \(modelLabel)")
+                .accessibilityIdentifier("composer.modelPicker")
+            } else if let trimmedModel {
+                Text(trimmedModel)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            if showEffort, !effortOptions.isEmpty, let onPickEffort {
+                Menu {
+                    ForEach(effortOptions, id: \.self) { level in
+                        let isActive = activeEffort == level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        Button {
+                            onPickEffort(level)
+                        } label: {
+                            if isActive {
+                                Label(SwitchHelper.effortMenuLabel(level), systemImage: "checkmark")
+                            } else {
+                                Text(SwitchHelper.effortMenuLabel(level))
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(effortText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(.quaternary.opacity(0.7), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .disabled(disabledReason != nil)
+                .opacity(disabledReason != nil ? 0.5 : 1)
+                .accessibilityLabel("Effort: \(effortText)")
+                .accessibilityIdentifier("composer.effortPicker")
+            }
+
+            if let cost, cost > 0 {
+                Text("\(ChatFormat.money(cost)) this session")
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("composerMetaLine")
+    }
+}
+
+/// Progress or failure status banner rendered above `InputBar` while switching models or harnesses.
+struct SwitchStatusBar: View {
+    let switchView: SwitchView
+    var busy: Bool = false
+    let onRetry: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        Group {
+            switch switchView.state {
+            case "writing":
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Writing handoff for \(switchView.targetLabel)…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                    Button("Cancel", action: onCancel)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.capsule)
+                        .controlSize(.small)
+                        .disabled(busy)
+                        .accessibilityIdentifier("chat.switchCancel")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat.switchBar")
+
+            case "swapping":
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Switching to \(switchView.targetLabel)…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat.switchBar")
+
+            case "failed":
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(switchView.error ?? "Couldn't switch to \(switchView.targetLabel)")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                    HStack(spacing: 8) {
+                        Button(switchView.mode == "handoff" ? "Switch without handoff" : "Retry", action: onRetry)
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                            .disabled(busy)
+                            .accessibilityIdentifier("chat.switchRetry")
+                        Button("Cancel", action: onCancel)
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                            .controlSize(.small)
+                            .disabled(busy)
+                            .accessibilityIdentifier("chat.switchCancel")
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("chat.switchBar")
+
+            default:
+                EmptyView()
+            }
         }
     }
 }

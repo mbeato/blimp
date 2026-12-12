@@ -49,6 +49,16 @@ struct SettingsView: View {
                     Text("One Claude chat that isn't a project. It can look at every project and asks before it acts.")
                 }
                 Section {
+                    NavigationLink {
+                        IntegrationsView()
+                    } label: {
+                        Label("Integrations", systemImage: "puzzlepiece.extension")
+                    }
+                    .accessibilityIdentifier("settings.integrations")
+                } footer: {
+                    Text("Shared MCP tools across Claude, GLM, Antigravity, and Codex.")
+                }
+                Section {
                     voiceRow("Automatic", detail: "The best one installed", id: nil)
                     ForEach(voices, id: \.identifier) { voice in
                         voiceRow(voice.name, detail: Self.quality(voice), id: voice.identifier)

@@ -212,11 +212,66 @@ final class Store {
         try await api.setAssistant(on: on)
     }
 
+    func models() async throws -> SwitchModelsResponse {
+        guard let api else { throw APIError.offline }
+        return try await api.models()
+    }
+
+    func switchSession(
+        name: String,
+        kind: String? = nil,
+        model: String? = nil,
+        effort: String? = nil,
+        currentEffort: String? = nil,
+        skipHandoff: Bool? = nil
+    ) async throws -> SwitchResult {
+        guard let api else { throw APIError.offline }
+        return try await api.switchSession(
+            name: name,
+            kind: kind,
+            model: model,
+            effort: effort,
+            currentEffort: currentEffort,
+            skipHandoff: skipHandoff
+        )
+    }
+
+    func cancelSwitch(name: String) async throws {
+        guard let api else { throw APIError.offline }
+        try await api.cancelSwitch(name: name)
+    }
+
+    func integrations() async throws -> [IntegrationView] {
+        guard let api else { throw APIError.offline }
+        return try await api.integrations()
+    }
+
+    func saveIntegration(id: String, input: IntegrationInput) async throws -> IntegrationView {
+        guard let api else { throw APIError.offline }
+        return try await api.saveIntegration(id: id, input: input)
+    }
+
+    func toggleIntegration(id: String, enabled: Bool) async throws -> IntegrationView {
+        guard let api else { throw APIError.offline }
+        return try await api.toggleIntegration(id: id, enabled: enabled)
+    }
+
+    func removeIntegration(id: String) async throws {
+        guard let api else { throw APIError.offline }
+        try await api.removeIntegration(id: id)
+    }
+
+    func testIntegration(id: String) async throws -> IntegrationTestResult {
+        guard let api else { throw APIError.offline }
+        return try await api.testIntegration(id: id)
+    }
+
     /// An error in plain words for an alert.
     static func words(for error: Error) -> String {
         switch error as? APIError {
         case .offline: "Can't reach the server."
         case .unauthorized: "The server didn't accept this phone's token."
+        case .notFound: "Update blimpd on the server."
         case .server(let message): message
         case .other(let message): message
         case nil: error.localizedDescription

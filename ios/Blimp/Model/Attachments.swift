@@ -126,7 +126,7 @@ final class Attachments {
         switch error {
         case let e as AttachError: e.words
         // A blimpd from before uploads has no such route.
-        case APIError.server("not found"): "Update blimpd on the server to send photos and videos."
+        case APIError.notFound, APIError.server("not found"): "Update blimpd on the server to send photos and videos."
         case APIError.server(let reason): "Not uploaded: \(reason)"
         case APIError.offline: "Not uploaded: the server can't be reached."
         default: "Not uploaded. Tap it to try again."

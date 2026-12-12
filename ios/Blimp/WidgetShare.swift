@@ -21,6 +21,9 @@ enum WidgetShare {
             let key = try await api.widgetKey()
             guard isCurrent() else { return }
             try? WidgetShared.write(WidgetShared.Server(url: api.server.url, key: key), to: files.server)
+        } catch APIError.notFound {
+            guard isCurrent() else { return }
+            try? WidgetShared.write(WidgetShared.Server(url: api.server.url, key: nil), to: files.server)
         } catch APIError.server(let message) where message == "not found" {
             guard isCurrent() else { return }
             try? WidgetShared.write(WidgetShared.Server(url: api.server.url, key: nil), to: files.server)

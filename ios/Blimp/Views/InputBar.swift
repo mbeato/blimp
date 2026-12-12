@@ -44,6 +44,8 @@ struct InputBar: View {
     var mentionSessions: [Session] = []
     var currentSession: String? = nil
     var fetchFiles: (@MainActor (String) async -> [String])? = nil
+    /// Set: disables typing, mic, attachments, and send (e.g. while switching models/harnesses).
+    var disabled = false
 
     @State private var pressedAt: Date?
     /// A tap started it: it listens until the next tap.
@@ -80,9 +82,9 @@ struct InputBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !chips.isEmpty, !listening, !sending { chipRow }
+            if !chips.isEmpty, !listening, !sending, !disabled { chipRow }
             if let attachments, !attachments.isEmpty { AttachRow(attachments: attachments) }
-            if let match = activeMention {
+            if !disabled, let match = activeMention {
                 let items = mentionItems(for: match)
                 if !items.isEmpty {
                     mentionStrip(match: match, items: items)
@@ -90,10 +92,18 @@ struct InputBar: View {
             }
             box
         }
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1)
         // A tapped chip is sent only from the row it was tapped on: text in the box, a prompt or a new reply
         // changes the chips, and the mic or a send hides them; each cancels it, so it isn't sent when the row comes back.
         .onChange(of: chips) { pendingChip = nil }
         .onChange(of: listening || sending) { _, busy in if busy { pendingChip = nil } }
+        .onChange(of: disabled) { _, isDisabled in
+            if isDisabled {
+                focused = false
+                pendingChip = nil
+            }
+        }
         .onChange(of: text) { _, _ in
             guard let dismissedOffset else { return }
             if let m = ChatMentions.match(in: text, at: cursorIndex) {
