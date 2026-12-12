@@ -20,7 +20,8 @@
 //   blimpd overview            every project's sessions and unread past conversations, for the assistant (overview.ts)
 //   blimpd siblings [session] [--json]  active sibling sessions in the same git repo and any file/branch overlaps (siblings.ts)
 //   blimpd read <session or conversation id> [--last N]  its latest messages (overview.ts)
-//   blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message>  a new Claude session there with that first message, a worker with --worker (act.ts, worker.ts)
+//   blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message>  a new agent session there with that first message, a worker with --worker (act.ts, worker.ts)
+//   blimpd handoff <session> [--kind <k>] [--model <m>] [--effort <e>]  have <session> write a handoff and continue in a new (optionally cross-model) session (act.ts, handoff.ts)
 //   blimpd answer <session> <n>      pick option n of what a session asks (act.ts)
 //   blimpd accounts            the saved Claude logins: which is in use, which is out (accounts/cli.ts)
 //   blimpd account use|forget <email>  put a saved login in place now, or remove one (accounts/cli.ts)
@@ -35,7 +36,7 @@ import pkg from "../package.json";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { runAccount, runAccounts } from "./accounts/cli";
-import { runAnswer, runStart } from "./act";
+import { runAnswer, runHandoff, runStart } from "./act";
 import { runAssistant } from "./assistant";
 import { chromeHint, findChrome } from "./browser/chrome";
 import { runBrowserMcp } from "./browser/mcp";
@@ -133,6 +134,8 @@ if (cmd === "sessions") {
   process.exit(await runRead(args));
 } else if (cmd === "start") {
   process.exit(await runStart(args));
+} else if (cmd === "handoff") {
+  process.exit(await runHandoff(args));
 } else if (cmd === "answer") {
   process.exit(await runAnswer(args));
 } else if (cmd === "accounts") {
@@ -157,6 +160,6 @@ if (cmd === "sessions") {
 } else if (cmd === "--version" || cmd === "version") {
   console.log(pkg.version);
 } else {
-  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | siblings [session] [--json] | read <session or conversation id> [--last N] | start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
+  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | siblings [session] [--json] | read <session or conversation id> [--last N] | start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
   process.exit(cmd ? 1 : 0);
 }

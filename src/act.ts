@@ -30,16 +30,16 @@ export async function recordJob(command: string, session: string, reason: string
   }
 }
 
-// blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message…> [--job <reason>]:
-// a new Claude session there, a worker (worker.ts) with --worker. Only the words right after the folder are read
-// as the four flags, so the message can say --model. The running blimpd checks their values, so a bad one is its error.
-const FLAGS = ["--worker", "--worktree", "--model", "--effort"];
+// blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message…> [--job <reason>]:
+// a new agent session there (default claude, or claude-glm, codex, antigravity…), or a worker (worker.ts)
+// with --worker. Only the words right after the folder are read as flags, so the message can say --model.
+const FLAGS = ["--kind", "--worker", "--worktree", "--model", "--effort"];
 export async function runStart(argv: string[]): Promise<number> {
   const fail = (m: string) => (console.error(`blimpd start: ${m}`), 1);
-  const usage = "usage: blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+  const usage = "usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
   const { args, job } = takeJob(argv);
   const [folder, ...words] = args;
-  const picked: { worker?: true; worktree?: string; model?: string; effort?: string } = {};
+  const picked: { kind?: string; worker?: true; worktree?: string; model?: string; effort?: string } = {};
   while (FLAGS.includes(words[0])) {
     const key = words.shift()!.slice(2) as keyof typeof picked;
     if (picked[key] !== undefined) return fail(usage);
@@ -87,6 +87,37 @@ export async function runAnswer(argv: string[]): Promise<number> {
     if (!r.ok) return fail(await errorOf(r));
     console.log(`answered ${name}: ${label}`);
     await recordJob("answer", name, job || `answer: ${label}`);
+    return 0;
+  } catch (e) {
+    return fail((e as Error).message);
+  }
+}
+
+// blimpd handoff <session> [--kind <k>] [--model <m>] [--effort <e>]: asks <session> to write a
+// handoff note, then starts a new linked session (same kind by default, or any installed target kind).
+const HANDOFF_FLAGS = ["--kind", "--model", "--effort"];
+export async function runHandoff(argv: string[]): Promise<number> {
+  const fail = (m: string) => (console.error(`blimpd handoff: ${m}`), 1);
+  const usage = "usage: blimpd handoff <session> [--kind <k>] [--model <m>] [--effort <e>]";
+  const [name, ...rest] = argv;
+  if (!name || name.startsWith("-")) return fail(usage);
+  const body: { kind?: string; model?: string; effort?: string } = {};
+  while (rest.length) {
+    const flag = rest.shift()!;
+    if (!HANDOFF_FLAGS.includes(flag)) return fail(usage);
+    const key = flag.slice(2) as keyof typeof body;
+    if (body[key] !== undefined) return fail(usage);
+    const value = rest.shift();
+    if (value === undefined || value.startsWith("-")) return fail(usage);
+    body[key] = value;
+  }
+  try {
+    const r = await callBlimpd(`/sessions/${encodeURIComponent(name)}/handoff`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) return fail(await errorOf(r));
+    console.log(`handoff started for ${name}${body.kind ? ` -> ${body.kind}` : ""}`);
     return 0;
   } catch (e) {
     return fail((e as Error).message);

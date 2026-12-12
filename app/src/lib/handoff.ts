@@ -3,7 +3,7 @@
 // Here: what a row says while that happens, when the new session is ready to show, and how full a
 // session's context window is.
 
-import { ApiError, type Session } from "./api";
+import { ApiError, type Kind, type Session } from "./api";
 
 // 950, 620k, 1M, 1.5M.
 export function tokens(n: number): string {
@@ -52,4 +52,14 @@ export function handoffNews(watching: Map<string, boolean>, sessions: Session[])
 export function handoffError(e: unknown): string {
   if (e instanceof ApiError && e.status === 404 && e.message === "not found") return "This server's blimpd is too old to continue in a new session. Update it first.";
   return `Couldn't continue in a new session: ${e instanceof Error ? e.message : String(e)}`;
+}
+
+// Built-in agent harnesses a session can hand off to (excluding its current kind, unavailable kinds,
+// unsigned Codex, and non-agent/custom script kinds that don't accept handoff prompts).
+const HANDOFF_KINDS = new Set(["claude", "claude-glm", "codex", "antigravity"]);
+export function handoffTargets(kinds: Kind[] | null, currentKind: string): Kind[] {
+  if (!kinds) return [];
+  return kinds.filter(
+    (k) => k.available && k.id !== currentKind && HANDOFF_KINDS.has(k.id) && !(k.id === "codex" && k.note === "not signed in"),
+  );
 }

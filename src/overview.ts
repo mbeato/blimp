@@ -6,10 +6,14 @@
 // here from the transcript.
 
 import { homedir } from "node:os";
+import { agyTranscriptPath, newAgyScan } from "./agychat";
 import { assistantDir } from "./assistant";
 import { type ChatMessage, newScan, readLast } from "./chat";
 import { getJson } from "./client";
+import { codexTranscriptPath } from "./codex";
+import { newCodexScan } from "./codexchat";
 import { firstCwd } from "./folders";
+import type { Harness } from "./kinds";
 import type { ShownNote } from "./notes";
 import type { Prompt } from "./prompt";
 import { claudeDir, listSessionsLite, realDir, type Session, transcriptPath, zmxListAsync } from "./sessions";
@@ -110,16 +114,73 @@ const clip = (s: string) => {
   return chars.length > CLIP ? chars.slice(0, CLIP).join("") + " … (cut)" : s;
 };
 
-export function messagesText(list: ChatMessage[]): string {
+export const speakerForHarness = (harness?: Harness): string =>
+  harness === "codex" ? "codex" : harness === "antigravity" ? "antigravity" : "claude";
+
+export function messagesText(list: ChatMessage[], speaker = "claude"): string {
   return list
     .map((m) => {
       if (m.role === "user") return `you: ${clip(m.text)}`;
-      if (m.role === "assistant") return `claude: ${clip(m.text)}`;
+      if (m.role === "assistant") return `${speaker}: ${clip(m.text)}`;
       if (m.role === "tool") return `tool: ${m.summary}${m.error ? " (failed)" : ""}`;
       if (m.role === "shell") return `! ${m.input}`;
+      if (m.role === "notice") return `[notice] ${clip(m.text + ("body" in m && m.body ? `: ${m.body}` : ""))}`;
       return "(the conversation was compacted here)";
     })
     .join("\n\n");
+}
+
+export type ReadTarget = { file: string; dir: string; harness: Harness };
+export type ReadTargetDeps = {
+  claudeDir?: string;
+  findSession?: (name: string) => Promise<Session | undefined>;
+  claudePath?: (dir: string, id: string) => string | undefined;
+  agyPath?: (id: string) => string | undefined;
+  codexPath?: (id: string) => string | undefined;
+};
+
+export async function resolveReadTarget(target: string, deps: ReadTargetDeps = {}): Promise<ReadTarget | { error: string }> {
+  const cDir = deps.claudeDir ?? claudeDir();
+  const findClaude = deps.claudePath ?? transcriptPath;
+  const findAgy = deps.agyPath ?? agyTranscriptPath;
+  const findCodex = deps.codexPath ?? codexTranscriptPath;
+
+  if (/^[0-9a-f-]{36}$/.test(target)) {
+    const claudeFile = findClaude(cDir, target);
+    if (claudeFile) return { file: claudeFile, dir: firstCwd(claudeFile) ?? "", harness: "claude" };
+    const agyFile = findAgy(target);
+    if (agyFile) return { file: agyFile, dir: "", harness: "antigravity" };
+    const codexFile = findCodex(target);
+    if (codexFile) return { file: codexFile, dir: "", harness: "codex" };
+    return { error: `no conversation ${target}` };
+  }
+
+  const s = deps.findSession
+    ? await deps.findSession(target)
+    : listSessionsLite(cDir, await zmxListAsync()).find((x) => x.name === target);
+  if (!s) return { error: `no session named ${target}` };
+  const harness: Harness = s.harness ?? "claude";
+  const file =
+    s.transcript ??
+    (s.sessionId
+      ? harness === "antigravity"
+        ? findAgy(s.sessionId)
+        : harness === "codex"
+          ? findCodex(s.sessionId)
+          : findClaude(cDir, s.sessionId)
+      : undefined);
+  if (!file) return { error: `${target} has no conversation to read` };
+  return { file, dir: s.cwd ?? s.dir, harness };
+}
+
+export async function readTargetMessages(target: ReadTarget, n: number): Promise<ChatMessage[]> {
+  const scan =
+    target.harness === "codex"
+      ? newCodexScan(target.dir)
+      : target.harness === "antigravity"
+        ? newAgyScan(target.dir)
+        : newScan(target.dir);
+  return readLast(target.file, scan, n);
 }
 
 export async function runOverview(): Promise<number> {
@@ -146,20 +207,9 @@ export async function runRead(args: string[]): Promise<number> {
   const n = flag === undefined ? 20 : Number(count);
   if (!target || (flag !== undefined && flag !== "--last") || rest.length || !Number.isInteger(n) || n < 1 || n > 200)
     return fail("usage: blimpd read <session or conversation id> [--last N] (N from 1 to 200)");
-  let file: string | undefined;
-  let dir = "";
-  if (/^[0-9a-f-]{36}$/.test(target)) {
-    file = transcriptPath(claudeDir(), target);
-    if (!file) return fail(`no conversation ${target}`);
-    dir = firstCwd(file) ?? "";
-  } else {
-    const s = listSessionsLite(claudeDir(), await zmxListAsync()).find((x) => x.name === target);
-    if (!s) return fail(`no session named ${target}`);
-    if (!s.transcript) return fail(`${target} has no Claude conversation to read`);
-    file = s.transcript;
-    dir = s.dir;
-  }
-  const list = await readLast(file, newScan(dir), n);
-  console.log(list.length ? messagesText(list) : "(no messages yet)");
+  const resolved = await resolveReadTarget(target);
+  if ("error" in resolved) return fail(resolved.error);
+  const list = await readTargetMessages(resolved, n);
+  console.log(list.length ? messagesText(list, speakerForHarness(resolved.harness)) : "(no messages yet)");
   return 0;
 }

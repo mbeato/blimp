@@ -152,7 +152,7 @@ export type Work = {
 
 // writing: Claude is writing the handoff file. started: child (a session's name) was started reading
 // file. failed: error says why.
-export type Handoff = { state: "writing" | "started" | "failed"; child?: string; file?: string; error?: string };
+export type Handoff = { state: "writing" | "started" | "failed"; child?: string; file?: string; error?: string; targetKind?: string };
 
 // A command run from the Run bar (blimpd's runs.ts), in a session of its own: the Claude session it's for,
 // the folder it runs in, and once it ended, when (ms) and its exit code.
@@ -271,10 +271,10 @@ export class Api {
     return this.post<{ name: string }>("/sessions", body);
   }
 
-  // Claude writes a handoff, then a new session in the folder reads it (the session's `handoff` says how
-  // it goes). 409 while Claude asks something, or while one is being written.
-  handoff(name: string) {
-    return this.post<Handoff>(`/sessions/${encodeURIComponent(name)}/handoff`, {});
+  // Agent writes a handoff, then a new session in the folder reads it (same kind by default, or any
+  // installed target kind/model/effort). 409 while the session asks something, or while one is being written.
+  handoff(name: string, target?: { kind?: string; model?: string; effort?: string }) {
+    return this.post<Handoff>(`/sessions/${encodeURIComponent(name)}/handoff`, target ?? {});
   }
 
   // Answers what a waiting Claude asks, without its terminal (Home's list). 409 with why in words ("the question

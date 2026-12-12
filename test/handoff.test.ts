@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Handoff, handoffLinks, handoffText, handoffTick, namedFile, readHandoffs, replyEvent, saveHandoffs } from "../src/handoff";
+import { type Handoff, handoffLinks, handoffText, handoffTick, namedFile, readHandoffs, replyEvent, replyParserFor, saveHandoffs } from "../src/handoff";
+import { appendPrompt } from "../src/kinds";
 
 const T0 = Date.parse("2026-10-21T10:00:00Z");
 const line = (o: object) => JSON.stringify(o) + "\n";
@@ -234,5 +235,99 @@ describe("handoffTick", () => {
     appendFileSync(transcript, asked() + said("HANDOFF-c.md"));
     await handoffTick({ ...deps(at + 1000), start: async () => { throw new Error("Claude Code on GLM can't start here: no Z.ai key"); } }, file);
     expect(handoffLinks(readHandoffs(file), "p", 0).handoff).toEqual({ state: "failed", file: join(dir, "HANDOFF-c.md"), error: "Claude Code on GLM can't start here: no Z.ai key" });
+  });
+
+  test("cross-model handoff: Codex -> Antigravity and Antigravity -> Claude parse source transcripts and forward target model/effort", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "blimp-handoff-cm-"));
+    mkdirSync(join(dir, "notes"), { recursive: true });
+    writeFileSync(join(dir, "notes", "HANDOFF-cx.md"), "# codex handoff\n");
+    writeFileSync(join(dir, "notes", "HANDOFF-agy.md"), "# agy handoff\n");
+
+    const cxLog = join(dir, "codex.jsonl");
+    writeFileSync(cxLog, "");
+    const agyLog = join(dir, "agy.jsonl");
+    writeFileSync(agyLog, "");
+
+    const file = join(dir, "handoffs.json");
+    const at = Date.now() - 1000;
+    const starts: [string, string, string, string | undefined, string | undefined][] = [];
+    const deps = {
+      now: () => at + 2000,
+      live: async () => ["cx-parent", "agy-parent"],
+      start: async (d: string, kind: string, prompt: string, model?: string, effort?: string) => {
+        starts.push([d, kind, prompt, model, effort]);
+        return `${kind}-child`;
+      },
+    };
+
+    saveHandoffs(
+      {
+        "cx-parent": {
+          state: "writing",
+          at,
+          dir,
+          kind: "antigravity",
+          targetKind: "antigravity",
+          sourceHarness: "codex",
+          targetModel: "gemini-4-neon",
+          targetEffort: "high",
+          transcript: cxLog,
+          offset: 0,
+        },
+        "agy-parent": {
+          state: "writing",
+          at,
+          dir,
+          kind: "claude",
+          targetKind: "claude",
+          sourceHarness: "antigravity",
+          transcript: agyLog,
+          offset: 0,
+        },
+      },
+      ["cx-parent", "agy-parent"],
+      at,
+      file,
+    );
+
+    const reqText = handoffText(new Date(at));
+    appendFileSync(
+      cxLog,
+      line({ type: "event_msg", payload: { type: "item_completed", item: { type: "UserMessage", content: [{ type: "text", text: reqText }] } } }) +
+        line({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "notes/HANDOFF-cx.md" }] } }),
+    );
+    appendFileSync(
+      agyLog,
+      line({ type: "USER_INPUT", content: `<USER_REQUEST>\n${reqText}\n</USER_REQUEST>` }) +
+        line({ type: "PLANNER_RESPONSE", content: "notes/HANDOFF-agy.md" }),
+    );
+
+    await handoffTick(deps, file);
+    expect(starts).toEqual([
+      [dir, "antigravity", "Read notes/HANDOFF-cx.md and do it", "gemini-4-neon", "high"],
+      [dir, "claude", "Read notes/HANDOFF-agy.md and do it", undefined, undefined],
+    ]);
+    expect(handoffLinks(readHandoffs(file), "cx-parent", 0).handoff).toMatchObject({
+      state: "started",
+      child: "antigravity-child",
+      targetKind: "antigravity",
+    });
+    expect(handoffLinks(readHandoffs(file), "agy-parent", 0).handoff).toMatchObject({
+      state: "started",
+      child: "claude-child",
+      targetKind: "claude",
+    });
+
+    // Verify replyParserFor and appendPrompt cover all harnesses
+    expect(replyParserFor("codex")).not.toBe(replyEvent);
+    expect(replyParserFor("antigravity")).not.toBe(replyEvent);
+    expect(appendPrompt({ args: ["claude"] }, "claude", "hi\x07").args).toEqual(["claude", "--", "hi"]);
+    expect(appendPrompt({ args: ["codex"] }, "codex", "hi").args).toEqual(["codex", "--", "hi"]);
+    expect(appendPrompt({ args: ["codex"] }, "codex", "--dangerously-bypass-approvals-and-sandbox").args).toEqual([
+      "codex",
+      "--",
+      "--dangerously-bypass-approvals-and-sandbox",
+    ]);
+    expect(appendPrompt({ args: ["agy"] }, "antigravity", "hi").args).toEqual(["agy", "--prompt-interactive=hi"]);
   });
 });

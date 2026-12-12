@@ -15,6 +15,7 @@ import { browserReady } from "./browser/service";
 import { browserMcpConfigPath, mcpConfigPath, selfCommand } from "./browser/mcp";
 import { enabledIntegrations } from "./integrations/store";
 import { codexIntegrationArgs } from "./integrations/sync";
+import { cleanText } from "./prompt";
 import { blimpDir, loginShell } from "./sessions";
 import { workerArgs } from "./worker";
 
@@ -178,6 +179,19 @@ export function listKinds(have: Set<string>, home = homedir(), file = kindsFile(
   if (custom.note) kinds.push({ id: "kinds.json", label: "Your kinds", available: false, note: custom.note });
   kinds.push({ id: "shell", label: "Shell", available: true });
   return kinds;
+}
+
+// Appends a first prompt argument in the exact CLI syntax each harness expects.
+// Both Claude and Codex take "-- <prompt>" so prompts starting with "-" or matching subcommands
+// (like "logout" or "--dangerously-bypass-approvals-and-sandbox") are never parsed as options.
+export function appendPrompt(run: Launch, harness: Harness, prompt: string): Launch {
+  const clean = cleanText(prompt);
+  if (harness === "antigravity") {
+    run.args.push(`--prompt-interactive=${clean}`);
+  } else {
+    run.args.push("--", clean);
+  }
+  return run;
 }
 
 // How to start kind `id`, or 400 if it's unknown or can't start here.

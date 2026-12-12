@@ -19,12 +19,12 @@ import { sessionCommands } from "./commands";
 import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishSessionsNow } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDirAsync, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
 import { conversations, projectFolderName, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
-import { installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
+import { appendPrompt, harnessOf, installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
 import { saveJob } from "./jobs";
 import { isValidMarkerKey, parseMarker, removeMarker, setMarker } from "./markers";
-import { effortMap, listSwitchModels } from "./models";
+import { CLAUDE_AGY_EFFORTS, effortMap, isValidEffort, listSwitchModels } from "./models";
 import { markSent, messagesOn, relayKeyFile } from "./messages/store";
 import { startMessages, theTexter } from "./messages/texter";
 import { addOpened, readOpened } from "./opened";
@@ -51,6 +51,7 @@ import { currentWhiteboard, setSiblingsOn, siblingsOn, siblingsTick, startSiblin
 import {
   checkZmxDir,
   blimpDir,
+  chatable,
   claudeDir,
   isSafeName,
   killSession,
@@ -259,7 +260,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     // Claude's --model and --effort (kinds.ts). A model can't start with "-", so it's never read as another option.
     if (model !== undefined && (typeof model !== "string" || !/^[A-Za-z0-9._[\]][A-Za-z0-9._[\]-]{0,59}$/.test(model)))
       throw new HttpError(400, "model must be 1 to 60 letters, digits and . _ - [ ], not starting with -");
-    if (effort !== undefined && (typeof effort !== "string" || !["low", "medium", "high", "xhigh", "max"].includes(effort)))
+    if (effort !== undefined && !isValidEffort(effort))
       throw new HttpError(400, "effort must be low, medium, high, xhigh or max");
     // The worktree Claude makes (worker.ts): a name that can't start with "-", so it's never read as an option.
     // No dots: git refuses a..b, x.lock and a. as a branch (worktree-<name>).
@@ -284,17 +285,21 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     }
     const claude = isClaudeKind(k, custom);
     const agy = isAntigravityKind(k, custom);
+    const h = harnessOf(k, custom);
+    const canChat = k !== "codex-login" && chatable(h);
     if (resume && !claude && !agy) throw new HttpError(400, "only Claude Code or Antigravity can resume a conversation");
-    if (prompt !== undefined && !claude) throw new HttpError(400, "only Claude Code takes a first message");
-    // Built-in Claude Code and Antigravity take --model; GLM/Codex/Shell/custom kinds set their own or have none.
-    if (model !== undefined && k !== "claude" && k !== "antigravity") throw new HttpError(400, "only Claude Code or Antigravity takes a model");
-    if (effort !== undefined && k !== "claude") throw new HttpError(400, "only Claude Code takes an effort");
+    if (prompt !== undefined && !canChat) throw new HttpError(400, "only an agent session takes a first message");
+    // Built-in Claude Code, Antigravity, and Codex take model and effort flags; GLM/Shell/custom kinds set their own or have none.
+    const takesModelEffort = k === "claude" || k === "antigravity" || k === "codex";
+    if (model !== undefined && !takesModelEffort) throw new HttpError(400, "only Claude Code, Antigravity or Codex takes a model");
+    if (effort !== undefined && !takesModelEffort) throw new HttpError(400, "only Claude Code, Antigravity or Codex takes an effort");
+    if (effort !== undefined && k !== "codex" && !(CLAUDE_AGY_EFFORTS as readonly string[]).includes(effort))
+      throw new HttpError(400, "effort must be low, medium, high, xhigh or max");
     if (resume && (model !== undefined || effort !== undefined)) throw new HttpError(400, "a resumed conversation keeps its model");
     await checkWorker(real, k, resume, prompt, worktree, worker);
     if (worker) writeWorkerSettings(); // put back if it was changed or deleted since blimpd started
     const run = await launchFor(k, resume, undefined, undefined, undefined, { model, effort, worktree, worker });
-    // Claude's first message, as an argument after "--", so one that starts with "-" isn't taken for an option.
-    if (typeof prompt === "string") run.args.push("--", cleanText(prompt));
+    if (typeof prompt === "string") appendPrompt(run, h, prompt);
     const started = await startSession(real, { name: name || undefined, kind: k, run, ...(resume && { resume }), ...(worker && { worker: true as const }) });
     if (typeof worktree === "string") await awaitWorktree(join(real, ".claude", "worktrees", worktree), started);
     // A session started in a hidden project shows it again: you went back to it. The session runs either way,
@@ -442,9 +447,24 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     return new Response(null, { status: 204 });
   }
 
-  // Continue in a new session: Claude writes a handoff, then a new session reads it (handoff.ts).
+  // Continue in a new session (same kind or cross-model target): agent writes a handoff, then a new session reads it (handoff.ts).
   const handoff = path.match(/^\/sessions\/([^/]+)\/handoff$/);
-  if (handoff && req.method === "POST") return Response.json(await askHandoff(decodeURIComponent(handoff[1])), { status: 202 });
+  if (handoff && req.method === "POST") {
+    const raw = await req.text();
+    let b: any = {};
+    if (raw.trim()) {
+      try {
+        b = JSON.parse(raw);
+      } catch {
+        throw new HttpError(400, "expected a JSON object");
+      }
+      if (!b || typeof b !== "object" || Array.isArray(b)) throw new HttpError(400, "expected a JSON object");
+    }
+    return Response.json(
+      await askHandoff(decodeURIComponent(handoff[1]), { kind: b.kind, model: b.model, effort: b.effort }),
+      { status: 202 },
+    );
+  }
 
   // Switch a chat session's model or tool in place (switcher.ts).
   const sw = path.match(/^\/sessions\/([^/]+)\/switch$/);

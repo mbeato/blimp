@@ -101,7 +101,8 @@ export type SwitchModelGroup = {
 };
 
 const MODEL_RE = /^[A-Za-z0-9._\[\]-]{1,60}$/;
-export const isValidModelId = (model: string) => MODEL_RE.test(model) && !model.startsWith("-");
+export const isValidModelId = (model: unknown): model is string =>
+  typeof model === "string" && MODEL_RE.test(model) && !model.startsWith("-");
 
 const CLAUDE_MODELS: { model: string; label: string }[] = [
   { model: "fable", label: "Fable" },

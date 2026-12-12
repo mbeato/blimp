@@ -1,29 +1,44 @@
-// One-click handoff: a Claude session writes down where its work stands, and a fresh session picks it
-// up from there. blimpd types a request into the session (typing.ts) asking for a handoff file under
-// notes/<date>/ and for its path as the only reply. It then follows the transcript: the first reply
-// after the request reached Claude that names a Markdown file written since is the handoff. A new
-// session of the same kind starts in the same folder with "Read <file> and do it" as its first
-// message. The link lives in <socket dir>/handoffs.json, by the parent's zmx name, so the list can say
-// "Handed off" on the parent and show where the child came from.
+// One-click handoff: any agent session (Claude, GLM, Codex, or Antigravity) writes down where its work
+// stands, and a fresh session (same kind or a chosen target kind/model) picks it up from there. blimpd
+// types a request into the session (typing.ts) asking for a handoff file under notes/<date>/ and for its
+// path as the only reply. It then follows the transcript: the first reply after the request reached the
+// agent that names a Markdown file written since is the handoff. A new session starts in the same folder
+// with "Read <file> and do it" as its first message. The link lives in <socket dir>/handoffs.json, by the
+// parent's zmx name, so the list can say "Handed off" on the parent and show where the child came from.
 
-import { chmodSync, closeSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { agyTranscriptPath } from "./agychat";
+import { codexAuthFile, codexTranscriptPath } from "./codex";
 import { assistantMessageText, userMessageText } from "./codexchat";
 import { HttpError } from "./files";
-import { isClaudeKind, launchFor, readKindsFile } from "./kinds";
-import { cleanText } from "./prompt";
-import { blimpDir, isSafeName, parseZmxList, startSession, zmxListAsync } from "./sessions";
+import { appendPrompt, type Harness, harnessOf, launchFor, readKindsFile } from "./kinds";
+import { CLAUDE_AGY_EFFORTS, isValidEffort, isValidModelId } from "./models";
+import { blimpDir, chatable, claudeDir, isSafeName, parseZmxList, startSession, transcriptPath, zmxListAsync } from "./sessions";
+import { isSwitching } from "./switcher";
 import { Asking, findSession, typeInto } from "./typing";
 
 export type HandoffState = "writing" | "started" | "failed";
+export type HandoffTarget = { kind?: string; model?: string; effort?: string };
 // What the apps get, on the parent: the new session and the file once started, or why it failed.
-export type HandoffView = { state: HandoffState; child?: string; file?: string; error?: string };
+export type HandoffView = { state: HandoffState; child?: string; file?: string; error?: string; targetKind?: string };
 // A new session started from a handoff: asked for at `at`, started by `startedAt`.
 export type Link = { child: string; at: number; startedAt: number };
 // Kept on disk besides: when it was asked for, where to start the new session and as what kind, the
-// transcript to follow from the offset it had when the request was typed, when the new session had
-// started, and the sessions this parent's earlier handoffs started.
-export type Handoff = HandoffView & { at: number; dir: string; kind: string; transcript: string; offset: number; startedAt?: number; earlier?: Link[] };
+// source harness (to pick the right transcript parser), the transcript to follow from the offset it had
+// when the request was typed, when the new session started, and earlier children.
+export type Handoff = HandoffView & {
+  at: number;
+  dir: string;
+  kind: string;
+  sourceHarness?: Harness;
+  targetModel?: string;
+  targetEffort?: string;
+  transcript: string;
+  offset: number;
+  startedAt?: number;
+  earlier?: Link[];
+};
 export type Handoffs = Record<string, Handoff>; // by the parent's zmx name
 
 export const handoffsFile = () => join(blimpDir(), "handoffs.json");
@@ -74,7 +89,15 @@ export function handoffLinks(all: Handoffs, name: string, created: number): { ha
   const isChild = (l: Partial<Link>) => l.child === name && l.startedAt !== undefined && t >= l.at! - 1000 && t <= l.startedAt + 1000;
   const parent = Object.keys(all).find((p) => [all[p], ...(all[p].earlier ?? [])].some(isChild));
   return {
-    ...(h && { handoff: { state: h.state, ...(h.child && { child: h.child }), ...(h.file && { file: h.file }), ...(h.error && { error: h.error }) } }),
+    ...(h && {
+      handoff: {
+        state: h.state,
+        ...(h.child && { child: h.child }),
+        ...(h.file && { file: h.file }),
+        ...(h.error && { error: h.error }),
+        ...(h.targetKind && { targetKind: h.targetKind }),
+      },
+    }),
     ...(parent && { parent }),
   };
 }
@@ -192,16 +215,27 @@ export function readNewLines(file: string, offset: number): { lines: string[]; o
   }
 }
 
+export function replyParserFor(harness?: Harness) {
+  if (harness === "codex") return codexReplyEvent;
+  if (harness === "antigravity") return agyReplyEvent;
+  return replyEvent;
+}
+
 type Deps = {
   now: () => number;
   live: () => Promise<string[]>; // zmx names
-  start: (dir: string, kind: string, prompt: string) => Promise<string>;
+  start: (dir: string, kind: string, prompt: string, model?: string, effort?: string) => Promise<string>;
 };
 
-// A new session, as POST /sessions starts one with a first message.
-async function startChild(dir: string, kind: string, prompt: string): Promise<string> {
-  const run = await launchFor(kind);
-  run.args.push("--", cleanText(prompt));
+// A new session, as POST /sessions starts one with a first message (across Claude, GLM, Codex, Antigravity).
+async function startChild(dir: string, kind: string, prompt: string, model?: string, effort?: string): Promise<string> {
+  const custom = readKindsFile().kinds;
+  const targetHarness = harnessOf(kind, custom);
+  const run = await launchFor(kind, undefined, undefined, undefined, undefined, {
+    ...(model && { model }),
+    ...(effort && { effort }),
+  });
+  appendPrompt(run, targetHarness, prompt);
   return startSession(dir, { kind, run });
 }
 
@@ -245,11 +279,12 @@ export async function handoffTick(deps: Deps = real, file = handoffsFile()) {
       let f = follows.get(p);
       if (!f || f.key !== key) follows.set(p, (f = { key, offset: h.offset, asked: false }));
       let found: string | undefined;
+      const parse = replyParserFor(h.sourceHarness);
       try {
         for (let read = readNewLines(h.transcript, f.offset); read.lines.length && !found; read = readNewLines(h.transcript, f.offset)) {
           f.offset = read.offset;
           for (const line of read.lines) {
-            const e = replyEvent(line);
+            const e = parse(line);
             if (e && "asked" in e) f.asked = true;
             else if (e && f.asked) found = namedFile(e.reply, [h.dir, ...(e.cwd ? [e.cwd] : [])], h.at - 2000);
             if (found) break;
@@ -262,7 +297,7 @@ export async function handoffTick(deps: Deps = real, file = handoffsFile()) {
       const rel = relative(h.dir, found);
       const shown = rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : found;
       try {
-        const child = await deps.start(h.dir, h.kind, `Read ${shown} and do it`);
+        const child = await deps.start(h.dir, h.kind, `Read ${shown} and do it`, h.targetModel, h.targetEffort);
         save(p, { ...h, state: "started", child, file: found, startedAt: deps.now() });
       } catch (e) {
         save(p, { ...h, state: "failed", file: found, error: (e as Error).message || String(e) });
@@ -278,23 +313,67 @@ export function startHandoffs(every = 1000) {
   setInterval(() => void handoffTick(), every);
 }
 
-// POST /sessions/<name>/handoff: types the request into a Claude session and records the handoff as
-// being written. 409 while Claude asks something, or while a handoff is already being written.
+// POST /sessions/<name>/handoff: types the request into an agent session (Claude, GLM, Codex, or
+// Antigravity) and records the handoff as being written. Optional `target` lets the new child session
+// launch on a different installed harness/model/effort while keeping the original session intact.
 const asking = new Set<string>();
-export async function askHandoff(name: string, file = handoffsFile()): Promise<HandoffView> {
+export async function askHandoff(name: string, target: HandoffTarget = {}, file = handoffsFile()): Promise<HandoffView> {
   const s = isSafeName(name) ? await findSession(name) : undefined;
   if (!s) throw new HttpError(404, `no session named ${name}`);
-  if (!isClaudeKind(s.kind, readKindsFile().kinds)) throw new HttpError(400, "Only a Claude Code session can hand off.");
+  const custom = readKindsFile().kinds;
+  const sourceHarness = s.harness ?? harnessOf(s.kind, custom);
+  if (s.kind === "codex-login" || !chatable(sourceHarness)) throw new HttpError(400, "Only an agent session can hand off.");
   // The new session would start without the worker profile.
   if (s.worker) throw new HttpError(409, "A worker can't continue in a new session yet: start a new worker with what's left.");
-  if (!s.transcript) throw new HttpError(409, "Claude hasn't started a conversation here yet.");
+
+  const transcript =
+    s.transcript ??
+    (s.sessionId
+      ? sourceHarness === "antigravity"
+        ? agyTranscriptPath(s.sessionId)
+        : sourceHarness === "codex"
+          ? codexTranscriptPath(s.sessionId)
+          : transcriptPath(claudeDir(), s.sessionId)
+      : undefined);
+  if (!transcript || !existsSync(transcript)) throw new HttpError(409, "This session hasn't started a conversation yet.");
+
+  if (target.kind !== undefined && (typeof target.kind !== "string" || !target.kind.trim()))
+    throw new HttpError(400, "kind must be a non-empty string");
+  const targetKind = target.kind?.trim() || s.kind;
+  const targetHarness = harnessOf(targetKind, custom);
+  if (targetKind === "codex-login" || !chatable(targetHarness))
+    throw new HttpError(400, `can't hand off to ${targetKind}`);
+
+  const model = target.model;
+  const effort = target.effort;
+  if (model !== undefined && !isValidModelId(model))
+    throw new HttpError(400, "model must be 1 to 60 letters, digits and . _ - [ ], not starting with -");
+  if (model !== undefined && targetKind !== "claude" && targetKind !== "antigravity" && targetKind !== "codex")
+    throw new HttpError(400, "only Claude Code, Antigravity or Codex takes a model");
+  if (effort !== undefined) {
+    const valid = targetKind === "codex" ? isValidEffort(effort) : typeof effort === "string" && (CLAUDE_AGY_EFFORTS as readonly string[]).includes(effort);
+    if (!valid) throw new HttpError(400, targetKind === "codex" ? "invalid effort level" : "effort must be low, medium, high, xhigh or max");
+    if (targetKind !== "claude" && targetKind !== "antigravity" && targetKind !== "codex")
+      throw new HttpError(400, "only Claude Code, Antigravity or Codex takes an effort");
+  }
+
+  if (targetKind === "codex" && !existsSync(codexAuthFile())) throw new HttpError(400, "Codex isn't signed in");
+  if (isSwitching(name)) throw new HttpError(409, "Switching models — try again in a moment");
   if (asking.has(name) || readHandoffs(file)[name]?.state === "writing") throw new HttpError(409, "A handoff is already being written.");
-  if (s.state === "waiting") throw new HttpError(409, new Asking().message);
+  const who = sourceHarness === "antigravity" ? "Antigravity" : sourceHarness === "codex" ? "Codex" : "Claude";
+  if (s.state === "waiting") throw new HttpError(409, new Asking(who).message);
+
   asking.add(name);
   try {
+    // Pre-flight target launch before typing into the parent session so unavailable targets fail fast.
+    await launchFor(targetKind, undefined, undefined, undefined, undefined, {
+      ...(model && { model }),
+      ...(effort && { effort }),
+    });
+
     const at = Date.now();
     // Before typing, so a quick reply isn't missed.
-    const offset = statSync(s.transcript).size;
+    const offset = statSync(transcript).size;
     try {
       await typeInto(name, handoffText(new Date(at)), { enter: true });
     } catch (e) {
@@ -308,10 +387,23 @@ export async function askHandoff(name: string, file = handoffsFile()): Promise<H
     // The sessions this one's earlier handoffs started stay linked to it.
     const old = all[name] && s.created * 1000 <= all[name].at ? all[name] : undefined;
     const earlier = [...(old?.earlier ?? []), ...(old?.child && old.startedAt ? [{ child: old.child, at: old.at, startedAt: old.startedAt }] : [])];
-    // The folder Claude is in: a session in its own worktree goes on there.
-    all[name] = { state: "writing", at, dir: s.cwd ?? s.dir, kind: s.kind, transcript: s.transcript, offset, ...(earlier.length && { earlier }) };
+    const crossTarget = targetKind !== s.kind ? targetKind : undefined;
+    // The folder the agent is in: a session in its own worktree goes on there.
+    all[name] = {
+      state: "writing",
+      at,
+      dir: s.cwd ?? s.dir,
+      kind: targetKind,
+      sourceHarness,
+      ...(crossTarget && { targetKind: crossTarget }),
+      ...(model && { targetModel: model }),
+      ...(effort && { targetEffort: effort }),
+      transcript,
+      offset,
+      ...(earlier.length && { earlier }),
+    };
     saveHandoffs(all, live, at, file);
-    return { state: "writing" };
+    return { state: "writing", ...(crossTarget && { targetKind: crossTarget }) };
   } finally {
     asking.delete(name);
   }

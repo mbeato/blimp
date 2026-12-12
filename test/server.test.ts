@@ -1389,13 +1389,13 @@ describe("starting sessions", () => {
     const badModel = [400, "model must be 1 to 60 letters, digits and . _ - [ ], not starting with -"];
     for (const model of ["claude opus", "x".repeat(61), "opus;", "", 5, "--dangerously-skip-permissions"]) expect(await refused({ model })).toEqual(badModel);
     // 60 characters is not too long: what's refused is the kind, and no session starts.
-    expect(await refused({ kind: "shell", model: "m".repeat(60) })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
+    expect(await refused({ kind: "shell", model: "m".repeat(60) })).toEqual([400, "only Claude Code, Antigravity or Codex takes a model"]);
     for (const effort of ["extreme", "HIGH", "", 3]) expect(await refused({ effort })).toEqual([400, "effort must be low, medium, high, xhigh or max"]);
-    for (const kind of ["claude-glm", "codex", "shell"]) {
-      expect(await refused({ kind, model: "opus" })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
-      expect(await refused({ kind, effort: "low" })).toEqual([400, "only Claude Code takes an effort"]);
+    for (const kind of ["claude-glm", "shell"]) {
+      expect(await refused({ kind, model: "opus" })).toEqual([400, "only Claude Code, Antigravity or Codex takes a model"]);
+      expect(await refused({ kind, effort: "low" })).toEqual([400, "only Claude Code, Antigravity or Codex takes an effort"]);
     }
-    expect(await refused({ shell: true, model: "opus" })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
+    expect(await refused({ shell: true, model: "opus" })).toEqual([400, "only Claude Code, Antigravity or Codex takes a model"]);
     const resume = "0123abcd-0123-0123-0123-0123456789ab";
     expect(await refused({ kind: "claude", resume, model: "opus" })).toEqual([400, "a resumed conversation keeps its model"]);
     expect(await refused({ kind: "claude", resume, effort: "max" })).toEqual([400, "a resumed conversation keeps its model"]);
@@ -1413,7 +1413,7 @@ describe("starting sessions", () => {
     await until(() => flat(s.text).includes("-- look at the logs]"), "the first message in Claude's arguments");
     s.ws.close();
     expect(((await (await api("/sessions")).json()) as any[]).find((x) => x.name === name).job).toMatchObject({ reason: "the logs" });
-    const usage = "blimpd start: usage: blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     expect(await cli(["start", dir])).toMatchObject({ code: 1, err: usage });
     expect((await cli(["start", join(tmp, "elsewhere"), "hi"])).code).toBe(1);
   }, 15000);
@@ -1437,7 +1437,7 @@ describe("starting sessions", () => {
       s.ws.close();
     }
     // A missing value, a value that looks like a flag, or a flag twice is a usage error, and nothing starts.
-    const usage = "blimpd start: usage: blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     const before = zmxNames().length;
     for (const args of [["--model", "--effort", "high", "hi"], ["--model"], ["--model", "opus", "--model", "haiku", "hi"], ["--model", "-x", "hi"]])
       expect(await cli(["start", dir, ...args])).toMatchObject({ code: 1, err: usage });
@@ -1469,7 +1469,7 @@ describe("starting sessions", () => {
       expect(!!((await (await api("/sessions")).json()) as any[]).find((x) => x.name === name).worker).toBe(args[0] !== "explain" && args.includes("--worker"));
     }
     // A flag twice, --worktree without a name or with one that looks like a flag: a usage error, and nothing starts.
-    const usage = "blimpd start: usage: blimpd start <folder> [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     const before = zmxNames().length;
     for (const args of [["--worker", "--worker", "hi"], ["--worktree", "a", "--worktree", "b", "hi"], ["--worktree"], ["--worktree", "--worker", "hi"], ["--worker"]])
       expect(await cli(["start", repo, ...args])).toMatchObject({ code: 1, err: usage });
@@ -2344,9 +2344,9 @@ describe("kinds and keys", () => {
       const r = await post({ dir, ...body });
       return [r.status, ((await r.json()) as any).error];
     };
-    // A plain custom kind isn't Claude Code to blimpd: no first message and no resume.
+    // A plain custom kind isn't an agent harness to blimpd: no first message and no resume.
     writeFileSync(file, JSON.stringify({ kinds: [mine] }));
-    expect(await refused({ kind: "my-glm", prompt: "hi" })).toEqual([400, "only Claude Code takes a first message"]);
+    expect(await refused({ kind: "my-glm", prompt: "hi" })).toEqual([400, "only an agent session takes a first message"]);
     expect(await refused({ kind: "my-glm", resume: conv })).toEqual([400, "only Claude Code or Antigravity can resume a conversation"]);
     // Saying which built-in kind it runs changes what it's allowed and how it's listed, not how it starts.
     writeFileSync(file, JSON.stringify({ kinds: [{ ...mine, kind: "claude-glm" }] }));
@@ -2358,8 +2358,8 @@ describe("kinds and keys", () => {
     // It keeps its own id as its kind; harness and pill say which built-in kind it runs as.
     expect(sessions.find((x) => x.name === r.name)).toMatchObject({ kind: "my-glm", label: "My GLM", harness: "glm", pill: { harness: "glm", text: "My GLM" } });
     expect(JSON.parse(readFileSync(join(kTmp, "session-kinds.json"), "utf8"))[r.name]).toBe("my-glm");
-    // A model and an effort are still for the built-in Claude Code alone: they wouldn't reach this command.
-    expect(await refused({ kind: "my-glm", model: "opus" })).toEqual([400, "only Claude Code or Antigravity takes a model"]);
+    // A model and an effort are still for built-in Claude Code, Antigravity, or Codex alone: they wouldn't reach this command.
+    expect(await refused({ kind: "my-glm", model: "opus" })).toEqual([400, "only Claude Code, Antigravity or Codex takes a model"]);
     // A kind that isn't Claude Code makes the file wrong, as a whole.
     writeFileSync(file, JSON.stringify({ kinds: [{ ...mine, kind: "shell" }] }));
     expect((await kinds()).find((k) => k.id === "kinds.json")?.note).toContain('can run as only "claude", "claude-glm", or "antigravity"');
@@ -3657,11 +3657,20 @@ describe("antigravity", () => {
     const post = (body: object) => aApi("/sessions", { method: "POST", body: JSON.stringify(body) });
 
     // Validation for antigravity options & disallowed resume kinds
-    expect((await post({ dir: projDir, kind: "antigravity", prompt: "hi" })).status).toBe(400);
-    expect((await post({ dir: projDir, kind: "antigravity", effort: "high" })).status).toBe(400);
+    expect((await post({ dir: projDir, kind: "shell", prompt: "hi" })).status).toBe(400);
+    expect((await post({ dir: projDir, kind: "antigravity", effort: "ultra" })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "antigravity", resume: agyConv2, model: "gemini-4-neon-high" })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "codex", resume: agyConv2 })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "shell", resume: agyConv2 })).status).toBe(400);
+
+    // Built-in antigravity with --model, --effort, and --prompt-interactive
+    const rPrompt = await post({ dir: projDir, name: "agy-prompt", kind: "antigravity", model: "gemini-4-neon", effort: "high", prompt: "hi" });
+    expect(rPrompt.status).toBe(201);
+    const { name: promptName } = await rPrompt.json();
+    made.push(promptName);
+    expect(await attachAndRead(promptName, "fake-agy args:[--model gemini-4-neon --effort high --prompt-interactive=hi]")).toContain(
+      "fake-agy args:[--model gemini-4-neon --effort high --prompt-interactive=hi]",
+    );
 
     // Built-in antigravity with --model
     const rNew = await post({ dir: projDir, name: "agy-new", kind: "antigravity", model: "gemini-4-neon-high" });

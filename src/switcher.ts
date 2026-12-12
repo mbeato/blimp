@@ -9,7 +9,7 @@ import { codexTranscriptPath } from "./codex";
 import { newCodexScan } from "./codexchat";
 import { HttpError } from "./files";
 import { agyReplyEvent, codexReplyEvent, handoffText, namedFile, readNewLines, replyEvent } from "./handoff";
-import { installed, launchFor, type Launch, type LaunchOptions } from "./kinds";
+import { appendPrompt, installed, launchFor, type Launch, type LaunchOptions } from "./kinds";
 import {
   clampEffort,
   type EffortLevel,
@@ -238,18 +238,6 @@ function readHookStopFailure(name: string, sinceMs: number): string | undefined 
     }
   } catch {}
   return undefined;
-}
-
-function withPrompt(run: Launch, targetHarness: SwitchHarness, prompt: string): Launch {
-  const clean = cleanText(prompt);
-  if (targetHarness === "antigravity") {
-    run.args.push(`--prompt-interactive=${clean}`);
-  } else if (targetHarness === "codex") {
-    run.args.push(clean);
-  } else {
-    run.args.push("--", clean);
-  }
-  return run;
 }
 
 function normalizedCurrentModel(s: Session, target: { kind: string; harness: SwitchHarness; model?: string }): string | undefined {
@@ -678,7 +666,7 @@ async function runStartSwitch(
         return;
       }
       if (entry.cancelled || active.get(name) !== entry) return;
-      withPrompt(targetRun, target.harness, `Read ${shown} and do it`);
+      appendPrompt(targetRun, target.harness, `Read ${shown} and do it`);
       await performSwap({
         name,
         session: curSession,
