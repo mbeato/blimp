@@ -6002,7 +6002,7 @@ body.dragging-session * {
   color: var(--fg-dim);
 }
 
-/* Settings and Usage share a centered window and the sky blue from the app icon. */
+/* Settings and Usage share a centered window. */
 .scrim:has(.dialog.settings, .dialog.usage) {
   align-items: center;
   padding: 20px;
@@ -6053,7 +6053,17 @@ body.dragging-session * {
 }
 
 .settings-nav h2 {
-  padding: 20px 11px 16px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 13px 6px;
+}
+
+.settings-nav h2::before {
+  content: "";
+  width: 36px;
+  height: 36px;
+  background: url("../../src-tauri/app-icon.svg") center / contain no-repeat;
 }
 
 .settings-nav button {
@@ -6072,28 +6082,13 @@ body.dragging-session * {
 }
 
 .settings-nav button[aria-current] {
-  color: var(--sky);
-  background: var(--group-bg);
+  color: var(--fg);
+  background: var(--selected);
 }
 
 .settings-nav button:nth-of-type(5),
 .settings-nav button:last-of-type {
   margin-top: 12px;
-}
-
-/* Crop the square icon to a horizon that fades into the sidebar. */
-.settings-nav::after {
-  content: "";
-  margin: auto -12px 0;
-  height: 192px;
-  background: url("../../src-tauri/app-icon.svg") center bottom -44px / 270px auto no-repeat;
-  mask-image: linear-gradient(transparent, black 35%);
-}
-
-@media (max-height: 660px) {
-  .settings-nav::after {
-    background-position: center bottom -62px;
-  }
 }
 
 .settings-main {

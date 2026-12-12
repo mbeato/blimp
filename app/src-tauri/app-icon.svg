@@ -1,52 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
-    <linearGradient id="sky" x2="0" y2="1">
-      <stop stop-color="#101d46"/>
-      <stop offset=".47" stop-color="#2558b5"/>
-      <stop offset=".82" stop-color="#73c9ff"/>
-      <stop offset="1" stop-color="#ffd4ae"/>
+    <linearGradient id="graphite" x2="0" y2="1">
+      <stop stop-color="#242426"/>
+      <stop offset="1" stop-color="#09090a"/>
     </linearGradient>
-    <linearGradient id="cloud" x2="0" y2="1">
-      <stop stop-color="#daefff"/>
-      <stop offset="1" stop-color="#6aa6fd"/>
-    </linearGradient>
-    <linearGradient id="hull" x2="0" y2="1">
+    <linearGradient id="silver" x2=".15" y2="1">
       <stop stop-color="#ffffff"/>
-      <stop offset=".39" stop-color="#f3fbff"/>
-      <stop offset=".7" stop-color="#acd3ff"/>
-      <stop offset=".94" stop-color="#7798e6"/>
-      <stop offset="1" stop-color="#ffdede"/>
+      <stop offset=".68" stop-color="#ededee"/>
+      <stop offset="1" stop-color="#c3c3c6"/>
     </linearGradient>
-    <linearGradient id="fin" x2="0" y2="1">
-      <stop stop-color="#f1faff"/>
-      <stop offset="1" stop-color="#83a8f9"/>
-    </linearGradient>
-    <path id="star" d="M0-26Q3-3 23 0Q3 3 0 26Q-3 3-23 0Q-3-3 0-26" fill="#fff"/>
   </defs>
-  <g clip-path="url(#tile)">
-    <path fill="url(#sky)" d="M100 100H924V924H100Z"/>
-    <g fill="#cae6ff">
-      <use href="#star" x="301" y="294"/>
-      <use href="#star" x="724" y="212"/>
-      <use href="#star" x="789" y="610"/>
-      <circle cx="432" cy="222" r="6"/><circle cx="824" cy="313" r="5"/>
-      <circle cx="566" cy="280" r="4"/><circle cx="211" cy="335" r="5"/>
-    </g>
-    <path fill="url(#cloud)" d="M100 653Q167 635 209 710Q277 688 313 768Q410 748 452 830Q541 790 621 818Q644 731 732 736Q771 641 864 672Q887 620 924 617V924H100Z"/>
-    <path fill="#477ae0" d="M100 742Q191 718 245 808Q342 776 398 865Q453 858 490 901Q556 851 638 868Q680 807 751 822Q805 724 924 750V939H100Z"/>
-    <path fill="#2551af" d="M100 789Q156 773 197 848Q298 830 339 941H672Q708 874 794 884Q820 792 924 803V924H100Z"/>
-    <g transform="rotate(-13 512 492)">
-      <path fill="url(#fin)" d="M273 470L213 345Q207 331 226 331H283Q297 331 309 343L391 426Z"/>
-      <path fill="url(#fin)" d="M271 510L213 628Q207 642 226 642H283Q297 642 309 630L391 549Z"/>
-      <rect x="534" y="575" width="146" height="92" rx="31" fill="url(#fin)"/>
-      <path stroke="#14306d" stroke-width="17" stroke-linecap="round" d="M567 636h6m25 0h6m25 0h6"/>
-      <path fill="url(#hull)" d="M230 487C294 398 464 342 622 342C755 342 846 405 846 487S755 632 622 632C464 632 294 576 230 487Z"/>
-      <path d="M245 499C388 532 675 566 845 479C695 605 375 549 245 499Z" fill="#2257b4"/>
-      <path d="M480 359C445 415 445 561 480 615M682 347C743 398 743 576 682 627" fill="none" stroke="#355ba3" stroke-width="6" opacity=".23"/>
-      <path d="M355 492L185 472Q168 470 168 486Q168 503 185 504Z" fill="#5d87d5"/>
-      <path d="M355 492L185 475Q169 472 168 486Z" fill="#e9faff"/>
-    </g>
-    <rect x="103" y="103" width="818" height="818" rx="182" stroke="white" stroke-opacity=".22" stroke-width="6" fill="none"/>
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="url(#graphite)" stroke="#343436" stroke-width="4"/>
+  <g transform="translate(0 -6) rotate(-11 512 512)">
+    <path fill="#c3c3c6" d="M527 650q63 7 132 0l-10 26q-6 15-22 15h-68q-16 0-22-15z"/>
+    <path fill="url(#silver)" d="M258 500l-47-117q-6-16 11-16h50q14 0 25 11l50 51C422 389 521 363 619 363c124 0 204 58 204 137s-80 137-204 137c-98 0-197-26-272-66l-50 51q-11 11-25 11h-50q-17 0-11-16z"/>
+    <path fill="#171719" d="M249 485C385 516 635 548 801 470C662 566 399 546 249 515Z"/>
   </g>
 </svg>
