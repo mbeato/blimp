@@ -333,7 +333,7 @@ function liveDeps(): SwitcherDeps {
     live: liveFile(),
     record: () => readRecord(),
     loginSeen: () => readLoginNote(),
-    stops: async () => readStops(listSessionsLite(claudeDir(), await zmxListAsync()), status),
+    stops: async () => readStops(listSessionsLite(claudeDir(), await zmxListAsync({ maxAgeMs: 400 })), status),
     // Read the way sessions.ts reads a permission prompt's screen, 5 s at most. Unread: no text.
     menu: (name) => {
       const r = Bun.spawnSync([zmxPath(), "history", name], { env: zmxEnv(), stdout: "pipe", stderr: "ignore", timeout: 5000, killSignal: "SIGKILL" });

@@ -122,7 +122,7 @@ export class Reporter {
 const reporter = new Reporter({
   on: () => assistantOn(),
   jobs: () => readJobs(),
-  sessions: async () => listSessionsLite(claudeDir(), await zmxListAsync()),
+  sessions: async () => listSessionsLite(claudeDir(), await zmxListAsync({ maxAgeMs: 400 })),
   reported: (name, end) => markReported(name, end),
   drop: (live) => dropEnded(live),
   type: (text) => typeInto(ASSISTANT, text, { enter: true }),

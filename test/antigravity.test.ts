@@ -355,6 +355,74 @@ describe("SQLite conversation queries", () => {
     expect(antigravitySummary("does-not-exist", dir)).toBeUndefined();
   });
 
+  test("antigravitySummary skips SQLite when DB/WAL are unchanged and invalidates on WAL writes or transcript updates", async () => {
+    const cacheDir = join(root, "agy-cache-wal");
+    mkdirSync(cacheDir, { recursive: true });
+    const id = "aaaaaaaa-0000-0000-0000-000000000001";
+    const db = new Database(join(cacheDir, "conversation_summaries.db"));
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        preview TEXT NOT NULL DEFAULT '',
+        workspace_uris TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT '',
+        last_modified_time TEXT NOT NULL DEFAULT ''
+      );
+    `);
+    db.prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, status, last_modified_time) VALUES (?, ?, ?, ?)",
+    ).run(id, "Initial", "CASCADE_RUN_STATUS_RUNNING", "2026-12-09 10:00:00+00:00");
+    writeTranscript(cacheDir, id, [{ type: "PLANNER_RESPONSE", model: "gemini-3-flash" }]);
+
+    try {
+      // Wait past the 50ms racy-clean guard so the DB + WAL timestamps settle before caching
+      await Bun.sleep(60);
+      expect(antigravitySummary(id, cacheDir)).toMatchObject({
+        title: "Initial",
+        status: "CASCADE_RUN_STATUS_RUNNING",
+        model: "gemini-3-flash",
+      });
+      expect(antigravitySummary("missing-conv", cacheDir)).toBeUndefined();
+
+      // Unchanged DB + WAL: skips SQLite query completely
+      const querySpy = spyOn(Database.prototype, "query");
+      try {
+        expect(antigravitySummary(id, cacheDir)).toMatchObject({
+          title: "Initial",
+          status: "CASCADE_RUN_STATUS_RUNNING",
+          model: "gemini-3-flash",
+        });
+        expect(antigravitySummary("missing-conv", cacheDir)).toBeUndefined();
+        expect(querySpy).not.toHaveBeenCalled();
+
+        // Transcript model change is still picked up without reopening SQLite
+        const logFile = join(cacheDir, "brain", id, ".system_generated", "logs", "transcript.jsonl");
+        writeFileSync(logFile, JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon-high" }) + "\n");
+        utimesSync(logFile, 3000, 3000);
+        expect(antigravitySummary(id, cacheDir)?.model).toBe("gemini-4-neon-high");
+        expect(querySpy).not.toHaveBeenCalled();
+      } finally {
+        querySpy.mockRestore();
+      }
+
+      // WAL write invalidates the SQLite summary cache immediately
+      db.prepare("UPDATE conversation_summaries SET title = ?, status = ? WHERE conversation_id = ?").run(
+        "Finished",
+        "CASCADE_RUN_STATUS_IDLE",
+        id,
+      );
+      expect(antigravitySummary(id, cacheDir)).toMatchObject({
+        title: "Finished",
+        status: "CASCADE_RUN_STATUS_IDLE",
+        model: "gemini-4-neon-high",
+      });
+    } finally {
+      db.close();
+    }
+  });
+
   test("antigravityRecentFolders returns existing non-temp, non-hidden folders with newest timestamp", () => {
     const t2 = Date.parse("2026-12-09T12:00:00.123Z");
     expect(antigravityRecentFolders(dir, [join(root, "scratch")], new Set([projHidden]))).toEqual([

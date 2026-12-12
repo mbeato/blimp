@@ -25,7 +25,7 @@ import { Asking, findSession, forget, release, typed, type Typist, typist, wasTy
 import { isUpload, MAX_FILES } from "./uploads";
 import { readPrices } from "./usage/prices";
 
-export type SubagentScan = { offset: number; cost?: number; seen: Set<string> };
+export type SubagentScan = { offset: number; cost?: number; seen: Set<string>; mtimeMs?: number; size?: number };
 
 export type ChatData = {
   kind: "chat";
@@ -49,6 +49,7 @@ export type ChatData = {
   queued?: string[]; // the queued messages last sent (draft.ts queuedFrom)
   meta?: { effort?: string; cost?: number }; // the session meta last sent (?draft=1)
   subagents?: Map<string, SubagentScan>; // incremental cost scans per Claude subagent transcript
+  subCost?: number; // cached subagent cost reused between 1 s subagent scans
   hot?: number; // read the screen until this time, though the status doesn't say working yet
   screen?: (name: string) => Promise<string>; // the session's screen as text; a test's stand-in
   find?: (name: string) => Promise<Session | undefined>; // session lookup; a test's stand-in
@@ -233,13 +234,18 @@ export function subagentsCost(transcriptFile: string, scan: ChatScan, state: Map
   for (const name of names) {
     if (!name.startsWith("agent-") || !name.endsWith(".jsonl")) continue;
     const path = join(dir, name);
-    let size: number;
+    let stat;
     try {
-      size = statSync(path).size;
+      stat = statSync(path);
     } catch {
       continue;
     }
     let st = state.get(path);
+    if (st && st.mtimeMs === stat.mtimeMs && st.size === stat.size) {
+      if (st.cost !== undefined) total = (total ?? 0) + st.cost;
+      continue;
+    }
+    const size = stat.size;
     if (!st || size < st.offset) {
       st = { offset: 0, seen: new Set() };
       state.set(path, st);
@@ -278,12 +284,14 @@ export function subagentsCost(transcriptFile: string, scan: ChatScan, state: Map
         if (fd !== undefined) closeSync(fd);
       }
     }
+    st.mtimeMs = stat.mtimeMs;
+    st.size = size;
     if (st.cost !== undefined) total = (total ?? 0) + st.cost;
   }
   return total;
 }
 
-function sendMeta(ws: ServerWebSocket<ChatData>) {
+function sendMeta(ws: ServerWebSocket<ChatData>, scanSubagents = true) {
   const d = ws.data;
   if (!d.drafts || d.closed) return;
   const saved = threadEffort(d.name, d.threadsFile);
@@ -291,10 +299,16 @@ function sendMeta(ws: ServerWebSocket<ChatData>) {
   const rawEffort = useSaved ? saved.level : (d.scan?.effort ?? saved?.level);
   const effort = d.session?.harness === "glm" ? undefined : rawEffort;
   const mainCost = d.scan?.cost;
-  const subCost =
-    d.scan && d.file && !(d.session && (isAgy(d.session) || isCodex(d.session)))
-      ? subagentsCost(d.file, d.scan, (d.subagents ??= new Map()))
-      : undefined;
+  let subCost = d.subCost;
+  if (d.scan && d.file && !(d.session && (isAgy(d.session) || isCodex(d.session)))) {
+    if (scanSubagents) {
+      subCost = subagentsCost(d.file, d.scan, (d.subagents ??= new Map()));
+      d.subCost = subCost;
+    }
+  } else {
+    subCost = undefined;
+    d.subCost = undefined;
+  }
   const cost = mainCost !== undefined || subCost !== undefined ? (mainCost ?? 0) + (subCost ?? 0) : undefined;
   if (!effort && cost === undefined) return;
   const prev = d.meta;
@@ -321,6 +335,7 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
   d.lastReplyAt = undefined;
   d.meta = undefined;
   d.subagents = undefined;
+  d.subCost = undefined;
   const segCount = threadSegmentCount(d.name, d.threadsFile);
   d.segCount = segCount;
   d.switchRev = switchRevision(d.name);
@@ -357,7 +372,8 @@ async function tick(ws: ServerWebSocket<ChatData>) {
   if (d.busy || d.closed) return;
   d.busy = true;
   try {
-    if (d.ticks++ % 4 === 0) {
+    const slowTick = d.ticks++ % 4 === 0;
+    if (slowTick) {
       const s = await (d.find ?? find)(d.name);
       if (d.closed) return;
       if (!s) {
@@ -391,9 +407,9 @@ async function tick(ws: ServerWebSocket<ChatData>) {
       noteLogged(d, rawAdd);
       const add = prefixMessages(rawAdd, d.segCount ?? 0);
       if (add.length) send(ws, { type: "append", messages: add });
-      sendMeta(ws);
+      sendMeta(ws, slowTick || add.length > 0);
     } else if (d.fresh && !isSwapping(d.name)) {
-      sendMeta(ws);
+      sendMeta(ws, false);
     }
     if (!isSwapping(d.name)) await sendScreen(ws);
   } catch {

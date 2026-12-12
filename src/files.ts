@@ -1,7 +1,7 @@
 // Files under the home folder: list, read, write, download, upload, and the file list for quick open.
 // Every path is checked after following symlinks, so a link can't lead outside home.
 
-import { link, lstat, open, readdir, rename, rm, unlink } from "node:fs/promises";
+import { link, lstat, open, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import {
   chmodSync,
   type Dirent,
@@ -30,7 +30,17 @@ export class HttpError extends Error {
   }
 }
 
-export const realHome = () => realpathSync(homedir());
+let cachedRawHome: string | undefined;
+let cachedRealHome: string | undefined;
+
+export function realHome(): string {
+  const raw = homedir();
+  if (raw !== cachedRawHome || cachedRealHome === undefined) {
+    cachedRealHome = realpathSync(raw);
+    cachedRawHome = raw;
+  }
+  return cachedRealHome;
+}
 
 const inside = (p: string, home: string) => p === home || p.startsWith(home === "/" ? "/" : home + "/");
 
@@ -83,14 +93,47 @@ function realPath(p: string): string {
   }
 }
 
-// blimp's own key files: the daemon's token, the phone's token, the browser gate's key, the push key and
-// the Reddit key (all beside the socket), the model key, the folder of secrets given to sessions (secrets.ts),
-// and the folder of saved Claude logins (accounts/store.ts).
-// No fs route may serve, replace, or archive them: a client holding one token — the phone's —
-// must not read or plant another (the Mac's), so `blimpd pair --revoke` stays final.
-// Also the sign-in tool's store folder (~/.signin), a separate program's: the logins it types into pages.
-export function secretPaths(home = realHome(), dir = socketDir()): string[] {
-  return [
+type DirStamp = { dev: number; ino: number; size: number; nlink: number; mtimeMs: number; ctimeMs: number } | null;
+
+const RACY_MS = 50;
+
+function statDir(p: string): DirStamp {
+  try {
+    const st = statSync(p);
+    return { dev: st.dev, ino: st.ino, size: st.size, nlink: st.nlink, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs };
+  } catch {
+    return null;
+  }
+}
+
+function sameStamp(a: DirStamp, b: DirStamp): boolean {
+  if (a === null || b === null) return a === b;
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.nlink === b.nlink && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
+// A path as a Mac's disk compares it: there letter case doesn't count, so ~/.blimp/ACCOUNTS is the saved
+// logins' folder even before it exists, when realpath can't give a name's true case. Upper then lower,
+// because the disk also takes ſ for s and K (Kelvin) for k. Elsewhere the path as it is.
+const caseless = (p: string, platform: string) => (platform === "darwin" ? p.toUpperCase().toLowerCase() : p);
+
+type SecretCache = {
+  stamps: DirStamp[];
+  safe: boolean;
+  paths: string[];
+  darwinPaths: string[];
+};
+
+const secretCache = new Map<string, SecretCache>();
+
+function resolveSecretCache(home: string, dir: string): SecretCache {
+  const key = `${home}\0${dir}`;
+  const parents = [home, join(home, ".config"), join(home, ".config", "zai"), dir, join(dir, "browser")];
+  const now = Date.now();
+  const stamps = parents.map(statDir);
+  const cached = secretCache.get(key);
+  if (cached && cached.safe && stamps.every((s, i) => sameStamp(s, cached.stamps[i]))) return cached;
+
+  const raw = [
     join(dir, "token"),
     join(dir, "phone-token"),
     join(dir, "browser", "key"),
@@ -103,21 +146,44 @@ export function secretPaths(home = realHome(), dir = socketDir()): string[] {
     join(dir, "secrets"),
     join(dir, "accounts"),
     join(home, ".signin"),
-  ].map(realPath);
+  ];
+  let hasSymlink = false;
+  for (const p of raw) {
+    try {
+      if (lstatSync(p).isSymbolicLink()) {
+        hasSymlink = true;
+        break;
+      }
+    } catch {}
+  }
+  const paths = raw.map(realPath);
+  const darwinPaths = paths.map((s) => caseless(s, "darwin"));
+  // Only cache across calls once every existing parent folder is past the filesystem's coarse timestamp
+  // window and none of the secret paths themselves are symlinks (whose target could shift elsewhere).
+  const settled = stamps.every((s) => s === null || now - Math.max(s.mtimeMs, s.ctimeMs) >= RACY_MS);
+  const entry: SecretCache = { stamps, safe: settled && !hasSymlink, paths, darwinPaths };
+  if (secretCache.size > 64) secretCache.clear();
+  secretCache.set(key, entry);
+  return entry;
 }
 
-// A path as a Mac's disk compares it: there letter case doesn't count, so ~/.blimp/ACCOUNTS is the saved
-// logins' folder even before it exists, when realpath can't give a name's true case. Upper then lower,
-// because the disk also takes ſ for s and K (Kelvin) for k. Elsewhere the path as it is.
-const caseless = (p: string, platform: string) => (platform === "darwin" ? p.toUpperCase().toLowerCase() : p);
+// blimp's own key files: the daemon's token, the phone's token, the browser gate's key, the push key and
+// the Reddit key (all beside the socket), the model key, the folder of secrets given to sessions (secrets.ts),
+// and the folder of saved Claude logins (accounts/store.ts).
+// No fs route may serve, replace, or archive them: a client holding one token — the phone's —
+// must not read or plant another (the Mac's), so `blimpd pair --revoke` stays final.
+// Also the sign-in tool's store folder (~/.signin), a separate program's: the logins it types into pages.
+export function secretPaths(home = realHome(), dir = socketDir()): string[] {
+  return [...resolveSecretCache(home, dir).paths];
+}
 
 // One of those key files, anything in the secrets folder or the sign-in store, or a folder that holds one.
 function ownFile(path: string, home: string, dir: string, platform: string): boolean {
   const real = caseless(path, platform);
   const slash = real === "/" ? "" : "/";
-  return secretPaths(home, dir)
-    .map((s) => caseless(s, platform))
-    .some((s) => s === real || s.startsWith(real + slash) || real.startsWith(s + "/"));
+  const cached = resolveSecretCache(home, dir);
+  const list = platform === "darwin" ? cached.darwinPaths : cached.paths;
+  return list.some((s) => s === real || s.startsWith(real + slash) || real.startsWith(s + "/"));
 }
 
 // guard() for the routes that read or write one file: inside home, and never one of those key
@@ -165,6 +231,8 @@ const ms = (t: number) => Math.floor(t);
 
 export type Entry = { name: string; kind: "file" | "dir"; size: number; mtime: number };
 
+const compareEntries = (a: Entry, b: Entry) => (a.kind === b.kind ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.kind === "dir" ? -1 : 1);
+
 export function listDir(path: string): { path: string; entries: Entry[] } {
   const entries: Entry[] = [];
   for (const name of readdirSync(path)) {
@@ -176,7 +244,30 @@ export function listDir(path: string): { path: string; entries: Entry[] } {
     }
     entries.push({ name, kind: st.isDirectory() ? "dir" : "file", size: st.size, mtime: ms(st.mtimeMs) });
   }
-  entries.sort((a, b) => (a.kind === b.kind ? (a.name < b.name ? -1 : a.name > b.name ? 1 : 0) : a.kind === "dir" ? -1 : 1));
+  entries.sort(compareEntries);
+  return { path, entries };
+}
+
+const LIST_CONCURRENCY = 64;
+
+// Non-blocking directory listing with bounded stat concurrency so large folders (e.g. node_modules)
+// never stall active terminal WebSockets. Matches listDir's output and sorting exactly.
+export async function listDirAsync(path: string): Promise<{ path: string; entries: Entry[] }> {
+  const names = await readdir(path);
+  const entries: Entry[] = [];
+  for (let i = 0; i < names.length; i += LIST_CONCURRENCY) {
+    const batch = names.slice(i, i + LIST_CONCURRENCY);
+    const stats = await Promise.all(
+      batch.map((name) =>
+        stat(join(path, name)).then(
+          (st): Entry => ({ name, kind: st.isDirectory() ? "dir" : "file", size: st.size, mtime: ms(st.mtimeMs) }),
+          () => null, // broken symlinks or vanished entries are skipped, matching listDir
+        ),
+      ),
+    );
+    for (const entry of stats) if (entry) entries.push(entry);
+  }
+  entries.sort(compareEntries);
   return { path, entries };
 }
 

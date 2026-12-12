@@ -15,8 +15,8 @@ import { cleanText } from "../prompt";
 import { Apns, HOSTS } from "../push/apns";
 import { ASK_SETTLE, waitKey } from "../push/rule";
 import { readCreds, readDevices } from "../push/store";
-import type { Session } from "../sessions";
-import { Asking, findSession, typeInto } from "../typing";
+import { claudeDir, listSessionsLite, type Session, zmxListAsync } from "../sessions";
+import { Asking, typeInto } from "../typing";
 import { addOut, change, messagesFile, messagesOn, pushOut, readState, SEEN } from "./store";
 import { ALREADY, isShortAnswer, OFF, OFFLINE, OPEN_BLIMP, PICTURE_NOTE, PICTURE_ONLY, plainLines, replyFor, STUCK, waitText } from "./words";
 
@@ -215,7 +215,7 @@ let summary: { file: string; sum: Summary; ended: { id: string; text: string }[]
 const live = (): TexterDeps => ({
   on: () => messagesOn(),
   assistantOn: () => assistantOn(),
-  session: () => findSession(ASSISTANT),
+  session: async () => listSessionsLite(claudeDir(), await zmxListAsync({ maxAgeMs: 400 })).find((s) => s.name === ASSISTANT),
   reply: async (file) => {
     if (summary?.file !== file) summary = { file, sum: newSummary(), ended: [] };
     const r = summary;

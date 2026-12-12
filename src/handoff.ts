@@ -207,7 +207,7 @@ async function startChild(dir: string, kind: string, prompt: string): Promise<st
 
 const real: Deps = {
   now: Date.now,
-  live: async () => parseZmxList(await zmxListAsync()).map((s) => s.name),
+  live: async () => parseZmxList(await zmxListAsync({ maxAgeMs: 400 })).map((s) => s.name),
   start: startChild,
 };
 

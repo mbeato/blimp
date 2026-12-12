@@ -241,9 +241,47 @@ type SummaryRow = {
   last_modified_time: string | null;
 };
 
+const SUMMARY_CACHE_MAX = 256;
+const RACY_CLEAN_MS = 50;
+type CachedAgySummary = Omit<AntigravitySummary, "model">;
+const summaryCache = new Map<string, CachedAgySummary | undefined>();
+
+function fileStamp(path: string, now: number): { stamp: string; cacheable: boolean } | undefined {
+  try {
+    const st = statSync(path);
+    return {
+      stamp: `${st.ino}:${st.mtimeMs}:${st.size}`,
+      cacheable: now - Math.max(st.mtimeMs, st.ctimeMs) >= RACY_CLEAN_MS,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function dbStamp(dbPath: string, now = Date.now()): { stamp: string; cacheable: boolean } | undefined {
+  const main = fileStamp(dbPath, now);
+  if (!main) return undefined;
+  const wal = fileStamp(dbPath + "-wal", now);
+  return {
+    stamp: `${main.stamp}|${wal ? wal.stamp : "missing"}`,
+    cacheable: main.cacheable && (wal ? wal.cacheable : true),
+  };
+}
+
 export function antigravitySummary(conversationId: string, dir = antigravityDir()): AntigravitySummary | undefined {
   if (!conversationId) return undefined;
-  return withDb(dir, undefined as AntigravitySummary | undefined, (db) => {
+  const dbPath = join(dir, "conversation_summaries.db");
+  const st = dbStamp(dbPath);
+  if (!st) return undefined;
+  const key = `${dbPath}\0${st.stamp}\0${conversationId}`;
+  if (summaryCache.has(key)) {
+    const cached = summaryCache.get(key);
+    if (!cached) return undefined;
+    const model = antigravityModel(cached.sessionId, dir);
+    return { ...cached, dirs: [...cached.dirs], ...(model && { model }) };
+  }
+  let ok = false;
+  const base = withDb(dir, undefined as CachedAgySummary | undefined, (db) => {
     const row = db
       .query(
         `SELECT conversation_id, title, preview, workspace_uris, status, last_modified_time
@@ -252,17 +290,23 @@ export function antigravitySummary(conversationId: string, dir = antigravityDir(
          LIMIT 1`,
       )
       .get(conversationId) as SummaryRow | null;
+    ok = true;
     if (!row || typeof row.conversation_id !== "string" || !row.conversation_id) return undefined;
-    const model = antigravityModel(row.conversation_id, dir);
     return {
       sessionId: row.conversation_id,
       title: summaryTitle(row.title, row.preview),
       updatedAt: parseAntigravityTime(row.last_modified_time ?? ""),
       status: typeof row.status === "string" ? row.status : "",
       dirs: parseWorkspaceDirs(row.workspace_uris ?? ""),
-      ...(model && { model }),
     };
   });
+  if (ok && st.cacheable) {
+    if (summaryCache.size >= SUMMARY_CACHE_MAX) summaryCache.delete(summaryCache.keys().next().value!);
+    summaryCache.set(key, base);
+  }
+  if (!base) return undefined;
+  const model = antigravityModel(base.sessionId, dir);
+  return { ...base, dirs: [...base.dirs], ...(model && { model }) };
 }
 
 const TOP_LEVEL_SQL = `

@@ -439,8 +439,14 @@ test("subagentsCost incrementally sums priced subagent replies with multi-block 
     writeFileSync(a1, r1 + "\n" + r1 + "\n");
     expect(subagentsCost(main, scan, state)).toBeCloseTo(4, 6);
 
-    // Calling again with no new bytes keeps the exact sum without recounting.
-    expect(subagentsCost(main, scan, state)).toBeCloseTo(4, 6);
+    // Calling again with no new bytes keeps the exact sum without recounting or reopening the file.
+    const openSpy = spyOn(fs, "openSync");
+    try {
+      expect(subagentsCost(main, scan, state)).toBeCloseTo(4, 6);
+      expect(openSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+    }
 
     // Appending a new reply to agent-a1 and adding agent-a2 sums incrementally.
     // claude-sonnet-5-5: input=2 $/M -> 500k = $1.

@@ -13,7 +13,7 @@ import { feedMessage } from "./feed/store";
 import { guard } from "./files";
 import { sessionPorts } from "./ports";
 import { markActive } from "./push/watch";
-import { claudeDir, listSessions, parseZmxList, zmxListAsync } from "./sessions";
+import { claudeDir, listSessions, parseZmxList, warmSessionScreens, zmxListAsync } from "./sessions";
 
 export type EventsData = {
   kind: "events";
@@ -44,11 +44,12 @@ export const browserMessage = () => JSON.stringify({ type: "browser", tabs: brow
 export const assistantMessage = () => JSON.stringify({ type: "assistant", on: assistantOn() });
 const portsMessage = async (zmx: string) => JSON.stringify({ type: "ports", ports: await sessionPorts(parseZmxList(zmx)) });
 
-async function tick(server: Server) {
+async function tick(server: Server, fresh = false) {
   if (checking) return; // a slow zmx shouldn't pile up checks
   checking = true;
   try {
-    const zmx = await zmxListAsync();
+    const zmx = await zmxListAsync(fresh ? undefined : { maxAgeMs: 400 });
+    await warmSessionScreens(zmx);
     const m = sessionsMessage(zmx);
     if (m !== last) server.publish("sessions", (last = m));
     // Ports every other second.
@@ -61,7 +62,7 @@ async function tick(server: Server) {
     checking = false;
     if (pending && listeners > 0) {
       pending = false;
-      void tick(server);
+      void tick(server, true);
     }
   }
 }
@@ -72,7 +73,7 @@ export function publishSessionsNow(server: Server): void {
     pending = true;
     return;
   }
-  void tick(server);
+  void tick(server, true);
 }
 
 export async function openEvents(ws: ServerWebSocket<EventsData>, server: Server) {
@@ -81,6 +82,7 @@ export async function openEvents(ws: ServerWebSocket<EventsData>, server: Server
   ticker ??= setInterval(() => tick(server), 1000);
   try {
     const zmx = await zmxListAsync();
+    await warmSessionScreens(zmx);
     ws.send(sessionsMessage(zmx));
     ws.send(await portsMessage(zmx));
   } catch {}

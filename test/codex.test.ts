@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -333,5 +333,60 @@ describe("SQLite thread queries and transcript path", () => {
       ].join("\n") + "\n",
     );
     expect(codexSummary("c-token", dir)?.contextWindow).toBe(1_000_000);
+  });
+
+  test("codexSummary and codexFindSessionForCwd cache SQLite queries while DB/WAL are unchanged and invalidate on WAL writes", async () => {
+    const dir = join(root, "sqlite-cache");
+    const proj = join(root, "cache-proj");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(proj, { recursive: true });
+    const createdMs = 1_796_000_200_000;
+
+    const dbPath = join(dir, "state_5.sqlite");
+    const db = new Database(dbPath);
+    db.exec("PRAGMA journal_mode = WAL;");
+    db.exec(`
+      CREATE TABLE threads (
+        id TEXT PRIMARY KEY,
+        rollout_path TEXT,
+        cwd TEXT,
+        title TEXT,
+        model TEXT,
+        reasoning_effort TEXT,
+        tokens_used INTEGER,
+        created_at_ms INTEGER,
+        updated_at_ms INTEGER,
+        archived INTEGER DEFAULT 0
+      );
+    `);
+    db.prepare(
+      "INSERT INTO threads (id, cwd, title, model, created_at_ms, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run("t-wal", proj, "Initial title", "gpt-6.2-astra", createdMs, createdMs + 1000);
+
+    try {
+      // Wait past the 50ms racy-clean guard so the DB + WAL timestamps settle before caching
+      await Bun.sleep(60);
+      expect(codexSummary("t-wal", dir)?.title).toBe("Initial title");
+      expect(codexFindSessionForCwd(proj, createdMs, dir)?.title).toBe("Initial title");
+      expect(codexSummary("no-such-id", dir)).toBeUndefined();
+
+      // Unchanged DB + WAL: skips opening/querying SQLite completely
+      const querySpy = spyOn(Database.prototype, "query");
+      try {
+        expect(codexSummary("t-wal", dir)?.title).toBe("Initial title");
+        expect(codexFindSessionForCwd(proj, createdMs, dir)?.title).toBe("Initial title");
+        expect(codexSummary("no-such-id", dir)).toBeUndefined();
+        expect(querySpy).not.toHaveBeenCalled();
+      } finally {
+        querySpy.mockRestore();
+      }
+
+      // Write via WAL (db stays open, main db file unchanged, -wal grows) immediately invalidates cache
+      db.prepare("UPDATE threads SET title = ?, updated_at_ms = ? WHERE id = ?").run("Updated via WAL", createdMs + 5000, "t-wal");
+      expect(codexSummary("t-wal", dir)?.title).toBe("Updated via WAL");
+      expect(codexFindSessionForCwd(proj, createdMs, dir)?.title).toBe("Updated via WAL");
+    } finally {
+      db.close();
+    }
   });
 });

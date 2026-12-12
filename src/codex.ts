@@ -278,21 +278,82 @@ function selectColumns(cols: Set<string>): string {
   return wanted.filter((c) => cols.has(c)).join(", ");
 }
 
+const DB_CACHE_MAX = 256;
+const RACY_CLEAN_MS = 50;
+const dbQueryCache = new Map<string, ThreadQueryRow | undefined>();
+
+function fileStamp(path: string, now: number): { stamp: string; cacheable: boolean } | undefined {
+  try {
+    const st = statSync(path);
+    return {
+      stamp: `${st.ino}:${st.mtimeMs}:${st.size}`,
+      cacheable: now - Math.max(st.mtimeMs, st.ctimeMs) >= RACY_CLEAN_MS,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+function dbStamp(dbPath: string, now = Date.now()): { stamp: string; cacheable: boolean } | undefined {
+  const main = fileStamp(dbPath, now);
+  if (!main) return undefined;
+  const wal = fileStamp(dbPath + "-wal", now);
+  return {
+    stamp: `${main.stamp}|${wal ? wal.stamp : "missing"}`,
+    cacheable: main.cacheable && (wal ? wal.cacheable : true),
+  };
+}
+
+function setDbCache(key: string, row: ThreadQueryRow | undefined): void {
+  if (dbQueryCache.size >= DB_CACHE_MAX) {
+    const firstKey = dbQueryCache.keys().next().value;
+    if (firstKey !== undefined) dbQueryCache.delete(firstKey);
+  }
+  dbQueryCache.set(key, row);
+}
+
 export function codexSummary(id: string, dir = codexDir()): CodexSummary | undefined {
   if (!id || id === "." || id === ".." || !SAFE_ID.test(id)) return undefined;
-  return withDb(dir, undefined as CodexSummary | undefined, (db, cols) => {
-    if (!cols.has("id")) return undefined;
-    const row = db.query(`SELECT ${selectColumns(cols)} FROM threads WHERE id = ? LIMIT 1`).get(id) as ThreadQueryRow | null;
-    if (!row || typeof row.id !== "string" || !row.id) return undefined;
-    return toSummary(row);
+  const dbPath = join(dir, "state_5.sqlite");
+  const st = dbStamp(dbPath);
+  if (!st) return undefined;
+  const key = `s\0${dbPath}\0${st.stamp}\0${id}`;
+  if (dbQueryCache.has(key)) {
+    const cached = dbQueryCache.get(key);
+    return cached ? toSummary(cached) : undefined;
+  }
+  let ok = false;
+  const row = withDb(dir, undefined as ThreadQueryRow | undefined, (db, cols) => {
+    if (!cols.has("id")) {
+      ok = true;
+      return undefined;
+    }
+    const found = db.query(`SELECT ${selectColumns(cols)} FROM threads WHERE id = ? LIMIT 1`).get(id) as ThreadQueryRow | null;
+    ok = true;
+    if (!found || typeof found.id !== "string" || !found.id) return undefined;
+    return found;
   });
+  if (ok && st.cacheable) setDbCache(key, row);
+  return row ? toSummary(row) : undefined;
 }
 
 export function codexFindSessionForCwd(cwd: string, createdMs: number, dir = codexDir()): CodexSummary | undefined {
   if (!cwd) return undefined;
+  const dbPath = join(dir, "state_5.sqlite");
+  const st = dbStamp(dbPath);
+  if (!st) return undefined;
   const targetReal = realPath(cwd);
-  return withDb(dir, undefined as CodexSummary | undefined, (db, cols) => {
-    if (!cols.has("id") || !cols.has("cwd")) return undefined;
+  const key = `c\0${dbPath}\0${st.stamp}\0${cwd}\0${targetReal}\0${createdMs}`;
+  if (dbQueryCache.has(key)) {
+    const cached = dbQueryCache.get(key);
+    return cached ? toSummary(cached) : undefined;
+  }
+  let ok = false;
+  const match = withDb(dir, undefined as ThreadQueryRow | undefined, (db, cols) => {
+    if (!cols.has("id") || !cols.has("cwd")) {
+      ok = true;
+      return undefined;
+    }
     const createdExpr =
       cols.has("created_at_ms") && cols.has("created_at")
         ? "COALESCE(NULLIF(created_at_ms, 0), created_at * 1000)"
@@ -319,14 +380,17 @@ export function codexFindSessionForCwd(cwd: string, createdMs: number, dir = cod
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const orderSql = updatedExpr ? `ORDER BY ${updatedExpr} DESC` : "";
     const rows = db.query(`SELECT ${selectColumns(cols)} FROM threads ${whereSql} ${orderSql}`).all(...params) as ThreadQueryRow[];
+    ok = true;
     for (const row of rows) {
       if (typeof row.id !== "string" || !row.id || typeof row.cwd !== "string" || !row.cwd) continue;
       if (row.cwd === cwd || row.cwd === targetReal || realPath(row.cwd) === targetReal) {
-        return toSummary(row);
+        return row;
       }
     }
     return undefined;
   });
+  if (ok && st.cacheable) setDbCache(key, match);
+  return match ? toSummary(match) : undefined;
 }
 
 function findRolloutWalk(dir: string, suffix: string): string | undefined {

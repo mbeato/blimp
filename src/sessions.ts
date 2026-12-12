@@ -338,6 +338,29 @@ export function rememberKind(name: string, kind: string, live: string[], file = 
   renameSync(file + ".tmp", file);
 }
 
+// Short-lived cache of `zmx history <name>` output, pre-warmed asynchronously by events.ts so
+// synchronous listSessions() avoids blocking the server event loop on Bun.spawnSync.
+const SCREEN_TTL_MS = 1000;
+const SCREEN_WARM_FRESH_MS = 500;
+const SCREEN_CACHE_MAX = 200;
+const screenCache = new Map<string, { text: string; at: number }>();
+
+const screenCacheKey = (name: string) => `${zmxCacheKey()}\0${name}`;
+
+function readScreenSync(name: string, tailLines: number): string {
+  const key = screenCacheKey(name);
+  const hit = screenCache.get(key);
+  let raw: string;
+  if (hit && Date.now() - hit.at < SCREEN_TTL_MS) {
+    raw = hit.text;
+  } else {
+    if (hit) screenCache.delete(key);
+    const r = Bun.spawnSync([zmxPath(), "history", name], { env: zmxEnv(), stdout: "pipe", stderr: "ignore", ...ZMX_LIMIT });
+    raw = r.exitedDueToTimeout ? "" : r.stdout.toString();
+  }
+  return raw.split("\n").slice(-tailLines).join("\n");
+}
+
 // A permission prompt's options come from the screen, read once per wait (keyed by the hook's `at`).
 // The hook can fire before Claude has drawn the dialog, so for 2 s a screen without it is read again.
 const screenPrompts = new Map<string, Prompt>();
@@ -347,8 +370,7 @@ function promptFor(name: string, hook: any): Prompt | undefined {
   const key = `${name}\0${hook.at}`;
   let done = screenPrompts.get(key);
   if (!done) {
-    const r = Bun.spawnSync([zmxPath(), "history", name], { env: zmxEnv(), stdout: "pipe", stderr: "ignore", ...ZMX_LIMIT });
-    done = withScreenOptions(p, r.exitedDueToTimeout ? "" : r.stdout.toString().split("\n").slice(-40).join("\n"));
+    done = withScreenOptions(p, readScreenSync(name, 40));
     if (screenPrompts.size > 200) screenPrompts.clear();
     if (done !== p || Date.now() > hook.at + 2000) screenPrompts.set(key, done);
   }
@@ -361,10 +383,7 @@ function promptFor(name: string, hook: any): Prompt | undefined {
 // then the wait keeps what it got, and none means the terminal card. A question is read again until it is one the
 // chat can answer (agy may not have drawn it yet), for at most those 2 s too.
 const agyAsks = new Map<string, { at: number; prompt?: Prompt; done?: boolean }>();
-const agyScreen = (name: string) => {
-  const r = Bun.spawnSync([zmxPath(), "history", name], { env: zmxEnv(), stdout: "pipe", stderr: "ignore", ...ZMX_LIMIT });
-  return r.exitedDueToTimeout ? "" : r.stdout.toString().split("\n").slice(-60).join("\n");
-};
+const agyScreen = (name: string) => readScreenSync(name, 60);
 export function agyPromptFor(
   name: string,
   pending: AntigravityPending,
@@ -393,11 +412,99 @@ const trustScreens = new Map<string, { read: number; prompt?: Prompt }>();
 function trustFor(name: string): Prompt | undefined {
   let t = trustScreens.get(name);
   if (!t || Date.now() - t.read >= 1000) {
-    const r = Bun.spawnSync([zmxPath(), "history", name], { env: zmxEnv(), stdout: "pipe", stderr: "ignore", ...ZMX_LIMIT });
+    const prompt = trustPrompt(readScreenSync(name, 60));
     if (trustScreens.size > 200) trustScreens.clear();
-    trustScreens.set(name, (t = { read: Date.now(), prompt: trustPrompt(r.exitedDueToTimeout ? "" : r.stdout.toString().split("\n").slice(-60).join("\n")) }));
+    trustScreens.set(name, (t = { read: Date.now(), prompt }));
   }
   return t.prompt;
+}
+
+// Pre-fetches screens concurrently via async zmxOutput("history", name) for sessions whose next
+// listSessions() call would otherwise block on Bun.spawnSync (Claude trust prompt, waiting Claude
+// permission prompt, or waiting Antigravity prompt).
+export async function warmSessionScreens(
+  zmxOut: string,
+  dir = claudeDir(),
+  statusDir = join(blimpDir(), "status"),
+  agyDir = antigravityDir(),
+  memoFile = kindsMemoFile(),
+  convMemoFile = conversationsMemoFile(),
+  kindsPath = kindsFile(),
+): Promise<void> {
+  const rows = parseZmxList(zmxOut);
+  if (!rows.length) return;
+  const memo = readJson(memoFile);
+  const convMemo = readConversationsMemo(convMemoFile);
+  const { kinds: custom } = readKindsFile(kindsPath);
+  const now = Date.now();
+  const need: string[] = [];
+
+  for (const z of rows) {
+    const cached = screenCache.get(screenCacheKey(z.name));
+    if (cached && now - cached.at < SCREEN_WARM_FRESH_MS) continue;
+
+    const info = readJson(join(dir, "sessions", `${z.pid}.json`));
+    const hook = isSafeName(z.name) ? readJson(join(statusDir, `${z.name}.json`)) : {};
+    let kind =
+      typeof memo[z.name] === "string"
+        ? memo[z.name]
+        : info.sessionId || /\bclaude\b/.test(z.cmd)
+          ? "claude"
+          : /\bagy\b/.test(z.cmd)
+            ? "antigravity"
+            : /\bcodex\b/.test(z.cmd)
+              ? "codex"
+              : "shell";
+    if (kind === "shell" && info.sessionId) kind = "claude";
+    else if (kind === "shell" && /\bagy\b/.test(z.cmd)) kind = "antigravity";
+    else if (kind === "shell" && /\bcodex\b/.test(z.cmd)) kind = "codex";
+
+    const isClaude = isClaudeKind(kind, custom);
+    const isAgy = isAntigravityKind(kind, custom);
+    const harness = harnessOf(kind, custom);
+    const isCodex = harness === "codex" && kind !== "codex-login";
+    const hookFresh = typeof hook.at === "number" && hook.at >= z.created * 1000;
+    const hookSessionId = hookFresh && typeof hook.sessionId === "string" && hook.sessionId ? (hook.sessionId as string) : undefined;
+
+    if (!info.sessionId && z.pid > 0 && (isClaude || /\bclaude\b/.test(z.cmd))) {
+      const t = trustScreens.get(z.name);
+      if (!t || now - t.read >= 900) {
+        need.push(z.name);
+        continue;
+      }
+    }
+
+    if (hookFresh && hook.state === "waiting" && hook.prompt?.kind === "permission") {
+      const st = deriveState(isCodex ? {} : info, hook, z.created);
+      if (st.state === "waiting" && !screenPrompts.has(`${z.name}\0${hook.at}`)) {
+        need.push(z.name);
+        continue;
+      }
+    }
+
+    if (isAgy) {
+      const sessionId = hookSessionId ?? convMemo[z.name];
+      if (sessionId) {
+        const agy = antigravitySummary(sessionId, agyDir);
+        const agyWait = agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
+        if (agyWait) {
+          const agyPast = hookFresh || (agy?.updatedAt ?? 0) > z.created * 1000;
+          const agyTrust = !agyPast && !!z.dir && antigravityTrusts(z.dir, agyDir) === false;
+          if (!agyTrust && !agyAsks.get(`${z.name}\0${agyWait.kind}\0${agyWait.step}`)?.done) {
+            need.push(z.name);
+          }
+        }
+      }
+    }
+  }
+
+  if (!need.length) return;
+  const fetched = await Promise.all(
+    need.map(async (name) => [name, await zmxOutput("history", name).catch(() => "")] as const),
+  );
+  const at = Date.now();
+  if (screenCache.size + fetched.length > SCREEN_CACHE_MAX) screenCache.clear();
+  for (const [name, text] of fetched) screenCache.set(screenCacheKey(name), { text, at });
 }
 
 export function listSessions(
@@ -632,14 +739,58 @@ function runZmxList(): string {
   return r.exitedDueToTimeout ? "" : r.stdout.toString();
 }
 
-// The server's version: doesn't block terminals streaming on the same thread while zmx answers.
-export const zmxListAsync = () => zmxOutput("list");
+const ZMX_LIST_CACHE_MAX = 32;
+const zmxListCache = new Map<string, { out: string; at: number }>();
+const zmxListInFlight = new Map<string, Promise<string>>();
+let zmxListGen = 0;
 
-export async function zmxOutput(...args: string[]): Promise<string> {
+const zmxCacheKey = () => `${zmxPath()}\0${zmxDir()}`;
+
+export function invalidateZmxListCache(): void {
+  zmxListGen++;
+  zmxListCache.clear();
+  zmxListInFlight.clear();
+}
+
+async function zmxRun(...args: string[]): Promise<{ ok: boolean; out: string }> {
   const p = Bun.spawn([zmxPath(), ...args], { env: zmxEnv(), stdin: "ignore", stdout: "pipe", stderr: "ignore", ...ZMX_LIMIT });
   const out = await new Response(p.stdout).text();
-  await p.exited;
-  return p.signalCode ? "" : out;
+  const code = await p.exited;
+  if (p.signalCode) return { ok: false, out: "" };
+  return { ok: code === 0, out };
+}
+
+// The server's version: doesn't block terminals streaming on the same thread while zmx answers.
+// Coalesces simultaneous in-flight calls; only reuses a completed cached result when maxAgeMs > 0.
+export function zmxListAsync(opts?: { maxAgeMs?: number }): Promise<string> {
+  const key = zmxCacheKey();
+  const maxAgeMs = opts?.maxAgeMs ?? 0;
+  if (maxAgeMs > 0) {
+    const hit = zmxListCache.get(key);
+    if (hit && Date.now() - hit.at < maxAgeMs) return Promise.resolve(hit.out);
+  }
+  const inflight = zmxListInFlight.get(key);
+  if (inflight) return inflight;
+  const gen = zmxListGen;
+  let p!: Promise<string>;
+  p = (async () => {
+    try {
+      const { ok, out } = await zmxRun("list");
+      if (ok && gen === zmxListGen) {
+        if (zmxListCache.size >= ZMX_LIST_CACHE_MAX) zmxListCache.delete(zmxListCache.keys().next().value!);
+        zmxListCache.set(key, { out, at: Date.now() });
+      }
+      return out;
+    } finally {
+      if (zmxListInFlight.get(key) === p) zmxListInFlight.delete(key);
+    }
+  })();
+  zmxListInFlight.set(key, p);
+  return p;
+}
+
+export async function zmxOutput(...args: string[]): Promise<string> {
+  return (await zmxRun(...args)).out;
 }
 
 // zmx lists a session it can't reach as `err=… status=unreachable`, with no pid. That's either one that
@@ -753,6 +904,7 @@ async function start(dir: string, { name: custom, exact, kind = "claude", run = 
     // Nobody watches this client; zmx keeps the screen. Its first bytes are zmx's clear, once it has connected.
     terminal: { cols: 120, rows: 36, data: () => void (connected = true) },
   });
+  invalidateZmxListCache();
   try {
     // Listed with this client attached, and this client connected: zmx counts a `zmx list` asking at the same
     // moment (another loop's, an app's) as a client, so the list alone can say 1 before this client is there.
@@ -771,6 +923,7 @@ async function start(dir: string, { name: custom, exact, kind = "claude", run = 
   } finally {
     proc.kill("SIGTERM");
     proc.exited.then(() => proc.terminal?.close());
+    invalidateZmxListCache();
   }
   return name;
 }
@@ -780,6 +933,8 @@ async function start(dir: string, { name: custom, exact, kind = "claude", run = 
 export async function killSession(name: string, opts?: { preserveThread?: boolean }): Promise<void> {
   const p = Bun.spawn([zmxPath(), "kill", name], { env: zmxEnv(), stdin: "ignore", stdout: "ignore", stderr: "ignore" });
   if ((await p.exited) !== 0) throw new Error(`zmx couldn't end ${name}`);
+  invalidateZmxListCache();
+  screenCache.delete(screenCacheKey(name));
   if (!opts?.preserveThread) {
     forgetThread(name);
     clearSwitch(name);

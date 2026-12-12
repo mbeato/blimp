@@ -186,7 +186,7 @@ const PAUSE = 10 * 60_000;
 
 const live = (): KeepDeps => ({
   on: () => assistantOn(),
-  running: async () => parseZmxList(await zmxListAsync()).some((s) => s.name === ASSISTANT),
+  running: async () => parseZmxList(await zmxListAsync({ maxAgeMs: 400 })).some((s) => s.name === ASSISTANT),
   launch: () => launchFor("claude"),
   start: startSession,
   dir: assistantDir(),

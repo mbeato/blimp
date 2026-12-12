@@ -15,7 +15,7 @@ import { writeMcpConfig } from "./browser/mcp";
 import { browserTabs, closeTab, hasTab, onBrowserChange, openTab, startBrowserGate, viewTab, wakeTab } from "./browser/service";
 import { type ChatData, chatData, chatMessage, closeChat, openChat } from "./chatsocket";
 import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishSessionsNow } from "./events";
-import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDir, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
+import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDirAsync, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
 import { conversations, projectFolderName, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
 import { installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
@@ -23,7 +23,7 @@ import { readHidden, setHidden } from "./hidden";
 import { saveJob } from "./jobs";
 import { isValidMarkerKey, parseMarker, removeMarker, setMarker } from "./markers";
 import { effortMap, listSwitchModels } from "./models";
-import { markSent, messagesOn, readRelayKey } from "./messages/store";
+import { markSent, messagesOn, relayKeyFile } from "./messages/store";
 import { startMessages, theTexter } from "./messages/texter";
 import { addOpened, readOpened } from "./opened";
 import { startNaming } from "./names";
@@ -113,14 +113,85 @@ export function loadToken(dir: string): string {
   return token;
 }
 
-// <socket dir>/phone-token, made by `blimpd pair` and deleted by `blimpd pair --revoke`. Read on every
-// request, so a revoke takes effect at once. Missing or empty: "", which matches nothing.
-export function readPhoneToken(dir: string): string {
+const TOKEN_RACY_MS = 50;
+
+type CachedToken = {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  safe: boolean;
+  value: string;
+  widget?: string;
+  visual?: string;
+};
+
+const tokenCache = new Map<string, CachedToken>();
+
+function readCachedToken(file: string, derive = false): CachedToken | undefined {
+  const now = Date.now();
+  let st;
   try {
-    return readFileSync(join(dir, "phone-token"), "utf8").trim();
+    st = statSync(file);
   } catch {
-    return "";
+    tokenCache.delete(file);
+    return undefined;
   }
+  const prev = tokenCache.get(file);
+  if (
+    prev &&
+    prev.safe &&
+    prev.dev === st.dev &&
+    prev.ino === st.ino &&
+    prev.size === st.size &&
+    prev.mtimeMs === st.mtimeMs &&
+    prev.ctimeMs === st.ctimeMs &&
+    (!derive || (prev.widget !== undefined && prev.visual !== undefined))
+  ) {
+    return prev;
+  }
+  let value: string;
+  try {
+    value = readFileSync(file, "utf8").trim();
+  } catch {
+    tokenCache.delete(file);
+    return undefined;
+  }
+  const reuse = prev && prev.value === value;
+  const widget = derive ? (reuse && prev.widget !== undefined ? prev.widget : widgetKey(value)) : undefined;
+  const visual = derive ? (reuse && prev.visual !== undefined ? prev.visual : visualKey(value)) : undefined;
+  const entry: CachedToken = {
+    dev: st.dev,
+    ino: st.ino,
+    size: st.size,
+    mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    // Only trust stat equality once the file is past the filesystem's coarse timestamp window.
+    safe: now - Math.max(st.mtimeMs, st.ctimeMs) >= TOKEN_RACY_MS,
+    value,
+    widget,
+    visual,
+  };
+  if (tokenCache.size > 64) tokenCache.clear();
+  tokenCache.set(file, entry);
+  return entry;
+}
+
+// <socket dir>/phone-token, made by `blimpd pair` and deleted by `blimpd pair --revoke`. Stat-validated on
+// every request, so a revoke or re-pair takes effect at once without re-reading or re-hashing unchanged files.
+// Missing or empty: "", which matches nothing.
+export function readPhoneToken(dir: string): string {
+  return readCachedToken(join(dir, "phone-token"), true)?.value ?? "";
+}
+
+function readPhoneAuth(dir: string): { token: string; widget: string; visual: string } {
+  const entry = readCachedToken(join(dir, "phone-token"), true);
+  return entry ? { token: entry.value, widget: entry.widget!, visual: entry.visual! } : { token: "", widget: "", visual: "" };
+}
+
+function readRelayKeyCached(dir: string): string {
+  return readCachedToken(relayKeyFile(dir))?.value ?? "";
 }
 
 const same = (given: Buffer, token: string) => {
@@ -134,10 +205,10 @@ function authorized(req: Request, url: URL, token: string, dir: string): "mac" |
   // HTTP sends a Bearer header; WebSockets can't, so they send ?token=.
   const h = req.headers.get("authorization");
   const given = Buffer.from(h?.startsWith("Bearer ") ? h.slice(7) : (url.searchParams.get("token") ?? ""));
-  const phone = readPhoneToken(dir);
+  const phone = readPhoneAuth(dir);
   // All compared every time, so the answer takes as long whichever matched.
-  const [mac, ph, widget, relay] = [same(given, token), same(given, phone), same(given, widgetKey(phone)), same(given, readRelayKey(dir))];
-  return mac ? "mac" : ph ? { phone } : widget ? "widget" : relay ? "relay" : undefined;
+  const [mac, ph, widget, relay] = [same(given, token), same(given, phone.token), same(given, phone.widget), same(given, readRelayKeyCached(dir))];
+  return mac ? "mac" : ph ? { phone: phone.token } : widget ? "widget" : relay ? "relay" : undefined;
 }
 
 const error = (status: number, message: string, extra = {}) => Response.json({ error: message, ...extra }, { status });
@@ -454,7 +525,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   // The phone's widgets (widget.ts): what they show, and the key they read it with while the phone is locked.
   if (path === "/widget" && get) return Response.json(widgetSummary(listSessionsLite(claudeDir(), await zmxListAsync()), new Set(readHidden())));
   if (path === "/widget/key" && get) {
-    const key = widgetKey(phone ?? readPhoneToken(blimpDir()));
+    const key = phone ? widgetKey(phone) : readPhoneAuth(blimpDir()).widget;
     if (!key) throw new HttpError(404, "no phone is paired (blimpd pair)");
     return Response.json({ key });
   }
@@ -606,7 +677,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
 
   if (path === "/fs/list" && get) {
     const p = q.get("path");
-    return Response.json({ ...listDir(guardList(p)), path: resolve(p!) });
+    return Response.json({ ...(await listDirAsync(guardList(p))), path: resolve(p!) });
   }
   if (path === "/fs/file" && get) return readFile(guardFile(q.get("path")));
   if (path === "/fs/file" && req.method === "PUT") {
@@ -667,6 +738,7 @@ export function serve(): Server {
   rmSync(sock, { force: true });
   const dir = dirname(sock);
   const token = loadToken(dir);
+  const macVisualKey = visualKey(token);
   startSeen();
   // Visuals' copies over 30 days old, and the oldest of what's over 2 GB: now, then once a day.
   cleanVisuals();
@@ -705,7 +777,7 @@ export function serve(): Server {
       const visual = url.pathname.match(/^\/visuals\/([0-9a-f]{64})\/(.+)$/);
       if (visual && req.method === "GET") {
         const given = Buffer.from(visual[1]);
-        const ok = [same(given, visualKey(token)), same(given, visualKey(readPhoneToken(dir)))].some(Boolean);
+        const ok = [same(given, macVisualKey), same(given, readPhoneAuth(dir).visual)].some(Boolean);
         return ok ? await visualResponse(visual[1], visual[2], req) : error(401, "wrong or missing token");
       }
       // No CORS header on a 401: any web page could read it and learn that this port is blimp.

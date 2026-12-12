@@ -118,7 +118,7 @@ type Deps = {
   on: () => boolean;
 };
 const live: Deps = {
-  sessions: async () => listSessionsLite(claudeDir(), await zmxListAsync()),
+  sessions: async () => listSessionsLite(claudeDir(), await zmxListAsync({ maxAgeMs: 400 })),
   transcript: (id) => transcriptPath(claudeDir(), id),
   get file() {
     return digestsFile();

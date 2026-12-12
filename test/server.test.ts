@@ -11,6 +11,7 @@ import { promptFromHook } from "../src/prompt";
 import { findChrome } from "../src/browser/chrome";
 import { projectFolderName } from "../src/folders";
 import { addOpened } from "../src/opened";
+import { readPhoneToken } from "../src/server";
 import { parseZmxList, zmxPath } from "../src/sessions";
 import { visualKey } from "../src/visuals/store";
 import { widgetKey } from "../src/widget";
@@ -316,6 +317,32 @@ describe("phone token", () => {
       expect(s.messages).toEqual([]);
     }
     rmSync(phoneFile, { force: true });
+  });
+
+  test("readPhoneToken cache invalidates immediately on rapid overwrite, settled overwrite, and revoke", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "blimp-tok-cache-"));
+    const file = join(dir, "phone-token");
+    try {
+      expect(readPhoneToken(dir)).toBe("");
+      const tok1 = "a".repeat(64);
+      const tok2 = "b".repeat(64);
+      const tok3 = "c".repeat(64);
+      // Same-length in-place overwrite within the same millisecond must never return stale token.
+      writeFileSync(file, tok1, { mode: 0o600 });
+      expect(readPhoneToken(dir)).toBe(tok1);
+      writeFileSync(file, tok2, { mode: 0o600 });
+      expect(readPhoneToken(dir)).toBe(tok2);
+      // Wait past the racy-timestamp window so the cache settles and hits, then overwrite and revoke.
+      await Bun.sleep(60);
+      expect(readPhoneToken(dir)).toBe(tok2);
+      expect(readPhoneToken(dir)).toBe(tok2);
+      writeFileSync(file, tok3, { mode: 0o600 });
+      expect(readPhoneToken(dir)).toBe(tok3);
+      rmSync(file);
+      expect(readPhoneToken(dir)).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

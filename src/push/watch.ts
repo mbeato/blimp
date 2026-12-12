@@ -123,7 +123,7 @@ export function apnsFor(c: Creds): Apns {
 }
 
 const live: PushDeps = {
-  sessions: async () => listSessionsLite(claudeDir(), await zmxListAsync()),
+  sessions: async () => listSessionsLite(claudeDir(), await zmxListAsync({ maxAgeMs: 400 })),
   creds: () => readCreds(),
   devices: () => readDevices(),
   send: (c, d, payload, collapseId) => apnsFor(c).send(d, payload, { collapseId }),
@@ -144,7 +144,7 @@ const live: PushDeps = {
 };
 
 const widgetsLive: WidgetDeps = {
-  sessions: async () => listSessionsLite(claudeDir(), await zmxListAsync()),
+  sessions: async () => listSessionsLite(claudeDir(), await zmxListAsync({ maxAgeMs: 400 })),
   hidden: () => new Set(readHidden()),
   creds: () => readCreds(),
   widgets: () => readWidgets(),

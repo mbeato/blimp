@@ -9,6 +9,7 @@ import {
   checkZmxDir,
   deriveState,
   formatList,
+  invalidateZmxListCache,
   limitStop,
   maxNameLength,
   newSessionName,
@@ -18,9 +19,11 @@ import {
   titleFromTranscript,
   transcriptTitle,
   transcriptTitles,
+  warmSessionScreens,
   worktreeOwner,
   zmxDir,
   zmxEnv,
+  zmxListAsync,
 } from "../src/sessions";
 import { readMarkers, setMarker } from "../src/markers";
 
@@ -1387,6 +1390,175 @@ describe("saved threadModel in listSessions", () => {
       });
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
+  function fakeProc(out: string, opts: { code?: number; signal?: string | null; delayMs?: number } = {}) {
+    const { code = 0, signal = null, delayMs = 0 } = opts;
+    const exited = delayMs ? Bun.sleep(delayMs).then(() => code) : Promise.resolve(code);
+    const stdout = new ReadableStream({
+      async start(controller) {
+        if (delayMs) await Bun.sleep(delayMs);
+        controller.enqueue(new TextEncoder().encode(out));
+        controller.close();
+      },
+    });
+    return { stdout, exited, signalCode: signal } as any;
+  }
+
+  test("coalesces simultaneous calls, refreshes sequentially by default, caches when maxAgeMs is set, isolates by ZMX_DIR, invalidates, and skips caching failures", async () => {
+    const dirA = mkdtempSync(join(tmpdir(), "blimp-zmx-a-"));
+    const dirB = mkdtempSync(join(tmpdir(), "blimp-zmx-b-"));
+    chmodSync(dirA, 0o700);
+    chmodSync(dirB, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = dirA;
+    invalidateZmxListCache();
+
+    let calls = 0;
+    let nextProc = () => fakeProc(`  name=a-${calls}\tpid=1\tclients=0\tcreated=1\tcwd=/tmp\tcmd=claude`, { delayMs: 30 });
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation(() => {
+      calls++;
+      return nextProc();
+    });
+    try {
+      // Simultaneous calls coalesce into a single spawn
+      const [r1, r2, r3] = await Promise.all([zmxListAsync(), zmxListAsync(), zmxListAsync({ maxAgeMs: 400 })]);
+      expect(calls).toBe(1);
+      expect(r1).toBe(r2);
+      expect(r2).toBe(r3);
+      expect(r1).toContain("name=a-1");
+
+      // Caller with maxAgeMs reuses completed cached result within TTL
+      expect(await zmxListAsync({ maxAgeMs: 400 })).toBe(r1);
+      expect(calls).toBe(1);
+
+      // Default caller (no maxAgeMs) always refreshes sequentially and updates the cache
+      nextProc = () => fakeProc("  name=a-fresh\tpid=2\tclients=0\tcreated=1\tcwd=/tmp\tcmd=claude");
+      expect(await zmxListAsync()).toContain("name=a-fresh");
+      expect(calls).toBe(2);
+      expect(await zmxListAsync({ maxAgeMs: 400 })).toContain("name=a-fresh");
+      expect(calls).toBe(2);
+
+      // Different ZMX_DIR does not collide with dirA cache
+      process.env.ZMX_DIR = dirB;
+      nextProc = () => fakeProc("  name=b-1\tpid=3\tclients=0\tcreated=1\tcwd=/tmp\tcmd=claude");
+      expect(await zmxListAsync({ maxAgeMs: 400 })).toContain("name=b-1");
+      expect(calls).toBe(3);
+
+      // Switching back to dirA still hits dirA cache when maxAgeMs is set
+      process.env.ZMX_DIR = dirA;
+      expect(await zmxListAsync({ maxAgeMs: 400 })).toContain("name=a-fresh");
+      expect(calls).toBe(3);
+
+      // invalidateZmxListCache forces a new spawn even for maxAgeMs callers
+      invalidateZmxListCache();
+      nextProc = () => fakeProc("  name=a-after-inv\tpid=4\tclients=0\tcreated=1\tcwd=/tmp\tcmd=claude");
+      expect(await zmxListAsync({ maxAgeMs: 400 })).toContain("name=a-after-inv");
+      expect(calls).toBe(4);
+
+      // Non-zero exit and timed-out (signalCode) spawns are NOT cached
+      invalidateZmxListCache();
+      nextProc = () => fakeProc("", { code: 1 });
+      expect(await zmxListAsync({ maxAgeMs: 400 })).toBe("");
+      expect(calls).toBe(5);
+      nextProc = () => fakeProc("partial", { code: 137, signal: "SIGKILL" });
+      expect(await zmxListAsync({ maxAgeMs: 400 })).toBe("");
+      expect(calls).toBe(6);
+      nextProc = () => fakeProc("  name=recovered\tpid=5\tclients=0\tcreated=1\tcwd=/tmp\tcmd=claude");
+      expect(await zmxListAsync({ maxAgeMs: 400 })).toContain("name=recovered");
+      expect(calls).toBe(7);
+    } finally {
+      spawnSpy.mockRestore();
+      invalidateZmxListCache();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  test("warmSessionScreens pre-fetches screens asynchronously so listSessions avoids Bun.spawnSync", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-warm-")));
+    const zDir = mkdtempSync(join(tmpdir(), "blimp-warm-zmx-"));
+    chmodSync(zDir, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = zDir;
+
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    writeFileSync(join(home, "sessions", "42.json"), JSON.stringify({ sessionId: "s-warm-1", cwd: home, status: "waiting" }));
+    const prompt = { kind: "permission", tool: "Bash", summary: "Ran ls", options: ["Yes", "No"], keys: ["1", "\x1b"], answerable: true };
+    const hookAt = Date.now();
+    writeFileSync(join(home, "status", "warm-perm.json"), JSON.stringify({ state: "waiting", at: hookAt, event: "PermissionRequest", prompt }));
+
+    const zmxOut = [
+      `  name=warm-perm\tpid=42\tclients=1\tcreated=5\tcwd=${home}\tcmd=claude`,
+      `  name=warm-trust\tpid=43\tclients=1\tcreated=5\tcwd=${home}\tcmd=claude`,
+      `  name=warm-shell\tpid=44\tclients=0\tcreated=5\tcwd=${home}\tcmd=`,
+    ].join("\n");
+
+    const warmed: string[] = [];
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
+      const args = cmd as string[];
+      if (args[1] === "history") warmed.push(args[2]);
+      const screen =
+        args[2] === "warm-trust"
+          ? [
+              "Accessing workspace:",
+              home,
+              "Quick safety check: Is this a project you created or one you trust?",
+              "❯ No, exit",
+              "  Yes, I trust this folder",
+              "Enter to confirm",
+            ].join("\n")
+          : "Do you want to proceed?\n❯ 1. Yes\n  2. Yes, allow always\n  3. No\n";
+      return fakeProc(screen);
+    });
+    const syncSpy = spyOn(Bun, "spawnSync");
+    try {
+      await warmSessionScreens(
+        zmxOut,
+        home,
+        join(home, "status"),
+        join(home, "no-agy"),
+        join(home, "no-kinds-memo.json"),
+        join(home, "no-conv.json"),
+        join(home, "no-kinds.json"),
+      );
+      expect(warmed.sort()).toEqual(["warm-perm", "warm-trust"]);
+
+      const { listSessions } = await import("../src/sessions");
+      const rows = listSessions(
+        home,
+        zmxOut,
+        join(home, "status"),
+        join(home, "no-kinds-memo.json"),
+        {},
+        { since: 0, seen: {} },
+        {},
+        false,
+        false,
+        {},
+        {},
+        join(home, "no-agy"),
+        join(home, "no-conv.json"),
+        join(home, "no-markers.json"),
+        join(home, "no-kinds.json"),
+      );
+      expect(syncSpy).not.toHaveBeenCalled();
+      const byName = Object.fromEntries(rows.map((r) => [r.name, r]));
+      expect(byName["warm-trust"].prompt?.kind).toBe("trust");
+      expect(byName["warm-perm"].prompt?.options).toContain("Yes, allow always");
+    } finally {
+      spawnSpy.mockRestore();
+      syncSpy.mockRestore();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(home, { recursive: true, force: true });
+      rmSync(zDir, { recursive: true, force: true });
     }
   });
 });

@@ -209,7 +209,7 @@ export async function nameTick(ask = askClaude, now = Date.now): Promise<void> {
   busy = true;
   try {
     const dir = claudeDir();
-    const sessions = listSessionsLite(dir, await zmxListAsync());
+    const sessions = listSessionsLite(dir, await zmxListAsync({ maxAgeMs: 400 }));
     const custom = readKindsFile().kinds;
     const names = readNames();
     const live = new Set<string>();

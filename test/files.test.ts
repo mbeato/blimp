@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDir, listFiles, renameEntry, secretPaths, socketDir, tarFailed, writeFile } from "../src/files";
+import { deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDir, listDirAsync, listFiles, realHome, renameEntry, secretPaths, socketDir, tarFailed, writeFile } from "../src/files";
 import { socketPath } from "../src/sessions";
 
 // A fake home with a sibling folder outside it.
@@ -368,6 +368,86 @@ test("listDir: folders first, then by name; links as their target; broken links 
   ]);
   expect(entries[3].size).toBe(1);
   expect(Number.isInteger(entries[3].mtime)).toBe(true);
+});
+
+describe("listDirAsync", () => {
+  test("matches listDir: folders first, then by name; links as their target; broken links skipped", async () => {
+    expect(await listDirAsync(home)).toEqual(listDir(home));
+  });
+
+  test("matches listDir across multiple concurrency batches (over 64 entries) with mixed dirs, files and broken symlinks", async () => {
+    const big = realpathSync(mkdtempSync(join(tmpdir(), "blimp-listdir-")));
+    try {
+      for (let i = 0; i < 40; i++) mkdirSync(join(big, `dir-${String(i).padStart(3, "0")}`));
+      for (let i = 0; i < 90; i++) writeFileSync(join(big, `file-${String(i).padStart(3, "0")}.txt`), "x".repeat(i));
+      symlinkSync(join(big, "dir-000"), join(big, "link-dir"));
+      symlinkSync(join(big, "file-005.txt"), join(big, "link-file"));
+      symlinkSync(join(big, "does-not-exist"), join(big, "broken-link"));
+      expect(await listDirAsync(big)).toEqual(listDir(big));
+    } finally {
+      rmSync(big, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects with ENOENT on a missing folder", async () => {
+    let code: string | undefined;
+    try {
+      await listDirAsync(join(home, "no-such-folder"));
+    } catch (e: any) {
+      code = e?.code;
+    }
+    expect(code).toBe("ENOENT");
+  });
+});
+
+describe("secretPaths and realHome caching", () => {
+  test("realHome returns the real path of homedir consistently", () => {
+    const first = realHome();
+    expect(first).toBe(realpathSync(first));
+    expect(realHome()).toBe(first);
+  });
+
+  test("guardFile catches symlinked secret paths even after cache warmup", async () => {
+    const r = realpathSync(mkdtempSync(join(tmpdir(), "blimp-sec-cache-")));
+    try {
+      const h = join(r, "home");
+      const b = join(h, ".blimp");
+      const target = join(h, "moved-token");
+      mkdirSync(b, { recursive: true });
+      writeFileSync(join(b, "token"), "tok");
+      writeFileSync(target, "secret");
+      // Let parent folders settle past the racy-timestamp window so the cache actually warms and hits.
+      await Bun.sleep(60);
+
+      // Warm cache: target is ordinary, token is guarded (second call hits cache).
+      expect(guardFile(target, h, b)).toBe(target);
+      expect(guardFile(target, h, b)).toBe(target);
+      expect(status(() => guardFile(join(b, "token"), h, b))).toBe(403);
+
+      // Replace token with a symlink to target: cache must invalidate immediately.
+      rmSync(join(b, "token"));
+      symlinkSync(target, join(b, "token"));
+      expect(status(() => guardFile(target, h, b))).toBe(403);
+      expect(status(() => guardFile(join(b, "token"), h, b))).toBe(403);
+
+      // Also test retargeting a chained symlink (secret -> mid -> target2).
+      const target2 = join(h, "moved-token-2");
+      const mid = join(h, "sub", "mid");
+      mkdirSync(join(h, "sub"), { recursive: true });
+      writeFileSync(target2, "secret2");
+      symlinkSync(target, mid);
+      rmSync(join(b, "token"));
+      symlinkSync(mid, join(b, "token"));
+      await Bun.sleep(60);
+      expect(status(() => guardFile(target, h, b))).toBe(403);
+      // Retarget mid inside a subdir that isn't a parent of b: must still be caught immediately.
+      rmSync(mid);
+      symlinkSync(target2, mid);
+      expect(status(() => guardFile(target2, h, b))).toBe(403);
+    } finally {
+      rmSync(r, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("writeFile", () => {
