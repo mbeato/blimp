@@ -5,8 +5,8 @@ import * as fs from "node:fs";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chatData, chatMessage, closeChat, openChat, subagentsCost } from "../src/chatsocket";
-import { newScan } from "../src/chat";
+import { chatData, chatMessage, chunkAppend, closeChat, fitHistory, MAX_FRAME_BYTES, openChat, subagentsCost } from "../src/chatsocket";
+import { type ChatMessage, newScan } from "../src/chat";
 import * as sessions from "../src/sessions";
 import { zmxEnv, zmxPath } from "../src/sessions";
 import { agyLog, logText } from "./fixtures/agy-log";
@@ -762,4 +762,81 @@ setInterval(() => {}, 60_000);
     rmSync(zDir, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("fitHistory keeps small histories untouched and slims oldest bulky tool bodies first to stay under the frame cap", () => {
+  const small: ChatMessage[] = [
+    { id: "u1", at: 1, role: "user", text: "hi" },
+    { id: "a1", at: 2, role: "assistant", text: "hello" },
+  ];
+  expect(fitHistory(small)).toBe(small);
+
+  const bigBody = "x".repeat(20_000);
+  const msgs: ChatMessage[] = [];
+  for (let i = 0; i < 60; i++) {
+    msgs.push({
+      id: `t${i}`,
+      at: i + 1,
+      role: "tool",
+      name: "Bash",
+      summary: `Ran cmd ${i}`,
+      input: bigBody,
+      output: bigBody,
+    });
+  }
+  msgs.push({ id: "a-last", at: 100, role: "assistant", text: "All done." });
+  expect(Buffer.byteLength(JSON.stringify({ type: "history", messages: msgs }))).toBeGreaterThan(1024 * 1024);
+
+  const fitted = fitHistory(msgs, MAX_FRAME_BYTES);
+  const bytes = Buffer.byteLength(JSON.stringify({ type: "history", messages: fitted }));
+  expect(bytes).toBeLessThanOrEqual(MAX_FRAME_BYTES);
+  // Every row is preserved; oldest tool outputs were slimmed while the newest tool calls stayed full-size.
+  expect(fitted.length).toBe(msgs.length);
+  expect((fitted[0] as Extract<ChatMessage, { role: "tool" }>).output).toEndWith("\n… (cut)");
+  expect((fitted[fitted.length - 2] as Extract<ChatMessage, { role: "tool" }>).output).toBe(bigBody);
+  expect(fitted.at(-1)).toEqual({ id: "a-last", at: 100, role: "assistant", text: "All done." });
+});
+
+test("fitHistory drops oldest messages and trims a single oversized emoji message cleanly when slimming isn't enough", () => {
+  const msgs: ChatMessage[] = Array.from({ length: 10 }, (_, i) => ({
+    id: `a${i}`,
+    at: i + 1,
+    role: "assistant" as const,
+    text: `reply ${i}: ` + "a".repeat(2000),
+  }));
+  const fitted = fitHistory(msgs, 5000);
+  expect(Buffer.byteLength(JSON.stringify({ type: "history", messages: fitted }))).toBeLessThanOrEqual(5000);
+  expect(fitted.length).toBe(2);
+  expect(fitted.map((m) => m.id)).toEqual(["a8", "a9"]);
+
+  // Single message larger than the cap, filled with 4-byte emoji (2 UTF-16 code units each).
+  const huge: ChatMessage[] = [{ id: "huge", at: 1, role: "assistant", text: "🚀".repeat(5000) }];
+  const one = fitHistory(huge, 2000);
+  expect(one.length).toBe(1);
+  const raw = JSON.stringify({ type: "history", messages: one });
+  expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(2000);
+  const text = (one[0] as Extract<ChatMessage, { role: "assistant" }>).text;
+  expect(text).toEndWith("\n… (cut)");
+  // No lone UTF-16 surrogates left behind.
+  expect(/[\ud800-\udfff]/.test(text.replace(/[\ud800-\udbff][\udc00-\udfff]/g, ""))).toBe(false);
+});
+
+test("chunkAppend splits oversized append bursts into bounded frames without dropping messages", () => {
+  const msgs: ChatMessage[] = Array.from({ length: 6 }, (_, i) => ({
+    id: `m${i}`,
+    at: i + 1,
+    role: "assistant" as const,
+    text: "y".repeat(2000),
+  }));
+  const chunks = chunkAppend(msgs, 5000);
+  expect(chunks.length).toBe(3);
+  for (const chunk of chunks) {
+    expect(Buffer.byteLength(JSON.stringify({ type: "append", messages: chunk }))).toBeLessThanOrEqual(5000);
+  }
+  expect(chunks.flat().map((m) => m.id)).toEqual(msgs.map((m) => m.id));
+
+  // Single oversized message in append is trimmed to fit.
+  const single = chunkAppend([{ id: "big", at: 1, role: "assistant", text: "z".repeat(10_000) }], 2000);
+  expect(single.length).toBe(1);
+  expect(Buffer.byteLength(JSON.stringify({ type: "append", messages: single[0] }))).toBeLessThanOrEqual(2000);
 });

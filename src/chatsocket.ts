@@ -10,7 +10,7 @@ import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from
 import { join } from "node:path";
 import { agyTranscriptPath, newAgyScan } from "./agychat";
 import { ANTIGRAVITY_TRUST_NOTE, ANTIGRAVITY_TRUST_REFUSAL } from "./antigravity";
-import { type ChatMessage, type ChatScan, claudeLineCost, newScan, readAppended, readLast } from "./chat";
+import { type ChatMessage, type ChatScan, claudeLineCost, cut, newScan, readAppended, readLast } from "./chat";
 import { codexTranscriptPath } from "./codex";
 import { newCodexScan } from "./codexchat";
 import { answer } from "./answer";
@@ -61,6 +61,130 @@ export type ChatData = {
 export const chatData = (name: string, drafts = false): ChatData => ({ kind: "chat", name, ticks: 0, typist: typist(name), ...(drafts && { drafts }) });
 
 const HISTORY = 200;
+
+// Apple's URLSessionWebSocketTask defaults to a 1 MiB receive limit (throwing EMSGSIZE on larger frames).
+// Keep chat frames safely below 1 MiB so older and current iPhone builds never loop reconnecting on heavy histories.
+export const MAX_FRAME_BYTES = 768 * 1024;
+const SLIM_CAP = 500;
+const CUT_MARK = "\n… (cut)";
+const HISTORY_OVERHEAD = Buffer.byteLength('{"type":"history","messages":[]}');
+const APPEND_OVERHEAD = Buffer.byteLength('{"type":"append","messages":[]}');
+
+const slimText = (s: string) => (s.length > SLIM_CAP + CUT_MARK.length ? cut(s, SLIM_CAP) + CUT_MARK : s);
+
+function slimMessage(m: ChatMessage): ChatMessage {
+  if (m.role === "tool" || m.role === "shell") {
+    const slimIn = m.input.length > SLIM_CAP + CUT_MARK.length;
+    const slimOut = m.output !== undefined && m.output.length > SLIM_CAP + CUT_MARK.length;
+    if (!slimIn && !slimOut) return m;
+    return {
+      ...m,
+      ...(slimIn && { input: slimText(m.input) }),
+      ...(slimOut && { output: slimText(m.output!) }),
+    };
+  }
+  if (m.role === "notice" && m.kind !== "switch" && m.body !== undefined && m.body.length > SLIM_CAP + CUT_MARK.length) {
+    return { ...m, body: slimText(m.body) };
+  }
+  return m;
+}
+
+function fitSingleMessage(raw: ChatMessage, budget: number): ChatMessage {
+  let m = raw;
+  if (Buffer.byteLength(JSON.stringify(m)) <= budget) return m;
+  m = slimMessage(m);
+  if (Buffer.byteLength(JSON.stringify(m)) <= budget) return m;
+  if (m.role === "tool" && m.diff) {
+    const { diff: _d, ...rest } = m;
+    m = rest;
+    if (Buffer.byteLength(JSON.stringify(m)) <= budget) return m;
+  }
+  const fields = (["output", "input", "body", "text"] as const)
+    .filter((f) => {
+      const v = (m as Record<string, unknown>)[f];
+      return typeof v === "string" && v.length > CUT_MARK.length;
+    })
+    .sort((a, b) => ((m as Record<string, string>)[b].length) - ((m as Record<string, string>)[a].length));
+  for (const field of fields) {
+    const val = (m as Record<string, string>)[field];
+    const empty = { ...m, [field]: CUT_MARK.trimStart() } as ChatMessage;
+    if (Buffer.byteLength(JSON.stringify(empty)) > budget) {
+      m = empty;
+      continue;
+    }
+    let lo = 0;
+    let hi = val.length;
+    let best = empty;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const cand = { ...m, [field]: mid === 0 ? CUT_MARK.trimStart() : cut(val, mid) + CUT_MARK } as ChatMessage;
+      if (Buffer.byteLength(JSON.stringify(cand)) <= budget) {
+        best = cand;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  }
+  return m;
+}
+
+export function fitHistory(messages: ChatMessage[], maxBytes = MAX_FRAME_BYTES): ChatMessage[] {
+  if (messages.length === 0) return messages;
+  if (Buffer.byteLength(JSON.stringify({ type: "history", messages })) <= maxBytes) return messages;
+  const out = messages.slice();
+  const sizes = out.map((m) => Buffer.byteLength(JSON.stringify(m)));
+  let total = HISTORY_OVERHEAD + sizes.reduce((a, b) => a + b, 0) + Math.max(0, sizes.length - 1);
+  // First slim bulky tool/shell/peer bodies from oldest to newest so recent turns and all message rows stay intact.
+  for (let i = 0; i < out.length && total > maxBytes; i++) {
+    const slimmed = slimMessage(out[i]);
+    if (slimmed === out[i]) continue;
+    const nextSize = Buffer.byteLength(JSON.stringify(slimmed));
+    if (nextSize >= sizes[i]) continue;
+    total += nextSize - sizes[i];
+    out[i] = slimmed;
+    sizes[i] = nextSize;
+  }
+  // If still over budget, drop oldest messages while keeping at least the newest message.
+  let start = 0;
+  while (start < out.length - 1 && total > maxBytes) {
+    total -= sizes[start] + 1;
+    start++;
+  }
+  const kept = start > 0 ? out.slice(start) : out;
+  if (kept.length === 1 && total > maxBytes) {
+    kept[0] = fitSingleMessage(kept[0], Math.max(256, maxBytes - HISTORY_OVERHEAD));
+  }
+  return kept;
+}
+
+export function chunkAppend(messages: ChatMessage[], maxBytes = MAX_FRAME_BYTES): ChatMessage[][] {
+  if (messages.length === 0) return [];
+  if (Buffer.byteLength(JSON.stringify({ type: "append", messages })) <= maxBytes) return [messages];
+  const chunks: ChatMessage[][] = [];
+  let cur: ChatMessage[] = [];
+  let curBytes = APPEND_OVERHEAD;
+  for (const raw of messages) {
+    let m = raw;
+    let size = Buffer.byteLength(JSON.stringify(m));
+    if (APPEND_OVERHEAD + size > maxBytes) {
+      m = fitSingleMessage(m, Math.max(256, maxBytes - APPEND_OVERHEAD));
+      size = Buffer.byteLength(JSON.stringify(m));
+    }
+    const extra = cur.length > 0 ? size + 1 : size;
+    if (cur.length > 0 && curBytes + extra > maxBytes) {
+      chunks.push(cur);
+      cur = [m];
+      curBytes = APPEND_OVERHEAD + size;
+    } else {
+      cur.push(m);
+      curBytes += extra;
+    }
+  }
+  if (cur.length > 0) chunks.push(cur);
+  return chunks;
+}
 
 // The screen's last lines read for the preview: a reply longer than this loses its preview.
 const SCREEN_LINES = 400;
@@ -348,7 +472,7 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
     const messages =
       segCount > 0 ? await readThreadHistory(d.name, [], s.cwd ?? s.dir, HISTORY, d.threadsFile, () => !!d.closed) : [];
     if (d.closed) return;
-    send(ws, { type: "history", messages });
+    send(ws, { type: "history", messages: fitHistory(messages) });
     sendMeta(ws);
     return;
   }
@@ -359,7 +483,7 @@ async function loadHistory(ws: ServerWebSocket<ChatData>) {
     const messages = await readThreadHistory(d.name, liveMsgs, s.cwd ?? s.dir, HISTORY, d.threadsFile, () => !!d.closed);
     if (d.closed) return;
     noteLogged(d, liveMsgs);
-    send(ws, { type: "history", messages });
+    send(ws, { type: "history", messages: fitHistory(messages) });
     sendMeta(ws);
   } catch {
     d.scan = undefined;
@@ -407,7 +531,7 @@ async function tick(ws: ServerWebSocket<ChatData>) {
       const rawAdd: ChatMessage[] = readAppended(d.file, d.scan);
       noteLogged(d, rawAdd);
       const add = prefixMessages(rawAdd, d.segCount ?? 0);
-      if (add.length) send(ws, { type: "append", messages: add });
+      if (add.length) for (const chunk of chunkAppend(add)) send(ws, { type: "append", messages: chunk });
       sendMeta(ws, slowTick || add.length > 0);
     } else if (d.fresh && !isSwapping(d.name)) {
       sendMeta(ws, false);

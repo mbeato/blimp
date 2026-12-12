@@ -54,6 +54,7 @@ final class BrowserLink {
         while !Task.isCancelled {
             onState(.connecting)
             let t = URLSession.shared.webSocketTask(with: url)
+            t.maximumMessageSize = 16 * 1024 * 1024
             task = t
             t.resume()
             let pinger = Task { await ping(t) }

@@ -125,6 +125,8 @@ final class Socket {
         while !Task.isCancelled {
             onState(.connecting)
             let t = URLSession.shared.webSocketTask(with: url)
+            // Foundation defaults to 1 MiB, which large chat histories can exceed (throwing EMSGSIZE and looping).
+            t.maximumMessageSize = 16 * 1024 * 1024
             task = t
             opened = false
             t.resume()
