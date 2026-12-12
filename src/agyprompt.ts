@@ -67,9 +67,20 @@ export function agyPendingCall(file: string, step: number): AgyCall | undefined 
 type Row = { n: number; label: string; ticked?: boolean };
 const ROW = /^([> ]) (\d+)\. (.*)$/;
 const BOX = /^\[( |x)\] (.*)$/;
+const stopRow = (l: string) => {
+  const t = l.trimStart();
+  return (
+    t.startsWith("─") ||
+    t.startsWith("● ") ||
+    t.startsWith("↑/↓") ||
+    t.startsWith("esc ") ||
+    t.startsWith("? for shortcuts") ||
+    t.trimEnd() === "Your answer:"
+  );
+};
 
-// The numbered rows from line `from` on, to the first blank line after them; a wrapped row's lines joined. The
-// line of the row with ">" before it is the cursor.
+// The numbered rows from line `from` on, to the first blank line or dialog footer/subagent/rule after them;
+// a wrapped row's lines joined. The line of the row with ">" before it is the cursor.
 function rows(lines: string[], from: number, ticks: boolean): { rows: Row[]; cursor?: number; end: number } {
   const out: Row[] = [];
   let cursor: number | undefined;
@@ -83,6 +94,9 @@ function rows(lines: string[], from: number, ticks: boolean): { rows: Row[]; cur
       if (m[1] === ">") cursor = Number(m[2]);
     } else if (!l.trim()) {
       if (out.length) break;
+    } else if (stopRow(l)) {
+      if (out.length) break;
+      return { rows: [], end: i };
     } else if (out.length) out[out.length - 1].label += " " + l.trim();
     else return { rows: [], end: i };
   }
@@ -91,8 +105,16 @@ function rows(lines: string[], from: number, ticks: boolean): { rows: Row[]; cur
 }
 
 const screenLines = (screen: string) => screen.split("\n").map((l) => l.trimEnd());
-// Nothing after line i is a rule: the dialog is the last thing on the screen (no input box drawn under it).
-const last = (lines: string[], i: number) => !lines.slice(i + 1).some((l) => l.startsWith("─"));
+// Nothing below line i is an actual composer input prompt (a rule followed by a ">" composer line, or "? for shortcuts").
+// A running-subagent strip ("● Agent(…)" between rules) and "esc to cancel" footer can appear below an active dialog.
+function last(lines: string[], i: number): boolean {
+  const tail = lines.slice(i + 1);
+  if (tail.some((l) => l.trimStart().startsWith("? for shortcuts"))) return false;
+  for (let j = 0; j + 1 < tail.length; j++) {
+    if (tail[j].startsWith("─") && /^>(?: |$)/.test(tail[j + 1])) return false;
+  }
+  return true;
+}
 
 // agy shows only the start of a long command, then this line in place of the rest.
 const HIDDEN = /^\s*… \(\d+ lines? hidden\)$/;
@@ -112,6 +134,66 @@ export function parseAgyApproval(screen: string): { command: string; rows: { n: 
   const r = rows(lines, q + 1, false);
   if (!command || !r.rows.length) return;
   return { command, rows: r.rows.map(({ n, label }) => ({ n, label })), ...(cut >= 0 && { hidden: true as const }), ...(tail && { tail }) };
+}
+
+const AGY_TRUST_YES = "Yes, I trust this folder";
+const AGY_TRUST_NO = "No, exit";
+const AGY_TRUST_YES_ROW = /^\s*([>❯])?\s*Yes, I trust this folder\s*$/;
+const AGY_TRUST_NO_ROW = /^\s*([>❯])?\s*No, exit\s*$/;
+
+// Antigravity's folder trust prompt: "Accessing workspace:", optional folder path,
+// "Do you trust the contents of this project?", and the two rows ("Yes, I trust this folder", "No, exit")
+// near the bottom of the screen.
+export function parseAgyTrust(screen: string): { folder: string; cursor: "yes" | "no"; options: [string, string] } | undefined {
+  const lines = screenLines(screen);
+  const q = lines.findLastIndex((l) => l.trim() === "Do you trust the contents of this project?");
+  if (q < 0 || !last(lines, q)) return;
+  const rest = lines.slice(q + 1);
+  const yes = rest.findIndex((l) => AGY_TRUST_YES_ROW.test(l));
+  if (yes < 0 || !AGY_TRUST_NO_ROW.test(rest[yes + 1] ?? "")) return;
+  const yesOn = !!AGY_TRUST_YES_ROW.exec(rest[yes])?.[1];
+  const noOn = !!AGY_TRUST_NO_ROW.exec(rest[yes + 1])?.[1];
+  if (yesOn === noOn) return;
+  const head = lines.slice(0, q).findLastIndex((l) => /^\s*Accessing workspace:\s*$/.test(l));
+  const folder =
+    head >= 0 && !lines.slice(head + 1, q).some((l) => l.startsWith("─"))
+      ? lines
+          .slice(head + 1, q)
+          .map((l) => l.trim())
+          .filter(Boolean)
+          .join("")
+      : "";
+  return { folder, cursor: yesOn ? "yes" : "no", options: [AGY_TRUST_YES, AGY_TRUST_NO] };
+}
+
+// Yes is the initial cursor (Enter); No moves down from Yes, then Enter.
+export function agyTrustSteps(pick: number): { cursor: "yes" | "no"; keys: string }[] | undefined {
+  if (pick === 0) return [{ cursor: "yes", keys: "\r" }];
+  if (pick === 1) return [{ cursor: "yes", keys: "\x1b[B" }, { cursor: "no", keys: "\r" }];
+}
+
+// A generic tool approval on screen: a question line ending in "?" near the bottom followed by numbered rows
+// (digits 1..9, at least 2), with any preview lines between "Requesting permission for:" and the question as body.
+export function parseAgyGenericApproval(screen: string): { question: string; body: string; rows: { n: number; label: string }[] } | undefined {
+  const lines = screenLines(screen);
+  for (let q = lines.length - 1; q >= 0; q--) {
+    if (!last(lines, q)) break;
+    const question = lines[q].trim();
+    if (question.length <= 1 || !question.endsWith("?") || /^Question \d+\/\d+:/.test(question)) continue;
+    const r = rows(lines, q + 1, false);
+    const valid = r.rows.filter((x) => x.n >= 1 && x.n <= 9);
+    if (valid.length < 2) continue;
+    const from = lines.slice(0, q).findLastIndex((l) => l.trim() === "Requesting permission for:");
+    const body =
+      from >= 0 && !lines.slice(from + 1, q).some((l) => l.startsWith("─"))
+        ? lines
+            .slice(from + 1, q)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .join("\n")
+        : "";
+    return { question, body, rows: valid.map(({ n, label }) => ({ n, label })) };
+  }
 }
 
 // Whether the command on screen is the logged call's. The screen wraps lines, so spaces don't count; of a long
@@ -138,11 +220,11 @@ export function parseAgyQuestion(
   if (first < 0) return;
   const r = rows(lines, first, true);
   if (!r.rows.length) return;
-  const field = lines.findIndex((l, i) => i > r.end && l === "  Your answer:");
+  const field = lines.findIndex((l, i) => i >= r.end && l === "  Your answer:");
   const out = { q: Number(q), of: Number(of), rows: r.rows, ...(r.cursor !== undefined && { cursor: r.cursor }) };
   if (field < 0) return out;
   const typed: string[] = [];
-  for (let i = field + 1; i < lines.length && lines[i].trim(); i++) typed.push(lines[i]);
+  for (let i = field + 1; i < lines.length && lines[i].trim() && !stopRow(lines[i]); i++) typed.push(lines[i]);
   return { ...out, writing: true, answer: squash(typed.join(" ")) };
 }
 
@@ -152,6 +234,18 @@ const NO = "No, cancel";
 const PERSIST = "Persist to settings.json";
 const WRITE_IN = "Write-in...";
 
+// `ask_question`'s `questions` can be an array (transcript_full.jsonl) or a JSON-encoded string (transcript.jsonl).
+export function parseAgyQuestions(v: unknown): any[] | undefined {
+  if (Array.isArray(v)) return v;
+  if (typeof v !== "string") return;
+  try {
+    const parsed = JSON.parse(v);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return;
+  }
+}
+
 // The options a question's call gives: strings, or { label, description }.
 const options = (q: any): Question["options"] =>
   (Array.isArray(q?.options) ? q.options : []).map((o: any) =>
@@ -159,36 +253,73 @@ const options = (q: any): Question["options"] =>
   );
 
 // The rows a question shows for its options: each option's label, then Write-in.
+// Whitespace is stripped so wrapped hyphenated/slashed labels ("side-\nby-side") match the call's label.
 const sameRows = (rows: Row[], opts: Question["options"]) =>
   rows.length === opts.length + 1 &&
   rows.every((r, i) => r.n === i + 1) &&
-  opts.every((o, i) => squash(o.label) !== "" && rows[i].label.startsWith(squash(o.label))) &&
+  opts.every((o, i) => bare(o.label) !== "" && bare(rows[i].label).startsWith(bare(o.label))) &&
   rows[opts.length].label === WRITE_IN;
 
 // The Prompt the chat shows, or undefined for "send them to the terminal".
 export function agyPrompt(p: AntigravityPending, call: AgyCall | undefined, screen: string): Prompt | undefined {
   if (p.kind === "approval") {
-    if (p.tool !== "Bash" || call?.name !== "run_command") return;
-    const command = str(call.args?.CommandLine);
-    const a = parseAgyApproval(screen);
-    if (!a || !command || !sameCommand(a, command)) return;
-    const row = (start: string) => a.rows.find((r) => r.label.startsWith(start) && !r.label.includes(PERSIST));
-    const picked = [row(RUN), row(ALWAYS), row(NO)];
-    if (picked.some((r) => !r || r.n < 1 || r.n > 9)) return;
-    const input = Array.from(redact(command)).slice(0, 2000).join("");
+    if (p.tool === "Bash" && call?.name === "run_command") {
+      const command = str(call.args?.CommandLine);
+      const a = parseAgyApproval(screen);
+      if (!a || !command || !sameCommand(a, command)) return;
+      const row = (start: string) => a.rows.find((r) => r.label.startsWith(start) && !r.label.includes(PERSIST));
+      const picked = [row(RUN), row(ALWAYS), row(NO)];
+      if (picked.some((r) => !r || r.n < 1 || r.n > 9)) return;
+      const input = Array.from(redact(command)).slice(0, 2000).join("");
+      return {
+        kind: "permission",
+        tool: "Bash",
+        summary: squash(str(call.args?.toolSummary)) || "Run a command",
+        input,
+        options: [RUN, ALWAYS, NO],
+        keys: picked.map((r) => String(r!.n)),
+        answerable: true,
+        ...(riskyCommand(command) && { risky: true }),
+      };
+    }
+    const generic = parseAgyGenericApproval(screen);
+    if (!generic) return;
+    const kept = generic.rows.filter((r) => r.n >= 1 && r.n <= 9 && !/persist to /i.test(r.label));
+    if (kept.length < 2) return;
+    const tool = p.tool || call?.name || "Tool";
+    const command = str(call?.args?.CommandLine);
+    const server = str(call?.args?.ServerName);
+    const mcpTool = str(call?.args?.ToolName);
+    const mcp = server && mcpTool ? `${server}: ${mcpTool}` : server || mcpTool;
+    const target =
+      command ||
+      str(call?.args?.Path) ||
+      str(call?.args?.TargetFile) ||
+      str(call?.args?.AbsolutePath) ||
+      str(call?.args?.file_path) ||
+      str(call?.args?.url) ||
+      mcp;
+    const rawInput = target || generic.body;
+    const input = rawInput ? Array.from(redact(rawInput)).slice(0, 2000).join("") : "";
+    const argSummary = squash(redact(str(call?.args?.toolSummary)));
+    const summaryTarget = target ? Array.from(squash(redact(target))).slice(0, 120).join("") : "";
+    const summary = argSummary || (summaryTarget ? `${tool}: ${summaryTarget}` : generic.question);
+    const risky = !!(command && riskyCommand(command)) || !!(input && riskyCommand(input));
     return {
       kind: "permission",
-      tool: "Bash",
-      summary: squash(str(call.args?.toolSummary)) || "Run a command",
-      input,
-      options: [RUN, ALWAYS, NO],
-      keys: picked.map((r) => String(r!.n)),
+      tool,
+      summary,
+      ...(input && { input }),
+      options: kept.map((r) => r.label),
+      keys: kept.map((r) => String(r.n)),
       answerable: true,
-      ...(riskyCommand(command) && { risky: true }),
+      ...(risky && { risky: true }),
     };
   }
-  if (call?.name !== "ask_question" || !Array.isArray(call.args?.questions)) return;
-  const questions: Question[] = call.args.questions.map((q: any) => ({ question: str(q?.question), multiSelect: q?.is_multi_select === true, options: options(q) }));
+  if (call?.name !== "ask_question") return;
+  const rawQuestions = parseAgyQuestions(call.args?.questions);
+  if (!rawQuestions) return;
+  const questions: Question[] = rawQuestions.map((q: any) => ({ question: str(q?.question), multiSelect: q?.is_multi_select === true, options: options(q) }));
   const shown = parseAgyQuestion(screen);
   // Every option and Write-in one digit, the screen at a question this call has, with these rows.
   const answerable =

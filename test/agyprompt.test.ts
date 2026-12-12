@@ -2,7 +2,18 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agyAnswerSteps, agyPendingCall, agyPrompt, agyScreenMeets, agySkipSteps, parseAgyApproval, parseAgyQuestion } from "../src/agyprompt";
+import {
+  agyAnswerSteps,
+  agyPendingCall,
+  agyPrompt,
+  agyScreenMeets,
+  agySkipSteps,
+  agyTrustSteps,
+  parseAgyApproval,
+  parseAgyGenericApproval,
+  parseAgyQuestion,
+  parseAgyTrust,
+} from "../src/agyprompt";
 
 const tmp = mkdtempSync(join(tmpdir(), "blimp-agyprompt-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -153,14 +164,128 @@ describe("agyPrompt", () => {
     expect(p.input).not.toContain("abc123secret");
   });
 
-  test("not answerable here: the screen's command isn't the call's, another tool, no call, no screen", () => {
+  test("not answerable in strict Bash mode: wrong command, no screen, or missing expected row", () => {
     expect(agyPrompt(approval, run("printf other > out.txt"), screen("approval.txt"))).toBeUndefined();
-    expect(agyPrompt({ kind: "approval", tool: "Write", step: 5 }, run("printf hello > out.txt"), screen("approval.txt"))).toBeUndefined();
-    expect(agyPrompt(approval, { name: "write_file", args: { Path: "/x" } }, screen("approval.txt"))).toBeUndefined();
-    expect(agyPrompt(approval, undefined, screen("approval.txt"))).toBeUndefined();
     expect(agyPrompt(approval, run("printf hello > out.txt"), screen("working.txt"))).toBeUndefined();
     // A row missing (agy changed its wording): not answerable.
     expect(agyPrompt(approval, run("printf hello > out.txt"), screen("approval.txt").replace("No, cancel", "No"))).toBeUndefined();
+  });
+
+  test("non-Bash tool approvals (file access, edit, MCP) and call-less approvals fall back to parseAgyGenericApproval and drop Persist rows", () => {
+    const readScreen = [
+      "Read",
+      "─".repeat(80),
+      "",
+      "Requesting permission for:",
+      "   /Users/mbeato/project/.env",
+      "",
+      "Allow access to this file?",
+      "> 1. Yes, allow once",
+      "  2. Yes, allow for this session",
+      "  3. Yes, always allow (Persist to settings.json)",
+      "  4. No, cancel",
+      "",
+      "  ↑/↓ Navigate · enter Confirm",
+    ].join("\n");
+    expect(agyPrompt({ kind: "approval", tool: "Read", step: 5 }, { name: "read_file", args: { Path: "/Users/mbeato/project/.env" } }, readScreen)).toEqual({
+      kind: "permission",
+      tool: "Read",
+      summary: "Read: /Users/mbeato/project/.env",
+      input: "/Users/mbeato/project/.env",
+      options: ["Yes, allow once", "Yes, allow for this session", "No, cancel"],
+      keys: ["1", "2", "4"],
+      answerable: true,
+    });
+
+    const editScreen = [
+      "Edit",
+      "─".repeat(80),
+      "",
+      "Requesting permission for:",
+      "   /Users/mbeato/project/src/app.ts",
+      "",
+      "Allow this edit?",
+      "> 1. Yes, edit file",
+      "  2. Always allow edits (persist to settings.json)",
+      "  3. No, cancel",
+      "",
+      "  ↑/↓ Navigate",
+    ].join("\n");
+    expect(
+      agyPrompt(
+        { kind: "approval", tool: "Edit", step: 6 },
+        { name: "edit_file", args: { TargetFile: "/Users/mbeato/project/src/app.ts", toolSummary: "  Update   app handler  " } },
+        editScreen,
+      ),
+    ).toEqual({
+      kind: "permission",
+      tool: "Edit",
+      summary: "Update app handler",
+      input: "/Users/mbeato/project/src/app.ts",
+      options: ["Yes, edit file", "No, cancel"],
+      keys: ["1", "3"],
+      answerable: true,
+    });
+
+    const mcpScreen = [
+      "MCP",
+      "─".repeat(80),
+      "",
+      "Allow MCP tool execution?",
+      "> 1. Allow once",
+      "  2. Deny",
+      "",
+    ].join("\n");
+    expect(
+      agyPrompt(
+        { kind: "approval", tool: "MCP", step: 7 },
+        { name: "call_mcp_tool", args: { ServerName: "github", ToolName: "create_issue" } },
+        mcpScreen,
+      ),
+    ).toEqual({
+      kind: "permission",
+      tool: "MCP",
+      summary: "MCP: github: create_issue",
+      input: "github: create_issue",
+      options: ["Allow once", "Deny"],
+      keys: ["1", "2"],
+      answerable: true,
+    });
+
+    // Fallback when call is missing uses parsed.body for input and parsed.question for summary; secrets redacted; riskyCommand flagged.
+    expect(agyPrompt({ kind: "approval", tool: "Read", step: 8 }, undefined, readScreen)).toEqual({
+      kind: "permission",
+      tool: "Read",
+      summary: "Allow access to this file?",
+      input: "/Users/mbeato/project/.env",
+      options: ["Yes, allow once", "Yes, allow for this session", "No, cancel"],
+      keys: ["1", "2", "4"],
+      answerable: true,
+    });
+
+    const secretUrlPrompt = agyPrompt(
+      { kind: "approval", tool: "WebFetch", step: 9 },
+      { name: "web_fetch", args: { url: "https://u:hunter2@api.example.com/v1" } },
+      mcpScreen,
+    ) as any;
+    expect(secretUrlPrompt.input).toBe("https://u:…@api.example.com/v1");
+    expect(secretUrlPrompt.summary).toBe("WebFetch: https://u:…@api.example.com/v1");
+
+    const riskyGeneric = agyPrompt(
+      { kind: "approval", tool: "Custom", step: 10 },
+      { name: "custom_delete", args: { CommandLine: "rm -rf /tmp/old" } },
+      mcpScreen,
+    ) as any;
+    expect(riskyGeneric.risky).toBe(true);
+
+    // Fewer than 2 remaining rows after filtering Persist to -> undefined.
+    const onlyOneLeft = [
+      "Allow access to this file?",
+      "> 1. Yes (Persist to settings.json)",
+      "  2. No, cancel",
+      "",
+    ].join("\n");
+    expect(agyPrompt({ kind: "approval", tool: "Read", step: 11 }, undefined, onlyOneLeft)).toBeUndefined();
   });
 
   const ask = (questions: object[]) => ({ name: "ask_question", args: { questions } });
@@ -191,6 +316,94 @@ describe("agyPrompt", () => {
     const nine = ask([{ question: "Pick", options: ["a", "b", "c", "d", "e", "f", "g", "h", "i"] }]);
     expect(agyPrompt(question, nine, screen("question-single.txt"))).toMatchObject({ answerable: false });
     expect(agyPrompt(question, run("ls"), screen("question-single.txt"))).toBeUndefined();
+    expect(agyPrompt(question, { name: "ask_question", args: { questions: "not json" } }, screen("question-single.txt"))).toBeUndefined();
+  });
+
+  test("2-question Neon prompt with wrapped hyphenated options, subagent footer strip under rules, and JSON-stringified args.questions", () => {
+    const neonScreen = [
+      "Question",
+      "─".repeat(100),
+      "",
+      "Question 1/2: Which layout?",
+      "",
+      "> 1. side-",
+      "     by-side",
+      "  2. api/",
+      "     v2-only",
+      "  3. Write-in...",
+      "  ↑/↓ Navigate · → Next · enter Select · esc Skip",
+      "─".repeat(100),
+      "  ● Agent(Inspect layout components) — running",
+      "─".repeat(100),
+      "esc to cancel · 1 subagent(s)                                                                       Gemini 4 Neon · high",
+    ].join("\n");
+
+    expect(parseAgyQuestion(neonScreen)).toEqual({
+      q: 1,
+      of: 2,
+      rows: [
+        { n: 1, label: "side- by-side" },
+        { n: 2, label: "api/ v2-only" },
+        { n: 3, label: "Write-in..." },
+      ],
+      cursor: 1,
+    });
+
+    const jsonCall = {
+      name: "ask_question",
+      args: {
+        questions: JSON.stringify([
+          { question: "Which layout?", options: ["side-by-side", "api/v2-only"], is_multi_select: false },
+          { question: "Ship now?", options: ["yes", "no"], is_multi_select: false },
+        ]),
+      },
+    };
+    expect(agyPrompt(question, jsonCall, neonScreen)).toEqual({
+      kind: "question",
+      questions: [
+        { question: "Which layout?", multiSelect: false, options: [{ label: "side-by-side" }, { label: "api/v2-only" }] },
+        { question: "Ship now?", multiSelect: false, options: [{ label: "yes" }, { label: "no" }] },
+      ],
+      answerable: true,
+    });
+
+    // Once answered and the actual composer input prompt appears below, it is no longer the active question.
+    const withComposer = [
+      neonScreen,
+      "─".repeat(100),
+      ">",
+      "─".repeat(100),
+      "? for shortcuts                                                                                     Gemini 4 Neon · high",
+    ].join("\n");
+    expect(parseAgyQuestion(withComposer)).toBeUndefined();
+    expect(agyPrompt(question, jsonCall, withComposer)).toMatchObject({ kind: "question", answerable: false });
+
+    // Footer/subagent/rule/Your answer lines directly below Write-in... without blank line do not concatenate onto Write-in...
+    const tightWriting = [
+      "Question 1/2: Which city?",
+      "  1. Paris",
+      "> 2. Write-in...",
+      "  Your answer:",
+      "  Tokyo",
+      "  ↑/↓ Navigate",
+    ].join("\n");
+    expect(parseAgyQuestion(tightWriting)).toEqual({
+      q: 1,
+      of: 2,
+      rows: [
+        { n: 1, label: "Paris" },
+        { n: 2, label: "Write-in..." },
+      ],
+      cursor: 2,
+      writing: true,
+      answer: "Tokyo",
+    });
+
+    for (const stopLine of ["─".repeat(40), "  ● Agent(sub) running", "  esc to cancel"]) {
+      const tight = ["Question 1/1: Pick?", "> 1. a", "  2. Write-in...", stopLine].join("\n");
+      expect(parseAgyQuestion(tight)?.rows.at(-1)?.label).toBe("Write-in...");
+    }
+    expect(parseAgyQuestion(["Question 1/1: Pick?", "> 1. a", "  2. Write-in...", "  ? for shortcuts"].join("\n"))).toBeUndefined();
   });
 });
 
@@ -263,5 +476,93 @@ describe("agyScreenMeets and agySkipSteps", () => {
       { expect: { q: 2, writing: false }, keys: "\x1b" },
     ]);
     expect(agySkipSteps(screen("approval.txt"))).toBeUndefined();
+  });
+});
+
+describe("parseAgyTrust and agyTrustSteps", () => {
+  const trustScreen = [
+    "Accessing workspace:",
+    "",
+    "/tmp/blimp-trust-probe-oqvlj_bx",
+    "",
+    "Do you trust the contents of this project?",
+    "",
+    "Antigravity CLI requires permission to read, edit, and execute files here.",
+    "",
+    "> Yes, I trust this folder",
+    "  No, exit",
+    "",
+    "  ↑/↓ Navigate · enter Confirm",
+  ].join("\n");
+
+  test("parses folder, cursor (> or ❯), and options", () => {
+    expect(parseAgyTrust(trustScreen)).toEqual({
+      folder: "/tmp/blimp-trust-probe-oqvlj_bx",
+      cursor: "yes",
+      options: ["Yes, I trust this folder", "No, exit"],
+    });
+    const cursorNo = trustScreen
+      .replace("> Yes, I trust this folder", "  Yes, I trust this folder")
+      .replace("  No, exit", "❯ No, exit");
+    expect(parseAgyTrust(cursorNo)).toEqual({
+      folder: "/tmp/blimp-trust-probe-oqvlj_bx",
+      cursor: "no",
+      options: ["Yes, I trust this folder", "No, exit"],
+    });
+  });
+
+  test("joins wrapped folder paths and falls back to empty folder when Accessing workspace: is absent", () => {
+    const wrapped = trustScreen.replace("/tmp/blimp-trust-probe-oqvlj_bx", "/tmp/very-long-\npath-here");
+    expect(parseAgyTrust(wrapped)?.folder).toBe("/tmp/very-long-path-here");
+    const noHead = trustScreen.split("\n").slice(4).join("\n");
+    expect(parseAgyTrust(noHead)).toEqual({
+      folder: "",
+      cursor: "yes",
+      options: ["Yes, I trust this folder", "No, exit"],
+    });
+  });
+
+  test("returns undefined for non-trust or answered screens", () => {
+    expect(parseAgyTrust(screen("working.txt"))).toBeUndefined();
+    expect(parseAgyTrust(screen("approval.txt"))).toBeUndefined();
+    expect(parseAgyTrust(trustScreen + "\n" + "─".repeat(40) + "\n> \n")).toBeUndefined();
+    expect(parseAgyTrust(trustScreen.replace("> Yes, I trust this folder", "  Yes, I trust this folder"))).toBeUndefined();
+  });
+
+  test("agyTrustSteps: Yes is Enter on yes; No is Down from yes then Enter on no", () => {
+    expect(agyTrustSteps(0)).toEqual([{ cursor: "yes", keys: "\r" }]);
+    expect(agyTrustSteps(1)).toEqual([{ cursor: "yes", keys: "\x1b[B" }, { cursor: "no", keys: "\r" }]);
+    expect(agyTrustSteps(2)).toBeUndefined();
+    expect(agyTrustSteps(-1)).toBeUndefined();
+  });
+});
+
+describe("parseAgyGenericApproval", () => {
+  test("extracts bottom-most question ending with ?, preview body after Requesting permission for:, and rows", () => {
+    const s = [
+      "Earlier output?",
+      "1. Old item",
+      "2. Old item 2",
+      "─".repeat(60),
+      "Requesting permission for:",
+      "   /tmp/file.txt",
+      "   read-only",
+      "",
+      "Allow access to this file?",
+      "> 1. Yes, allow",
+      "  2. No, cancel",
+      "",
+    ].join("\n");
+    expect(parseAgyGenericApproval(s)).toEqual({
+      question: "Allow access to this file?",
+      body: "/tmp/file.txt\nread-only",
+      rows: [
+        { n: 1, label: "Yes, allow" },
+        { n: 2, label: "No, cancel" },
+      ],
+    });
+    expect(parseAgyGenericApproval(screen("question-single.txt"))).toBeUndefined();
+    expect(parseAgyGenericApproval(screen("working.txt"))).toBeUndefined();
+    expect(parseAgyGenericApproval("Allow?\n> 1. Only one\n\n")).toBeUndefined();
   });
 });

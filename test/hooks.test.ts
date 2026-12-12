@@ -539,6 +539,7 @@ describe("Codex hooks", () => {
         cfgUser,
       );
       expect(read("cx-auto-rollout")).toMatchObject({ state: "working", at: t0 + 4_000, since: t0, event: "PermissionRequest" });
+      expect(read("cx-auto-rollout").prompt).toBeUndefined();
 
       // 2. auto_review from config.toml (no transcript_path) keeps working and preserves since
       setSystemTime(new Date(t0));
@@ -546,6 +547,7 @@ describe("Codex hooks", () => {
       setSystemTime(new Date(t0 + 3_000));
       writeHookStatus(JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s-cfg", tool_name: "Bash" }), "cx-auto-cfg", statusDir, true, undefined, cfgAuto);
       expect(read("cx-auto-cfg")).toMatchObject({ state: "working", at: t0 + 3_000, since: t0, event: "PermissionRequest" });
+      expect(read("cx-auto-cfg").prompt).toBeUndefined();
 
       // 3. approval_policy = "never" (from rollout or config.toml) keeps working and preserves since
       setSystemTime(new Date(t0));
@@ -560,12 +562,14 @@ describe("Codex hooks", () => {
         cfgUser,
       );
       expect(read("cx-never-rollout")).toMatchObject({ state: "working", at: t0 + 2_000, since: t0 });
+      expect(read("cx-never-rollout").prompt).toBeUndefined();
 
       setSystemTime(new Date(t0));
       writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s-nevc" }), "cx-never-cfg", statusDir, true, undefined, cfgNever);
       setSystemTime(new Date(t0 + 2_500));
       writeHookStatus(JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s-nevc" }), "cx-never-cfg", statusDir, true, undefined, cfgNever);
       expect(read("cx-never-cfg")).toMatchObject({ state: "working", at: t0 + 2_500, since: t0 });
+      expect(read("cx-never-cfg").prompt).toBeUndefined();
 
       // 4. permission_mode: "dontAsk" or "bypassPermissions" keeps working and preserves since
       for (const mode of ["dontAsk", "bypassPermissions"]) {
@@ -582,27 +586,55 @@ describe("Codex hooks", () => {
           codexEmpty,
         );
         expect(read(name)).toMatchObject({ state: "working", at: t0 + 6_000, since: t0 });
+        expect(read(name).prompt).toBeUndefined();
       }
 
-      // 5. approvals_reviewer = "user" (even overriding config auto_review) and default missing config still write waiting and reset since
+      // 5. approvals_reviewer = "user" (even overriding config auto_review) and default missing config still write waiting, reset since, and attach prompt
       setSystemTime(new Date(t0));
       writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s-user" }), "cx-user", statusDir, true, undefined, cfgAuto);
       setSystemTime(new Date(t0 + 5_000));
       writeHookStatus(
-        JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s-user", transcript_path: rolloutUser }),
+        JSON.stringify({
+          hook_event_name: "PermissionRequest",
+          session_id: "s-user",
+          tool_name: "Bash",
+          tool_input: { command: "git push --force API_KEY=topsecret" },
+          transcript_path: rolloutUser,
+        }),
         "cx-user",
         statusDir,
         true,
         undefined,
         cfgAuto,
       );
-      expect(read("cx-user")).toMatchObject({ state: "waiting", at: t0 + 5_000, since: t0 + 5_000, event: "PermissionRequest" });
+      expect(read("cx-user")).toMatchObject({
+        state: "waiting",
+        at: t0 + 5_000,
+        since: t0 + 5_000,
+        event: "PermissionRequest",
+        prompt: {
+          kind: "permission",
+          tool: "Bash",
+          summary: "Ran `git push --force API_KEY=…`",
+          input: "git push --force API_KEY=…",
+          options: ["Yes, proceed", "No"],
+          keys: ["1", "\x1b"],
+          answerable: true,
+          risky: true,
+        },
+      });
 
       setSystemTime(new Date(t0));
       writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s-def" }), "cx-default", statusDir, true, undefined, codexEmpty);
       setSystemTime(new Date(t0 + 5_000));
       writeHookStatus(JSON.stringify({ hook_event_name: "PermissionRequest", session_id: "s-def" }), "cx-default", statusDir, true, undefined, codexEmpty);
-      expect(read("cx-default")).toMatchObject({ state: "waiting", at: t0 + 5_000, since: t0 + 5_000, event: "PermissionRequest" });
+      expect(read("cx-default")).toMatchObject({
+        state: "waiting",
+        at: t0 + 5_000,
+        since: t0 + 5_000,
+        event: "PermissionRequest",
+        prompt: { kind: "permission", tool: "Codex", summary: "Codex", options: ["Yes, proceed", "No"], keys: ["1", "\x1b"], answerable: true },
+      });
     } finally {
       setSystemTime();
     }

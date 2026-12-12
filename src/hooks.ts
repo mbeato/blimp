@@ -12,6 +12,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { antigravityDir, antigravityRootId } from "./antigravity";
 import { codexAutoApproves, codexDir } from "./codex";
+import { codexPromptFromHook } from "./codexprompt";
 import { promptFromHook } from "./prompt";
 import { blimpDir, claudeDir, isSafeName } from "./sessions";
 
@@ -176,7 +177,7 @@ export function writeHookStatus(
   // later carries no details, so it keeps the prompt, and the time the wait started, already
   // recorded for this wait (the phone's answer names the wait by that time). In default mode a
   // question comes as PreToolUse then PermissionRequest: one wait, so it keeps the first time.
-  let prompt = codex ? undefined : promptFromHook(ev);
+  let prompt = codex ? (state === "waiting" ? codexPromptFromHook(ev) : undefined) : promptFromHook(ev);
   let at = Date.now();
   let prev: any;
   try {

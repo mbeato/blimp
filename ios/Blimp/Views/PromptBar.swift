@@ -381,7 +381,10 @@ private struct QuestionFlow: View {
                     ChoiceButton(label: option.label, detail: option.description, style: .normal, marked: highlight == i) { pick(i) }
                 }
             }
-            typed(q)
+            // A question with previews takes only its options (blimpd refuses a typed answer).
+            if q.preview != true {
+                typed(q)
+            }
             HStack {
                 if draft.step > 0 {
                     Button("Back") { move { draft.back() } }.accessibilityIdentifier("backButton")

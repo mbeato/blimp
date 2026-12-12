@@ -1,6 +1,7 @@
 // Compact model/harness pill badges and manual color/icon session markers shared by the drawer,
 // inbox, and row context menus.
 import BlimpKit
+import Foundation
 import SwiftUI
 
 /// Compact harness/model capsule matching the Mac app's harness tints.
@@ -8,14 +9,32 @@ struct PillBadge: View {
     let pill: SessionPill
 
     var body: some View {
-        Text(pill.text)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(foreground)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(background, in: Capsule())
-            .lineLimit(1)
-            .fixedSize()
+        HStack(spacing: 3) {
+            if HarnessLogo.supports(pill.harness) {
+                HarnessLogo(harness: pill.harness)
+            }
+            Text(Self.shortText(for: pill))
+        }
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(foreground)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(background, in: Capsule())
+        .lineLimit(1)
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(pill.text)
+    }
+
+    static func shortText(for pill: SessionPill) -> String {
+        switch pill.harness.lowercased() {
+        case "claude", "antigravity", "codex":
+            guard let range = pill.text.range(of: " · ") else { return pill.text }
+            let rest = pill.text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            return rest.isEmpty ? pill.text : rest
+        default:
+            return pill.text
+        }
     }
 
     private var tint: Color? {
@@ -34,6 +53,137 @@ struct PillBadge: View {
 
     private var background: AnyShapeStyle {
         if let tint { AnyShapeStyle(tint.opacity(0.14)) } else { AnyShapeStyle(.quaternary) }
+    }
+}
+
+/// Crisp 11x11 vector logo for a session harness, tinted via the parent's foregroundStyle.
+struct HarnessLogo: View {
+    let harness: String
+
+    static func supports(_ harness: String) -> Bool {
+        switch harness.lowercased() {
+        case "claude", "antigravity", "codex", "glm", "shell", "run": true
+        default: false
+        }
+    }
+
+    var body: some View {
+        Group {
+            switch harness.lowercased() {
+            case "claude":
+                ZStack {
+                    ClaudeBurstShape()
+                        .stroke(.foreground, style: StrokeStyle(lineWidth: 11.0 * 1.55 / 16.0, lineCap: .round))
+                    Circle()
+                        .fill(.foreground)
+                        .frame(width: 11.0 * 4.4 / 16.0, height: 11.0 * 4.4 / 16.0)
+                }
+            case "antigravity":
+                GeminiStarShape()
+                    .fill(.foreground)
+            case "codex":
+                OpenAIKnotShape()
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: 11.0 * 1.25 / 16.0, lineCap: .round, lineJoin: .round))
+            case "glm":
+                GlmZShape()
+                    .stroke(.foreground, style: StrokeStyle(lineWidth: 11.0 * 1.85 / 16.0, lineCap: .round, lineJoin: .round))
+            case "shell", "run":
+                Image(systemName: "terminal")
+                    .font(.system(size: 9.5, weight: .semibold))
+            default:
+                EmptyView()
+            }
+        }
+        .frame(width: 11, height: 11)
+        .accessibilityHidden(true)
+    }
+}
+
+private func logoPoint(_ x: Double, _ y: Double, in rect: CGRect) -> CGPoint {
+    CGPoint(
+        x: Double(rect.minX) + Double(rect.width) * (x / 16.0),
+        y: Double(rect.minY) + Double(rect.height) * (y / 16.0)
+    )
+}
+
+private struct ClaudeBurstShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: logoPoint(8, 1.5, in: rect))
+        p.addLine(to: logoPoint(8, 14.5, in: rect))
+        p.move(to: logoPoint(1.5, 8, in: rect))
+        p.addLine(to: logoPoint(14.5, 8, in: rect))
+        p.move(to: logoPoint(3.55, 3.55, in: rect))
+        p.addLine(to: logoPoint(12.45, 12.45, in: rect))
+        p.move(to: logoPoint(12.45, 3.55, in: rect))
+        p.addLine(to: logoPoint(3.55, 12.45, in: rect))
+        return p
+    }
+}
+
+private struct GeminiStarShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: logoPoint(8, 1.2, in: rect))
+        p.addCurve(to: logoPoint(14.8, 8, in: rect), control1: logoPoint(8, 4.95, in: rect), control2: logoPoint(11.05, 8, in: rect))
+        p.addCurve(to: logoPoint(8, 14.8, in: rect), control1: logoPoint(11.05, 8, in: rect), control2: logoPoint(8, 11.05, in: rect))
+        p.addCurve(to: logoPoint(1.2, 8, in: rect), control1: logoPoint(8, 11.05, in: rect), control2: logoPoint(4.95, 8, in: rect))
+        p.addCurve(to: logoPoint(8, 1.2, in: rect), control1: logoPoint(4.95, 8, in: rect), control2: logoPoint(8, 4.95, in: rect))
+        p.closeSubpath()
+        return p
+    }
+}
+
+private struct OpenAIKnotShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let a = 1.75
+        let b = a / 3.0.squareRoot()
+        let r = 2.30
+        let h = 4.30
+        let cx = a - r
+        let cy = -h
+        let sweep = -197.7 * .pi / 180.0
+
+        var p = Path()
+        for i in 0..<6 {
+            let rot = Double(i) * .pi / 3.0
+            let cosR = cos(rot)
+            let sinR = sin(rot)
+            func rotPt(_ x: Double, _ y: Double) -> CGPoint {
+                logoPoint(8.0 + x * cosR - y * sinR, 8.0 + x * sinR + y * cosR, in: rect)
+            }
+
+            p.move(to: rotPt(a, b))
+            p.addLine(to: rotPt(a, -h))
+
+            let rcx = 8.0 + cx * cosR - cy * sinR
+            let rcy = 8.0 + cx * sinR + cy * cosR
+            let segStep = sweep / 2.0
+            let k = (4.0 / 3.0) * tan(segStep / 4.0)
+            for s in 0..<2 {
+                let t0 = rot + Double(s) * segStep
+                let t1 = t0 + segStep
+                let x0 = rcx + r * cos(t0)
+                let y0 = rcy + r * sin(t0)
+                let x1 = rcx + r * cos(t1)
+                let y1 = rcy + r * sin(t1)
+                let c1 = logoPoint(x0 - k * r * sin(t0), y0 + k * r * cos(t0), in: rect)
+                let c2 = logoPoint(x1 + k * r * sin(t1), y1 - k * r * cos(t1), in: rect)
+                p.addCurve(to: logoPoint(x1, y1, in: rect), control1: c1, control2: c2)
+            }
+        }
+        return p
+    }
+}
+
+private struct GlmZShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        p.move(to: logoPoint(3.25, 3.25, in: rect))
+        p.addLine(to: logoPoint(12.75, 3.25, in: rect))
+        p.addLine(to: logoPoint(3.25, 12.75, in: rect))
+        p.addLine(to: logoPoint(12.75, 12.75, in: rect))
+        return p
     }
 }
 

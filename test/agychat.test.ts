@@ -80,6 +80,9 @@ describe("agyMessagesFromLine", () => {
     expect(one("send_message", { Recipient: "r", Message: "m" })).toMatchObject({ name: "send_message", summary: "Sent a message" });
     expect(one("ask_question", { questions: [{ question: "q", options: [], is_multi_select: false }] })).toMatchObject({ name: "ask_question", summary: "Asked a question" });
     expect(one("ask_question", { questions: [{}, {}] })).toMatchObject({ summary: "Asked 2 questions" });
+    expect(one("ask_question", { questions: JSON.stringify([{ question: "q1" }, { question: "q2" }]) })).toMatchObject({ summary: "Asked 2 questions" });
+    expect(one("ask_question", { questions: JSON.stringify([{ question: "q1" }]) })).toMatchObject({ summary: "Asked a question" });
+    expect(one("ask_question", { questions: "bad-json" })).toMatchObject({ summary: "Asked a question" });
     expect(one("manage_subagents", { Action: "list" })).toMatchObject({ name: "manage_subagents", summary: "Listed agents" });
     expect(one("call_mcp_tool", { ServerName: "maps", ToolName: "find_place", Arguments: {} })).toMatchObject({ name: "call_mcp_tool", summary: "Called maps: find_place" });
     expect(one("brand_new_tool", { x: 1 })).toMatchObject({ name: "brand_new_tool", summary: "brand_new_tool" });

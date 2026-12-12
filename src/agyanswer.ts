@@ -6,7 +6,7 @@
 
 import { antigravityPending } from "./antigravity";
 import { agyTranscriptPath } from "./agychat";
-import { type AgyExpect, agyAnswerSteps, agyPendingCall, agyPrompt, agyScreenMeets, agySkipSteps } from "./agyprompt";
+import { type AgyExpect, agyAnswerSteps, agyPendingCall, agyPrompt, agyScreenMeets, agySkipSteps, agyTrustSteps, parseAgyQuestion, parseAgyTrust } from "./agyprompt";
 import { HttpError } from "./files";
 import { choiceLabel, cleanText, type Prompt } from "./prompt";
 import { type Session, zmxOutput } from "./sessions";
@@ -41,18 +41,24 @@ async function waitingOn(x: AgyIO, name: string, at: unknown): Promise<{ s: Sess
 }
 
 // Waits (up to 3 s) for agy's screen to show where the next keys belong. Otherwise the answer stops there.
-async function onScreen(x: AgyIO, name: string, e: AgyExpect, of: number) {
+async function untilScreen(x: AgyIO, name: string, where: string, want: string, meets: (screen: string) => boolean, read: (screen: string) => unknown) {
   const end = Date.now() + 3000;
   for (;;) {
     const screen = await x.screen(name);
-    if (agyScreenMeets(screen, e, of)) return;
+    if (meets(screen)) return;
     if (Date.now() > end) {
-      console.error(`answer for ${name} stopped before question ${e.q} (${JSON.stringify(e)}); the screen's end:\n${screen.split("\n").slice(-30).join("\n")}`);
-      throw new Error(`stopped: Antigravity's screen didn't show question ${e.q} as expected. Finish it in the terminal.`);
+      console.error(`answer for ${name} stopped before ${where} (${want}); the screen read as ${JSON.stringify(read(screen))}; the screen's end:\n${screen.split("\n").slice(-30).join("\n")}`);
+      throw new Error(`stopped: Antigravity's screen didn't show ${where} as expected. Finish it in the terminal.`);
     }
     await Bun.sleep(100);
   }
 }
+
+const onScreen = (x: AgyIO, name: string, e: AgyExpect, of: number) =>
+  untilScreen(x, name, `question ${e.q}`, JSON.stringify(e), (s) => agyScreenMeets(s, e, of), parseAgyQuestion);
+
+const onTrust = (x: AgyIO, name: string, cursor: "yes" | "no") =>
+  untilScreen(x, name, "the folder trust question", `cursor on ${cursor}`, (s) => parseAgyTrust(s)?.cursor === cursor, parseAgyTrust);
 
 // How long a deny waits after its Esc for agy to stop asking (it cancels the turn at once).
 const DENY_WAIT = 5000;
@@ -105,15 +111,33 @@ export async function agyAnswer(t: Typist, id: string, m: any, x: AgyIO = io): P
       (i) => onScreen(x, name, steps[i].expect, of),
     );
   }
+  if (first.p.kind === "trust") {
+    let steps: { cursor: "yes" | "no"; keys: string }[] = [];
+    return typed(
+      t,
+      id,
+      async () => {
+        const { p } = await waitingOn(x, name, m.at);
+        if (p.kind !== "trust" || typeof m.label !== "string" || choiceLabel(p, m.pick) !== m.label) throw changed();
+        const s = agyTrustSteps(m.pick);
+        if (!s) throw changed();
+        steps = s;
+        await onTrust(x, name, steps[0].cursor);
+        return steps.map((st) => st.keys);
+      },
+      (i) => onTrust(x, name, steps[i].cursor),
+    );
+  }
   if (first.p.kind === "permission") {
     return typed(t, id, async () => {
       const { s, p } = await waitingOn(x, name, m.at);
       if (p.kind !== "permission" || typeof m.label !== "string" || choiceLabel(p, m.pick) !== m.label) throw changed();
       const key = p.keys[m.pick];
       if (!/^[1-9]$/.test(key ?? "")) throw changed();
-      // Right before the key: the screen still shows this command, with this choice at this digit.
+      // Right before the key: the screen still shows this approval, with this choice at this digit.
       const now = x.current(s, await x.screen(name));
-      if (now?.kind !== "permission" || now.input !== p.input || now.keys[m.pick] !== key || now.options[m.pick] !== p.options[m.pick]) throw changed();
+      if (now?.kind !== "permission" || now.summary !== p.summary || now.input !== p.input || now.keys[m.pick] !== key || now.options[m.pick] !== p.options[m.pick])
+        throw changed();
       return [key];
     });
   }

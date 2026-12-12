@@ -46,12 +46,49 @@ describe("an approval", () => {
       [{ type: "answer", at: 7, pick: 0, label: "Yes" }, undefined],
       [{ type: "answer", at: 7, pick: 0, label: "Yes, run command" }, () => undefined],
       [{ type: "answer", at: 7, pick: 0, label: "Yes, run command" }, () => ({ ...approvalPrompt, input: "rm -rf x" }) as Prompt],
+      [{ type: "answer", at: 7, pick: 0, label: "Yes, run command" }, () => ({ ...approvalPrompt, summary: "Something else" }) as Prompt],
     ];
     for (const [i, [m, current]] of cases.entries()) {
       const { t, keys } = fakeTypist();
       await expect(agyAnswer(t, `b${i}`, m, io(session(approvalPrompt), () => fixture("approval.txt"), keys, current))).rejects.toThrow("the question changed");
       expect(keys).toEqual([]);
     }
+  });
+
+  test("generic non-Bash approval re-verifies summary, input, key, and option label before pressing digit", async () => {
+    const readScreen = [
+      "Requesting permission for:",
+      "   /p/secret.txt",
+      "",
+      "Allow access to this file?",
+      "> 1. Yes, allow once",
+      "  2. Yes, always allow (Persist to settings.json)",
+      "  3. No, cancel",
+      "",
+    ].join("\n");
+    const call = { name: "read_file", args: { Path: "/p/secret.txt", toolSummary: "Read secret.txt" } };
+    const pending = { kind: "approval" as const, tool: "Read", step: 5 };
+    const p = { ...agyPrompt(pending, call, readScreen)!, at: 11 } as Prompt & { at: number };
+    const { t, keys } = fakeTypist();
+    await agyAnswer(
+      t,
+      "gen1",
+      { type: "answer", at: 11, pick: 1, label: "No, cancel" },
+      io(session(p), () => readScreen, keys, (_s, scr) => agyPrompt(pending, call, scr)),
+    );
+    expect(keys).toEqual(["3"]);
+
+    // If the screen/call changed summary or options, nothing is typed.
+    const bad = fakeTypist();
+    await expect(
+      agyAnswer(
+        bad.t,
+        "gen2",
+        { type: "answer", at: 11, pick: 0, label: "Yes, allow once" },
+        io(session(p), () => readScreen, bad.keys, (_s, scr) => agyPrompt(pending, { name: "read_file", args: { Path: "/p/secret.txt", toolSummary: "Different summary" } }, scr)),
+      ),
+    ).rejects.toThrow("the question changed");
+    expect(bad.keys).toEqual([]);
   });
 
   test("Dismiss on an approval is Esc", async () => {
@@ -186,4 +223,86 @@ describe("deny (No, and why)", () => {
       expect(keys).toEqual([]);
     }
   });
+});
+
+describe("folder trust", () => {
+  const trustPrompt = {
+    kind: "trust" as const,
+    folder: "/tmp/proj",
+    options: ["Yes, I trust this folder", "No, exit"],
+    answerable: true as const,
+    at: 21,
+  };
+  const trustScreen = (cursor: "yes" | "no") =>
+    [
+      "Accessing workspace:",
+      "",
+      "/tmp/proj",
+      "",
+      "Do you trust the contents of this project?",
+      "",
+      "Antigravity CLI requires permission to read, edit, and execute files here.",
+      "",
+      `${cursor === "yes" ? ">" : " "} Yes, I trust this folder`,
+      `${cursor === "no" ? ">" : " "} No, exit`,
+      "",
+      "  ↑/↓ Navigate · enter Confirm",
+    ].join("\n");
+
+  test("Yes is Enter when cursor is on yes; No is Down from yes then Enter on no", async () => {
+    const yes = fakeTypist();
+    await agyAnswer(
+      yes.t,
+      "tr-yes",
+      { type: "answer", at: 21, pick: 0, label: "Yes, I trust this folder" },
+      io(session(trustPrompt), () => trustScreen("yes"), yes.keys),
+    );
+    expect(yes.keys).toEqual(["\r"]);
+
+    const no = fakeTypist();
+    await agyAnswer(
+      no.t,
+      "tr-no",
+      { type: "answer", at: 21, pick: 1, label: "No, exit" },
+      io(session(trustPrompt), (k) => trustScreen(k.includes("\x1b[B") ? "no" : "yes"), no.keys),
+    );
+    expect(no.keys).toEqual(["\x1b[B", "\r"]);
+  });
+
+  test("refuses wrong label, wrong pick, or wrong at without typing", async () => {
+    for (const [i, m] of [
+      { type: "answer", at: 21, pick: 0, label: "No, exit" },
+      { type: "answer", at: 21, pick: 2, label: "Yes, I trust this folder" },
+      { type: "answer", at: 99, pick: 0, label: "Yes, I trust this folder" },
+    ].entries()) {
+      const { t, keys } = fakeTypist();
+      await expect(agyAnswer(t, `tr-bad-${i}`, m, io(session(trustPrompt), () => trustScreen("yes"), keys))).rejects.toThrow("the question changed");
+      expect(keys).toEqual([]);
+    }
+  });
+
+  test("stops without pressing Enter if cursor is not where expected", async () => {
+    const stuckYes = fakeTypist();
+    await expect(
+      agyAnswer(
+        stuckYes.t,
+        "tr-stuck-1",
+        { type: "answer", at: 21, pick: 0, label: "Yes, I trust this folder" },
+        io(session(trustPrompt), () => trustScreen("no"), stuckYes.keys),
+      ),
+    ).rejects.toThrow("stopped: Antigravity's screen didn't show the folder trust question as expected. Finish it in the terminal.");
+    expect(stuckYes.keys).toEqual([]);
+
+    const stuckNo = fakeTypist();
+    await expect(
+      agyAnswer(
+        stuckNo.t,
+        "tr-stuck-2",
+        { type: "answer", at: 21, pick: 1, label: "No, exit" },
+        io(session(trustPrompt), () => trustScreen("yes"), stuckNo.keys),
+      ),
+    ).rejects.toThrow("stopped: Antigravity's screen didn't show the folder trust question as expected. Finish it in the terminal.");
+    // Typed Down, then stopped before Enter because cursor stayed on yes.
+    expect(stuckNo.keys).toEqual(["\x1b[B"]);
+  }, 15_000);
 });

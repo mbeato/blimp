@@ -87,14 +87,51 @@ export function parseScreenOptions(screen: string): string[] {
   return out;
 }
 
+// Plan approval's last row opens a text field the phone can't type into while Claude waits. Esc
+// there keeps Claude planning, and what to change can be sent after as a message.
+const field = (o: string) => /^Tell Claude what to change/.test(o);
+const screenChoices = (options: string[]) => ({
+  options: options.map((o) => (field(o) ? "No, keep planning" : o)),
+  keys: options.map((o, i) => (field(o) ? "\x1b" : String(i + 1))),
+});
+
 export function withScreenOptions(p: Prompt, screen: string): Prompt {
   if (p.kind !== "permission") return p;
   const options = parseScreenOptions(screen);
   if (!options.length) return p;
-  // Plan approval's last row opens a text field the phone can't type into while Claude waits. Esc
-  // there keeps Claude planning, and what to change can be sent after as a message.
-  const field = (o: string) => /^Tell Claude what to change/.test(o);
-  return { ...p, options: options.map((o) => (field(o) ? "No, keep planning" : o)), keys: options.map((o, i) => (field(o) ? "\x1b" : String(i + 1))) };
+  return { ...p, ...screenChoices(options) };
+}
+
+// Recovers a permission Prompt from the terminal screen when a session enters waiting via a bare
+// Notification(permission_prompt) without a prior PermissionRequest hook.
+export function screenPermissionPrompt(screen: string): Prompt | undefined {
+  const options = parseScreenOptions(screen);
+  if (!options.length) return;
+  const lines = screen.split("\n");
+  const q = lines.findLastIndex((l) => l.includes("Do you want to proceed?") || l.includes("Would you like to proceed?"));
+  const above: string[] = [];
+  for (let i = q - 1; i >= 0 && above.length < 6; i--) {
+    const t = lines[i].trim();
+    if (!t) continue;
+    if (/^[─━═]{3,}$/.test(t)) {
+      if (above.length) break;
+      continue;
+    }
+    if (/^[╭┌├╰└][─━═]{3,}[╮┐┤╯┘]$/.test(t)) continue;
+    above.push(t);
+  }
+  above.reverse();
+  const summary = above[0] ? redact(above[0]) : "Permission requested";
+  const input = above.length ? shown(above.join("\n"), 2000) : "";
+  return {
+    kind: "permission",
+    tool: "Permission",
+    summary,
+    ...(input && { input }),
+    ...screenChoices(options),
+    answerable: true,
+    ...(input && riskyCommand(input) && { risky: true }),
+  };
 }
 
 // The keys come from the status file, which anything running as you can write: only a digit or Esc

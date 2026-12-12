@@ -206,9 +206,10 @@ const logFile = (s: Session, id: string) =>
   isAgy(s) ? agyTranscriptPath(id) : isCodex(s) ? (s.transcript ?? codexTranscriptPath(id)) : transcriptPath(claudeDir(), id);
 const scanFor = (s: Session) => (isCodex(s) ? newCodexScan : isAgy(s) ? newAgyScan : newScan)(s.cwd ?? s.dir);
 
-// Refused while the session asks something, in words that name it; agy's folder trust question says what to do.
+// Refused while the session asks something, in words that name it; agy's folder trust question says what to do when
+// the screen hasn't produced an answerable trust prompt yet.
 const asking = (s?: Session) =>
-  s && isAgy(s) && s.note?.text === ANTIGRAVITY_TRUST_NOTE
+  s && isAgy(s) && !s.prompt && s.note?.text === ANTIGRAVITY_TRUST_NOTE
     ? new Error(ANTIGRAVITY_TRUST_REFUSAL)
     : new Asking(s && isAgy(s) ? "Antigravity" : s && isCodex(s) ? "Codex" : "Claude");
 
@@ -478,10 +479,15 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
     }
     if (!d.session || !served(d.session)) {
       // Before Claude has a conversation, the one thing to answer is its folder trust question.
-      const current = m.type !== "interrupt" ? await (d.find ?? find)(d.name) : undefined;
+      // Codex can also ask to review new hooks before any conversation starts.
+      const current = m.type !== "interrupt" || m.at !== undefined ? await (d.find ?? find)(d.name) : undefined;
       const trust = !!current && isChat(current) && current.prompt?.kind === "trust";
-      if (trust && m.type === "input") return fail("Claude is asking something. Answer it first.");
-      if (!trust || m.type !== "answer") return fail("open this session on the Mac");
+      const codexPrompt = !!current && isChat(current) && isCodex(current) && !!current.prompt?.answerable;
+      if ((trust || codexPrompt) && m.type === "input") return fail(asking(current).message);
+      const allowed =
+        (trust && m.type === "answer") ||
+        (codexPrompt && (m.type === "answer" || m.type === "deny" || (m.type === "interrupt" && m.at !== undefined)));
+      if (!allowed) return fail("open this session on the Mac");
     }
     if (m.type !== "input" && wasTyped(d.name, id)) return send(ws, { type: "ack", id });
     if (m.type === "input") {

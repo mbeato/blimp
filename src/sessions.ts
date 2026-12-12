@@ -25,7 +25,16 @@ import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
 import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravityRootId, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
-import { codexAutoApproves, codexDir, codexFindSessionForCwd, codexSummary, codexTranscriptPath } from "./codex";
+import { type CodexSummary, codexAutoApproves, codexDir, codexFindSessionForCwd, codexSummary, codexTranscriptPath } from "./codex";
+import {
+  type CodexPendingQuestion,
+  codexHooksReviewPrompt,
+  codexPendingQuestion,
+  codexQuestionPrompt,
+  codexTurnEndedAfter,
+  screenCodexApprovalPrompt,
+  withCodexScreenOptions,
+} from "./codexprompt";
 import { type Handoffs, type HandoffView, handoffLinks, readHandoffs } from "./handoff";
 import { type Jobs, readJobs } from "./jobs";
 import {
@@ -46,8 +55,8 @@ import {
 import { type Marker, markersFile, promoteMarker, readMarkers, shownMarker } from "./markers";
 import { type Names, shownNames } from "./names";
 import { type Notes, type ShownNote, shownNote, shownNotes } from "./notes";
-import { type Prompt, trustPrompt, withScreenOptions } from "./prompt";
-import { agyPendingCall, agyPrompt } from "./agyprompt";
+import { type Prompt, screenPermissionPrompt, trustPrompt, withScreenOptions } from "./prompt";
+import { agyPendingCall, agyPrompt, parseAgyTrust } from "./agyprompt";
 import { agyTranscriptPath } from "./agychat";
 import { readRun, type Run } from "./runs";
 import { isUnread, readSeen, type Seen } from "./seen";
@@ -363,18 +372,91 @@ function readScreenSync(name: string, tailLines: number): string {
 
 // A permission prompt's options come from the screen, read once per wait (keyed by the hook's `at`).
 // The hook can fire before Claude has drawn the dialog, so for 2 s a screen without it is read again.
-const screenPrompts = new Map<string, Prompt>();
-function promptFor(name: string, hook: any): Prompt | undefined {
+// When a bare Notification(permission_prompt) sets waiting without hook.prompt, recover it from the screen.
+const screenPrompts = new Map<string, Prompt | undefined>();
+function promptFor(name: string, hook: any, recoverBare = false): Prompt | undefined {
   const p = hook.prompt as Prompt | undefined;
-  if (!p || p.kind !== "permission") return p;
-  const key = `${name}\0${hook.at}`;
-  let done = screenPrompts.get(key);
-  if (!done) {
-    done = withScreenOptions(p, readScreenSync(name, 40));
-    if (screenPrompts.size > 200) screenPrompts.clear();
-    if (done !== p || Date.now() > hook.at + 2000) screenPrompts.set(key, done);
-  }
+  if (p && p.kind !== "permission") return p;
+  if (!p && !recoverBare) return;
+  const key = `${zmxCacheKey()}\0${name}\0${hook.at}`;
+  if (screenPrompts.has(key)) return screenPrompts.get(key);
+  const screen = readScreenSync(name, 40);
+  const done = p ? withScreenOptions(p, screen) : screenPermissionPrompt(screen);
+  if (screenPrompts.size > 200) screenPrompts.clear();
+  if ((p ? done !== p : !!done) || Date.now() > hook.at + 2000) screenPrompts.set(key, done);
   return done;
+}
+
+// Codex permission prompts read options from the screen (2 s window), or recover from screen when hook.prompt is absent.
+function codexPromptFor(name: string, hook: any): Prompt | undefined {
+  const p = hook.prompt as Prompt | undefined;
+  if (p && p.kind !== "permission") return p;
+  const key = `${zmxCacheKey()}\0${name}\0${hook.at}`;
+  if (screenPrompts.has(key)) return screenPrompts.get(key);
+  const screen = readScreenSync(name, 60);
+  const done = p ? withCodexScreenOptions(p, screen) : screenCodexApprovalPrompt(screen);
+  if (screenPrompts.size > 200) screenPrompts.clear();
+  if ((p ? done !== p : !!done) || Date.now() > hook.at + 2000) screenPrompts.set(key, done);
+  return done;
+}
+
+// Codex's startup "Hooks need review" dialog appears before any hook fires; read screen briefly cached (~900 ms).
+const codexHooksScreens = new Map<string, { read: number; prompt?: Prompt }>();
+function codexHooksReviewFor(name: string): Prompt | undefined {
+  const key = `${zmxCacheKey()}\0${name}`;
+  const t = codexHooksScreens.get(key);
+  const hit = screenCache.get(screenCacheKey(name));
+  const freshWarm = !!hit && Date.now() - hit.at < SCREEN_TTL_MS && (!t || hit.at > t.read);
+  if (!t || Date.now() - t.read >= 900 || freshWarm) {
+    const prompt = codexHooksReviewPrompt(readScreenSync(name, 60));
+    if (codexHooksScreens.size > 200) codexHooksScreens.clear();
+    codexHooksScreens.set(key, { read: Date.now(), prompt });
+    return prompt;
+  }
+  return t.prompt;
+}
+
+// Codex's interactive question (request_user_input in rollout) reads screen rows up to 2 s after first seen.
+const codexQuestions = new Map<string, { at: number; seen: number; prompt?: Prompt; done?: boolean }>();
+function codexQuestionFor(name: string, pending: CodexPendingQuestion, now = Date.now()): { at: number; prompt?: Prompt & { at: number } } {
+  const key = `${zmxCacheKey()}\0${name}\0${pending.callId}`;
+  let entry = codexQuestions.get(key);
+  if (!entry) {
+    if (codexQuestions.size > 200) codexQuestions.clear();
+    codexQuestions.set(key, (entry = { at: pending.at || now, seen: now }));
+  }
+  const hit = screenCache.get(screenCacheKey(name));
+  const freshWarm = !!hit && now - hit.at < SCREEN_TTL_MS && hit.at > entry.seen;
+  if (!entry.done || freshWarm) {
+    entry.prompt = codexQuestionPrompt(pending, readScreenSync(name, 60));
+    entry.done = (!!entry.prompt && entry.prompt.answerable) || now > entry.seen + 2000;
+  }
+  return { at: entry.at, ...(entry.prompt && { prompt: { ...entry.prompt, at: entry.at } }) };
+}
+
+function resolveCodex(
+  z: ZmxSession,
+  hookSessionId: string | undefined,
+  convMemo: Record<string, string>,
+  codexDataDir: string,
+): { matched?: CodexSummary; sessionId?: string; cx?: CodexSummary; codexTranscript?: string } {
+  const matched = !(hookSessionId ?? convMemo[z.name]) && z.dir ? codexFindSessionForCwd(z.dir, z.created * 1000, codexDataDir) : undefined;
+  const sessionId = hookSessionId ?? convMemo[z.name] ?? matched?.id;
+  const cx = sessionId ? (matched?.id === sessionId ? matched : codexSummary(sessionId, codexDataDir)) : undefined;
+  const codexTranscript = sessionId
+    ? cx?.rolloutPath && existsSync(cx.rolloutPath)
+      ? cx.rolloutPath
+      : codexTranscriptPath(sessionId, codexDataDir)
+    : undefined;
+  return { matched, sessionId, cx, codexTranscript };
+}
+
+function codexAutoApproved(cx: CodexSummary | undefined, codexTranscript: string | undefined, codexDataDir: string): boolean {
+  return (
+    cx?.approvalPolicy === "never" ||
+    cx?.approvalsReviewer === "auto_review" ||
+    (!cx?.approvalsReviewer && codexAutoApproves(codexTranscript, codexDataDir))
+  );
 }
 
 // What a waiting Antigravity session asks (agyprompt.ts): its call from the conversation log and its choices from the
@@ -419,6 +501,26 @@ function trustFor(name: string): Prompt | undefined {
   return t.prompt;
 }
 
+// Antigravity's folder trust question (agyprompt.ts) comes before any hook or conversation, so while
+// antigravityTrusts(dir) is false and agy hasn't moved past it, read its screen briefly cached (~900 ms).
+const agyTrustScreens = new Map<string, { read: number; prompt?: Prompt }>();
+function agyTrustFor(name: string, dir: string): Prompt | undefined {
+  const key = `${zmxCacheKey()}\0${name}\0${dir}`;
+  const t = agyTrustScreens.get(key);
+  const hit = screenCache.get(screenCacheKey(name));
+  const freshWarm = !!hit && Date.now() - hit.at < SCREEN_TTL_MS && (!t || hit.at > t.read);
+  if (!t || Date.now() - t.read >= 900 || freshWarm) {
+    const parsed = parseAgyTrust(readScreenSync(name, 60));
+    const prompt: Prompt | undefined = parsed
+      ? { kind: "trust", folder: parsed.folder || dir, options: [...parsed.options], answerable: true }
+      : undefined;
+    if (agyTrustScreens.size > 200) agyTrustScreens.clear();
+    agyTrustScreens.set(key, { read: Date.now(), prompt });
+    return prompt;
+  }
+  return t.prompt;
+}
+
 // Pre-fetches screens concurrently via async zmxOutput("history", name) for sessions whose next
 // listSessions() call would otherwise block on Bun.spawnSync (Claude trust prompt, waiting Claude
 // permission prompt, or waiting Antigravity prompt).
@@ -430,6 +532,7 @@ export async function warmSessionScreens(
   memoFile = kindsMemoFile(),
   convMemoFile = conversationsMemoFile(),
   kindsPath = kindsFile(),
+  codexDataDir = codexDir(),
 ): Promise<void> {
   const rows = parseZmxList(zmxOut);
   if (!rows.length) return;
@@ -474,26 +577,62 @@ export async function warmSessionScreens(
       }
     }
 
-    if (hookFresh && hook.state === "waiting" && hook.prompt?.kind === "permission") {
-      const st = deriveState(isCodex ? {} : info, hook, z.created);
-      if (st.state === "waiting" && !screenPrompts.has(`${z.name}\0${hook.at}`)) {
+    if (!isCodex && hookFresh && hook.state === "waiting" && (hook.prompt?.kind === "permission" || (isClaude && !hook.prompt))) {
+      const st = deriveState(info, hook, z.created);
+      if (st.state === "waiting" && !screenPrompts.has(`${zmxCacheKey()}\0${z.name}\0${hook.at}`)) {
         need.push(z.name);
         continue;
       }
     }
 
+    if (isCodex) {
+      if (!hookFresh) {
+        const t = codexHooksScreens.get(`${zmxCacheKey()}\0${z.name}`);
+        if (!t || now - t.read >= 900) {
+          need.push(z.name);
+          continue;
+        }
+      }
+      const { cx, codexTranscript } = resolveCodex(z, hookSessionId, convMemo, codexDataDir);
+      if (
+        hookFresh &&
+        hook.state === "waiting" &&
+        (hook.prompt?.kind === "permission" || !hook.prompt) &&
+        !(hook.event === "PermissionRequest" && codexAutoApproved(cx, codexTranscript, codexDataDir)) &&
+        !(hook.event === "PermissionRequest" && codexTranscript && codexTurnEndedAfter(codexTranscript, hook.at as number))
+      ) {
+        if (!screenPrompts.has(`${zmxCacheKey()}\0${z.name}\0${hook.at}`)) {
+          need.push(z.name);
+          continue;
+        }
+      } else if (codexTranscript) {
+        const q = codexPendingQuestion(codexTranscript);
+        if (q && !codexQuestions.get(`${zmxCacheKey()}\0${z.name}\0${q.callId}`)?.done) {
+          need.push(z.name);
+          continue;
+        }
+      }
+    }
+
     if (isAgy) {
-      const rawSessionId = hookSessionId ?? convMemo[z.name];
+      const agyHookRoot = hookSessionId ? antigravityRootId(hookSessionId, agyDir) : undefined;
+      const hookFromAgySubagent = !!hookSessionId && agyHookRoot !== hookSessionId;
+      const effectiveHookFresh = hookFresh && !hookFromAgySubagent;
+      const rawSessionId = agyHookRoot ?? convMemo[z.name];
       const sessionId = rawSessionId ? antigravityRootId(rawSessionId, agyDir) : undefined;
-      if (sessionId) {
-        const agy = antigravitySummary(sessionId, agyDir);
+      const agy = sessionId ? antigravitySummary(sessionId, agyDir) : undefined;
+      const agyPast = effectiveHookFresh || (agy?.updatedAt ?? 0) > z.created * 1000;
+      const agyTrust = !agyPast && !!z.dir && antigravityTrusts(z.dir, agyDir) === false;
+      if (agyTrust) {
+        const t = agyTrustScreens.get(`${zmxCacheKey()}\0${z.name}\0${z.dir}`);
+        if (!t || now - t.read >= 900) {
+          need.push(z.name);
+          continue;
+        }
+      } else if (sessionId) {
         const agyWait = agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
-        if (agyWait) {
-          const agyPast = hookFresh || (agy?.updatedAt ?? 0) > z.created * 1000;
-          const agyTrust = !agyPast && !!z.dir && antigravityTrusts(z.dir, agyDir) === false;
-          if (!agyTrust && !agyAsks.get(`${z.name}\0${agyWait.kind}\0${agyWait.step}`)?.done) {
-            need.push(z.name);
-          }
+        if (agyWait && !agyAsks.get(`${z.name}\0${agyWait.kind}\0${agyWait.step}`)?.done) {
+          need.push(z.name);
         }
       }
     }
@@ -561,32 +700,19 @@ export function listSessions(
     const hookFromAgySubagent = isAgy && !!hookSessionId && agyHookRoot !== hookSessionId;
     const effectiveHook = hookFromAgySubagent ? {} : hook;
     const effectiveHookFresh = hookFresh && !hookFromAgySubagent;
-    const matchedCodex =
-      isCodex && !(hookSessionId ?? convMemo[z.name]) && z.dir
-        ? codexFindSessionForCwd(z.dir, z.created * 1000, codexDataDir)
-        : undefined;
+    const codexResolved = isCodex ? resolveCodex(z, hookSessionId, convMemo, codexDataDir) : undefined;
     const rawAgySessionId = isAgy ? (agyHookRoot ?? convMemo[z.name]) : undefined;
     const sessionId: string | undefined = isAgy
       ? (rawAgySessionId ? antigravityRootId(rawAgySessionId, agyDir) : undefined)
       : isCodex
-        ? (hookSessionId ?? convMemo[z.name] ?? matchedCodex?.id)
+        ? codexResolved?.sessionId
         : (info.sessionId ?? hookSessionId ?? convMemo[z.name]);
 
     const file = !isAgy && !isCodex && sessionId ? transcriptPath(dir, sessionId) : undefined;
     const scan = file ? transcriptTitles(file) : undefined;
     const agy = isAgy && sessionId ? antigravitySummary(sessionId, agyDir) : undefined;
-    const cx =
-      isCodex && sessionId
-        ? matchedCodex?.id === sessionId
-          ? matchedCodex
-          : codexSummary(sessionId, codexDataDir)
-        : undefined;
-    const codexTranscript =
-      isCodex && sessionId
-        ? cx?.rolloutPath && existsSync(cx.rolloutPath)
-          ? cx.rolloutPath
-          : codexTranscriptPath(sessionId, codexDataDir)
-        : undefined;
+    const cx = codexResolved?.cx;
+    const codexTranscript = codexResolved?.codexTranscript;
     const transcript = file ?? codexTranscript;
 
     // A trust question waits from the session's start: it's the first thing Claude shows.
@@ -597,12 +723,16 @@ export function listSessions(
       st.state === "waiting" &&
       effectiveHookFresh &&
       effectiveHook.event === "PermissionRequest" &&
-      (cx?.approvalPolicy === "never" ||
-        cx?.approvalsReviewer === "auto_review" ||
-        (!cx?.approvalsReviewer && codexAutoApproves(codexTranscript, codexDataDir)))
+      codexAutoApproved(cx, codexTranscript, codexDataDir)
     ) {
       st = { state: "working", stateSince: st.stateSince };
     }
+    if (isCodex && st.state === "waiting" && effectiveHookFresh && effectiveHook.event === "PermissionRequest" && codexTranscript) {
+      const endedAt = codexTurnEndedAfter(codexTranscript, effectiveHook.at as number);
+      if (endedAt) st = { state: "done", stateSince: endedAt };
+    }
+    const codexHooks = isCodex && !effectiveHookFresh ? codexHooksReviewFor(z.name) : undefined;
+    if (codexHooks) st = { state: "waiting", stateSince: z.created * 1000 };
     if (isAgy && st.state === "unknown" && agy?.status) {
       if (agy.status === "CASCADE_RUN_STATUS_RUNNING") st = { state: "working", stateSince: agy.updatedAt || undefined };
       else if (agy.status === "CASCADE_RUN_STATUS_IDLE") st = { state: "done", stateSince: agy.updatedAt || undefined };
@@ -627,12 +757,29 @@ export function listSessions(
 
     // Only the hook knows what's asked. Claude's own status file may be the newer of the two, so
     // don't require the hook to be what set the state, only that both say waiting.
-    const asked = !trust && st.state === "waiting" && effectiveHook.state === "waiting" && effectiveHookFresh ? promptFor(z.name, effectiveHook) : undefined;
+    const asked =
+      !trust && !codexHooks && st.state === "waiting" && effectiveHook.state === "waiting" && effectiveHookFresh
+        ? isCodex
+          ? codexPromptFor(z.name, effectiveHook)
+          : promptFor(z.name, effectiveHook, isClaude)
+        : undefined;
+    const agyTrustPrompt = agyTrust ? agyTrustFor(z.name, z.dir) : undefined;
     const agyAsk = agyWait && !agyTrust && sessionId ? agyPromptFor(z.name, agyWait, sessionId, agyDir) : undefined;
+    const codexPendingQ = isCodex && !codexHooks && st.state !== "waiting" && codexTranscript ? codexPendingQuestion(codexTranscript) : undefined;
+    const codexAsk = codexPendingQ ? codexQuestionFor(z.name, codexPendingQ) : undefined;
     // The wait began when blimpd first saw it, the same moment as its prompt's at: a notification keyed on the wait
     // (push/rule.ts) is the same one before and after the card's choices are read off the screen.
     if (agyAsk) st = { state: "waiting", stateSince: agyAsk.at };
-    const prompt = trust ? { ...trust, at: z.created * 1000 } : asked ? { ...asked, at: effectiveHook.at as number } : agyAsk?.prompt;
+    if (codexAsk) st = { state: "waiting", stateSince: codexAsk.at };
+    const prompt = trust
+      ? { ...trust, at: z.created * 1000 }
+      : codexHooks
+        ? { ...codexHooks, at: z.created * 1000 }
+        : agyTrustPrompt
+          ? { ...agyTrustPrompt, at: z.created * 1000 }
+          : asked
+            ? { ...asked, at: effectiveHook.at as number }
+            : agyAsk?.prompt ?? codexAsk?.prompt;
     // A run is listed with its Claude session's folder (it may run in a worktree of it), titled by its command.
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
     const act = file && activity ? sessionActivity(file, effectiveKind(kind, custom), Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;
@@ -711,7 +858,7 @@ export function listSessions(
       unread: isUnread(seen, !isAgy && !isCodex ? sessionId : undefined, scan?.replied),
       ...(sessionId && !isAgy && !isCodex && notes[sessionId] && { note: shownNote(notes[sessionId]) }),
       ...(agyWait && { note: { status: "question" as const, text: antigravityPendingText(agyWait), at: st.stateSince ?? Date.now() } }),
-      ...(agyTrust && { note: { status: "question" as const, text: ANTIGRAVITY_TRUST_NOTE, at: z.created * 1000 } }),
+      ...(agyTrust && !agyTrustPrompt && { note: { status: "question" as const, text: ANTIGRAVITY_TRUST_NOTE, at: z.created * 1000 } }),
       ...act,
       ...(effectiveModel && { model: effectiveModel }),
       ...(codexContext && { context: codexContext }),
