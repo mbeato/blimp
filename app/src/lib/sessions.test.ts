@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Session } from "./api";
-import { earlier, folderSessions, hasState, isAntigravity, isClaude, lastActivity, listItems, moveItem, pickSession, sessionReference, sessionTitle, tildify } from "./sessions";
+import { earlier, folderSessions, hasState, isAntigravity, isChatable, isClaude, lastActivity, listItems, moveItem, pickSession, sessionReference, sessionTitle, tildify } from "./sessions";
 
 const s = (name: string, dir: string, created: number, extra: Partial<Session> = {}): Session => ({
   name,
@@ -24,9 +24,23 @@ test("sessionReference", () => {
       "Its conversation so far (JSONL): /home/u/.claude/projects/-home-u-blimp/abc.jsonl\n" +
       'To send it a message: blimpd send blimp-3f2a "<message>"',
   );
-  // Before its first message: no transcript yet, but it takes messages.
+  // Before its first message: no transcript yet, but once sessionId exists it takes messages.
   expect(sessionReference({ ...claude, transcript: undefined })).toBe('Another blimp session: "Fix scroll lag" (blimp-3f2a), in /home/u/blimp.\nTo send it a message: blimpd send blimp-3f2a "<message>"');
+  // A fresh Claude session without sessionId yet does not advertise blimpd send (chatsocket refuses it).
+  expect(sessionReference({ ...claude, sessionId: undefined, transcript: undefined, chat: true })).toBe('Another blimp session: "Fix scroll lag" (blimp-3f2a), in /home/u/blimp.');
   expect(sessionReference(s("blimp-sh", "/srv/x", 1, { kind: "shell" }))).toBe("Another blimp session: blimp-sh, in /srv/x.");
+  // Codex and Antigravity sessions also expose blimpd read / blimpd send references
+  const agy = s("agy-1", "/home/u/blimp", 1, { kind: "antigravity", harness: "antigravity", chat: true, title: "Fix sync", sessionId: "agy-uuid" });
+  expect(isChatable(agy)).toBe(true);
+  expect(sessionReference(agy)).toBe(
+    'Another blimp session: "Fix sync" (agy-1), in /home/u/blimp.\n' +
+      "To read its conversation: blimpd read agy-1\n" +
+      'To send it a message: blimpd send agy-1 "<message>"',
+  );
+  const cx = s("cx-1", "/home/u/blimp", 1, { kind: "codex", harness: "codex", chat: true, title: "cx-1" });
+  expect(isChatable(cx)).toBe(true);
+  expect(sessionReference(cx)).toBe('Another blimp session: cx-1, in /home/u/blimp.\nTo send it a message: blimpd send cx-1 "<message>"');
+  expect(isChatable(s("sh-1", "/srv/x", 1, { kind: "shell" }))).toBe(false);
 });
 
 test("tildify", () => {

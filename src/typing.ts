@@ -136,12 +136,15 @@ export async function release(t: Typist) {
   t.proc?.kill("SIGTERM");
 }
 
-// Throws Asking while Claude asks something (checked before the paste and again before Enter: a
-// question that starts in between leaves the paste in Claude's input box without Enter).
+// Throws Asking while the agent asks something (checked before the paste and again before Enter: a
+// question that starts in between leaves the paste in the input box without Enter).
 const notWaiting = async (name: string) => {
   const s = await findSession(name);
   if (!s) throw new Error("the session ended");
-  if (s.state === "waiting") throw new Asking();
+  if (s.state === "waiting") {
+    const who = s.harness === "antigravity" ? "Antigravity" : s.harness === "codex" ? "Codex" : "Claude";
+    throw new Asking(who);
+  }
 };
 
 const pasted = (text: string) => "\x1b[200~" + cleanText(text) + "\x1b[201~";

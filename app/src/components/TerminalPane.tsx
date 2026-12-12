@@ -3,7 +3,7 @@ import { ApiError, type Conversation, type Harness, type Kind, type Marker, type
 import { errorText, type ServerLink } from "../lib/connection";
 import { dropAt, dropTarget, equalShares, forget, moveDivider, prune, removePane, show, unsplit, type Panes, type Side } from "../lib/panes";
 import { freeName, pastedImages, plainName, upload, type Item } from "../lib/transfers";
-import { earlier, folderSessions, hasState, isAntigravity, isClaude, lastActivity, listItems, moveItem, pickSession, sessionReference, sessionTitle } from "../lib/sessions";
+import { earlier, folderSessions, hasState, isAntigravity, isChatable, isClaude, lastActivity, listItems, moveItem, pickSession, sessionReference, sessionTitle } from "../lib/sessions";
 import { ICON_GLYPH, ICON_LABEL, MARKER_COLORS, MARKER_ICONS, filterConvsByMarker, filterItemsByMarker, groupItemsByMarker, markerId, markerKey, usedMarkers } from "../lib/markers";
 import { dragHover } from "../lib/place";
 import { relTime } from "../lib/time";
@@ -16,7 +16,7 @@ import { SecretDialog } from "./SecretDialog";
 import { inbox } from "../lib/inbox";
 import { jobsOpen, jobsWords } from "../lib/jobs";
 import { JobsPopover } from "./JobsPopover";
-import { contextMeter, handoffError, handoffNews, handoffWords } from "../lib/handoff";
+import { contextMeter, handoffError, handoffNews, handoffTargets, handoffWords } from "../lib/handoff";
 import { RunBar } from "./RunBar";
 import { runBar } from "../lib/runs";
 import { openWebLink } from "../lib/links";
@@ -430,14 +430,14 @@ export function TerminalPane(props: {
     return paths;
   };
 
-  // Claude writes a handoff; once the new session has started (lib/handoff.ts), it opens in a split to
-  // the right of this one. A handoff that fails says why.
-  const handOff = async (s: Session) => {
+  // Agent writes a handoff; once the new session has started (lib/handoff.ts), it opens in a split to
+  // the right of this one. Optional targetKind starts the new session on a different harness/model.
+  const handOff = async (s: Session, targetKind?: string) => {
     setCtx(null);
     if (!api) return props.onNotice("Not connected.");
     handing.set(s.name, false);
     try {
-      await api.handoff(s.name);
+      await api.handoff(s.name, targetKind ? { kind: targetKind } : undefined);
     } catch (e) {
       handing.delete(s.name);
       props.onNotice(handoffError(e));
@@ -695,6 +695,7 @@ export function TerminalPane(props: {
   const openMenu = (e: ReactMouseEvent, name: string) => {
     e.preventDefault();
     e.stopPropagation();
+    if (api) void api.kinds().then(setKinds, () => {});
     setCtx({ kind: "session", name, x: e.clientX, y: e.clientY });
   };
   const applyMarker = (target: { key: string; pastSessionId?: string; prev?: Marker }, next: Marker | null) => {
@@ -1221,15 +1222,28 @@ export function TerminalPane(props: {
                         Copy Reference
                       </button>
                     )}
-                    {ctxSession && isClaude(ctxSession) && (
-                      <button
-                        role="menuitem"
-                        disabled={ctxSession.handoff?.state === "writing"}
-                        title="Claude writes down where the work stands, then a new session picks it up from there"
-                        onClick={() => void handOff(ctxSession)}
-                      >
-                        Continue in New Session
-                      </button>
+                    {ctxSession && isChatable(ctxSession) && (
+                      <>
+                        <button
+                          role="menuitem"
+                          disabled={ctxSession.handoff?.state === "writing"}
+                          title="Writes down where the work stands, then a new session picks it up from there"
+                          onClick={() => void handOff(ctxSession)}
+                        >
+                          Continue in New Session
+                        </button>
+                        {handoffTargets(kinds, ctxSession.kind).map((k) => (
+                          <button
+                            key={k.id}
+                            role="menuitem"
+                            disabled={ctxSession.handoff?.state === "writing"}
+                            title={`Writes a handoff, then continues in a new ${k.label} session beside this one`}
+                            onClick={() => void handOff(ctxSession, k.id)}
+                          >
+                            Hand off to {k.label}
+                          </button>
+                        ))}
+                      </>
                     )}
                     {api && ctxSession?.sessionId && (
                       <button role="menuitem" title="A key or password for Claude, without pasting it into the chat" onClick={() => (setCtx(null), setSecretFor(ctx.name))}>

@@ -1,7 +1,8 @@
-// blimpd send <session> <message…>: types a message into another session's Claude, the way the
-// phone does (the chat socket's input: refused while Claude asks something). Run from inside a
-// blimp session, the message says which one it came from and how to answer, so two sessions can
-// talk. Run by the assistant, with --job <reason>, the session becomes one of its jobs (act.ts). It reaches the running blimpd on its socket, with the Mac's token.
+// blimpd send <session> <message…>: types a message into another agent session (Claude, GLM, Codex,
+// or Antigravity), the way the phone does (the chat socket's input: refused while the session asks
+// something). Run from inside a blimp session, the message says which one it came from and how to
+// answer, so sessions across models can talk. Run by the assistant, with --job <reason>, the session
+// becomes one of its jobs (act.ts). It reaches the running blimpd on its socket, with the Mac's token.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,7 +22,7 @@ export async function runSend(argv: string[]): Promise<number> {
     return fail("blimpd isn't set up here (no token)");
   }
   const sock = socketPath();
-  let sessions: { name: string; sessionId?: string }[];
+  let sessions: { name: string; sessionId?: string; chat?: boolean; harness?: string }[];
   try {
     sessions = await (await fetch("http://blimpd/sessions", { unix: sock, headers: { Authorization: `Bearer ${token}` } } as any)).json();
   } catch {
@@ -29,7 +30,8 @@ export async function runSend(argv: string[]): Promise<number> {
   }
   const s = sessions.find((x) => x.name === name);
   if (!s) return fail(`no session named ${name}`);
-  if (!s.sessionId) return fail(`${name} has no Claude conversation to send to`);
+  const canSend = !!s.sessionId || (!!s.chat && (s.harness === "antigravity" || s.harness === "codex"));
+  if (!canSend) return fail(`${name} has no agent conversation to send to`);
   const from = process.env.ZMX_SESSION;
   const message = from ? `[from blimp session ${from}; reply with: blimpd send ${from} "<message>"]\n${text}` : text;
 

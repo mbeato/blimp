@@ -2,8 +2,11 @@
 // conversations, and a conversation's messages.
 
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ChatMessage } from "../src/chat";
-import { ago, asks, messagesText, overviewText, type OverviewInput, type Past } from "../src/overview";
+import { ago, asks, messagesText, overviewText, type OverviewInput, type Past, readTargetMessages, resolveReadTarget, speakerForHarness } from "../src/overview";
 import { promptFromHook } from "../src/prompt";
 import type { Session } from "../src/sessions";
 
@@ -154,4 +157,74 @@ test("messages as you:, claude:, tool: and !, a long one cut", () => {
     { id: "5", at: T, role: "compacted" },
   ];
   expect(messagesText(list)).toBe(["you: fix it", "tool: Ran `bun test` (failed)", `claude: ${"x".repeat(2000)} … (cut)`, "! git status", "(the conversation was compacted here)"].join("\n\n"));
+  expect(messagesText([{ id: "1", at: T, role: "assistant", text: "done" }], speakerForHarness("codex"))).toBe("codex: done");
+  expect(messagesText([{ id: "1", at: T, role: "assistant", text: "done" }], speakerForHarness("antigravity"))).toBe("antigravity: done");
+  expect(
+    messagesText([
+      { id: "n1", at: T, role: "notice", kind: "error", text: "Rate limited", body: "Try again in 5m" },
+      { id: "n2", at: T, role: "notice", kind: "switch", text: "Switched to Codex" },
+    ]),
+  ).toBe("[notice] Rate limited: Try again in 5m\n\n[notice] Switched to Codex");
+});
+
+describe("cross-model read target resolution and parsing", () => {
+  test("reads live and UUID conversations across Claude, Codex, and Antigravity", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "blimp-read-"));
+    try {
+      const codexFile = join(dir, "codex.jsonl");
+      writeFileSync(
+        codexFile,
+        [
+          JSON.stringify({ timestamp: "2026-12-12T10:00:00Z", type: "event_msg", payload: { type: "item_completed", item: { type: "UserMessage", content: [{ type: "text", text: "check queue" }] } } }),
+          JSON.stringify({ timestamp: "2026-12-12T10:00:05Z", type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Queue looks healthy." }] } }),
+        ].join("\n") + "\n",
+      );
+
+      const agyFile = join(dir, "agy.jsonl");
+      writeFileSync(
+        agyFile,
+        [
+          JSON.stringify({ step_index: 1, type: "USER_INPUT", created_at: "2026-12-12T10:01:00Z", content: "<USER_REQUEST>\naudit auth\n</USER_REQUEST>" }),
+          JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", created_at: "2026-12-12T10:01:05Z", content: "Auth middleware verified." }),
+        ].join("\n") + "\n",
+      );
+
+      const codexId = "11111111-1111-4111-8111-111111111111";
+      const agyId = "22222222-2222-4222-8222-222222222222";
+      const deps = {
+        claudePath: () => undefined,
+        agyPath: (id: string) => (id === agyId ? agyFile : undefined),
+        codexPath: (id: string) => (id === codexId ? codexFile : undefined),
+        findSession: async (name: string) => {
+          if (name === "cx-1") return s("cx-1", { kind: "codex", harness: "codex", sessionId: codexId, transcript: codexFile, dir });
+          if (name === "agy-1") return s("agy-1", { kind: "antigravity", harness: "antigravity", sessionId: agyId, dir });
+          if (name === "sh-1") return s("sh-1", { kind: "shell", harness: "shell", dir });
+          return undefined;
+        },
+      };
+
+      const cxTarget = await resolveReadTarget("cx-1", deps);
+      expect("error" in cxTarget).toBe(false);
+      if (!("error" in cxTarget)) {
+        const msgs = await readTargetMessages(cxTarget, 10);
+        expect(messagesText(msgs, speakerForHarness(cxTarget.harness))).toBe("you: check queue\n\ncodex: Queue looks healthy.");
+      }
+
+      const agyTarget = await resolveReadTarget("agy-1", deps);
+      expect("error" in agyTarget).toBe(false);
+      if (!("error" in agyTarget)) {
+        const msgs = await readTargetMessages(agyTarget, 10);
+        expect(messagesText(msgs, speakerForHarness(agyTarget.harness))).toBe("you: audit auth\n\nantigravity: Auth middleware verified.");
+      }
+
+      // UUID lookup falls through Claude -> Antigravity -> Codex
+      expect(await resolveReadTarget(agyId, deps)).toMatchObject({ file: agyFile, harness: "antigravity" });
+      expect(await resolveReadTarget(codexId, deps)).toMatchObject({ file: codexFile, harness: "codex" });
+      expect(await resolveReadTarget("33333333-3333-4333-8333-333333333333", deps)).toEqual({ error: "no conversation 33333333-3333-4333-8333-333333333333" });
+      expect(await resolveReadTarget("sh-1", deps)).toEqual({ error: "sh-1 has no conversation to read" });
+      expect(await resolveReadTarget("missing", deps)).toEqual({ error: "no session named missing" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

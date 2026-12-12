@@ -961,7 +961,7 @@ describe("switcher state machine", () => {
       handoffFile: "notes/2026-12-11/HANDOFF-cx.md",
     });
 
-    // 3. Claude -> Codex handoff passes positional prompt (no "--")
+    // 3. Claude -> Codex handoff passes "--" before positional prompt so flag/subcommand prompts can't inject options
     const envClCx = setupEnv({ withCodex: true });
     setThreadEffort("proj-100000", { level: "high", at: 1000 }, "Fix login flow", envClCx.threadsPath);
     const rev2 = switchRevision("proj-100000");
@@ -984,6 +984,7 @@ describe("switcher state machine", () => {
       "gpt-6.2-astra",
       "-c",
       'model_reasoning_effort="ultra"',
+      "--",
       "Read notes/2026-12-11/HANDOFF-to-cx.md and do it",
     ]);
 

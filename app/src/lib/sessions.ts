@@ -16,6 +16,9 @@ export const isClaude = (s: Pick<Session, "kind" | "harness">) =>
 export const isAntigravity = (s: Pick<Session, "kind" | "harness">) =>
   s.harness !== undefined ? s.harness === "antigravity" : s.kind === "antigravity";
 
+export const isChatable = (s: Pick<Session, "kind" | "harness" | "chat">) =>
+  s.kind !== "codex-login" && (s.chat === true || isClaude(s) || isAntigravity(s) || s.kind === "codex" || s.harness === "codex");
+
 // Kinds whose hooks or storage report working / waiting / idle. Anything else shows a plain mark, like a shell.
 export const hasState = (s: Pick<Session, "kind" | "harness">) => isClaude(s) || isAntigravity(s) || s.kind === "codex";
 
@@ -29,12 +32,14 @@ export const sessionTitle = (s: Session) => {
   return s.name;
 };
 
-// What Copy Reference puts on the clipboard: pasted into another session, enough for its Claude
-// to read this one's conversation and, for Claude Code, send it a message (blimpd send).
+// What Copy Reference puts on the clipboard: pasted into another session, enough for any agent
+// session to read this one's conversation and send it a message (blimpd read / blimpd send).
 export function sessionReference(s: Session): string {
-  const lines = [`Another blimp session: ${isClaude(s) ? `"${s.title}" (${s.name})` : s.name}, in ${s.dir}.`];
+  const labeled = isClaude(s) || (isChatable(s) && !!s.title?.trim() && s.title !== s.name && s.title !== "(new session)");
+  const lines = [`Another blimp session: ${labeled ? `"${s.title}" (${s.name})` : s.name}, in ${s.dir}.`];
   if (s.transcript) lines.push(`Its conversation so far (JSONL): ${s.transcript}`);
-  if (s.sessionId) lines.push(`To send it a message: blimpd send ${s.name} "<message>"`);
+  else if (isChatable(s) && !isClaude(s) && s.sessionId) lines.push(`To read its conversation: blimpd read ${s.name}`);
+  if (s.sessionId || (s.chat && !isClaude(s))) lines.push(`To send it a message: blimpd send ${s.name} "<message>"`);
   return lines.join("\n");
 }
 
