@@ -76,14 +76,24 @@ final class Lock {
 /// What shows while locked: nothing about the sessions, only the way to unlock.
 struct LockedView: View {
     @Environment(Lock.self) private var lock
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var raised = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
             OpeningSky(horizon: 0.68)
-            OpeningMark()
-                .offset(y: 23) // Keep the airship centered, with the wordmark below it.
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea()
+            // Start at the launch image, then clear the center for the system Face ID sheet.
+            GeometryReader { proxy in
+                let size = proxy.size
+                let landscape = size.width > size.height
+                OpeningMark()
+                    .position(x: size.width * (raised && landscape ? 0.22 : 0.5),
+                              y: raised ? size.height * (landscape ? 0.45 : 0.28) : size.height / 2 + 23)
+            }
+            .ignoresSafeArea()
+            .onAppear {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.42)) { raised = true }
+            }
             if lock.locked {
                 VStack(spacing: 12) {
                     if let note = lock.note {
@@ -102,7 +112,7 @@ struct LockedView: View {
                 .padding(.bottom, 28)
             }
         }
-        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
         // Over a live Home, .accessibilityHidden doesn't reach Home's UIKit-hosted parts (the navigation bar,
         // the chat), so the cover itself shuts VoiceOver and the UI tests out of everything beside it.
         .accessibilityElement(children: .contain)
