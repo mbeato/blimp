@@ -27,6 +27,18 @@ export type Overlap = {
   files: string[];
   at: number;
 };
+export type RelevancePing = {
+  id: string;
+  from: string;
+  fromTitle: string;
+  fromHarness: Harness;
+  fromBranch?: string;
+  to: string;
+  text: string;
+  at: number;
+  injectedAt?: number;
+  dismissed?: boolean;
+};
 export type MarkerColor = "red" | "orange" | "yellow" | "green" | "blue" | "purple";
 export type MarkerIcon = "star" | "bolt" | "bug" | "lock" | "flask" | "palette" | "rocket" | "pin";
 export type Marker = { kind: "color"; value: MarkerColor } | { kind: "icon"; value: MarkerIcon };
@@ -114,6 +126,7 @@ export type Session = {
   limit?: { until?: number }; // its turn stopped on a usage limit; until: when the limit resets (ms), if known (older blimpd: absent)
   siblingCount?: number; // other live sessions in the same git repo (blimpd's siblings.ts; older blimpd: absent)
   overlaps?: Overlap[]; // live file overlaps or branch merge conflicts with sibling sessions (older blimpd: absent)
+  pings?: RelevancePing[]; // targeted semantic heads-ups from related sibling sessions (blimpd's pings.ts; older blimpd: absent)
 };
 
 // What a waiting Claude asks (blimpd's prompt.ts), and when the wait began (at, ms). kind: "permission", "question",
@@ -523,12 +536,20 @@ export class Api {
     return this.json<NowView>("/usage/now", { query: { tz } });
   }
 
-  // Live conflict radar & sibling awareness toggle (blimpd's siblings.ts; older blimpd: 404).
+  // Live conflict radar, sibling awareness & smart heads-up toggles (blimpd's siblings.ts / pings.ts; older blimpd: 404).
   siblings() {
-    return this.json<{ on: boolean }>("/siblings");
+    return this.json<{ on: boolean; pings?: boolean }>("/siblings");
   }
 
   async setSiblings(on: boolean) {
     await this.req("/siblings", { method: "PUT", body: JSON.stringify({ on }), headers: { "Content-Type": "application/json" } });
+  }
+
+  async setPings(pings: boolean) {
+    await this.req("/siblings", { method: "PUT", body: JSON.stringify({ pings }), headers: { "Content-Type": "application/json" } });
+  }
+
+  async dismissPing(id: string) {
+    await this.req(`/pings/${encodeURIComponent(id)}/dismiss`, { method: "POST" });
   }
 }

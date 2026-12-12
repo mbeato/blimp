@@ -200,30 +200,62 @@ function Assistant(props: { link: ServerLink; named: boolean }) {
   );
 }
 
-// One server's live conflict radar & active siblings whiteboard (GET/PUT /siblings).
+// One server's live conflict radar, active siblings whiteboard & smart relevance heads-ups (GET/PUT /siblings).
 // Silently hidden on older blimpd versions that return 404.
 function SiblingsToggle(props: { link: ServerLink; named: boolean }) {
   const api = props.link.api;
   const [on, setOn] = useState<boolean | null>(null);
+  const [pings, setPings] = useState<boolean | null>(null);
   const [error, setError] = useState("");
   const reqId = useRef(0);
+  const pingsReqId = useRef(0);
   useEffect(() => {
     if (!api) return;
     let live = true;
     api.siblings().then(
-      (r) => live && setOn(r.on),
-      () => live && setOn(null),
+      (r) => {
+        if (!live) return;
+        setOn(r.on);
+        setPings(typeof r.pings === "boolean" ? r.pings : null);
+      },
+      () => {
+        if (!live) return;
+        setOn(null);
+        setPings(null);
+      },
     );
     return () => void (live = false);
   }, [api]);
   if (!api || on === null) return null;
   const toggle = (v: boolean) => {
     const id = ++reqId.current;
+    const pId = pingsReqId.current;
     setOn(v);
     setError("");
-    api.setSiblings(v).catch((e) => {
-      if (reqId.current !== id) return;
-      setOn(!v);
+    api.setSiblings(v).then(
+      () => {
+        if (reqId.current !== id || !v) return;
+        // Re-read effective pings state only when turning parent back on, without clobbering newer ping toggles.
+        api.siblings().then(
+          (r) => reqId.current === id && pingsReqId.current === pId && typeof r.pings === "boolean" && setPings(r.pings),
+          (e) => reqId.current === id && setError(errorText(e)),
+        );
+      },
+      (e) => {
+        if (reqId.current !== id) return;
+        setOn(!v);
+        setError(errorText(e));
+      },
+    );
+  };
+  const togglePings = (v: boolean) => {
+    const id = ++pingsReqId.current;
+    const prev = pings;
+    setPings(v);
+    setError("");
+    api.setPings(v).catch((e) => {
+      if (pingsReqId.current !== id) return;
+      setPings(prev);
       setError(errorText(e));
     });
   };
@@ -236,6 +268,20 @@ function SiblingsToggle(props: { link: ServerLink; named: boolean }) {
       >
         <input type="checkbox" aria-label="Cross-session overlap awareness" checked={on} onChange={(e) => toggle(e.target.checked)} />
       </Row>
+      {pings !== null && (
+        <Row
+          label="Smart cross-session heads-ups"
+          note="Checks finished sibling turns with a fast background model and surfaces only relevant findings."
+        >
+          <input
+            type="checkbox"
+            aria-label="Smart cross-session heads-ups"
+            checked={on && pings}
+            disabled={!on}
+            onChange={(e) => togglePings(e.target.checked)}
+          />
+        </Row>
+      )}
       {error && <p className="settings-error">{error}</p>}
     </div>
   );

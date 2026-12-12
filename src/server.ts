@@ -48,6 +48,7 @@ import { cleanText } from "./prompt";
 import { checkCommand, sendResult, startRun } from "./runs";
 import { markSeen, startSeen } from "./seen";
 import { currentWhiteboard, setSiblingsOn, siblingsOn, siblingsTick, startSiblings } from "./siblings";
+import { clearPingsCache, dismissPing, isValidPingId, pingsOn, pingsTick, setPingsOn, startPings } from "./pings";
 import {
   checkZmxDir,
   blimpDir,
@@ -348,13 +349,29 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     await setAssistantOn(on);
     return new Response(null, { status: 204 });
   }
-  // Live Conflict Radar & Active Siblings Whiteboard (siblings.ts): toggle + live snapshot.
-  if (path === "/siblings" && get) return Response.json({ on: siblingsOn(), whiteboard: currentWhiteboard() ?? null });
+  // Live Conflict Radar, Active Siblings Whiteboard (siblings.ts) & Relevance Pings (pings.ts): toggles + live snapshot.
+  if (path === "/siblings" && get) return Response.json({ on: siblingsOn(), pings: pingsOn(), whiteboard: currentWhiteboard() ?? null });
   if (path === "/siblings" && req.method === "PUT") {
-    const { on } = ((await req.json()) ?? {}) as Record<string, unknown>;
-    if (typeof on !== "boolean") throw new HttpError(400, "on must be true or false");
-    setSiblingsOn(on);
-    if (on) void siblingsTick();
+    const { on, pings } = ((await req.json()) ?? {}) as Record<string, unknown>;
+    if (on === undefined && pings === undefined) throw new HttpError(400, "on or pings must be true or false");
+    if (on !== undefined && typeof on !== "boolean") throw new HttpError(400, "on must be true or false");
+    if (pings !== undefined && typeof pings !== "boolean") throw new HttpError(400, "pings must be true or false");
+    if (typeof on === "boolean") {
+      setSiblingsOn(on);
+      if (on) void siblingsTick();
+      else clearPingsCache();
+    }
+    if (typeof pings === "boolean") {
+      setPingsOn(pings);
+      if (pings && siblingsOn()) void pingsTick();
+    }
+    return new Response(null, { status: 204 });
+  }
+  const pingDismiss = path.match(/^\/pings\/([^/]+)\/dismiss$/);
+  if (pingDismiss && req.method === "POST") {
+    const id = decodeURIComponent(pingDismiss[1]);
+    if (!isValidPingId(id)) throw new HttpError(400, "invalid ping id");
+    if (!dismissPing(id)) throw new HttpError(404, "no such ping");
     return new Response(null, { status: 204 });
   }
   // Texting the assistant (messages/): the relay on a Mac, with its own key (serve lets nothing else here).
@@ -898,6 +915,7 @@ export function serve(): Server {
   startFeed(); // off unless {"feed": {"on": true}} in <socket dir>/config.json
   startHandoffs();
   startSiblings(); // off with {"siblings": false} in <socket dir>/config.json
+  startPings(); // off with {"pings": false} or {"siblings": false} or {"names": false}
   startAssistant(); // off unless {"assistant": true} in <socket dir>/config.json
   // Whether the assistant is on, published when it changes: PUT /assistant, `blimpd assistant on | off`, or
   // config.json edited by hand, each within a second.

@@ -25,6 +25,7 @@ import { hasSwitch, pick as pickView, pickedKey, prune as pruneViews, readPicked
 import { useSettings } from "../lib/settings";
 import { ChatView } from "./ChatView";
 import { OverlapBanner } from "./OverlapBanner";
+import { RelevanceBanner } from "./RelevanceBanner";
 import { ViewSwitch } from "./ViewSwitch";
 import { HarnessLogo, shortPillText } from "./HarnessLogo";
 
@@ -233,6 +234,8 @@ export function TerminalPane(props: {
   const [hiddenRuns, setHiddenRuns] = useState<string[]>([]);
   // Dismissed overlap banner signatures, isolated per session name so switching sessions preserves state.
   const [dismissedOverlaps, setDismissedOverlaps] = useState<Record<string, string>>({});
+  // Optimistically dismissed relevance ping ids while POST /pings/:id/dismiss settles.
+  const [dismissedPings, setDismissedPings] = useState<Set<string>>(() => new Set());
   // Chat or Terminal, per split (lib/chatview.ts): the setting, unless a view was picked for the session on
   // this Mac. Every tab and window shares the picks in localStorage, read again before each change so one
   // tab's pick doesn't undo another's. Each server's are kept apart: this pane reads, writes and prunes only its own.
@@ -881,10 +884,35 @@ export function TerminalPane(props: {
               )}
               {session?.overlaps?.length ? (
                 <OverlapBanner
-                  key={session.name}
+                  key={`ov-${session.name}`}
                   overlaps={session.overlaps}
                   dismissedSig={dismissedOverlaps[session.name]}
                   onDismiss={(sig) => setDismissedOverlaps((d) => ({ ...d, [session.name]: sig }))}
+                  onSwitch={props.onPick}
+                />
+              ) : null}
+              {session?.pings?.length ? (
+                <RelevanceBanner
+                  key={`pg-${session.name}`}
+                  pings={session.pings}
+                  dismissedIds={dismissedPings}
+                  liveSessions={new Set((link.sessions ?? []).map((x) => x.name))}
+                  onDismiss={(id) => {
+                    if (!api) {
+                      props.onNotice("Not connected.");
+                      return;
+                    }
+                    setDismissedPings((prev) => new Set(prev).add(id));
+                    api.dismissPing(id).catch((e) => {
+                      if (e instanceof ApiError && e.status === 404) return;
+                      setDismissedPings((prev) => {
+                        const next = new Set(prev);
+                        next.delete(id);
+                        return next;
+                      });
+                      props.onNotice(errorText(e));
+                    });
+                  }}
                   onSwitch={props.onPick}
                 />
               ) : null}
