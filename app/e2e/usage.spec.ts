@@ -143,3 +143,24 @@ test("This month and Last month ask for their dates; a blimpd from before dates 
   await expect(dialog.locator(".usage-headline")).toContainText("than all of yesterday");
   await expect(dialog.getByText(/too old to pick dates/)).toHaveCount(0);
 });
+
+test("Usage keeps the chart, limits and breakdown usable at minimum window size", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await fakeUsage(page);
+  const limit = { used: 84, resetsAt: Date.now() + 7200000, reset: false };
+  await page.route((url) => url.pathname === "/usage/now", (r) => r.fulfill({ json: {
+    accounts: [{ id: "A", email: "me@example.com", inUse: true, fiveHour: limit }],
+    today: { cost: 30, tokens: 100 }, statusline: true,
+  } }));
+  const dialog = await openUsage(page);
+  await dialog.getByLabel("Range").selectOption("custom");
+  await expect(dialog.getByLabel("To", { exact: true })).toBeInViewport({ ratio: 1 });
+  await dialog.getByRole("button", { name: "Tokens" }).click();
+  await expect(dialog.getByRole("heading", { name: "Tokens per day" })).toBeVisible();
+  await expect(dialog.locator(".usage-limit .meter-high")).toHaveText("84%");
+  await dialog.getByRole("button", { name: "Projects" }).click();
+  await expect(dialog.getByRole("table")).toContainText("blimp");
+  await expect(dialog.locator(".usage-table")).toBeInViewport({ ratio: 1 });
+  await dialog.getByRole("button", { name: "Close usage" }).click();
+  await expect(dialog).toHaveCount(0);
+});

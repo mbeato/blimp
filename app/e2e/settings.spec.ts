@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { fixtureDir, frontTab, frontTerm, killSession, openSessionTab, startSession } from "./helpers";
+import { fixtureDir, frontTab, frontTerm, killSession, openApp, openSessionTab, startSession } from "./helpers";
 
 const session = `blimpe2e-settings-${process.pid}`;
 const viewSession = `blimpe2e-settingsview-${process.pid}`;
@@ -60,4 +60,19 @@ test("Open sessions as is a terminal setting, and the choice is kept", async ({ 
   await expect.poll(saved).toBe("chat");
   await row.selectOption("Terminal");
   await expect.poll(saved).toBe("terminal");
+});
+
+test("Settings navigation jumps to each group and stays accessible in a small window", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 600 });
+  await openApp(page, { dir: fixtureDir("settings-small") });
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const dialog = page.locator(".dialog.settings");
+  const nav = dialog.getByRole("navigation");
+  for (const name of ["Models", "Updates", "Terminal", "Appearance"]) {
+    await nav.getByRole("button", { name }).click({ timeout: 4000 });
+    await expect(dialog.getByRole("heading", { name })).toBeInViewport({ ratio: 1 });
+    await expect(nav.getByRole("button", { name })).toHaveAttribute("aria-current", "location");
+  }
+  await dialog.getByRole("button", { name: "Close settings" }).click();
+  await expect(dialog).toHaveCount(0);
 });

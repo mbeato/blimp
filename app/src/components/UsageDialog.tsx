@@ -3,7 +3,8 @@ import { ApiError } from "../lib/api";
 import { errorText, type ServerLink } from "../lib/connection";
 import { relTime } from "../lib/time";
 import { accountName, addDays, amount, busiest, cacheShare, change, dayLabel, high, localDay, measured, modelName, money, pickDate, projectParts, rangeAsk, rangeLabel, resetsIn, share, sumTokens, tokens, windowLabel, type Measure, type NowView, type Sum, type UsageRange, type UsageView, type Window } from "../lib/usage";
-import { Dialog } from "./Dialog";
+import { HarnessLogo } from "./HarnessLogo";
+import { Dialog, DialogClose } from "./Dialog";
 import { Meter, shown, tzNow } from "./StatusBar";
 import { chartSeries, CostChart } from "./UsageChart";
 
@@ -102,8 +103,11 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
   return (
     <Dialog className="usage" onClose={props.onClose}>
       <div className="usage-head">
+        <svg width="22" height="22" viewBox="0 0 24 24" className="usage-icon" aria-hidden stroke="currentColor" strokeWidth="3.5" strokeLinecap="round">
+          <path d="M4 19v-6m8 6V4m8 15V9" />
+        </svg>
         <h2>Usage</h2>
-        <span className="usage-server">{l.name}</span>
+        <span className="usage-server" title={l.name}>{l.name}</span>
         {!noTokens && <Choice label="Show" options={MEASURES} value={measure} onChange={setMeasure} />}
         <select className="usage-range" aria-label="Range" value={typeof range === "string" ? range : "custom"} onChange={(e) => choose(e.target.value as Preset | "custom")}>
           {RANGES.map((o) => (
@@ -119,16 +123,17 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
               <input type="date" value={range[which]} min={view?.firstDay} max={today} onChange={(e) => setRange(pickDate(range, which, e.target.value))} />
             </label>
           ))}
+        <DialogClose label="Close usage" onClose={props.onClose} />
       </div>
       <div className="usage-body">
-        {now && <Limits now={now} />}
+        {!view && !error && <p className="usage-note">Loading usage…</p>}
         {error && <p className="dialog-error usage-error">{error}</p>}
         {view?.scanning && <p className="usage-note">Counting your history…</p>}
         {view && !view.scanning && (
           <>
             {dates && <p className="usage-when">{words}</p>}
             <Headline view={view} before={before} live={live} measure={m} />
-            <section className="usage-card" aria-label={title}>
+            <section className="usage-card usage-chart" aria-label={title}>
               <div className="usage-card-head">
                 <h3>{title}</h3>
                 <Choice
@@ -143,9 +148,10 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
               </div>
               <CostChart view={view} by={by} words={words} live={live} measure={m} />
             </section>
-            <Breakdown view={view} tab={tab} onTab={setTab} by={by} measure={m} home={l.home} />
           </>
         )}
+        {now && <Limits now={now} />}
+        {view && !view.scanning && <Breakdown view={view} tab={tab} onTab={setTab} by={by} measure={m} home={l.home} />}
       </div>
     </Dialog>
   );
@@ -188,9 +194,10 @@ function Limits(props: { now: NowView }) {
     ));
   };
   // name in full ink, rest (an email's domain, Codex's plan) faint; at the right "in use" or the numbers' age.
-  const card = (key: string, name: string, rest: string, title: string | undefined, side: { inUse: boolean; at?: number }, body: ReactNode) => (
-    <div key={key} className="usage-limit">
+  const card = (provider: "claude" | "codex", key: string, name: string, rest: string, title: string | undefined, side: { inUse: boolean; at?: number }, body: ReactNode) => (
+    <div key={provider + key} className="usage-limit">
       <div className="usage-limit-head">
+        <HarnessLogo harness={provider} size={16} />
         <span className="usage-limit-name" title={title}>
           {name}
           {rest && <span className="usage-faint">{rest}</span>}
@@ -210,7 +217,8 @@ function Limits(props: { now: NowView }) {
     </div>
   );
   return (
-    <section aria-label="Limits">
+    <section className="usage-quota" aria-label="Limits">
+      <h3 className="usage-limits-title">Current limits</h3>
       <div className="usage-limits">
         {accounts.map((a) => {
           const name = accountName(a);
@@ -219,10 +227,11 @@ function Limits(props: { now: NowView }) {
             ["5-hour", a.fiveHour],
             ["Weekly", a.sevenDay],
           ]);
-          return card(a.id, cut > 0 ? name.slice(0, cut) : name, cut > 0 ? name.slice(cut) : "", a.id || undefined, a, limits);
+          return card("claude", a.id, cut > 0 ? name.slice(0, cut) : name, cut > 0 ? name.slice(cut) : "", a.email && a.id ? `${name} (${a.id})` : name, a, limits);
         })}
         {codex &&
           card(
+            "codex",
             "codex",
             "Codex",
             codex.plan ? ` ${codex.plan}` : "",
@@ -264,7 +273,7 @@ function Headline(props: { view: UsageView; before: string; live: boolean; measu
     per,
   ];
   return (
-    <div className="usage-headline">
+    <div className="usage-headline" data-measure={props.measure}>
       {cells.map((x) => (
         <div key={x.label} className="usage-figure">
           <span className="usage-figure-label">{x.label}</span>
@@ -316,6 +325,7 @@ function Breakdown(props: { view: UsageView; tab: Tab; onTab: (t: Tab) => void; 
   return (
     <section className="usage-card" aria-label="Breakdown">
       <div className="usage-card-head">
+        <h3>Breakdown</h3>
         <Choice
           label="Break down by"
           options={[
@@ -367,7 +377,7 @@ function Breakdown(props: { view: UsageView; tab: Tab; onTab: (t: Tab) => void; 
                     </span>
                   </td>
                   <td>
-                    <span className="usage-share">{counts && total > 0 && <span className="usage-share-fill" style={{ width: `${Math.min(100, (part / total) * 100)}%` }} />}</span>
+                    <span className="usage-share">{counts && total > 0 && <span className="usage-share-fill" style={{ background: r.dot ?? undefined, width: `${Math.min(100, (part / total) * 100)}%` }} />}</span>
                   </td>
                   <td className={priced ? "usage-cost" : "usage-faint"}>{priced ? money(r.sum.cost) : "no price"}</td>
                   <td>{counts ? share(part, total) : "—"}</td>

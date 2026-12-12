@@ -4,8 +4,20 @@ import { errorText, type ServerLink } from "../lib/connection";
 import { changeSettings, DEFAULTS, useSettings, type Settings } from "../lib/settings";
 import { relTime } from "../lib/time";
 import { appVersion } from "../lib/version";
-import { Dialog } from "./Dialog";
+import { Dialog, DialogClose } from "./Dialog";
 import { IntegrationsSection } from "./IntegrationsSection";
+
+const sections = {
+  Appearance: "M3 4h18v13H3zM8 21h8m-4-4v4M12 4v13",
+  Terminal: "M3 4h18v16H3zM7 9l3 3-3 3m6 0h4",
+  Editor: "M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4",
+  Notifications: "M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 2 4 0",
+  Models: "M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10",
+  Integrations: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zm7 10v4",
+  Assistant: "M10 4Q11 12 19 13 11 14 10 22 9 14 1 13 9 12 10 4ZM19 2v6m-3-3h6",
+  Updates: "M20 10a8 8 0 1 0-2 8M20 4v6h-6m-2 6V9m-3 3 3-3 3 3",
+};
+type Section = keyof typeof sections;
 
 // Settings (⌘,): every change applies at once, in every window, and is kept on this Mac.
 // Models, Integrations and Assistant are the exceptions: keys, sign-ins, integrations and the assistant belong to each server, where sessions run.
@@ -13,10 +25,24 @@ import { IntegrationsSection } from "./IntegrationsSection";
 // onCodexSignIn: start Codex's sign-in in a session on that server.
 export function SettingsDialog(props: { onClose: () => void; at?: "models"; links: ServerLink[]; onCodexSignIn: (l: ServerLink) => void }) {
   const s = useSettings();
-  const models = useRef<HTMLElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const [current, setCurrent] = useState<Section>(props.at ? "Models" : "Appearance");
+  const jump = (name: Section) => {
+    body.current?.querySelector(`section[aria-label="${name}"]`)?.scrollIntoView({ block: "start" });
+    setCurrent(name);
+  };
   useEffect(() => {
-    if (props.at === "models") models.current?.scrollIntoView({ block: "start" });
-  }, []);
+    if (props.at === "models") jump("Models");
+  }, [props.at]);
+  const followScroll = () => {
+    const el = body.current!;
+    const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+    // Several short sections can share the final scroll position. Keep the one clicked.
+    const groups = [...el.querySelectorAll<HTMLElement>(":scope > section")];
+    if (atEnd && groups.some((s) => s.getAttribute("aria-label") === current && s.offsetTop >= el.scrollTop - 1)) return;
+    const section = atEnd ? groups.at(-1) : groups.reverse().find((s) => s.offsetTop <= el.scrollTop + 24);
+    if (section) setCurrent(section.getAttribute("aria-label") as Section);
+  };
   const set = (patch: Partial<Settings>) => void changeSettings(patch);
   const check = (k: keyof Settings, label: string, note?: string) => (
     <Row label={label} note={note}>
@@ -30,82 +56,94 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models"; link
   );
   return (
     <Dialog className="settings" onClose={props.onClose}>
-      <div className="settings-head">
+      <nav className="settings-nav" aria-label="Settings sections">
         <h2>Settings</h2>
-        <button className="link-button" onClick={() => set(DEFAULTS)}>
-          Reset all
-        </button>
-      </div>
-      <div className="settings-body">
-        <section>
-          <h3>Appearance</h3>
-          <Row label="Theme">
-            <select aria-label="Theme" value={s.theme} onChange={(e) => set({ theme: e.target.value as Settings["theme"] })}>
-              <option value="system">Same as the system</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-            </select>
-          </Row>
-          {size("terminalFontSize", "Terminal text size")}
-          {size("editorFontSize", "Editor text size")}
-        </section>
-        <section>
-          <h3>Terminal</h3>
-          <Row label="Open sessions as">
-            <select aria-label="Open sessions as" value={s.sessionView} onChange={(e) => set({ sessionView: e.target.value as Settings["sessionView"] })}>
-              <option value="chat">Chat</option>
-              <option value="terminal">Terminal</option>
-            </select>
-          </Row>
-          <Row label="Cursor">
-            <select aria-label="Cursor" value={s.cursorStyle} onChange={(e) => set({ cursorStyle: e.target.value as Settings["cursorStyle"] })}>
-              <option value="block">Block</option>
-              <option value="bar">Bar</option>
-              <option value="underline">Underline</option>
-            </select>
-          </Row>
-          {check("cursorBlink", "Blinking cursor")}
-          <Row label="Scrollback" note="Lines each terminal keeps">
-            <input type="number" aria-label="Scrollback" min={1000} max={100000} step={1000} value={s.scrollback} onChange={(e) => e.target.value && set({ scrollback: Number(e.target.value) })} />
-          </Row>
-          {check("optionIsMeta", "Option key as Meta", "Option+letter sends Esc+letter, for shell shortcuts. Off: Option types characters like é.")}
-        </section>
-        <section>
-          <h3>Editor</h3>
-          {check("autosave", "Autosave", "Off: changes wait for ⌘S (closing a file still saves it first)")}
-          {check("wordWrap", "Wrap long lines")}
-          {check("minimap", "Minimap")}
-        </section>
-        <section>
-          <h3>Notifications</h3>
-          {check("notifications", "Notify when a session waits for you")}
-          {check("dockBadge", "Dock badge with the number waiting")}
-        </section>
-        <section ref={models} aria-label="Models">
-          <h3>Models</h3>
-          {props.links.length === 0 && <p className="settings-note">Connect to a server to set its keys.</p>}
-          {props.links.map((l) => (
-            <Models key={l.key} link={l} named={props.links.length > 1} onCodexSignIn={() => props.onCodexSignIn(l)} />
-          ))}
-        </section>
-        <section aria-label="Integrations">
-          <h3>Integrations</h3>
-          {props.links.length === 0 && <p className="settings-note">Connect to a server to manage shared integrations.</p>}
-          {props.links.map((l) => (
-            <IntegrationsSection key={l.key} link={l} named={props.links.length > 1} />
-          ))}
-        </section>
-        <section aria-label="Assistant">
-          <h3>Assistant</h3>
-          {props.links.length === 0 && <p className="settings-note">Connect to a server to turn it on.</p>}
-          {props.links.map((l) => (
-            <Assistant key={l.key} link={l} named={props.links.length > 1} />
-          ))}
-        </section>
-        <section>
-          <h3>Updates</h3>
-          {check("autoUpdate", "Check for updates automatically", `This is blimp ${appVersion}. blimp > Check for Updates… checks now.`)}
-        </section>
+        {(Object.keys(sections) as Section[]).map((name) => (
+          <button key={name} aria-current={current === name ? "location" : undefined} onClick={() => jump(name)}>
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              <path d={sections[name]} />
+            </svg>
+            {name}
+          </button>
+        ))}
+      </nav>
+      <div className="settings-main">
+        <div className="settings-head">
+          <span>blimp {appVersion}</span>
+          <button className="link-button" onClick={() => set(DEFAULTS)}>Reset all</button>
+          <DialogClose label="Close settings" onClose={props.onClose} />
+        </div>
+        <div className="settings-body" ref={body} onScroll={followScroll}>
+          <section aria-label="Appearance">
+            <h3>Appearance</h3>
+            <Row label="Theme">
+              <select aria-label="Theme" value={s.theme} onChange={(e) => set({ theme: e.target.value as Settings["theme"] })}>
+                <option value="system">System</option>
+                <option value="light">Light</option>
+                <option value="dark">Dark</option>
+              </select>
+            </Row>
+            {size("terminalFontSize", "Terminal text size")}
+            {size("editorFontSize", "Editor text size")}
+          </section>
+          <section aria-label="Terminal">
+            <h3>Terminal</h3>
+            <Row label="Open sessions as">
+              <select aria-label="Open sessions as" value={s.sessionView} onChange={(e) => set({ sessionView: e.target.value as Settings["sessionView"] })}>
+                <option value="chat">Chat</option>
+                <option value="terminal">Terminal</option>
+              </select>
+            </Row>
+            <Row label="Cursor">
+              <select aria-label="Cursor" value={s.cursorStyle} onChange={(e) => set({ cursorStyle: e.target.value as Settings["cursorStyle"] })}>
+                <option value="block">Block</option>
+                <option value="bar">Bar</option>
+                <option value="underline">Underline</option>
+              </select>
+            </Row>
+            {check("cursorBlink", "Blinking cursor")}
+            <Row label="Scrollback" note="Lines each terminal keeps">
+              <input type="number" aria-label="Scrollback" min={1000} max={100000} step={1000} value={s.scrollback} onChange={(e) => e.target.value && set({ scrollback: Number(e.target.value) })} />
+            </Row>
+            {check("optionIsMeta", "Option key as Meta", "Send Esc before a letter for shell shortcuts. Disable to type é.")}
+          </section>
+          <section aria-label="Editor">
+            <h3>Editor</h3>
+            {check("autosave", "Autosave", "When off, files save on ⌘S or when closed.")}
+            {check("wordWrap", "Wrap long lines")}
+            {check("minimap", "Minimap")}
+          </section>
+          <section aria-label="Notifications">
+            <h3>Notifications</h3>
+            {check("notifications", "Notify when a session waits for you")}
+            {check("dockBadge", "Dock badge with the number waiting")}
+          </section>
+          <section aria-label="Models">
+            <h3>Models</h3>
+            {props.links.length === 0 && <p className="settings-note">Connect to a server to set its keys.</p>}
+            {props.links.map((l) => (
+              <Models key={l.key} link={l} named={props.links.length > 1} onCodexSignIn={() => props.onCodexSignIn(l)} />
+            ))}
+          </section>
+          <section aria-label="Integrations">
+            <h3>Integrations</h3>
+            {props.links.length === 0 && <p className="settings-note">Connect to a server to manage shared integrations.</p>}
+            {props.links.map((l) => (
+              <IntegrationsSection key={l.key} link={l} named={props.links.length > 1} />
+            ))}
+          </section>
+          <section aria-label="Assistant">
+            <h3>Assistant</h3>
+            {props.links.length === 0 && <p className="settings-note">Connect to a server to turn it on.</p>}
+            {props.links.map((l) => (
+              <Assistant key={l.key} link={l} named={props.links.length > 1} />
+            ))}
+          </section>
+          <section aria-label="Updates">
+            <h3>Updates</h3>
+            {check("autoUpdate", "Check for updates automatically", "To check now, choose blimp → Check for Updates…")}
+          </section>
+        </div>
       </div>
     </Dialog>
   );

@@ -7,6 +7,8 @@
   --bg: #1e1f22; /* terminal and editor */
   --bg-side: #18191c; /* sidebar, tab bar, files chrome */
   --workspace: #202124;
+  --panel: #292b30;
+  --sky: #90c5ff;
   --control: #333439;
   --row-active: #303136;
   --secondary: #a0a1ac;
@@ -123,6 +125,8 @@
     --bg: #ffffff;
     --bg-side: #f3f4f6;
     --workspace: #ffffff;
+    --panel: #f6f7fa;
+    --sky: #215ebb;
     --control: #ffffff;
     --row-active: #e0e3e9;
     --secondary: #656772;
@@ -222,6 +226,8 @@
   --bg: #ffffff;
   --bg-side: #f3f4f6;
   --workspace: #ffffff;
+  --panel: #f6f7fa;
+  --sky: #215ebb;
   --control: #ffffff;
   --row-active: #e0e3e9;
   --secondary: #656772;

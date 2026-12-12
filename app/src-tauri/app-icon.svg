@@ -1,28 +1,52 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- App icon: the refined blimp (brand/blimp-silver.svg's drawing) on a graphite tile. The tile leaves the macOS icon margin. -->
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2b2c33"/>
-      <stop offset="1" stop-color="#0c0c0f"/>
+    <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#101d46"/>
+      <stop offset=".47" stop-color="#2558b5"/>
+      <stop offset=".82" stop-color="#73c9ff"/>
+      <stop offset="1" stop-color="#ffd4ae"/>
     </linearGradient>
-    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="0.55" stop-color="#eceef2"/>
-      <stop offset="1" stop-color="#c3c7d1"/>
+    <linearGradient id="cloud" x2="0" y2="1">
+      <stop stop-color="#daefff"/>
+      <stop offset="1" stop-color="#6aa6fd"/>
     </linearGradient>
+    <linearGradient id="hull" x2="0" y2="1">
+      <stop stop-color="#ffffff"/>
+      <stop offset=".39" stop-color="#f3fbff"/>
+      <stop offset=".7" stop-color="#acd3ff"/>
+      <stop offset=".94" stop-color="#7798e6"/>
+      <stop offset="1" stop-color="#ffdede"/>
+    </linearGradient>
+    <linearGradient id="fin" x2="0" y2="1">
+      <stop stop-color="#f1faff"/>
+      <stop offset="1" stop-color="#83a8f9"/>
+    </linearGradient>
+    <path id="star" d="M0-26Q3-3 23 0Q3 3 0 26Q-3 3-23 0Q-3-3 0-26" fill="#fff"/>
   </defs>
-  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
-  <g transform="translate(512 512) scale(0.8) translate(-491 -488)">
-    <path d="M300 446 L244 366 Q238 354 252 354 L306 354 Q318 354 326 364 L384 428 Z" fill="#a9aebb"/>
-    <path d="M300 514 L244 594 Q238 606 252 606 L306 606 Q318 606 326 596 L384 532 Z" fill="#a9aebb"/>
-    <rect x="520" y="570" width="120" height="52" rx="20" fill="#d6d9e0"/>
-    <rect x="537" y="598" width="18" height="12" rx="4" fill="#15161b"/>
-    <rect x="565" y="598" width="18" height="12" rx="4" fill="#15161b"/>
-    <rect x="593" y="598" width="18" height="12" rx="4" fill="#15161b"/>
-    <path d="M236 480 C290 420 420 368 572 368 C712 368 796 420 796 480 C796 540 712 592 572 592 C420 592 290 540 236 480 Z" fill="url(#body)"/>
-    <path d="M470 374 C452 430 452 530 470 586" fill="none" stroke="#9aa0ae" stroke-opacity="0.45" stroke-width="6" stroke-linecap="round"/>
-    <path d="M650 374 C634 430 634 530 650 588" fill="none" stroke="#9aa0ae" stroke-opacity="0.45" stroke-width="6" stroke-linecap="round"/>
-    <path d="M430 392 C500 378 610 376 700 398" fill="none" stroke="#ffffff" stroke-opacity="0.9" stroke-width="14" stroke-linecap="round"/>
-    <path d="M352 472 L212 466 Q192 466 192 480 Q192 494 212 494 L352 488 Z" fill="#878d9c"/>
+  <g clip-path="url(#tile)">
+    <path fill="url(#sky)" d="M100 100H924V924H100Z"/>
+    <g fill="#cae6ff">
+      <use href="#star" x="301" y="294"/>
+      <use href="#star" x="724" y="212"/>
+      <use href="#star" x="789" y="610"/>
+      <circle cx="432" cy="222" r="6"/><circle cx="824" cy="313" r="5"/>
+      <circle cx="566" cy="280" r="4"/><circle cx="211" cy="335" r="5"/>
+    </g>
+    <path fill="url(#cloud)" d="M100 653Q167 635 209 710Q277 688 313 768Q410 748 452 830Q541 790 621 818Q644 731 732 736Q771 641 864 672Q887 620 924 617V924H100Z"/>
+    <path fill="#477ae0" d="M100 742Q191 718 245 808Q342 776 398 865Q453 858 490 901Q556 851 638 868Q680 807 751 822Q805 724 924 750V939H100Z"/>
+    <path fill="#2551af" d="M100 789Q156 773 197 848Q298 830 339 941H672Q708 874 794 884Q820 792 924 803V924H100Z"/>
+    <g transform="rotate(-13 512 492)">
+      <path fill="url(#fin)" d="M273 470L213 345Q207 331 226 331H283Q297 331 309 343L391 426Z"/>
+      <path fill="url(#fin)" d="M271 510L213 628Q207 642 226 642H283Q297 642 309 630L391 549Z"/>
+      <rect x="534" y="575" width="146" height="92" rx="31" fill="url(#fin)"/>
+      <path stroke="#14306d" stroke-width="17" stroke-linecap="round" d="M567 636h6m25 0h6m25 0h6"/>
+      <path fill="url(#hull)" d="M230 487C294 398 464 342 622 342C755 342 846 405 846 487S755 632 622 632C464 632 294 576 230 487Z"/>
+      <path d="M245 499C388 532 675 566 845 479C695 605 375 549 245 499Z" fill="#2257b4"/>
+      <path d="M480 359C445 415 445 561 480 615M682 347C743 398 743 576 682 627" fill="none" stroke="#355ba3" stroke-width="6" opacity=".23"/>
+      <path d="M355 492L185 472Q168 470 168 486Q168 503 185 504Z" fill="#5d87d5"/>
+      <path d="M355 492L185 475Q169 472 168 486Z" fill="#e9faff"/>
+    </g>
+    <rect x="103" y="103" width="818" height="818" rx="182" stroke="white" stroke-opacity=".22" stroke-width="6" fill="none"/>
   </g>
 </svg>

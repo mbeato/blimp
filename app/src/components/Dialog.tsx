@@ -28,3 +28,13 @@ export function Dialog(props: { onClose: () => void; className?: string; childre
     </div>
   );
 }
+
+export function DialogClose(props: { label: string; onClose: () => void }) {
+  return (
+    <button className="icon-button dialog-close" aria-label={props.label} title="Close (Esc)" onClick={props.onClose}>
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+        <path d="M4 4l8 8m0-8-8 8" />
+      </svg>
+    </button>
+  );
+}
