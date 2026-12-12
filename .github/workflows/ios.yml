@@ -176,11 +176,11 @@ jobs:
       # The simulator's iOS, on GitHub's Macs (Xcode 26) and the Mac (Xcode 27) alike: what TestFlight builds for.
       # The Mac's first run, on iOS 27, failed the lock tests (iOS 27 still shows Home under the cover to them).
       IOS: "26"
-      E2E_DIR: /tmp/be-${{ matrix.shard }}
+      E2E_DIR: /tmp/be-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
       # zmx 0.8 limits session names by the length of its socket folder's path: keep it short.
       ZMX_DIR: /tmp/zx-${{ matrix.shard }}
-      BLIMPD_SOCKET: /tmp/be-${{ matrix.shard }}/b/blimpd.sock
-      CLAUDE_CONFIG_DIR: /tmp/be-${{ matrix.shard }}/claude
+      BLIMPD_SOCKET: /tmp/be-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}/b/blimpd.sock
+      CLAUDE_CONFIG_DIR: /tmp/be-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}/claude
       E2E_PORT: ${{ matrix.port }}
       E2E_SITE_PORT: ${{ matrix.site }}
       TESTS: ${{ matrix.tests }}
@@ -219,6 +219,11 @@ jobs:
       # only what changed is built again.
       - name: Start clean
         run: |
+          for d in /tmp/be-"$SHARD" /tmp/be-"$SHARD"-*; do
+            [ -d "$d" ] || continue
+            E2E_DIR="$d" BLIMPD_SOCKET="$d/b/blimpd.sock" ios/e2e/stop.sh
+            rm -rf "$d"
+          done
           ios/e2e/stop.sh
           # .noindex: Spotlight leaves it alone (it indexed the first run's build at full speed)
           cache="$HOME/Library/Caches/blimp-e2e.noindex/$SHARD"
@@ -326,8 +331,7 @@ jobs:
           # xcodebuild passes TEST_RUNNER_<name> to the test as <name>.
           export TEST_RUNNER_BLIMP_LINK="$(cat "$E2E_DIR/link")" TEST_RUNNER_E2E_DIR="$E2E_DIR"
           # restarts blimpd and drives Face ID when the test asks (ios/e2e/signals.sh)
-          nohup ../ios/e2e/signals.sh > "$E2E_DIR/signals.log" 2>&1 &
-          echo $! > "$E2E_DIR/signals.pid"
+          nohup ../ios/e2e/signals.sh "$E2E_DIR" > "$E2E_DIR/signals.log" 2>&1 &
           log="$E2E_DIR/xcodebuild.log"
           only=()
           for t in $TESTS; do only+=("-only-testing:BlimpUITests/BlimpUITests/$t"); done
