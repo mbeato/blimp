@@ -37,7 +37,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `bun x vite --port ${PORT} --strictPort`,
+    command: `bun x vite build && bun x vite preview --port ${PORT} --strictPort`,
     cwd: "..",
     url: `http://localhost:${PORT}`,
     reuseExistingServer: false,

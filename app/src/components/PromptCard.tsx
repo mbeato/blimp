@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Prompt, Question } from "../lib/api";
 import type { Answer } from "../lib/chat";
 import { MarkdownText } from "./ChatMessageView";
@@ -90,6 +90,7 @@ export function PromptCard(props: {
 
   const onKeyDownRef = useRef<(e: KeyboardEvent) => void>(() => {});
   onKeyDownRef.current = (e: KeyboardEvent) => {
+    if (!isQuestion || !active || off) return;
     if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     if (document.querySelector('[role="dialog"], .scrim')) return;
 
@@ -161,12 +162,11 @@ export function PromptCard(props: {
     }
   };
 
-  useEffect(() => {
-    if (!isQuestion || !active || off) return;
+  useLayoutEffect(() => {
     const handler = (e: KeyboardEvent) => onKeyDownRef.current(e);
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [isQuestion, active, off]);
+  }, []);
 
   // The card's last line: a hint on the left, then Dismiss, then the card's own Submit when it has one.
   const foot = (hint?: string, submit?: ReactNode) => (

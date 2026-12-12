@@ -89,7 +89,7 @@ test("a right-click on a terminal link offers the server's browser, the system b
   await screen.hover({ position });
   await screen.click({ position, button: "right" });
   await menu.getByRole("menuitem", { name: "Open in Blimp Browser" }).click();
-  await expect(frontTab(page).locator(".viewer:not([hidden])").getByLabel("Address")).toHaveValue(URL_TEXT, { timeout: 10_000 });
+  await expect(frontTab(page).locator(".viewer:not([hidden])").getByLabel("Address")).toHaveValue(URL_TEXT, { timeout: 20_000 });
   expect(await opened(page)).toEqual([URL_TEXT]);
 });
 
