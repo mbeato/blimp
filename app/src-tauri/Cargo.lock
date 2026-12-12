@@ -272,7 +272,7 @@ dependencies = [
 
 [[package]]
 name = "blimp"
-version = "0.3.45"
+version = "0.3.46"
 dependencies = [
  "serde",
  "serde_json",
