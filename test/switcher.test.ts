@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HttpError } from "../src/files";
 import { agyReplyEvent, codexReplyEvent, handoffText, readNewLines } from "../src/handoff";
-import { type Session } from "../src/sessions";
+import { listSessions, type Session } from "../src/sessions";
 import {
   allSwappingSnapshots,
   cancelSwitch,
@@ -18,7 +19,7 @@ import {
   switchView,
   type SwitchDeps,
 } from "../src/switcher";
-import { readThreads, setThreadEffort, threadEffort } from "../src/threads";
+import { readThreads, setThreadEffort, threadEffort, threadModel } from "../src/threads";
 
 const dirs: string[] = [];
 function tempDir(prefix = "blimp-sw-"): string {
@@ -444,7 +445,10 @@ describe("switcher state machine", () => {
     expect((res as any).mode).toBe("direct");
     expect(env.starts[0].opts.resume).toBeUndefined();
     expect(env.starts[0].opts.run.args).toEqual(["claude", "--model", "sonnet"]);
-    expect(readThreads(env.threadsPath)["proj-100000"]).toBeUndefined();
+    const rec = readThreads(env.threadsPath)["proj-100000"];
+    expect(rec?.segments).toEqual([]);
+    expect(rec?.notices).toBeUndefined();
+    expect(rec?.model?.id).toBe("sonnet");
   });
 
   test("cross-harness Claude -> Antigravity writes handoff, saves ThreadSegment, and starts agy with --prompt-interactive", async () => {
@@ -547,7 +551,10 @@ describe("switcher state machine", () => {
     });
     expect(env.typed).toEqual([]);
     expect(env.starts[0].opts.run.args).toEqual(["agy", "--model", "gemini-4-neon"]);
-    expect(readThreads(env.threadsPath)["proj-100000"]).toBeUndefined();
+    const rec = readThreads(env.threadsPath)["proj-100000"];
+    expect(rec?.segments).toEqual([]);
+    expect(rec?.notices).toBeUndefined();
+    expect(rec?.model?.id).toBe("gemini-4-neon");
   });
 
   test("validates 400 on worker/non-chat/bad target, 409 on working/waiting/overlapping, and returns unchanged", async () => {
@@ -1002,5 +1009,152 @@ describe("switcher state machine", () => {
       'model_reasoning_effort="ultra"',
       envFail.sid,
     ]);
+  });
+
+  test("in-place switch saves threadModel so listSessions supplies it immediately and second switch returns unchanged", async () => {
+    // 1. Claude Opus -> Sonnet with real listSessions as deps.find
+    const envC = setupEnv();
+    const tReply = Date.UTC(2026, 11, 11, 10, 0, 2);
+    const tSwitch = tReply + 5_000;
+    envC.deps.now = () => tSwitch;
+
+    const cRoot = join(envC.root, "blimp-c");
+    mkdirSync(join(cRoot, "status"), { recursive: true });
+    mkdirSync(join(envC.claude, "sessions"), { recursive: true });
+    appendFileSync(
+      envC.transcript!,
+      JSON.stringify({
+        type: "assistant",
+        uuid: "a-usage",
+        timestamp: new Date(tReply).toISOString(),
+        message: { model: "claude-opus-5-5", usage: { input_tokens: 10 }, content: [{ type: "text", text: "with usage" }] },
+      }) + "\n",
+    );
+    const cMemo = join(cRoot, "session-kinds.json");
+    const cConv = join(cRoot, "session-conversations.json");
+    writeFileSync(cMemo, JSON.stringify({ "proj-100000": "claude" }));
+    writeFileSync(cConv, JSON.stringify({ "proj-100000": envC.sid }));
+    writeFileSync(join(envC.claude, "sessions", "501.json"), JSON.stringify({ sessionId: envC.sid, cwd: envC.proj, status: "idle" }));
+    const zmxClaude = `  name=proj-100000\tpid=501\tclients=0\tcreated=${Math.floor(tReply / 1000) - 60}\tcwd=${envC.proj}\tcmd=claude`;
+
+    const findClaude = () =>
+      listSessions(
+        envC.claude,
+        zmxClaude,
+        join(cRoot, "status"),
+        cMemo,
+        {},
+        { since: 0, seen: {} },
+        {},
+        true,
+        false,
+        {},
+        {},
+        envC.agy,
+        cConv,
+        join(cRoot, "markers.json"),
+        envC.deps.kindsFile!,
+        {},
+        envC.threadsPath,
+      ).find((s) => s.name === "proj-100000");
+
+    envC.deps.find = async () => findClaude();
+
+    const firstC = await startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, envC.deps);
+    expect(firstC).toMatchObject({ state: "swapping", targetKind: "claude", targetModel: "sonnet", mode: "in-place" });
+    expect(threadModel("proj-100000", envC.threadsPath)).toEqual({ id: "sonnet", at: tSwitch });
+
+    // Before any new reply arrives in transcript, listSessions already reflects Sonnet
+    const listedC = findClaude()!;
+    expect(listedC.model).toBe("sonnet");
+    expect(listedC.pill).toEqual({ harness: "claude", text: "Claude · Sonnet" });
+    expect(listedC.label).toBe("Sonnet");
+
+    // Clicking Sonnet a second time returns unchanged without killing/restarting
+    expect(await startSwitch("proj-100000", { kind: "claude", model: "sonnet" }, envC.deps)).toEqual({ status: "unchanged" });
+    expect(envC.kills).toHaveLength(1);
+    expect(envC.starts).toHaveLength(1);
+
+    // 2. Antigravity Hydrogen -> Neon with real listSessions as deps.find
+    const envA = setupEnv({ agy: true });
+    const aReply = Date.UTC(2026, 11, 11, 10, 0, 2);
+    const aSwitch = aReply + 5_000;
+    envA.deps.now = () => aSwitch;
+
+    // Antigravity reads transcript.jsonl (not transcript_full.jsonl) for model, plus conversation_summaries.db for updatedAt
+    const agyLogs = join(envA.agy, "brain", envA.sid!, ".system_generated", "logs");
+    writeFileSync(join(agyLogs, "transcript.jsonl"), JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-hydrogen-high" }) + "\n");
+    const agyDb = new Database(join(envA.agy, "conversation_summaries.db"));
+    agyDb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        preview TEXT NOT NULL DEFAULT '',
+        workspace_uris TEXT NOT NULL DEFAULT '[]',
+        status TEXT NOT NULL DEFAULT '',
+        last_modified_time TEXT NOT NULL DEFAULT '',
+        parent_conversation_id TEXT NOT NULL DEFAULT '',
+        nesting_depth INTEGER NOT NULL DEFAULT 0,
+        killed INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+    agyDb
+      .prepare("INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, status, last_modified_time) VALUES (?, ?, ?, ?, ?)")
+      .run(envA.sid!, "Agy flow", JSON.stringify([`file://${envA.proj}`]), "CASCADE_RUN_STATUS_IDLE", "2026-12-11 10:00:02.000+00:00");
+    agyDb.close();
+
+    const aRoot = join(envA.root, "blimp-a");
+    mkdirSync(join(aRoot, "status"), { recursive: true });
+    const aMemo = join(aRoot, "session-kinds.json");
+    const aConv = join(aRoot, "session-conversations.json");
+    writeFileSync(aMemo, JSON.stringify({ "proj-100000": "antigravity" }));
+    writeFileSync(aConv, JSON.stringify({ "proj-100000": envA.sid }));
+    const zmxAgy = `  name=proj-100000\tpid=502\tclients=0\tcreated=${Math.floor(aReply / 1000) - 60}\tcwd=${envA.proj}\tcmd=agy`;
+
+    const findAgy = () =>
+      listSessions(
+        envA.claude,
+        zmxAgy,
+        join(aRoot, "status"),
+        aMemo,
+        {},
+        { since: 0, seen: {} },
+        {},
+        true,
+        false,
+        {},
+        {},
+        envA.agy,
+        aConv,
+        join(aRoot, "markers.json"),
+        envA.deps.kindsFile!,
+        {},
+        envA.threadsPath,
+      ).find((s) => s.name === "proj-100000");
+
+    envA.deps.find = async () => findAgy();
+
+    const firstA = await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, envA.deps);
+    expect(firstA).toMatchObject({ state: "swapping", targetKind: "antigravity", targetModel: "gemini-4-neon", mode: "in-place" });
+    expect(threadModel("proj-100000", envA.threadsPath)).toEqual({ id: "gemini-4-neon", at: aSwitch });
+
+    const listedA = findAgy()!;
+    expect(listedA.model).toBe("gemini-4-neon");
+    expect(listedA.pill).toEqual({ harness: "antigravity", text: "AGY · Neon" });
+
+    // Second click on Neon returns unchanged immediately
+    expect(await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, envA.deps)).toEqual({ status: "unchanged" });
+    expect(envA.kills).toHaveLength(1);
+    expect(envA.starts).toHaveLength(1);
+
+    // 3. Switching to a target without a model (custom Claude kind without --model) clears saved threadModel
+    writeFileSync(
+      envC.deps.kindsFile!,
+      JSON.stringify({ kinds: [{ id: "claude-custom", label: "Custom Claude", command: ["claude-custom"], kind: "claude" }] }),
+    );
+    envC.deps.installed = async () => new Set(["claude", "agy", "claude-custom"]);
+    envC.deps.launchFor = async (k, resume) => ({ script: 'exec "$@"', args: ["blimp", k, ...(resume ? ["--resume", resume] : [])] });
+    await startSwitch("proj-100000", { kind: "claude-custom" }, envC.deps);
+    expect(threadModel("proj-100000", envC.threadsPath)).toBeUndefined();
   });
 });

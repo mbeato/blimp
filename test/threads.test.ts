@@ -12,7 +12,9 @@ import {
   recordInPlaceSwitch,
   recordSegment,
   setThreadEffort,
+  setThreadModel,
   threadEffort,
+  threadModel,
   threadTitle,
 } from "../src/threads";
 
@@ -174,6 +176,74 @@ describe("threads persistence and stitching", () => {
       expect(loaded.bad3.effort).toBeUndefined();
       expect(loaded.bad4.effort).toBeUndefined();
       expect(loaded.good.effort).toEqual({ level: "xhigh", at: 5000 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("persists, validates, preserves, and clears threadModel across other thread writes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "blimp-model-"));
+    const file = join(dir, "threads.json");
+    try {
+      // Clearing when no record exists is a no-op and creates no entry.
+      setThreadModel("s-none", undefined, "Title", file);
+      expect(threadModel("s-none", file)).toBeUndefined();
+      expect(readThreads(file)["s-none"]).toBeUndefined();
+
+      // Persists model with timestamp and title.
+      setThreadModel("s1", { id: "sonnet", at: 1000 }, "Task 1", file);
+      expect(threadModel("s1", file)).toEqual({ id: "sonnet", at: 1000 });
+      expect(threadTitle("s1", file)).toBe("Task 1");
+
+      // Preserves model across recordInPlaceNotice, recordInPlaceSwitch, recordSegment, and setThreadEffort (set & clear).
+      recordInPlaceNotice("s1", "Effort set to High", 1100, undefined, file);
+      recordInPlaceSwitch("s1", "Claude · Sonnet", 1200, undefined, file);
+      setThreadEffort("s1", { level: "high", at: 1300 }, undefined, file);
+      expect(threadModel("s1", file)).toEqual({ id: "sonnet", at: 1000 });
+
+      setThreadEffort("s1", undefined, undefined, file);
+      expect(threadModel("s1", file)).toEqual({ id: "sonnet", at: 1000 });
+
+      recordSegment("s1", { kind: "claude", harness: "claude", label: "Claude · Sonnet", endedAt: 2000, switchedTo: "AGY · Neon" }, undefined, file);
+      expect(threadModel("s1", file)).toEqual({ id: "sonnet", at: 1000 });
+
+      // Clears model while preserving title, segments, and notices.
+      setThreadModel("s1", undefined, undefined, file);
+      expect(threadModel("s1", file)).toBeUndefined();
+      expect(readThreads(file)["s1"].title).toBe("Task 1");
+      expect(readThreads(file)["s1"].segments).toHaveLength(1);
+      expect(readThreads(file)["s1"].notices).toHaveLength(2);
+
+      // Clearing model when no other fields exist deletes the record; clearing effort preserves model-only record.
+      setThreadModel("s-only", { id: "gemini-4-neon", at: 3000 }, undefined, file);
+      setThreadEffort("s-only", undefined, undefined, file);
+      expect(threadModel("s-only", file)).toEqual({ id: "gemini-4-neon", at: 3000 });
+      setThreadModel("s-only", undefined, undefined, file);
+      expect(readThreads(file)["s-only"]).toBeUndefined();
+
+      // readThreads ignores malformed model entries when reading from disk.
+      writeFileSync(
+        file,
+        JSON.stringify({
+          bad1: { segments: [], model: "sonnet" },
+          bad2: { segments: [], model: { id: "", at: 1000 } },
+          bad3: { segments: [], model: { id: "   ", at: 1000 } },
+          bad4: { segments: [], model: { id: "sonnet", at: "1000" } },
+          bad5: { segments: [], model: { id: "sonnet", at: null } },
+          bad6: { segments: [], model: ["sonnet", 1000] },
+          bad7: { segments: [], model: { id: 123, at: 1000 } },
+          good: { segments: [], model: { id: "gemini-4-neon", at: 5000 } },
+        }),
+      );
+      const loaded = readThreads(file);
+      expect(loaded.bad1.model).toBeUndefined();
+      expect(loaded.bad2.model).toBeUndefined();
+      expect(loaded.bad3.model).toBeUndefined();
+      expect(loaded.bad4.model).toBeUndefined();
+      expect(loaded.bad5.model).toBeUndefined();
+      expect(loaded.bad6.model).toBeUndefined();
+      expect(loaded.bad7.model).toBeUndefined();
+      expect(loaded.good.model).toEqual({ id: "gemini-4-neon", at: 5000 });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -1177,3 +1177,216 @@ describe("live Codex sessions: auto-detection, codexSummary enrichment, and thre
     }
   });
 });
+
+describe("saved threadModel in listSessions", () => {
+  test("immediately shows switched model and pill when savedModel.at >= replyAt (Claude, GLM, Antigravity, Codex) and yields to newer replies", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-saved-model-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      mkdirSync(join(home, "projects", "-home-u-proj"), { recursive: true });
+      const agyDir = join(home, "antigravity");
+      const codexDataDir = join(home, "codex");
+      mkdirSync(codexDataDir, { recursive: true });
+
+      const t1 = Date.UTC(2026, 11, 10, 10, 0, 0);
+      const tSwitch = t1 + 10_000;
+      const tNewReply = t1 + 20_000;
+
+      // 1. Claude session with reply at t1 and newer process info.updatedAt (restarted)
+      const cSid = "11111111-1111-1111-1111-111111111111";
+      const cLog = join(home, "projects", "-home-u-proj", `${cSid}.jsonl`);
+      writeFileSync(join(home, "sessions", "101.json"), JSON.stringify({ sessionId: cSid, cwd: home, status: "idle", updatedAt: tSwitch + 1000 }));
+      writeFileSync(
+        cLog,
+        JSON.stringify({
+          type: "assistant",
+          uuid: "ca1",
+          timestamp: new Date(t1).toISOString(),
+          message: { model: "claude-opus-5-5", usage: { input_tokens: 10 }, content: [{ type: "text", text: "old reply" }] },
+        }) + "\n",
+      );
+
+      // 2. Claude session with no reply yet (uses info.updatedAt fallback)
+      const cfSid = "22222222-2222-2222-2222-222222222222";
+      const cfLog = join(home, "projects", "-home-u-proj", `${cfSid}.jsonl`);
+      writeFileSync(join(home, "sessions", "102.json"), JSON.stringify({ sessionId: cfSid, cwd: home, status: "idle", updatedAt: t1 }));
+      writeFileSync(cfLog, JSON.stringify({ type: "user", uuid: "fu1", timestamp: new Date(t1).toISOString(), message: { content: "hi" } }) + "\n");
+
+      // 3. GLM session with reply at t1
+      const gSid = "33333333-3333-3333-3333-333333333333";
+      const gLog = join(home, "projects", "-home-u-proj", `${gSid}.jsonl`);
+      writeFileSync(join(home, "sessions", "103.json"), JSON.stringify({ sessionId: gSid, cwd: home, status: "idle" }));
+      writeFileSync(
+        gLog,
+        JSON.stringify({
+          type: "assistant",
+          uuid: "ga1",
+          timestamp: new Date(t1).toISOString(),
+          message: { model: "GLM-5.3", usage: { input_tokens: 10 }, content: [{ type: "text", text: "glm reply" }] },
+        }) + "\n",
+      );
+
+      // 4. Antigravity session updated at t1 with gemini-4-hydrogen-high
+      const aSid = "44444444-4444-4444-4444-444444444444";
+      makeAgyFixture(agyDir, [
+        { id: aSid, title: "Agy task", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: "2026-12-10 10:00:00.000+00:00", model: "gemini-4-hydrogen-high" },
+      ]);
+
+      // 5. Codex session updated at t1 with gpt-6.2-astra
+      const xSid = "019c0000-0000-7000-8000-000000000099";
+      const db = new Database(join(codexDataDir, "state_5.sqlite"));
+      db.exec(`
+        CREATE TABLE threads (
+          id TEXT PRIMARY KEY,
+          rollout_path TEXT,
+          cwd TEXT,
+          title TEXT,
+          model TEXT,
+          reasoning_effort TEXT,
+          tokens_used INTEGER,
+          created_at_ms INTEGER,
+          updated_at_ms INTEGER,
+          archived INTEGER DEFAULT 0
+        );
+      `);
+      db.prepare(
+        "INSERT INTO threads (id, cwd, title, model, reasoning_effort, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?)",
+      ).run(xSid, home, "Codex task", "gpt-6.2-astra", "high", t1);
+      db.close();
+
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(
+        memoFile,
+        JSON.stringify({
+          "c-1": "claude",
+          "c-fresh": "claude",
+          "g-1": "claude-glm",
+          "a-1": "antigravity",
+          "x-1": "codex",
+        }),
+      );
+      const convMemoFile = join(home, "session-conversations.json");
+      writeFileSync(convMemoFile, JSON.stringify({ "a-1": aSid, "x-1": xSid }));
+
+      const threadsPath = join(home, "threads.json");
+      const { setThreadModel } = await import("../src/threads");
+      setThreadModel("c-1", { id: "sonnet", at: tSwitch }, undefined, threadsPath);
+      setThreadModel("c-fresh", { id: "haiku", at: t1 }, undefined, threadsPath); // boundary: savedModel.at === replyAt
+      setThreadModel("g-1", { id: "GLM-5.3-Flash", at: tSwitch }, undefined, threadsPath);
+      setThreadModel("a-1", { id: "gemini-4-neon", at: tSwitch }, undefined, threadsPath);
+      setThreadModel("x-1", { id: "gpt-6-luna", at: tSwitch }, undefined, threadsPath);
+
+      const createdSec = Math.floor(t1 / 1000) - 60;
+      const zmxOut = [
+        `  name=c-1\tpid=101\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=claude`,
+        `  name=c-fresh\tpid=102\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=claude`,
+        `  name=g-1\tpid=103\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=claude`,
+        `  name=a-1\tpid=104\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=agy`,
+        `  name=x-1\tpid=105\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+      ].join("\n");
+
+      const { listSessions } = await import("../src/sessions");
+      const runList = () =>
+        Object.fromEntries(
+          listSessions(
+            home,
+            zmxOut,
+            join(home, "status"),
+            memoFile,
+            {},
+            { since: 0, seen: {} },
+            {},
+            true,
+            false,
+            {},
+            {},
+            agyDir,
+            convMemoFile,
+            join(home, "markers.json"),
+            join(home, "no-kinds.json"),
+            {},
+            threadsPath,
+            codexDataDir,
+          ).map((s) => [s.name, s]),
+        );
+
+      const beforeReply = runList();
+      expect(beforeReply["c-1"]).toMatchObject({
+        model: "sonnet",
+        pill: { harness: "claude", text: "Claude · Sonnet" },
+        label: "Sonnet",
+      });
+      expect(beforeReply["c-fresh"]).toMatchObject({
+        model: "haiku",
+        pill: { harness: "claude", text: "Claude · Haiku" },
+        label: "Haiku",
+      });
+      expect(beforeReply["g-1"]).toMatchObject({
+        model: "GLM-5.3-Flash",
+        pill: { harness: "glm", text: "GLM 5.3-Flash" },
+        label: "GLM",
+      });
+      expect(beforeReply["a-1"]).toMatchObject({
+        model: "gemini-4-neon",
+        pill: { harness: "antigravity", text: "AGY · Neon" },
+        label: "Antigravity",
+      });
+      expect(beforeReply["x-1"]).toMatchObject({
+        model: "gpt-6-luna",
+        pill: { harness: "codex", text: "Codex · GPT-6-Luna" },
+        label: "Codex",
+      });
+
+      // Now newer replies arrive (replyAt > savedModel.at) for Claude, GLM, Antigravity, and Codex.
+      appendFileSync(
+        cLog,
+        JSON.stringify({
+          type: "assistant",
+          uuid: "ca2",
+          timestamp: new Date(tNewReply).toISOString(),
+          message: { model: "claude-haiku-4-5", usage: { input_tokens: 12 }, content: [{ type: "text", text: "new reply" }] },
+        }) + "\n",
+      );
+      appendFileSync(
+        gLog,
+        JSON.stringify({
+          type: "assistant",
+          uuid: "ga2",
+          timestamp: new Date(tNewReply).toISOString(),
+          message: { model: "GLM-5.3", usage: { input_tokens: 12 }, content: [{ type: "text", text: "new glm reply" }] },
+        }) + "\n",
+      );
+      makeAgyFixture(agyDir, [
+        { id: aSid, title: "Agy task", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: "2026-12-10 10:00:20.000+00:00", model: "gemini-4-carbon-low" },
+      ]);
+      const db2 = new Database(join(codexDataDir, "state_5.sqlite"));
+      db2.prepare("UPDATE threads SET model = ?, updated_at_ms = ? WHERE id = ?").run("gpt-6.1-terra", tNewReply, xSid);
+      db2.close();
+
+      const afterReply = runList();
+      expect(afterReply["c-1"]).toMatchObject({
+        model: "claude-haiku-4-5",
+        pill: { harness: "claude", text: "Claude · Haiku" },
+        label: "Haiku",
+      });
+      expect(afterReply["g-1"]).toMatchObject({
+        model: "GLM-5.3",
+        pill: { harness: "glm", text: "GLM 5.3" },
+        label: "GLM",
+      });
+      expect(afterReply["a-1"]).toMatchObject({
+        model: "gemini-4-carbon-low",
+        pill: { harness: "antigravity", text: "AGY · Carbon" },
+        label: "Antigravity",
+      });
+      expect(afterReply["x-1"]).toMatchObject({
+        model: "gpt-6.1-terra",
+        pill: { harness: "codex", text: "Codex · GPT-6.1 Terra" },
+        label: "Codex",
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

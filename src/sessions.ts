@@ -515,7 +515,15 @@ export function listSessions(
     const customEntry = custom.find((c) => c.id === kind);
     const agyModel = isAgy ? (agy?.model ?? (customEntry ? customKindModel(customEntry.command) : undefined)) : undefined;
     const codexModel = isCodex ? cx?.model : undefined;
-    const pill = pillFor(kind, isAgy ? agyModel : isCodex ? codexModel : act?.model, custom, glm.model);
+    const savedModel = isClaude || isAgy || isCodex ? threads[z.name]?.model : undefined;
+    const replyAt = isAgy
+      ? agy?.updatedAt || 0
+      : isCodex
+        ? cx?.updatedAt || 0
+        : scan?.replied || (typeof info.updatedAt === "number" ? info.updatedAt : 0);
+    const transcriptModel = isAgy ? agyModel : isCodex ? codexModel : act?.model;
+    const effectiveModel = savedModel && savedModel.at >= replyAt ? savedModel.id : transcriptModel;
+    const pill = pillFor(kind, effectiveModel, custom, glm.model);
 
     // Markers attach by sessionId when present (auto-promoting name:<zmx>), else name:<zmx>.
     const nameKey = `name:${z.name}`;
@@ -563,8 +571,8 @@ export function listSessions(
       ...(chatable(harness) && kind !== "codex-login" && { chat: true as const }),
       pill,
       ...(marker && { marker }),
-      // Claude Code's row shows its model once it has replied; other kinds keep their kind's label.
-      label: kind === "claude" && act?.model ? modelLabel(act.model) : kindLabel(kind, custom),
+      // Claude Code's row shows its model once it has replied (or switched); other kinds keep their kind's label.
+      label: kind === "claude" && effectiveModel ? modelLabel(effectiveModel) : kindLabel(kind, custom),
       dir: listed,
       // The folder Claude is really in, when that isn't dir: its own worktree (handoff, show tool, chat).
       ...(cwd && cwd !== listed && { cwd }),
@@ -581,8 +589,7 @@ export function listSessions(
       ...(agyWait && { note: { status: "question" as const, text: antigravityPendingText(agyWait), at: st.stateSince ?? Date.now() } }),
       ...(agyTrust && { note: { status: "question" as const, text: ANTIGRAVITY_TRUST_NOTE, at: z.created * 1000 } }),
       ...act,
-      ...(isAgy && agyModel && { model: agyModel }),
-      ...(isCodex && codexModel && { model: codexModel }),
+      ...(effectiveModel && { model: effectiveModel }),
       ...(codexContext && { context: codexContext }),
       ...(effort && { effort }),
       ...handoffLinks(handoffs, z.name, z.created),

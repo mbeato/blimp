@@ -35,7 +35,16 @@ import {
   transcriptPath,
   zmxListAsync,
 } from "./sessions";
-import { recordInPlaceNotice, recordInPlaceSwitch, recordSegment, setThreadEffort, threadEffort, threadSegmentCount } from "./threads";
+import {
+  recordInPlaceNotice,
+  recordInPlaceSwitch,
+  recordSegment,
+  setThreadEffort,
+  setThreadModel,
+  threadEffort,
+  threadModel,
+  threadSegmentCount,
+} from "./threads";
 import { Asking, release, typeInto, typist } from "./typing";
 import { agyFamily } from "./usage/scan";
 
@@ -282,8 +291,10 @@ async function performSwap(ctx: SwapContext): Promise<SwitchView> {
     mode,
   };
   const prevEffort = threadEffort(name, deps.threadsFile)?.level ?? s.effort;
+  const prevModel = s.model ?? threadModel(name, deps.threadsFile)?.id;
   const snapshot: Session = {
     ...s,
+    ...(prevModel && { model: prevModel }),
     ...(prevEffort && { effort: prevEffort }),
     state: "working",
     switch: swappingView,
@@ -324,9 +335,9 @@ async function performSwap(ctx: SwapContext): Promise<SwitchView> {
       try {
         const recoveryOpts: LaunchOptions =
           s.harness === "codex"
-            ? { ...(s.model && { model: s.model }), ...(prevEffort && { effort: prevEffort }), overrideModelOnResume: true }
-            : s.kind === "claude-glm" && s.model
-              ? { model: s.model, overrideModelOnResume: true }
+            ? { ...(prevModel && { model: prevModel }), ...(prevEffort && { effort: prevEffort }), overrideModelOnResume: true }
+            : s.kind === "claude-glm" && prevModel
+              ? { model: prevModel, overrideModelOnResume: true }
               : {};
         const recoveryRun = await deps.launchFor(s.kind, s.sessionId, deps.home, deps.kindsFile, undefined, recoveryOpts);
         await deps.startSession(dir, {
@@ -385,6 +396,7 @@ async function performSwap(ctx: SwapContext): Promise<SwitchView> {
     );
   }
   setThreadEffort(name, target.effort ? { level: target.effort, at: endedAt } : undefined, title, deps.threadsFile);
+  setThreadModel(name, target.model ? { id: target.model, at: endedAt } : undefined, title, deps.threadsFile);
 
   active.delete(name);
   bumpRevision(name);

@@ -28,11 +28,17 @@ export type ThreadEffort = {
   at: number;
 };
 
+export type ThreadModel = {
+  id: string;
+  at: number;
+};
+
 export type ThreadRecord = {
   title?: string;
   segments: ThreadSegment[];
   notices?: ThreadNotice[];
   effort?: ThreadEffort;
+  model?: ThreadModel;
 };
 
 export type ThreadsFile = Record<string, ThreadRecord>;
@@ -57,11 +63,23 @@ export function readThreads(file = threadsFile()): ThreadsFile {
         Number.isFinite(eff.at)
           ? { level: eff.level, at: eff.at }
           : undefined;
+      const mod = (rec as any).model;
+      const validModel =
+        mod &&
+        typeof mod === "object" &&
+        !Array.isArray(mod) &&
+        typeof mod.id === "string" &&
+        mod.id.trim().length > 0 &&
+        typeof mod.at === "number" &&
+        Number.isFinite(mod.at)
+          ? { id: mod.id, at: mod.at }
+          : undefined;
       out[name] = {
         ...(typeof (rec as any).title === "string" && { title: (rec as any).title }),
         segments: (rec as any).segments,
         ...(Array.isArray((rec as any).notices) && (rec as any).notices.length > 0 && { notices: (rec as any).notices }),
         ...(validEffort && { effort: validEffort }),
+        ...(validModel && { model: validModel }),
       };
     }
   } catch {}
@@ -84,6 +102,7 @@ export function recordSegment(name: string, seg: ThreadSegment, title?: string, 
     segments: [...existing.segments, seg],
     ...(existing.notices?.length && { notices: existing.notices }),
     ...(existing.effort && { effort: existing.effort }),
+    ...(existing.model && { model: existing.model }),
   };
   all[name] = next;
   saveThreads(all, file);
@@ -107,6 +126,7 @@ export function recordInPlaceSwitch(
     segments: existing.segments,
     notices,
     ...(existing.effort && { effort: existing.effort }),
+    ...(existing.model && { model: existing.model }),
   };
   all[name] = next;
   saveThreads(all, file);
@@ -115,6 +135,37 @@ export function recordInPlaceSwitch(
 
 export function recordInPlaceNotice(name: string, text: string, at = Date.now(), title?: string, file = threadsFile()): ThreadRecord {
   return recordInPlaceSwitch(name, "", at, title, file, text);
+}
+
+function setThreadField<K extends "effort" | "model">(
+  key: K,
+  name: string,
+  val: ThreadRecord[K] | undefined,
+  title?: string,
+  file = threadsFile(),
+): ThreadRecord {
+  const all = readThreads(file);
+  const existing = all[name];
+  if (!val && !existing) {
+    return { ...(title && { title }), segments: [] };
+  }
+  const base = existing ?? { segments: [] };
+  const next: ThreadRecord = {
+    ...(base.title ? { title: base.title } : title ? { title } : {}),
+    segments: base.segments,
+    ...(base.notices?.length && { notices: base.notices }),
+    ...(base.effort && { effort: base.effort }),
+    ...(base.model && { model: base.model }),
+  };
+  if (val) next[key] = val;
+  else delete next[key];
+  if (!next.title && !next.segments.length && !next.notices?.length && !next.effort && !next.model) {
+    delete all[name];
+  } else {
+    all[name] = next;
+  }
+  saveThreads(all, file);
+  return next;
 }
 
 export function threadEffort(name: string, file = threadsFile()): { level: string; at: number } | undefined {
@@ -127,25 +178,20 @@ export function setThreadEffort(
   title?: string,
   file = threadsFile(),
 ): ThreadRecord {
-  const all = readThreads(file);
-  const existing = all[name];
-  if (!effort && !existing) {
-    return { ...(title && { title }), segments: [] };
-  }
-  const base = existing ?? { segments: [] };
-  const next: ThreadRecord = {
-    ...(base.title ? { title: base.title } : title ? { title } : {}),
-    segments: base.segments,
-    ...(base.notices?.length && { notices: base.notices }),
-    ...(effort && { effort }),
-  };
-  if (!next.title && !next.segments.length && !next.notices?.length && !next.effort) {
-    delete all[name];
-  } else {
-    all[name] = next;
-  }
-  saveThreads(all, file);
-  return next;
+  return setThreadField("effort", name, effort, title, file);
+}
+
+export function threadModel(name: string, file = threadsFile()): { id: string; at: number } | undefined {
+  return readThreads(file)[name]?.model;
+}
+
+export function setThreadModel(
+  name: string,
+  model: { id: string; at: number } | undefined,
+  title?: string,
+  file = threadsFile(),
+): ThreadRecord {
+  return setThreadField("model", name, model, title, file);
 }
 
 export function forgetThread(name: string, file = threadsFile()): void {
