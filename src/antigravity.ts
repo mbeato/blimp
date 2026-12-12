@@ -245,6 +245,7 @@ const SUMMARY_CACHE_MAX = 256;
 const RACY_CLEAN_MS = 50;
 type CachedAgySummary = Omit<AntigravitySummary, "model">;
 const summaryCache = new Map<string, CachedAgySummary | undefined>();
+const rootIdCache = new Map<string, string>();
 
 function fileStamp(path: string, now: number): { stamp: string; cacheable: boolean } | undefined {
   try {
@@ -307,6 +308,53 @@ export function antigravitySummary(conversationId: string, dir = antigravityDir(
   if (!base) return undefined;
   const model = antigravityModel(base.sessionId, dir);
   return { ...base, dirs: [...base.dirs], ...(model && { model }) };
+}
+
+// Walks parent links in conversation_summaries.db to find the root conversation ID for a subagent.
+export function antigravityRootId(conversationId: string, dir = antigravityDir()): string {
+  if (!conversationId) return conversationId;
+  const dbPath = join(dir, "conversation_summaries.db");
+  const st = dbStamp(dbPath);
+  if (!st) return conversationId;
+  const key = `${dbPath}\0${st.stamp}\0${conversationId}`;
+  if (rootIdCache.has(key)) {
+    const cached = rootIdCache.get(key)!;
+    rootIdCache.delete(key);
+    rootIdCache.set(key, cached);
+    return cached;
+  }
+  let ok = false;
+  const root = withDb(dir, conversationId, (db) => {
+    let cur = conversationId;
+    const seen = new Set<string>([cur]);
+    for (let i = 0; i < 16; i++) {
+      let parent = "";
+      try {
+        const row = db
+          .query("SELECT parent_conversation_id FROM conversation_summaries WHERE conversation_id = ? LIMIT 1")
+          .get(cur) as { parent_conversation_id?: unknown } | null;
+        if (typeof row?.parent_conversation_id === "string") parent = row.parent_conversation_id.trim();
+      } catch {}
+      if (!parent) {
+        try {
+          const row = db
+            .query("SELECT parent_id FROM conversation_parents WHERE conversation_id = ? LIMIT 1")
+            .get(cur) as { parent_id?: unknown } | null;
+          if (typeof row?.parent_id === "string") parent = row.parent_id.trim();
+        } catch {}
+      }
+      if (!parent || seen.has(parent)) break;
+      seen.add(parent);
+      cur = parent;
+    }
+    ok = true;
+    return cur;
+  });
+  if (ok && st.cacheable) {
+    if (rootIdCache.size >= SUMMARY_CACHE_MAX) rootIdCache.delete(rootIdCache.keys().next().value!);
+    rootIdCache.set(key, root);
+  }
+  return root;
 }
 
 const TOP_LEVEL_SQL = `

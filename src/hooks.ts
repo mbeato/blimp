@@ -10,6 +10,7 @@
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { antigravityDir, antigravityRootId } from "./antigravity";
 import { codexAutoApproves, codexDir } from "./codex";
 import { promptFromHook } from "./prompt";
 import { blimpDir, claudeDir, isSafeName } from "./sessions";
@@ -135,6 +136,7 @@ export function writeHookStatus(
   codex = false,
   loginNote = join(dirname(statusDir), "auth-success.json"), // read by accounts/store.ts readLoginNote
   codexDataDir = codexDir(),
+  agyDir = antigravityDir(),
 ) {
   let ev: any;
   try {
@@ -166,6 +168,8 @@ export function writeHookStatus(
   // Codex has no Notification event or question tool to tell apart.
   if (!codex && ev.hook_event_name === "Notification" && !WAITING_NOTIFICATIONS.includes(ev.notification_type)) return;
   if (!codex && ev.hook_event_name === "PreToolUse" && ev.tool_name !== MATCHERS.PreToolUse) return;
+  // Antigravity subagents share ZMX_SESSION with their parent; ignore their hooks so they don't hijack sessionId or state.
+  if (!codex && typeof ev.session_id === "string" && ev.session_id && antigravityRootId(ev.session_id, agyDir) !== ev.session_id) return;
   mkdirSync(statusDir, { recursive: true, mode: 0o700 });
   const file = join(statusDir, `${session}.json`);
   // What Claude asks, for the phone. The Notification that follows a permission prompt seconds

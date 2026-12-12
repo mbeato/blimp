@@ -23,7 +23,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
-import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
+import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravityRootId, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
 import { codexAutoApproves, codexDir, codexFindSessionForCwd, codexSummary, codexTranscriptPath } from "./codex";
 import { type Handoffs, type HandoffView, handoffLinks, readHandoffs } from "./handoff";
@@ -483,7 +483,8 @@ export async function warmSessionScreens(
     }
 
     if (isAgy) {
-      const sessionId = hookSessionId ?? convMemo[z.name];
+      const rawSessionId = hookSessionId ?? convMemo[z.name];
+      const sessionId = rawSessionId ? antigravityRootId(rawSessionId, agyDir) : undefined;
       if (sessionId) {
         const agy = antigravitySummary(sessionId, agyDir);
         const agyWait = agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
@@ -556,12 +557,17 @@ export function listSessions(
     const isCodex = harness === "codex" && kind !== "codex-login";
     const hookFresh = typeof hook.at === "number" && hook.at >= z.created * 1000;
     const hookSessionId = hookFresh && typeof hook.sessionId === "string" && hook.sessionId ? (hook.sessionId as string) : undefined;
+    const agyHookRoot = isAgy && hookSessionId ? antigravityRootId(hookSessionId, agyDir) : undefined;
+    const hookFromAgySubagent = isAgy && !!hookSessionId && agyHookRoot !== hookSessionId;
+    const effectiveHook = hookFromAgySubagent ? {} : hook;
+    const effectiveHookFresh = hookFresh && !hookFromAgySubagent;
     const matchedCodex =
       isCodex && !(hookSessionId ?? convMemo[z.name]) && z.dir
         ? codexFindSessionForCwd(z.dir, z.created * 1000, codexDataDir)
         : undefined;
+    const rawAgySessionId = isAgy ? (agyHookRoot ?? convMemo[z.name]) : undefined;
     const sessionId: string | undefined = isAgy
-      ? (hookSessionId ?? convMemo[z.name])
+      ? (rawAgySessionId ? antigravityRootId(rawAgySessionId, agyDir) : undefined)
       : isCodex
         ? (hookSessionId ?? convMemo[z.name] ?? matchedCodex?.id)
         : (info.sessionId ?? hookSessionId ?? convMemo[z.name]);
@@ -585,12 +591,12 @@ export function listSessions(
 
     // A trust question waits from the session's start: it's the first thing Claude shows.
     const trust = !info.sessionId && z.pid > 0 && (isClaude || /\bclaude\b/.test(z.cmd)) ? trustFor(z.name) : undefined;
-    let st = trust ? { state: "waiting" as const, stateSince: z.created * 1000 } : deriveState(isCodex ? {} : info, hook, z.created);
+    let st = trust ? { state: "waiting" as const, stateSince: z.created * 1000 } : deriveState(isCodex ? {} : info, effectiveHook, z.created);
     if (
       isCodex &&
       st.state === "waiting" &&
-      hookFresh &&
-      hook.event === "PermissionRequest" &&
+      effectiveHookFresh &&
+      effectiveHook.event === "PermissionRequest" &&
       (cx?.approvalPolicy === "never" ||
         cx?.approvalsReviewer === "auto_review" ||
         (!cx?.approvalsReviewer && codexAutoApproves(codexTranscript, codexDataDir)))
@@ -603,7 +609,7 @@ export function listSessions(
     }
     // agy fires no Stop hook after a refused command or Esc: its hook still says working while the conversation went
     // IDLE after it. A prompt just sent has a hook newer than the conversation's last change, and stays working.
-    if (isAgy && st.state === "working" && hookFresh && agy?.status === "CASCADE_RUN_STATUS_IDLE" && agy.updatedAt > (hook.at as number))
+    if (isAgy && st.state === "working" && effectiveHookFresh && agy?.status === "CASCADE_RUN_STATUS_IDLE" && agy.updatedAt > (effectiveHook.at as number))
       st = { state: "done", stateSince: agy.updatedAt };
     // Hooks agy runs (a plugin can send it blimpd's) report no wait. Its own log says when it waits on an approval or a question (antigravity.ts),
     // while its conversation stays RUNNING; an answer, Esc, a new prompt or the process ending ends it, and a
@@ -615,18 +621,18 @@ export function listSessions(
     // says agy got past it in this session: a fresh hook (none fires while it asks) or its conversation changed since
     // the session began. Either one, and the folder blimpd checked wasn't what agy asked about (agy typed in a shell
     // elsewhere, a list edited by hand): no wait.
-    const agyPast = hookFresh || (agy?.updatedAt ?? 0) > z.created * 1000;
+    const agyPast = effectiveHookFresh || (agy?.updatedAt ?? 0) > z.created * 1000;
     const agyTrust = isAgy && !agyPast && !!z.dir && antigravityTrusts(z.dir, agyDir) === false;
     if (agyTrust) st = { state: "waiting", stateSince: z.created * 1000 };
 
     // Only the hook knows what's asked. Claude's own status file may be the newer of the two, so
     // don't require the hook to be what set the state, only that both say waiting.
-    const asked = !trust && st.state === "waiting" && hook.state === "waiting" && hookFresh ? promptFor(z.name, hook) : undefined;
+    const asked = !trust && st.state === "waiting" && effectiveHook.state === "waiting" && effectiveHookFresh ? promptFor(z.name, effectiveHook) : undefined;
     const agyAsk = agyWait && !agyTrust && sessionId ? agyPromptFor(z.name, agyWait, sessionId, agyDir) : undefined;
     // The wait began when blimpd first saw it, the same moment as its prompt's at: a notification keyed on the wait
     // (push/rule.ts) is the same one before and after the card's choices are read off the screen.
     if (agyAsk) st = { state: "waiting", stateSince: agyAsk.at };
-    const prompt = trust ? { ...trust, at: z.created * 1000 } : asked ? { ...asked, at: hook.at as number } : agyAsk?.prompt;
+    const prompt = trust ? { ...trust, at: z.created * 1000 } : asked ? { ...asked, at: effectiveHook.at as number } : agyAsk?.prompt;
     // A run is listed with its Claude session's folder (it may run in a worktree of it), titled by its command.
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
     const act = file && activity ? sessionActivity(file, effectiveKind(kind, custom), Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;
@@ -656,11 +662,11 @@ export function listSessions(
     const marker = shownMarker(storedMarker);
 
     const updatedAt = isAgy
-      ? Math.max(agy?.updatedAt || 0, hookFresh ? (hook.at as number) : 0) || undefined
+      ? Math.max(agy?.updatedAt || 0, effectiveHookFresh ? (effectiveHook.at as number) : 0) || undefined
       : isCodex
-        ? Math.max(cx?.updatedAt || 0, hookFresh ? (hook.at as number) : 0) || undefined
+        ? Math.max(cx?.updatedAt || 0, effectiveHookFresh ? (effectiveHook.at as number) : 0) || undefined
         : info.updatedAt;
-    const limit = limitStop(hook, z.created);
+    const limit = limitStop(effectiveHook, z.created);
     const listed = sessionDir(isCodex ? undefined : info.cwd, z.dir || agy?.dirs[0] || cx?.cwd || "");
     const cwd = !isCodex && info.cwd ? realDir(info.cwd) : undefined;
 

@@ -558,7 +558,7 @@ describe("transcriptTitle (incremental)", () => {
   });
 });
 
-function makeAgyFixture(agyDir: string, rows: { id: string; title?: string; status?: string; updatedAt?: string; model?: string; dir?: string }[]) {
+function makeAgyFixture(agyDir: string, rows: { id: string; title?: string; status?: string; updatedAt?: string; model?: string; dir?: string; parentId?: string; depth?: number; killed?: number }[]) {
   mkdirSync(agyDir, { recursive: true });
   const dbPath = join(agyDir, "conversation_summaries.db");
   rmSync(dbPath, { force: true });
@@ -577,11 +577,11 @@ function makeAgyFixture(agyDir: string, rows: { id: string; title?: string; stat
     );
   `);
   const stmt = db.prepare(`
-    INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, status, last_modified_time)
-    VALUES (?, ?, ?, ?, ?)
+    INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, status, last_modified_time, parent_conversation_id, nesting_depth, killed)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `);
   for (const r of rows) {
-    stmt.run(r.id, r.title ?? "", JSON.stringify(r.dir ? [`file://${r.dir}`] : []), r.status ?? "", r.updatedAt ?? "");
+    stmt.run(r.id, r.title ?? "", JSON.stringify(r.dir ? [`file://${r.dir}`] : []), r.status ?? "", r.updatedAt ?? "", r.parentId ?? "", r.depth ?? 0, r.killed ?? 0);
     if (r.model) {
       const logs = join(agyDir, "brain", r.id, ".system_generated", "logs");
       mkdirSync(logs, { recursive: true });
@@ -1001,6 +1001,113 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
       expect(byName["t-hook"].note).toBeUndefined();
       expect(byName["t-conv"]).toMatchObject({ state: "done", sessionId: conv });
       expect(byName["t-conv"].note).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("stale subagent hook on disk resolves back to root Neon conversation, title, pill, and DB state (including nested depth-2 and convMemo fallback)", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-sub-focus-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const agyDir = join(home, "antigravity");
+      const rootId = "11111111-0000-0000-0000-000000000001";
+      const sub1Id = "22222222-0000-0000-0000-000000000002";
+      const sub2Id = "33333333-0000-0000-0000-000000000003";
+      const tRoot = "2026-12-09 20:05:00.000+00:00";
+      const tSub1 = "2026-12-09 20:06:00.000+00:00";
+      const tSub2 = "2026-12-09 20:07:00.000+00:00";
+
+      makeAgyFixture(agyDir, [
+        { id: rootId, title: "Main Neon task", status: "CASCADE_RUN_STATUS_RUNNING", updatedAt: tRoot, model: "gemini-4-neon-high" },
+        { id: sub1Id, title: "", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: tSub1, model: "gemini-4-hydrogen-high", parentId: rootId, depth: 1 },
+        { id: sub2Id, title: "", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: tSub2, model: "gemini-3-flash", parentId: sub1Id, depth: 2 },
+      ]);
+
+      const memoFile = join(home, "session-kinds.json");
+      writeFileSync(memoFile, JSON.stringify({ "agy-d1": "antigravity", "agy-d2": "antigravity", "agy-memo": "antigravity" }));
+      const convMemoFile = join(home, "session-conversations.json");
+      // agy-d1 and agy-d2 have no convMemo entry; agy-memo falls back to convMemo
+      writeFileSync(convMemoFile, JSON.stringify({ "agy-memo": sub1Id }));
+
+      const createdSec = Math.floor(Date.parse("2026-12-09T20:00:00.000Z") / 1000);
+      const subHookAt = Date.parse("2026-12-09T20:06:30.000Z");
+      // Depth-1 helper wrote a Stop/done hook onto agy-d1's status file while root Neon is still RUNNING
+      writeFileSync(join(home, "status", "agy-d1.json"), JSON.stringify({ state: "done", at: subHookAt, since: subHookAt, sessionId: sub1Id, event: "Stop" }));
+      // Depth-2 helper wrote a Stop/done hook onto agy-d2's status file
+      writeFileSync(join(home, "status", "agy-d2.json"), JSON.stringify({ state: "done", at: subHookAt + 1000, since: subHookAt + 1000, sessionId: sub2Id, event: "Stop" }));
+
+      const zmxOut = [
+        `  name=agy-d1\tpid=71\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=agy`,
+        `  name=agy-d2\tpid=72\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=agy`,
+        `  name=agy-memo\tpid=73\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=agy --resume ${rootId}`,
+      ].join("\n");
+
+      const { listSessions } = await import("../src/sessions");
+      const list = listSessions(
+        home,
+        zmxOut,
+        join(home, "status"),
+        memoFile,
+        {},
+        { since: 0, seen: {} },
+        {},
+        true,
+        false,
+        {},
+        {},
+        agyDir,
+        convMemoFile,
+        join(home, "markers.json"),
+        join(home, "kinds.json"),
+      );
+      const byName = Object.fromEntries(list.map((s) => [s.name, s]));
+
+      for (const name of ["agy-d1", "agy-d2", "agy-memo"]) {
+        expect(byName[name]).toMatchObject({
+          sessionId: rootId,
+          title: "Main Neon task",
+          model: "gemini-4-neon-high",
+          pill: { harness: "antigravity", text: "AGY · Neon" },
+          state: "working",
+          stateSince: Date.parse("2026-12-09T20:05:00.000Z"),
+          updatedAt: Date.parse("2026-12-09T20:05:00.000Z"),
+        });
+      }
+
+      // Once root conversation goes IDLE, state becomes done (even if subagent hook on disk had said working)
+      makeAgyFixture(agyDir, [
+        { id: rootId, title: "Main Neon task", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: "2026-12-09 20:08:00.000+00:00", model: "gemini-4-neon-high" },
+        { id: sub1Id, title: "", status: "CASCADE_RUN_STATUS_RUNNING", updatedAt: tSub1, model: "gemini-4-hydrogen-high", parentId: rootId, depth: 1 },
+      ]);
+      writeFileSync(join(home, "status", "agy-d1.json"), JSON.stringify({ state: "working", at: Date.parse("2026-12-09T20:09:00.000Z"), sessionId: sub1Id, event: "PostToolUse" }));
+      const after = listSessions(
+        home,
+        zmxOut,
+        join(home, "status"),
+        memoFile,
+        {},
+        { since: 0, seen: {} },
+        {},
+        true,
+        false,
+        {},
+        {},
+        agyDir,
+        convMemoFile,
+        join(home, "markers.json"),
+        join(home, "kinds.json"),
+      );
+      const byNameAfter = Object.fromEntries(after.map((s) => [s.name, s]));
+      expect(byNameAfter["agy-d1"]).toMatchObject({
+        sessionId: rootId,
+        title: "Main Neon task",
+        model: "gemini-4-neon-high",
+        pill: { harness: "antigravity", text: "AGY · Neon" },
+        state: "done",
+        stateSince: Date.parse("2026-12-09T20:08:00.000Z"),
+      });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -1702,6 +1809,56 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
     } finally {
       spawnSpy.mockRestore();
       syncSpy.mockRestore();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(home, { recursive: true, force: true });
+      rmSync(zDir, { recursive: true, force: true });
+    }
+  });
+
+  test("warmSessionScreens resolves an Antigravity subagent hookSessionId to the root conversation before checking status", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-warm-agy-")));
+    const zDir = mkdtempSync(join(tmpdir(), "blimp-warm-agy-zmx-"));
+    chmodSync(zDir, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = zDir;
+
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    const agyDir = join(home, "antigravity");
+    const rootId = "aaaa1111-0000-0000-0000-000000000001";
+    const subId = "bbbb2222-0000-0000-0000-000000000002";
+    const createdSec = Math.floor(Date.now() / 1000) - 30;
+    makeAgyFixture(agyDir, [
+      { id: rootId, title: "Main Neon", status: "CASCADE_RUN_STATUS_RUNNING", updatedAt: new Date(createdSec * 1000 + 5000).toISOString(), model: "gemini-4-neon-high" },
+      { id: subId, title: "", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: new Date(createdSec * 1000 + 6000).toISOString(), model: "gemini-3-flash", parentId: rootId, depth: 1 },
+    ]);
+    mkdirSync(join(agyDir, "log"), { recursive: true });
+    writeFileSync(join(agyDir, "log", "cli-20261210_230724.log"), logText(agyLog.start(888), agyLog.input, agyLog.surfaceBash(15)));
+    writeFileSync(join(home, "status", "warm-agy.json"), JSON.stringify({ state: "done", at: createdSec * 1000 + 7000, sessionId: subId, event: "Stop" }));
+    const memoFile = join(home, "session-kinds.json");
+    writeFileSync(memoFile, JSON.stringify({ "warm-agy": "antigravity" }));
+
+    const zmxOut = `  name=warm-agy\tpid=888\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=agy`;
+    const warmed: string[] = [];
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
+      const args = cmd as string[];
+      if (args[1] === "history") warmed.push(args[2]);
+      return fakeProc("Run command?\n");
+    });
+    try {
+      await warmSessionScreens(
+        zmxOut,
+        home,
+        join(home, "status"),
+        agyDir,
+        memoFile,
+        join(home, "no-conv.json"),
+        join(home, "no-kinds.json"),
+      );
+      expect(warmed).toEqual(["warm-agy"]);
+    } finally {
+      spawnSpy.mockRestore();
       if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
       else process.env.ZMX_DIR = prevZmxDir;
       rmSync(home, { recursive: true, force: true });

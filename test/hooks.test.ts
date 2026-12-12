@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -611,5 +612,52 @@ describe("Codex hooks", () => {
     const dir = join(tmp, "codex-status");
     writeHookStatus(JSON.stringify({ hook_event_name: "StopFailure", session_id: "t1", error: "rate_limit" }), "cx-2", dir, true);
     expect(existsSync(join(dir, "cx-2.json"))).toBe(false);
+  });
+});
+
+describe("Antigravity subagent hooks", () => {
+  test("ignores Antigravity subagent hooks without altering parent status, while top-level Antigravity and Claude hooks still write", () => {
+    const statusDir = join(tmp, "agy-sub-status");
+    const agyDir = join(tmp, "agy-sub-db");
+    mkdirSync(agyDir, { recursive: true });
+    const db = new Database(join(agyDir, "conversation_summaries.db"));
+    db.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        parent_conversation_id TEXT NOT NULL DEFAULT '',
+        nesting_depth INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+    const ins = db.prepare("INSERT INTO conversation_summaries (conversation_id, parent_conversation_id, nesting_depth) VALUES (?, ?, ?)");
+    ins.run("agy-root", "", 0);
+    ins.run("agy-sub-1", "agy-root", 1);
+    ins.run("agy-sub-2", "agy-sub-1", 2);
+    db.close();
+
+    const note = join(tmp, "agy-sub-note.json");
+    const read = (name: string) => JSON.parse(readFileSync(join(statusDir, `${name}.json`), "utf8"));
+
+    // Top-level Antigravity hook writes normally
+    writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "agy-root" }), "agy-1", statusDir, false, note, undefined, agyDir);
+    const parentBefore = read("agy-1");
+    expect(parentBefore).toMatchObject({ state: "working", sessionId: "agy-root", event: "UserPromptSubmit" });
+
+    // Depth-1 and depth-2 subagent PostToolUse and Stop hooks leave parent status untouched
+    writeHookStatus(JSON.stringify({ hook_event_name: "PostToolUse", session_id: "agy-sub-1" }), "agy-1", statusDir, false, note, undefined, agyDir);
+    expect(read("agy-1")).toEqual(parentBefore);
+    writeHookStatus(JSON.stringify({ hook_event_name: "Stop", session_id: "agy-sub-1" }), "agy-1", statusDir, false, note, undefined, agyDir);
+    expect(read("agy-1")).toEqual(parentBefore);
+    writeHookStatus(JSON.stringify({ hook_event_name: "Stop", session_id: "agy-sub-2" }), "agy-1", statusDir, false, note, undefined, agyDir);
+    expect(read("agy-1")).toEqual(parentBefore);
+
+    // Subagent hook on a session with no existing status file does not create one
+    writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "agy-sub-1" }), "agy-new", statusDir, false, note, undefined, agyDir);
+    expect(existsSync(join(statusDir, "agy-new.json"))).toBe(false);
+
+    // Claude session IDs (absent from Antigravity DB) still write normally
+    writeHookStatus(JSON.stringify({ hook_event_name: "PostToolUse", session_id: "claude-main-uuid" }), "cl-1", statusDir, false, note, undefined, agyDir);
+    expect(read("cl-1")).toMatchObject({ state: "working", sessionId: "claude-main-uuid", event: "PostToolUse" });
+    writeHookStatus(JSON.stringify({ hook_event_name: "Stop", session_id: "claude-main-uuid" }), "cl-1", statusDir, false, note, undefined, agyDir);
+    expect(read("cl-1")).toMatchObject({ state: "done", sessionId: "claude-main-uuid", event: "Stop" });
   });
 });

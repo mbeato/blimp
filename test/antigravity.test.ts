@@ -14,6 +14,7 @@ import {
   antigravityPending,
   antigravityPendingText,
   antigravityRecentFolders,
+  antigravityRootId,
   antigravityTrusts,
   antigravitySummary,
   conversationsMemoFile,
@@ -703,5 +704,121 @@ describe("antigravityTrusts", () => {
     expect(antigravityTrusts(work, dir)).toBeUndefined();
     settings({ trustedWorkspaces: "x" });
     expect(antigravityTrusts(work, dir)).toBeUndefined();
+  });
+});
+
+describe("antigravityRootId", () => {
+  test("resolves top-level, depth-1, depth-2+ subagents, conversation_parents fallback, cycles, missing DB/column, and unknown IDs", async () => {
+    const dir = join(root, "agy-root-id");
+    makeDb(dir, [
+      { conversation_id: "root-1", title: "Main Neon", parent_conversation_id: "", nesting_depth: 0 },
+      { conversation_id: "sub-1", title: "Helper 1", parent_conversation_id: "root-1", nesting_depth: 1 },
+      { conversation_id: "sub-2", title: "Helper 2", parent_conversation_id: "sub-1", nesting_depth: 2 },
+      { conversation_id: "sub-3", title: "Helper 3", parent_conversation_id: "sub-2", nesting_depth: 3 },
+      { conversation_id: "cyc-a", parent_conversation_id: "cyc-b", nesting_depth: 1 },
+      { conversation_id: "cyc-b", parent_conversation_id: "cyc-a", nesting_depth: 1 },
+      { conversation_id: "self-loop", parent_conversation_id: "self-loop", nesting_depth: 1 },
+    ]);
+
+    expect(antigravityRootId("", dir)).toBe("");
+    expect(antigravityRootId("root-1", dir)).toBe("root-1");
+    expect(antigravityRootId("sub-1", dir)).toBe("root-1");
+    expect(antigravityRootId("sub-2", dir)).toBe("root-1");
+    expect(antigravityRootId("sub-3", dir)).toBe("root-1");
+    expect(antigravityRootId("unknown-id", dir)).toBe("unknown-id");
+    expect(antigravityRootId("cyc-a", dir)).toBe("cyc-b");
+    expect(antigravityRootId("self-loop", dir)).toBe("self-loop");
+
+    // Fallback to conversation_parents when parent_conversation_id is empty or missing
+    const parentsDir = join(root, "agy-parents-fallback");
+    makeDb(parentsDir, [
+      { conversation_id: "p-root", parent_conversation_id: "" },
+      { conversation_id: "p-mid", parent_conversation_id: "" },
+      { conversation_id: "p-leaf", parent_conversation_id: "p-mid" },
+    ]);
+    const pdb = new Database(join(parentsDir, "conversation_summaries.db"));
+    pdb.exec(`
+      CREATE TABLE conversation_parents (
+        conversation_id TEXT PRIMARY KEY,
+        parent_id TEXT NOT NULL
+      );
+      INSERT INTO conversation_parents (conversation_id, parent_id) VALUES ('p-mid', 'p-root');
+    `);
+    pdb.close();
+    expect(antigravityRootId("p-root", parentsDir)).toBe("p-root");
+    expect(antigravityRootId("p-mid", parentsDir)).toBe("p-root");
+    expect(antigravityRootId("p-leaf", parentsDir)).toBe("p-root");
+
+    // Minimal schema without parent_conversation_id or conversation_parents (like test/usage-scan.test.ts)
+    const minDir = join(root, "agy-minimal-schema");
+    mkdirSync(minDir, { recursive: true });
+    const mdb = new Database(join(minDir, "conversation_summaries.db"));
+    mdb.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT, status TEXT, last_modified_time TEXT)");
+    mdb.prepare("INSERT INTO conversation_summaries VALUES ('min-1', '', '', '[]', '', '')").run();
+    mdb.close();
+    expect(antigravityRootId("min-1", minDir)).toBe("min-1");
+    expect(antigravityRootId("min-unknown", minDir)).toBe("min-unknown");
+
+    // Missing dir, missing DB, corrupt DB never throw and return input unchanged
+    expect(antigravityRootId("id-1", join(root, "no-such-agy-dir"))).toBe("id-1");
+    const emptyDir = join(root, "agy-root-empty");
+    mkdirSync(emptyDir, { recursive: true });
+    expect(antigravityRootId("id-1", emptyDir)).toBe("id-1");
+    const corruptDir = join(root, "agy-root-corrupt");
+    mkdirSync(corruptDir, { recursive: true });
+    writeFileSync(join(corruptDir, "conversation_summaries.db"), "corrupt");
+    expect(antigravityRootId("id-1", corruptDir)).toBe("id-1");
+
+    // Cache hit avoids SQLite queries once settled, and WAL write invalidates
+    const walDir = join(root, "agy-root-wal");
+    mkdirSync(walDir, { recursive: true });
+    const wdb = new Database(join(walDir, "conversation_summaries.db"));
+    wdb.exec("PRAGMA journal_mode = WAL;");
+    wdb.exec(`
+      CREATE TABLE conversation_summaries (
+        conversation_id TEXT PRIMARY KEY,
+        parent_conversation_id TEXT NOT NULL DEFAULT ''
+      );
+      INSERT INTO conversation_summaries (conversation_id, parent_conversation_id) VALUES ('w-root', ''), ('w-sub', 'w-root');
+    `);
+    await Bun.sleep(60);
+    expect(antigravityRootId("w-sub", walDir)).toBe("w-root");
+    const querySpy = spyOn(Database.prototype, "query");
+    try {
+      expect(antigravityRootId("w-sub", walDir)).toBe("w-root");
+      expect(querySpy).not.toHaveBeenCalled();
+    } finally {
+      querySpy.mockRestore();
+    }
+    wdb.prepare("INSERT INTO conversation_summaries (conversation_id, parent_conversation_id) VALUES ('w-sub2', 'w-sub')").run();
+    expect(antigravityRootId("w-sub2", walDir)).toBe("w-root");
+    wdb.close();
+
+    // LRU cache (max 256) touches entries on hit and evicts least-recently-used
+    const lruDir = join(root, "agy-root-lru");
+    const lruRows: SummaryRow[] = [{ conversation_id: "lru-root", parent_conversation_id: "" }];
+    for (let i = 0; i < 260; i++) lruRows.push({ conversation_id: `lru-${i}`, parent_conversation_id: "lru-root" });
+    makeDb(lruDir, lruRows);
+    await Bun.sleep(60);
+    // Insert lru-0 first, then lru-1..255 (256 total); touch lru-0 so lru-1 becomes LRU; insert lru-256 to evict lru-1.
+    expect(antigravityRootId("lru-0", lruDir)).toBe("lru-root");
+    for (let i = 1; i < 256; i++) expect(antigravityRootId(`lru-${i}`, lruDir)).toBe("lru-root");
+    const lruSpy = spyOn(Database.prototype, "query");
+    try {
+      expect(antigravityRootId("lru-0", lruDir)).toBe("lru-root"); // cache hit, touched to MRU
+      expect(lruSpy).not.toHaveBeenCalled();
+    } finally {
+      lruSpy.mockRestore();
+    }
+    expect(antigravityRootId("lru-256", lruDir)).toBe("lru-root"); // evicts lru-1, keeps lru-0
+    const lruSpy2 = spyOn(Database.prototype, "query");
+    try {
+      expect(antigravityRootId("lru-0", lruDir)).toBe("lru-root");
+      expect(lruSpy2).not.toHaveBeenCalled();
+      expect(antigravityRootId("lru-1", lruDir)).toBe("lru-root");
+      expect(lruSpy2).toHaveBeenCalled();
+    } finally {
+      lruSpy2.mockRestore();
+    }
   });
 });
