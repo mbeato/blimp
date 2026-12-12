@@ -11,6 +11,7 @@ struct PairView: View {
     @State private var error: String?
     @State private var busy = false
     @State private var scanning = false
+    @FocusState private var linkFocused: Bool
 
     // No camera (the simulator) or no scanner on this iPhone: no Scan button. The camera can still be
     // undecided: isAvailable is false until it's allowed, so the button asks first (scan()).
@@ -54,14 +55,15 @@ struct PairView: View {
                         .accessibilityIdentifier("scanButton")
                     }
                     HStack(spacing: 8) {
-                        TextField("Paste the blimp:// link", text: $text)
+                        TextField("Pairing link", text: $text,
+                                  prompt: Text("Paste the blimp:// link").foregroundColor(.white.opacity(0.56)))
+                            .focused($linkFocused)
                             .multilineTextAlignment(.leading)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
                             .submitLabel(.go)
                             .onSubmit { if canConnect { Task { await connect() } } }
-                            .frame(minHeight: 44)
                             .accessibilityIdentifier("pairField")
                         Button {
                             Task { await connect() }
@@ -85,7 +87,11 @@ struct PairView: View {
                     .padding(.leading, 20)
                     .padding(.trailing, 4)
                     .padding(.vertical, 4)
-                    .background(.white.opacity(0.08), in: Capsule())
+                    .background {
+                        Capsule().fill(.white.opacity(0.08))
+                            .onTapGesture { linkFocused = true }
+                            .accessibilityHidden(true)
+                    }
                     .overlay { Capsule().strokeBorder(.white.opacity(0.15)).allowsHitTesting(false) }
                     if let message = error ?? (store.connection == .unauthorized ? "blimpd didn't accept the token" : nil) {
                         Text(message).font(.callout).foregroundStyle(.red)
