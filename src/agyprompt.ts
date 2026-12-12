@@ -116,8 +116,8 @@ function last(lines: string[], i: number): boolean {
   return true;
 }
 
-// agy shows only the start of a long command, then this line in place of the rest.
-const HIDDEN = /^\s*… \(\d+ lines? hidden\)$/;
+// agy shows only the start of a long command, then this line in place of the rest (U+2026 … or U+22EF ⋯).
+const HIDDEN = /^\s*(?:…|⋯|\.\.\.) \(\d+ lines? hidden\)$/;
 
 // A command approval on screen: the command (wrapped lines joined) and the rows. hidden: the screen shows only the
 // command's start (command) and maybe its end (tail), with "… (N lines hidden)" for the rest.

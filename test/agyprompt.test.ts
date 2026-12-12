@@ -128,6 +128,36 @@ describe("agyPrompt", () => {
     });
   });
 
+  test("a long command with midline ellipsis '⋯ (N lines hidden)' also matches the logged call", () => {
+    const long = "python3 sync.py && python3 -c '\nimport json, yaml\nfrom pathlib import Path\nprint(Path.home())\n'";
+    const screen = [
+      "Requesting permission for:",
+      "   python3 sync.py && python3 -c '",
+      "   import json, yaml",
+      "   from pathlib import Path",
+      "",
+      "   ⋯ (79 lines hidden)",
+      "",
+      "Run this command?",
+      "> 1. Yes, run command",
+      "  2. Yes, and always allow in this conversation for commands that start with 'python3 -c '",
+      "import json, yaml",
+      "  3. Yes, and always allow for commands that start with 'python3 -c ' (Persist to settings.json)",
+      "  4. No, cancel",
+      "",
+      "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review",
+      "esc to cancel                                              auto · Gemini 4 Neon · high",
+    ].join("\n");
+    const p = agyPrompt({ kind: "approval", tool: "Bash", step: 170 }, { name: "run_command", args: { CommandLine: long } }, screen);
+    expect(p).toMatchObject({
+      kind: "permission",
+      tool: "Bash",
+      options: ["Yes, run command", "Yes, and always allow in this conversation", "No, cancel"],
+      keys: ["1", "2", "4"],
+      answerable: true,
+    });
+  });
+
   test("a long command the screen shows only the start of ('… (N lines hidden)') is still the logged call", () => {
     const long = [
       `ssh -o BatchMode=yes builder@build.example 'python3 -c "`,
