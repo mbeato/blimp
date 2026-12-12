@@ -4,7 +4,7 @@ import Foundation
 
 public enum SwitchHelper {
     public static let defaultEfforts: [String] = ["low", "medium", "high", "xhigh", "max"]
-    public static let allEfforts: [String] = ["low", "medium", "high", "xhigh", "max", "ultra"]
+    public static let allEfforts: [String] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
 
     private static let claudeFamilies = ["fable", "opus", "sonnet", "haiku"]
     private static let agyTiers = ["-low", "-medium", "-high", "-xhigh"]
@@ -110,6 +110,7 @@ public enum SwitchHelper {
         case "xhigh": return "Extra high"
         case "max": return "Max"
         case "ultra": return "Ultra"
+        case "persistent": return "Persistent"
         default:
             guard let first = s.first else { return "" }
             return first.uppercased() + String(s.dropFirst())

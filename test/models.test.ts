@@ -41,12 +41,19 @@ describe("models catalog", () => {
       const openai = withCodex[3];
       expect(openai.label).toBe("OpenAI");
       expect(openai.options.map((o) => o.model)).toEqual([
+        "gpt-6.3-astra",
         "gpt-6.2-astra",
         "gpt-6.2-sol",
         "gpt-6.1-terra",
         "gpt-6-astra",
         "gpt-6-luna",
       ]);
+      expect(openai.options.find((o) => o.model === "gpt-6.3-astra")).toMatchObject({
+        kind: "codex",
+        label: "GPT-6.3-Astra",
+        pill: "Codex · GPT-6.3-Astra",
+        efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+      });
       expect(openai.options.find((o) => o.model === "gpt-6.2-astra")).toMatchObject({
         kind: "codex",
         label: "GPT-6.2-Astra",
@@ -119,7 +126,7 @@ describe("models catalog", () => {
 
   test("effort helpers validate, map, clamp, and label effort levels by harness and model", () => {
     expect(CLAUDE_AGY_EFFORTS).toEqual(["low", "medium", "high", "xhigh", "max"]);
-    expect(EFFORT_LEVELS).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
+    expect(EFFORT_LEVELS).toEqual(["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
     for (const e of EFFORT_LEVELS) expect(isValidEffort(e)).toBe(true);
     for (const bad of ["HIGH", "none", "", "extreme", 1, null, undefined]) expect(isValidEffort(bad)).toBe(false);
 
@@ -130,14 +137,15 @@ describe("models catalog", () => {
     expect(effortMap()).toEqual({
       claude: ["low", "medium", "high", "xhigh", "max"],
       antigravity: ["low", "medium", "high", "xhigh", "max"],
-      codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      codex: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
       glm: [],
     });
 
     const home = mkdtempSync(join(tmpdir(), "blimp-models-eff-"));
     try {
       expect(effortsForModel("claude", "opus", home)).toEqual(CLAUDE_AGY_EFFORTS);
-      expect(effortsForModel("codex", "gpt-6.2-astra", home)).toEqual(EFFORT_LEVELS);
+      expect(effortsForModel("codex", "gpt-6.3-astra", home)).toEqual(EFFORT_LEVELS);
+      expect(effortsForModel("codex", "gpt-6.2-astra", home)).toEqual(["low", "medium", "high", "xhigh", "max", "ultra"]);
       expect(effortsForModel("codex", "gpt-6-luna", home)).toEqual(CLAUDE_AGY_EFFORTS);
       expect(effortsForModel("codex", "unknown-codex-model", home)).toEqual(CLAUDE_AGY_EFFORTS);
     } finally {
@@ -150,6 +158,11 @@ describe("models catalog", () => {
     expect(clampEffort("ultra", "antigravity")).toBe("max");
     expect(clampEffort("ultra", "codex")).toBe("ultra");
     expect(clampEffort("ultra", "codex", ["low", "medium", "high", "xhigh", "max"])).toBe("max");
+    expect(clampEffort("persistent", "claude")).toBe("max");
+    expect(clampEffort("persistent", "antigravity")).toBe("max");
+    expect(clampEffort("persistent", "codex")).toBe("persistent");
+    expect(clampEffort("persistent", "codex", ["low", "medium", "high", "xhigh", "max", "ultra"])).toBe("ultra");
+    expect(clampEffort("persistent", "codex", ["low", "medium", "high", "xhigh", "max"])).toBe("max");
     expect(clampEffort("low", "codex", ["medium", "high"])).toBe("medium");
     expect(clampEffort("none", "claude")).toBe("low");
     expect(clampEffort("none", "antigravity")).toBe("low");
@@ -159,7 +172,7 @@ describe("models catalog", () => {
     expect(clampEffort("bogus", "claude")).toBeUndefined();
     expect(clampEffort(undefined, "claude")).toBeUndefined();
 
-    expect(EFFORT_LEVELS.map(effortShortLabel)).toEqual(["Low", "Medium", "High", "Extra high", "Max", "Ultra"]);
+    expect(EFFORT_LEVELS.map(effortShortLabel)).toEqual(["Low", "Medium", "High", "Extra high", "Max", "Ultra", "Persistent"]);
   });
 
   test("sameTargetModel matches codex slugs and labels case-insensitively", () => {

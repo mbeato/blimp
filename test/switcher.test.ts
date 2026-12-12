@@ -1011,6 +1011,160 @@ describe("switcher state machine", () => {
     ]);
   });
 
+  test("Codex persistent effort works on gpt-6.3-astra, clamps to ultra/max on downgrade, and rejects 400 where unsupported", async () => {
+    // 1. Effort-only persistent on gpt-6.3-astra succeeds and saves threadEffort
+    const env = setupEnv({ codex: true, model: "gpt-6.3-astra", effort: "ultra" });
+    env.deps.now = () => 1000;
+    const effRes = await startSwitch("proj-100000", { effort: "persistent" }, env.deps);
+    expect(effRes).toEqual({
+      state: "swapping",
+      targetKind: "codex",
+      targetModel: "gpt-6.3-astra",
+      targetEffort: "persistent",
+      targetLabel: "Persistent effort",
+      mode: "in-place",
+    });
+    expect(env.starts[0].opts.run.args).toEqual([
+      "codex",
+      "resume",
+      "-m",
+      "gpt-6.3-astra",
+      "-c",
+      'model_reasoning_effort="persistent"',
+      env.sid,
+    ]);
+    expect(threadEffort("proj-100000", env.threadsPath)).toEqual({ level: "persistent", at: 1000 });
+
+    // 2. Switching gpt-6.3-astra (persistent) -> gpt-6.2-astra (no explicit effort) clamps persistent -> ultra
+    env.deps.now = () => 2000;
+    const to62 = await startSwitch("proj-100000", { kind: "codex", model: "gpt-6.2-astra" }, env.deps);
+    expect(to62).toMatchObject({
+      state: "swapping",
+      targetKind: "codex",
+      targetModel: "gpt-6.2-astra",
+      targetEffort: "ultra",
+      targetLabel: "Codex · GPT-6.2-Astra",
+      mode: "in-place",
+    });
+    expect(env.starts[1].opts.run.args).toEqual([
+      "codex",
+      "resume",
+      "-m",
+      "gpt-6.2-astra",
+      "-c",
+      'model_reasoning_effort="ultra"',
+      env.sid,
+    ]);
+    expect(threadEffort("proj-100000", env.threadsPath)).toEqual({ level: "ultra", at: 2000 });
+
+    // 3. Switching gpt-6.3-astra (persistent) -> gpt-6-luna clamps persistent -> max
+    const envLuna = setupEnv({ codex: true, model: "gpt-6.3-astra", effort: "persistent" });
+    envLuna.deps.now = () => 3000;
+    const toLuna = await startSwitch("proj-100000", { kind: "codex", model: "gpt-6-luna" }, envLuna.deps);
+    expect(toLuna).toMatchObject({
+      state: "swapping",
+      targetKind: "codex",
+      targetModel: "gpt-6-luna",
+      targetEffort: "max",
+      mode: "in-place",
+    });
+    expect(envLuna.starts[0].opts.run.args).toEqual([
+      "codex",
+      "resume",
+      "-m",
+      "gpt-6-luna",
+      "-c",
+      'model_reasoning_effort="max"',
+      envLuna.sid,
+    ]);
+
+    // 4. Switching gpt-6.3-astra (persistent) -> Claude / Antigravity handoff clamps persistent -> max
+    const envCl = setupEnv({ codex: true, model: "gpt-6.3-astra", effort: "persistent" });
+    envCl.deps.now = () => 4000;
+    const revCl = switchRevision("proj-100000");
+    const clHand = await startSwitch("proj-100000", { kind: "claude", model: "opus" }, envCl.deps);
+    expect(clHand).toMatchObject({ state: "writing", targetKind: "claude", targetModel: "opus", targetEffort: "max", mode: "handoff" });
+    const notesCl = join(envCl.proj, "notes", "2026-12-11");
+    mkdirSync(notesCl, { recursive: true });
+    writeFileSync(join(notesCl, "HANDOFF-p1.md"), "# From 6.3\n");
+    appendFileSync(
+      envCl.transcript!,
+      [
+        JSON.stringify({
+          type: "event_msg",
+          payload: { type: "item_completed", item: { type: "UserMessage", content: [{ type: "input_text", text: envCl.typed[0].text }] } },
+        }),
+        JSON.stringify({
+          type: "response_item",
+          payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "notes/2026-12-11/HANDOFF-p1.md" }] },
+        }),
+      ].join("\n") + "\n",
+    );
+    await until(() => switchRevision("proj-100000") === revCl + 1, "codex persistent -> claude handoff");
+    expect(envCl.starts[0].opts.run.args).toEqual([
+      "claude",
+      "--model",
+      "opus",
+      "--effort",
+      "max",
+      "--",
+      "Read notes/2026-12-11/HANDOFF-p1.md and do it",
+    ]);
+
+    const envAgy = setupEnv({ codex: true, model: "gpt-6.3-astra", effort: "persistent" });
+    envAgy.deps.now = () => 5000;
+    const revAgy = switchRevision("proj-100000");
+    const agyHand = await startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon" }, envAgy.deps);
+    expect(agyHand).toMatchObject({
+      state: "writing",
+      targetKind: "antigravity",
+      targetModel: "gemini-4-neon",
+      targetEffort: "max",
+      mode: "handoff",
+    });
+    const notesAgy = join(envAgy.proj, "notes", "2026-12-11");
+    mkdirSync(notesAgy, { recursive: true });
+    writeFileSync(join(notesAgy, "HANDOFF-p2.md"), "# To agy\n");
+    appendFileSync(
+      envAgy.transcript!,
+      [
+        JSON.stringify({
+          type: "event_msg",
+          payload: { type: "item_completed", item: { type: "UserMessage", content: [{ type: "input_text", text: envAgy.typed[0].text }] } },
+        }),
+        JSON.stringify({
+          type: "response_item",
+          payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "notes/2026-12-11/HANDOFF-p2.md" }] },
+        }),
+      ].join("\n") + "\n",
+    );
+    await until(() => switchRevision("proj-100000") === revAgy + 1, "codex persistent -> agy handoff");
+    expect(envAgy.starts[0].opts.run.args).toEqual([
+      "agy",
+      "--model",
+      "gemini-4-neon",
+      "--effort",
+      "max",
+      "--prompt-interactive=Read notes/2026-12-11/HANDOFF-p2.md and do it",
+    ]);
+
+    // 5. Explicit persistent is rejected with 400 on gpt-6.2-astra, gpt-6-luna, Claude, and Antigravity
+    env.setSession(baseSession({ dir: env.proj, kind: "codex", harness: "codex", model: "gpt-6.2-astra", sessionId: env.sid }));
+    await expect(startSwitch("proj-100000", { effort: "persistent" }, env.deps)).rejects.toMatchObject({ status: 400 });
+    await expect(startSwitch("proj-100000", { kind: "codex", model: "gpt-6.2-astra", effort: "persistent" }, env.deps)).rejects.toMatchObject({ status: 400 });
+
+    env.setSession(baseSession({ dir: env.proj, kind: "codex", harness: "codex", model: "gpt-6-luna", sessionId: env.sid }));
+    await expect(startSwitch("proj-100000", { effort: "persistent" }, env.deps)).rejects.toMatchObject({ status: 400 });
+    await expect(startSwitch("proj-100000", { kind: "codex", model: "gpt-6-luna", effort: "persistent" }, env.deps)).rejects.toMatchObject({ status: 400 });
+    await expect(startSwitch("proj-100000", { kind: "claude", model: "opus", effort: "persistent" }, env.deps)).rejects.toMatchObject({ status: 400 });
+    await expect(startSwitch("proj-100000", { kind: "antigravity", model: "gemini-4-neon", effort: "persistent" }, env.deps)).rejects.toMatchObject({ status: 400 });
+
+    const envC = setupEnv({ withCodex: true });
+    await expect(startSwitch("proj-100000", { effort: "persistent" }, envC.deps)).rejects.toMatchObject({ status: 400 });
+    const envA = setupEnv({ agy: true, withCodex: true });
+    await expect(startSwitch("proj-100000", { effort: "persistent" }, envA.deps)).rejects.toMatchObject({ status: 400 });
+  });
+
   test("in-place switch saves threadModel so listSessions supplies it immediately and second switch returns unchanged", async () => {
     // 1. Claude Opus -> Sonnet with real listSessions as deps.find
     const envC = setupEnv();

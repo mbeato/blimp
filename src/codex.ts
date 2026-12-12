@@ -9,7 +9,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, r
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export type CodexEffort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+export type CodexEffort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 export type CodexModelInfo = {
   slug: string;
@@ -29,11 +29,12 @@ export type CodexSummary = {
   updatedAt?: number;
 };
 
-const VALID_EFFORTS: readonly CodexEffort[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const VALID_EFFORTS: readonly CodexEffort[] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 const DEFAULT_EFFORTS: readonly CodexEffort[] = ["low", "medium", "high", "xhigh", "max"];
 const SAFE_ID = /^[A-Za-z0-9_.-]+$/;
 
 const FALLBACK_MODELS: readonly CodexModelInfo[] = [
+  { slug: "gpt-6.3-astra", label: "GPT-6.3-Astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] },
   { slug: "gpt-6.2-astra", label: "GPT-6.2-Astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },
   { slug: "gpt-6.2-sol", label: "GPT-6.2-Sol", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },
   { slug: "gpt-6.1-terra", label: "GPT-6.1 Terra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },

@@ -113,6 +113,8 @@ import Testing
           "harness": "codex",
           "label": "OpenAI",
           "options": [
+            {"kind": "codex", "model": "gpt-6.3-astra", "label": "GPT-6.3-Astra", "pill": "Codex · GPT-6.3-Astra",
+             "efforts": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]},
             {"kind": "codex", "model": "gpt-6.2-astra", "label": "GPT-6.2-Astra", "pill": "Codex · GPT-6.2-Astra",
              "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]},
             {"kind": "codex", "model": "gpt-6-luna", "label": "GPT-6-Luna", "pill": "Codex · GPT-6-Luna",
@@ -123,15 +125,16 @@ import Testing
       "efforts": {
         "claude": ["low", "medium", "high", "xhigh", "max"],
         "antigravity": ["low", "medium", "high", "xhigh", "max"],
-        "codex": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "codex": ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
         "glm": []
       }
     }
     """
     let models = try JSONDecoder().decode(SwitchModelsResponse.self, from: Data(modelsJSON.utf8))
     #expect(models.groups.map(\.id) == ["claude", "codex"])
-    #expect(models.groups[1].options.map(\.id) == ["codex:gpt-6.2-astra", "codex:gpt-6-luna"])
+    #expect(models.groups[1].options.map(\.id) == ["codex:gpt-6.3-astra", "codex:gpt-6.2-astra", "codex:gpt-6-luna"])
     #expect(models.groups[1].options[0].efforts == SwitchHelper.allEfforts)
+    #expect(models.groups[1].options[1].efforts == ["low", "medium", "high", "xhigh", "max", "ultra"])
     #expect(models.efforts?["glm"] == [])
 
     let unchanged = try JSONDecoder().decode(SwitchResult.self, from: Data(#"{"status":"unchanged"}"#.utf8))
@@ -170,9 +173,11 @@ import Testing
     #expect(encoded == #"{"enabled":true,"kind":"http","url":"https:\/\/mcp.example.com\/mcp"}"#)
 }
 
-@Test func chatFormatSupportsUltraEffort() {
+@Test func chatFormatSupportsUltraAndPersistentEffort() {
     #expect(ChatFormat.effortLabel("ultra") == "Ultra effort")
     #expect(ChatFormat.effortLabel("  ULTRA ") == "Ultra effort")
+    #expect(ChatFormat.effortLabel("persistent") == "Persistent effort")
+    #expect(ChatFormat.effortLabel("  PERSISTENT ") == "Persistent effort")
 }
 
 @Test func switchHelperHarnessFamilyHandoffAndOrdering() {
@@ -213,8 +218,10 @@ import Testing
     let claudeOpus = SwitchModelOption(kind: "claude", model: "opus", label: "Opus", pill: "Claude · Opus")
     let claudeSonnet = SwitchModelOption(kind: "claude", model: "sonnet", label: "Sonnet", pill: "Claude · Sonnet")
     let agyNeon = SwitchModelOption(kind: "antigravity", model: "gemini-4-neon", label: "Neon", pill: "AGY · Neon")
-    let astra = SwitchModelOption(kind: "codex", model: "gpt-6.2-astra", label: "GPT-6.2-Astra", pill: "Codex · GPT-6.2-Astra", efforts: SwitchHelper.allEfforts)
-    let terra = SwitchModelOption(kind: "codex", model: "gpt-6.1-terra", label: "GPT-6.1 Terra", pill: "Codex · GPT-6.1 Terra", efforts: SwitchHelper.allEfforts)
+    let ultraEfforts = ["low", "medium", "high", "xhigh", "max", "ultra"]
+    let astra63 = SwitchModelOption(kind: "codex", model: "gpt-6.3-astra", label: "GPT-6.3-Astra", pill: "Codex · GPT-6.3-Astra", efforts: SwitchHelper.allEfforts)
+    let astra = SwitchModelOption(kind: "codex", model: "gpt-6.2-astra", label: "GPT-6.2-Astra", pill: "Codex · GPT-6.2-Astra", efforts: ultraEfforts)
+    let terra = SwitchModelOption(kind: "codex", model: "gpt-6.1-terra", label: "GPT-6.1 Terra", pill: "Codex · GPT-6.1 Terra", efforts: ultraEfforts)
     let luna = SwitchModelOption(kind: "codex", model: "gpt-6-luna", label: "GPT-6-Luna", pill: "Codex · GPT-6-Luna", efforts: SwitchHelper.defaultEfforts)
     let glmMain = SwitchModelOption(kind: "claude-glm", model: "GLM-5.4", label: "GLM-5.4", pill: "GLM-5.4")
 
@@ -254,7 +261,7 @@ import Testing
     let response = SwitchModelsResponse(
         groups: [
             SwitchModelGroup(harness: "claude", label: "Claude", options: [claudeOpus, claudeSonnet]),
-            SwitchModelGroup(harness: "codex", label: "OpenAI", options: [astra, terra, luna]),
+            SwitchModelGroup(harness: "codex", label: "OpenAI", options: [astra63, astra, terra, luna]),
             SwitchModelGroup(harness: "glm", label: "GLM", options: [glmMain]),
         ],
         efforts: [
@@ -265,8 +272,13 @@ import Testing
         ]
     )
 
+    #expect(SwitchHelper.allEfforts == ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"])
+
+    codexSession.model = "gpt-6.3-astra"
+    #expect(SwitchHelper.effortOptions(response: response, session: codexSession, label: "Codex · GPT-6.3-Astra") == SwitchHelper.allEfforts)
+
     codexSession.model = "gpt-6.2-astra"
-    #expect(SwitchHelper.effortOptions(response: response, session: codexSession, label: "Codex · GPT-6.2-Astra") == SwitchHelper.allEfforts)
+    #expect(SwitchHelper.effortOptions(response: response, session: codexSession, label: "Codex · GPT-6.2-Astra") == ultraEfforts)
 
     codexSession.model = "gpt-6-luna"
     #expect(SwitchHelper.effortOptions(response: response, session: codexSession, label: "Codex · GPT-6-Luna") == SwitchHelper.defaultEfforts)
@@ -289,6 +301,7 @@ import Testing
     #expect(SwitchHelper.effortMenuLabel("xhigh") == "Extra high")
     #expect(SwitchHelper.effortMenuLabel("max") == "Max")
     #expect(SwitchHelper.effortMenuLabel("ultra") == "Ultra")
+    #expect(SwitchHelper.effortMenuLabel("persistent") == "Persistent")
     #expect(SwitchHelper.effortMenuLabel(" HIGH ") == "High")
     #expect(SwitchHelper.effortMenuLabel("") == "")
 }

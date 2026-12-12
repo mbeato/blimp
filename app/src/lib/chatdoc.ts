@@ -174,6 +174,7 @@ const EFFORT_LABELS: Record<string, string> = {
   xhigh: "Extra high effort",
   max: "Max effort",
   ultra: "Ultra effort",
+  persistent: "Persistent effort",
 };
 
 export function effortLabel(e: string | undefined): string | undefined {

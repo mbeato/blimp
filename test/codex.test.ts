@@ -100,6 +100,7 @@ describe("codexDir and codexAuthFile", () => {
 
 describe("codexModelLabel", () => {
   test("formats known GPT slugs cleanly and cuts long unknown names to 24 chars", () => {
+    expect(codexModelLabel("gpt-6.3-astra")).toBe("GPT-6.3-Astra");
     expect(codexModelLabel("gpt-6.2-astra")).toBe("GPT-6.2-Astra");
     expect(codexModelLabel("gpt-6.2-sol")).toBe("GPT-6.2-Sol");
     expect(codexModelLabel("gpt-6.1-terra")).toBe("GPT-6.1 Terra");
@@ -121,6 +122,21 @@ describe("codexModels", () => {
       join(dir, "models_cache.json"),
       JSON.stringify({
         models: [
+          {
+            slug: "gpt-6.3-astra",
+            display_name: "GPT-6.3-Astra",
+            visibility: "list",
+            supported_reasoning_levels: [
+              { effort: "minimal" },
+              { effort: "low" },
+              { effort: "medium" },
+              { effort: "high" },
+              { effort: "xhigh" },
+              { effort: "max" },
+              { effort: "ultra" },
+              { effort: "persistent" },
+            ],
+          },
           {
             slug: "gpt-6.2-astra",
             display_name: "GPT-6.2-Astra",
@@ -157,6 +173,11 @@ describe("codexModels", () => {
 
     expect(codexModels(dir)).toEqual([
       {
+        slug: "gpt-6.3-astra",
+        label: "GPT-6.3-Astra",
+        efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+      },
+      {
         slug: "gpt-6.2-astra",
         label: "GPT-6.2-Astra",
         efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
@@ -184,6 +205,7 @@ describe("codexModels", () => {
     expect(codexModels(arrDir)).toEqual([{ slug: "gpt-6-luna", label: "GPT-6-Luna", efforts: ["low", "max"] }]);
 
     const fallbackExpected = [
+      { slug: "gpt-6.3-astra", label: "GPT-6.3-Astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] },
       { slug: "gpt-6.2-astra", label: "GPT-6.2-Astra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },
       { slug: "gpt-6.2-sol", label: "GPT-6.2-Sol", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },
       { slug: "gpt-6.1-terra", label: "GPT-6.1 Terra", efforts: ["low", "medium", "high", "xhigh", "max", "ultra"] },

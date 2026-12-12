@@ -695,7 +695,7 @@ exec cat
     expect(body.efforts).toEqual({
       claude: ["low", "medium", "high", "xhigh", "max"],
       antigravity: ["low", "medium", "high", "xhigh", "max"],
-      codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      codex: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
       glm: [],
     });
   });

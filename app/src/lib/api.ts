@@ -24,7 +24,7 @@ export type Marker = { kind: "color"; value: MarkerColor } | { kind: "icon"; val
 export type SwitchHarness = "claude" | "glm" | "antigravity" | "codex";
 export type SwitchState = "writing" | "swapping" | "failed";
 export type SwitchMode = "in-place" | "handoff" | "direct";
-export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+export type EffortLevel = "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 export type SwitchView = {
   state: SwitchState;
   targetKind: string;

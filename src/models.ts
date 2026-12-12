@@ -18,7 +18,7 @@ import {
 export type SwitchHarness = "claude" | "glm" | "antigravity" | "codex";
 
 export const CLAUDE_AGY_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
-export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
 const EFFORT_LABELS: Record<EffortLevel, string> = {
@@ -28,6 +28,7 @@ const EFFORT_LABELS: Record<EffortLevel, string> = {
   xhigh: "Extra high",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 export function isValidEffort(e: unknown): e is EffortLevel {

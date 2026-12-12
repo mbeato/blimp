@@ -6,7 +6,7 @@ import { currentSwitchHarness, isModelOptionActive, PickerChevron } from "./Mode
 import { onPickerMenuKeyDown, usePickerMenu } from "./usePickerMenu";
 
 export const CLAUDE_AGY_EFFORTS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max"];
-export const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max", "ultra"];
+export const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
 
 const MENU_LABELS: Record<EffortLevel, string> = {
   low: "Low",
@@ -15,6 +15,7 @@ const MENU_LABELS: Record<EffortLevel, string> = {
   xhigh: "Extra high",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 /** Plain human label for an effort option inside the EffortPicker menu. */
