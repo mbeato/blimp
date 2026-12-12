@@ -5,7 +5,7 @@
 
 import { createServer, type Server } from "node:http";
 import { expect, test, type Page } from "@playwright/test";
-import { cspViolations, e2e, fixtureDir, frontTab, killSession, openSessionTab, screenText, startSession } from "./helpers";
+import { cspViolations, e2e, fixtureDir, frontTab, killSession, openSessionTab, screenText, startSession, useClipboard } from "./helpers";
 
 const sess = `blimpe2e-browser-${process.pid}`;
 let server: Server;
@@ -167,8 +167,8 @@ test("the terminal covers a browser tab rather than resizing its page, all the w
 
 // Copy out of the page as the Mac's Edit menu (and its ⌘C) does: the copy command on the field
 // that has focus, there and then, with nothing to wait for. The field holds the page's selection.
-test("text selected in the page copies to the clipboard with the Edit menu's Copy", async ({ page, context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+test("text selected in the page copies to the clipboard with the Edit menu's Copy", async ({ page, context, browserName }) => {
+  const clip = await useClipboard(page, context, browserName);
   const dir = fixtureDir("browser-copy");
   startSession(`${sess}-c`, dir, ["sh", "-c", "exec cat"]);
   await openSessionTab(page, dir);
@@ -180,11 +180,11 @@ test("text selected in the page copies to the clipboard with the Edit menu's Cop
   await address.fill(`127.0.0.1:${port}/form`);
   await address.press("Enter");
   await expect(tab).toHaveText(/Form page/, { timeout: 10_000 });
-  await page.evaluate(() => navigator.clipboard.writeText("before"));
+  await clip.write("before");
   await viewer.locator(".page-live canvas").dblclick({ position: { x: 30, y: 150 } });
   await expect.poll(async () => {
     await page.evaluate(() => document.execCommand("copy"));
-    return page.evaluate(() => navigator.clipboard.readText());
+    return clip.read();
   }).toBe("pickme");
   // Cut: typed text, selected with ⌘A, leaves the field and lands on the clipboard.
   await viewer.locator(".page-live canvas").click({ position: { x: 60, y: 95 } });
@@ -193,7 +193,7 @@ test("text selected in the page copies to the clipboard with the Edit menu's Cop
   // Once the server has said what's selected (before that, Cut has nothing to cut).
   await expect(viewer.getByLabel("Type into the page")).toHaveValue("cutme");
   await page.evaluate(() => document.execCommand("cut"));
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("cutme");
+  await expect.poll(() => clip.read()).toBe("cutme");
   await page.keyboard.press("Enter");
   await expect(tab).toHaveText(/sent:(?!cutme)/, { timeout: 10_000 });
   killSession(`${sess}-c`);

@@ -1,4 +1,4 @@
-// E2E tests: the UI in Chromium (and the chat specs in WebKit) against a real blimpd, reached the
+// E2E tests: the UI in Chromium and WebKit against a real blimpd, reached the
 // way the Mac app reaches it (an `ssh -N -L` tunnel to its unix socket, or direct when
 // BLIMP_E2E_DIRECT=1). Needs bun, zmx and key-based `ssh localhost` (or BLIMP_E2E_HOST). Run with
 // `bun run e2e` or `bun run e2e:webkit` in app/.
@@ -31,7 +31,6 @@ export default defineConfig({
     },
     {
       name: "webkit",
-      testMatch: ["chat.spec.ts", "chat-agy.spec.ts"],
       use: {
         browserName: "webkit",
       },

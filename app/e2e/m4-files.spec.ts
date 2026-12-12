@@ -21,7 +21,7 @@ test.afterAll(() => {
 });
 
 const git = (dir: string, ...args: string[]) =>
-  execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", ...args], { cwd: dir, encoding: "utf8" });
+  execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
 
 test("edits autosave to git diff; Claude's edit reloads the file; a clash shows the reload bar", async ({ page }) => {
   const dir = fixtureDir("m4");

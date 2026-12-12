@@ -5,7 +5,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureDir, frontTab, killSession, openSessionTab, startSession, startSessionPty } from "./helpers";
+import { fixtureDir, frontTab, killSession, linkMod, openSessionTab, startSession, startSessionPty, useClipboard } from "./helpers";
 
 const term = `blimpe2e-linkterm-${process.pid}`;
 const md = `blimpe2e-linkmd-${process.pid}`;
@@ -51,12 +51,13 @@ test("a terminal link opens on ⌘-click (Ctrl-click off the Mac), not on a plai
   await page.waitForTimeout(300);
   expect(await opened(page)).toEqual([]);
 
-  // ControlOrMeta is ⌘ on a Mac and Ctrl elsewhere, matching the app's check.
-  await screen.click({ position, modifiers: ["ControlOrMeta"] });
+  // ⌘-click on Mac (and WebKit, which reports a Mac user agent) and Ctrl-click elsewhere, matching followsLink.
+  await screen.click({ position, modifiers: [await linkMod(page)] });
   await expect.poll(() => opened(page)).toEqual([URL_TEXT]);
 });
 
-test("a right-click on a terminal link offers the server's browser, the system browser and Copy Link", async ({ page }) => {
+test("a right-click on a terminal link offers the server's browser, the system browser and Copy Link", async ({ page, context, browserName }) => {
+  const clip = await useClipboard(page, context, browserName);
   const dir = fixtureDir("linkmenu");
   await startSessionPty(menuSess, dir, ["sh", "-c", `printf '${URL_TEXT}\\n'; exec cat`]);
   await recordOpens(page);
@@ -79,11 +80,10 @@ test("a right-click on a terminal link offers the server's browser, the system b
   await expect.poll(() => opened(page)).toEqual([URL_TEXT]);
   await expect(menu).toHaveCount(0);
 
-  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await screen.hover({ position });
   await screen.click({ position, button: "right" });
   await menu.getByRole("menuitem", { name: "Copy Link" }).click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(URL_TEXT);
+  await expect.poll(() => clip.read()).toBe(URL_TEXT);
 
   // A tab of the server's Chrome, in this folder, in front.
   await screen.hover({ position });
@@ -119,7 +119,7 @@ test("an OSC 8 terminal link (hidden URL behind any text) follows the same rule"
   expect(await opened(page)).toEqual([]);
   expect(page.url()).toBe(url);
 
-  await screen.click({ position, modifiers: ["ControlOrMeta"] });
+  await screen.click({ position, modifiers: [await linkMod(page)] });
   await expect.poll(() => opened(page)).toEqual(["https://example.com/osc8"]);
   expect(dialogs).toBe(0);
 });
@@ -184,6 +184,6 @@ test("⌘-click on any row of a link Claude Code broke at the edge opens all of 
   const position = { x: rb.x - sb.x + 40, y: rb.y - sb.y + rb.height / 2 };
   await screen.hover({ position });
   await expect(t.locator(".xterm-cursor-pointer")).toHaveCount(1);
-  await screen.click({ position, modifiers: ["ControlOrMeta"] });
+  await screen.click({ position, modifiers: [await linkMod(page)] });
   await expect.poll(() => opened(page)).toEqual([url]);
 });

@@ -14,6 +14,7 @@ import {
   frontTerm,
   killSession,
   killTestSessions,
+  linkMod,
   openApp,
   openSessionTab,
   projectTab,
@@ -209,7 +210,7 @@ test("⌘-click on a path in the terminal opens the file at that line", async ({
   await page.waitForTimeout(300);
   await expect(page.locator(".ftabs .tab")).toHaveCount(0);
 
-  await screen.click({ position, modifiers: ["ControlOrMeta"] });
+  await screen.click({ position, modifiers: [await linkMod(page)] });
   await expect(page.locator(".ftabs .tab.active")).toHaveText(/app\.ts/);
   await expect(page.locator(".monaco-editor .active-line-number")).toHaveText("12");
 });

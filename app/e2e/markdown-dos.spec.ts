@@ -14,7 +14,7 @@ test.afterAll(() => killSession(name));
 test("Markdown that is slow or too deep for marked shows a note, and the window keeps working", async ({ page }) => {
   const dir = fixtureDir("mddos");
   writeFileSync(join(dir, "slow.md"), "_a ".repeat(20000)); // 59 KB, over 20 s on the main thread
-  writeFileSync(join(dir, "deep.md"), ">".repeat(10000) + " a"); // RangeError in marked
+  writeFileSync(join(dir, "deep.md"), ">".repeat(30000) + " a"); // RangeError in marked (both V8 and WebKit's deeper JSC stack)
   writeFileSync(join(dir, "fine.md"), "# Fine\n\nStill renders.\n");
   startSession(name, dir);
 

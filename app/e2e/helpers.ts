@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, type Page } from "@playwright/test";
+import { expect, type BrowserContext, type Page } from "@playwright/test";
 
 // Every session a test makes starts with this, and only those are ever killed.
 export const PREFIX = "blimpe2e-";
@@ -70,12 +70,58 @@ export async function killTestSessions() {
   for (const m of out.matchAll(/name=(blimpe2e-[A-Za-z0-9_.-]+)/g)) killSession(m[1]);
 }
 
+// Clipboard access for E2E specs: Chromium grants clipboard permissions; WebKit rejects
+// grantPermissions(["clipboard-read", ...]) and blocks readText(), so we intercept writes
+// (navigator.clipboard.writeText, DataTransfer.setData, and native copy/cut selection) in an init
+// script. Call before openApp / page.goto.
+export async function useClipboard(page: Page, context: BrowserContext, browserName: string) {
+  if (browserName === "webkit") {
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      (window as any).__clip = "";
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (s: string) => {
+            (window as any).__clip = s;
+          },
+          readText: async () => (window as any).__clip as string,
+          write: async () => {},
+          read: async () => [],
+        },
+        configurable: true,
+      });
+      const setData = DataTransfer.prototype.setData;
+      DataTransfer.prototype.setData = function (this: DataTransfer, format: string, data: string) {
+        if (format === "text/plain") (window as any).__clip = data;
+        return setData.call(this, format, data);
+      };
+      for (const ev of ["copy", "cut"] as const) {
+        document.addEventListener(ev, (e) => {
+          if (e.defaultPrevented) return;
+          const el = document.activeElement;
+          const text =
+            el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+              ? el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0)
+              : (window.getSelection()?.toString() ?? "");
+          if (text) (window as any).__clip = text;
+        });
+      }
+    });
+  } else {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  }
+  return {
+    read: () => page.evaluate(() => navigator.clipboard.readText()),
+    write: (s: string) => page.evaluate((t) => navigator.clipboard.writeText(t), s),
+  };
+}
+
 // Records what the app hands the web Notification API (the browser build's notify()), and every
 // content security policy violation (window.__csp).
 // place: open on that folder (and session) instead of Home, as a reload or a new window would.
 // view: how sessions open (Settings' Open sessions as). Terminal unless a spec asks for chat, so the specs
 // written before chat keep driving the terminal.
-export async function openApp(page: Page, place: { dir?: string; session?: string; view?: "chat" | "terminal" } = {}) {
+export async function openApp(page: Page, place: { dir?: string; session?: string; view?: "chat" | "terminal"; webgl?: boolean } = {}) {
   // Once per page, before the app starts: a reload, or a spec's own change in Settings, isn't undone.
   // This runs in every frame too; a sandboxed one has no storage, and throws.
   await page.addInitScript((view) => {
@@ -87,7 +133,7 @@ export async function openApp(page: Page, place: { dir?: string; session?: strin
       }
     } catch {}
   }, place.view ?? "terminal");
-  if (page.context().browser()?.browserType().name() === "webkit") {
+  if (page.context().browser()?.browserType().name() === "webkit" && !place.webgl) {
     // WebKit has no --disable-3d-apis flag; turn off WebGL in the app frame so xterm uses its DOM renderer (.xterm-rows).
     await page.addInitScript(() => {
       if (window !== window.top) return;
@@ -126,8 +172,8 @@ export const sessionRow = (page: Page, name: string) => page.locator(`.wb:not([h
 
 // Opens the folder as the window's project; the terminal pane shows the session (or the folder's
 // only one).
-export async function openSessionTab(page: Page, dir: string, session?: string) {
-  await openApp(page, { dir, session });
+export async function openSessionTab(page: Page, dir: string, session?: string, opts: { webgl?: boolean } = {}) {
+  await openApp(page, { dir, session, ...opts });
   const term = frontTerm(page);
   await expect(term.locator(".xterm")).toBeVisible();
   return term;
@@ -284,6 +330,12 @@ export const splitTerm = (page: Page, name: string) => frontTab(page).locator(`.
 
 // The project tabs along the top.
 export const projectTab = (page: Page, name: string) => page.locator(".ptabs").getByRole("tab", { name, exact: true });
+
+// Modifier for ⌘-click on terminal links (followsLink checks /Mac/.test(navigator.userAgent);
+// Playwright's WebKit reports a Mac user agent even on Linux, where Playwright's "ControlOrMeta"
+// resolves to Control).
+export const linkMod = async (page: Page): Promise<"Meta" | "Control"> =>
+  (await page.evaluate(() => /Mac/.test(navigator.userAgent))) ? "Meta" : "Control";
 
 // The terminal's text, from xterm's DOM renderer (the config turns WebGL off, so xterm uses it).
 export const screenText = (term: ReturnType<Page["locator"]>) =>

@@ -4,7 +4,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { e2e, fixtureDir, frontTab, frontTerm, killSession, openApp, openSessionTab, projectTab, screenText, sessionRow, splitTerm, startSession } from "./helpers";
+import { e2e, fixtureDir, frontTab, frontTerm, killSession, openApp, openSessionTab, projectTab, screenText, sessionRow, splitTerm, startSession, useClipboard } from "./helpers";
 
 const pid = process.pid;
 const tabA = `blimpe2e-taba-${pid}`;
@@ -254,7 +254,8 @@ test("right-click a session: Open in New Window moves it to a new window; Open A
 
 // Unsplit, from a session's right-click: the split on screen leaves that session there alone; a
 // kept split group (another session on screen) comes apart. A session in no split has no Unsplit.
-test("right-click Unsplit: a split's sessions are each on their own again", async ({ page }) => {
+test("right-click Unsplit: a split's sessions are each on their own again", async ({ page, context, browserName }) => {
+  const clip = await useClipboard(page, context, browserName);
   const dir = fixtureDir("tabs-split");
   startSession(left, dir);
   startSession(right, dir);
@@ -270,9 +271,8 @@ test("right-click Unsplit: a split's sessions are each on their own again", asyn
     await sessionRow(page, third).click({ button: "right" });
     await expect(page.getByRole("menu").getByRole("menuitem")).toHaveText(["Open in New Window", "Copy Reference"]);
     // Copy Reference: what another session's Claude needs to find this one (a shell: its name and folder).
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await page.getByRole("menuitem", { name: "Copy Reference" }).click();
-    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(new RegExp(`^Another blimp session: ${third}, in /.+\\.$`));
+    await expect.poll(() => clip.read()).toMatch(new RegExp(`^Another blimp session: ${third}, in /.+\\.$`));
 
     // Split again, then another session on screen: the split is kept as a group, and comes apart too.
     await splitTwo(page, dir);

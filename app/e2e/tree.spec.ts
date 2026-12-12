@@ -6,21 +6,23 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixtureDir, frontTab, killSession, openSessionTab, screenText, startSession } from "./helpers";
+import { fixtureDir, frontTab, killSession, openSessionTab, screenText, startSession, useClipboard } from "./helpers";
 
 const pid = process.pid;
 const sessions = ["copy", "send", "drag", "rename", "delete", "move", "tab", "focus", "unsaved"].map((t) => `blimpe2e-tree${t}-${pid}`);
 const [sCopy, sSend, sDrag, sRename, sDelete, sMove, sTab, sFocus, sUnsaved] = sessions;
 test.afterAll(() => sessions.forEach(killSession));
 
-test.beforeEach(async ({ context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+let clip: Awaited<ReturnType<typeof useClipboard>>;
+
+test.beforeEach(async ({ page, context, browserName }) => {
+  clip = await useClipboard(page, context, browserName);
 });
 
 // What cat prints back shows what was typed; no echo, so it shows once.
 const CAT = ["sh", "-c", "stty -echo; exec cat"];
 
-const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
+const clipboard = () => clip.read();
 // A tree row by its name (anywhere in the tree).
 const row = (page: Page, name: string) => frontTab(page).locator(`.tree .tree-row[data-path$="/${name}"]`);
 
@@ -48,21 +50,21 @@ test("Copy Path and Copy Relative Path, from the right-click menu and from ⌥�
   await row(page, "src").click();
 
   await menu(page, row(page, "a.ts"), "Copy Path");
-  await expect.poll(() => clipboard(page)).toBe(join(dir, "src", "a.ts"));
+  await expect.poll(() => clipboard()).toBe(join(dir, "src", "a.ts"));
   await menu(page, row(page, "a.ts"), "Copy Relative Path");
-  await expect.poll(() => clipboard(page)).toBe("src/a.ts");
+  await expect.poll(() => clipboard()).toBe("src/a.ts");
   // A folder too, and the shortcuts shown beside them.
   await row(page, "src").click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Copy Path" })).toContainText("⌥⌘C");
   await page.getByRole("menuitem", { name: "Copy Relative Path" }).click();
-  await expect.poll(() => clipboard(page)).toBe("src");
+  await expect.poll(() => clipboard()).toBe("src");
 
   // The keys, on the focused row.
   await row(page, "a.ts").focus();
   await page.keyboard.press("Alt+Meta+KeyC");
-  await expect.poll(() => clipboard(page)).toBe(join(dir, "src", "a.ts"));
+  await expect.poll(() => clipboard()).toBe(join(dir, "src", "a.ts"));
   await page.keyboard.press("Alt+Shift+Meta+KeyC");
-  await expect.poll(() => clipboard(page)).toBe("src/a.ts");
+  await expect.poll(() => clipboard()).toBe("src/a.ts");
 });
 
 test("Send Path to Session types the path into the session on screen, quoted when it has a space, with no Enter", async ({ page }) => {
@@ -290,9 +292,9 @@ test("a file tab's right-click: Copy Path, Copy Relative Path, Send Path to Sess
   const tab = ws.locator(".ftabs .tab", { hasText: "deep.ts" });
 
   await menu(page, tab, "Copy Path");
-  await expect.poll(() => clipboard(page)).toBe(join(dir, "a", "b", "deep.ts"));
+  await expect.poll(() => clipboard()).toBe(join(dir, "a", "b", "deep.ts"));
   await menu(page, tab, "Copy Relative Path");
-  await expect.poll(() => clipboard(page)).toBe("a/b/deep.ts");
+  await expect.poll(() => clipboard()).toBe("a/b/deep.ts");
   await menu(page, tab, "Send Path to Session");
   await term.click();
   await page.keyboard.press("Enter");

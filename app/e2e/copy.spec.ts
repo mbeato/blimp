@@ -1,11 +1,13 @@
 // ⌘C on a selection that spans wrapped rows: one line for what was one line (lib/copy.ts).
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureDir, frontTerm, killSession, openSessionTab, screenText, startSessionPty } from "./helpers";
+import { fixtureDir, frontTerm, killSession, openSessionTab, screenText, startSessionPty, useClipboard } from "./helpers";
 
 const pid = process.pid;
 const sessions = ["redraw", "claude", "link"].map((t) => `blimpe2e-copy${t}-${pid}`);
 const [sRedraw, sClaude, sLink] = sessions;
 test.afterAll(() => sessions.forEach(killSession));
+
+let clip: Awaited<ReturnType<typeof useClipboard>>;
 
 // Drags from the first row's start to the end of row `last`, then ⌘C, and reads the clipboard.
 async function copyRows(page: Page, last: number) {
@@ -17,12 +19,12 @@ async function copyRows(page: Page, last: number) {
   await page.mouse.move(b.x + b.width - 2, b.y + b.height / 2, { steps: 5 });
   await page.mouse.up();
   await page.keyboard.press("Meta+c");
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).not.toBe("");
-  return page.evaluate(() => navigator.clipboard.readText());
+  await expect.poll(() => clip.read()).not.toBe("");
+  return clip.read();
 }
 
-test.beforeEach(async ({ context }) => {
-  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+test.beforeEach(async ({ page, context, browserName }) => {
+  clip = await useClipboard(page, context, browserName);
 });
 
 test("a long line the terminal wrapped copies as one line, also after a reattach redrew it; real newlines stay", async ({ page }) => {
@@ -38,7 +40,7 @@ test("a long line the terminal wrapped copies as one line, also after a reattach
   expect(live).toContain(words);
   expect(live).toContain("AAA one two\n  three four");
   // Reattached: zmx redraws the screen row by row, and xterm no longer knows the long line wrapped.
-  await page.evaluate(() => navigator.clipboard.writeText(""));
+  await clip.write("");
   await page.reload();
   await expect.poll(() => screenText(frontTerm(page))).toContain("three four");
   const redrawn = await copyRows(page, 6);
@@ -78,7 +80,7 @@ test("a link Claude Code broke at the edge copies whole, by ⌘C and by the Edit
   expect(endRow).toBeGreaterThan(1); // it did wrap
   expect((await copyRows(page, endRow - 1)).trim()).toBe(`* ${url}`);
   // The Edit menu's Copy: the copy event, with the selection still there.
-  await page.evaluate(() => navigator.clipboard.writeText(""));
+  await clip.write("");
   await page.evaluate(() => document.execCommand("copy"));
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`* ${url}`);
+  await expect.poll(() => clip.read()).toBe(`* ${url}`);
 });

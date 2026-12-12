@@ -21,7 +21,7 @@ test("two sessions on one branch that edited the same file show their branch and
     { mode: 0o755 },
   );
   const dir = fixtureDir("work");
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, stdio: "ignore" });
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdio: "ignore" });
   git("init", "-q", "-b", "feat");
   writeFileSync(join(dir, "a.ts"), "a");
   git("add", ".");

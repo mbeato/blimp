@@ -5,12 +5,24 @@
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test as base } from "@playwright/test";
 import { cspViolations, e2e, fixtureDir, killSession, openSessionTab, startSession } from "./helpers";
 
 // WebGL on here (the other specs turn it off to read the terminal's text), so xterm's WebGL
-// renderer runs under the policy too. SwiftShader gives headless Chromium a software GPU.
-test.use({ launchOptions: { args: ["--enable-unsafe-swiftshader", "--use-angle=swiftshader"] } });
+// renderer runs under the policy too. SwiftShader gives headless Chromium a software GPU; WebKit
+// doesn't accept Chromium's CLI flags and has WebGL on by default.
+const test = base.extend<{}, { launchOptions: Parameters<typeof base.use>[0]["launchOptions"] }>({
+  launchOptions: [
+    async ({ browserName, launchOptions }, use) => {
+      await use(
+        browserName === "chromium"
+          ? { ...launchOptions, args: ["--enable-unsafe-swiftshader", "--use-angle=swiftshader"] }
+          : launchOptions,
+      );
+    },
+    { scope: "worker" },
+  ],
+});
 
 const name = `blimpe2e-xss-${process.pid}`;
 
@@ -75,7 +87,7 @@ test("hostile Markdown, SVG, HTML and PDF run nothing, and the CSP blocks inline
 
   const dialogs: string[] = [];
   page.on("dialog", (d) => (dialogs.push(d.message()), void d.dismiss()));
-  const term = await openSessionTab(page, dir);
+  const term = await openSessionTab(page, dir, undefined, { webgl: true });
   const url = page.url();
   // xterm's WebGL renderer draws into its own canvas.
   await expect(term.locator(".xterm canvas").first()).toBeAttached();

@@ -120,7 +120,7 @@ jobs:
         working-directory: app/src-tauri
         run: cargo test --locked
 
-  chat-webkit:
+  app-e2e-webkit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -141,10 +141,10 @@ jobs:
           tar xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" zmx
           install -D -m 755 "$RUNNER_TEMP/zmx" "$HOME/.local/bin/zmx"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Install Playwright WebKit
+      - name: Install Playwright WebKit and Chromium
         working-directory: app
-        run: bunx playwright install --with-deps webkit
-      - name: Run WebKit chat e2e tests
+        run: bunx playwright install --with-deps webkit chromium
+      - name: Run WebKit e2e tests
         working-directory: app
         env:
           BLIMP_E2E_DIRECT: "1"
@@ -152,6 +152,6 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: chat-webkit-results
+          name: app-e2e-webkit-results
           path: app/test-results
           if-no-files-found: ignore
