@@ -62,6 +62,7 @@
   --marker-purple: #b18ef2;
 
   /* Code syntax and diff tokens (Quiet Document). */
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
   --t-key: #c792ea;
   --t-str: #8cc77a;
   --t-num: #e5c07b;
@@ -71,6 +72,19 @@
   --add-fg: #a6dd93;
   --del-bg: rgba(224, 108, 108, 0.12);
   --del-fg: #ff8a8a;
+
+  /* Chat box composer modes: "!" shell mode and "/" command mode. */
+  --shell-border: rgba(235, 146, 68, 0.45);
+  --shell-border-focus: rgba(235, 146, 68, 0.78);
+  --shell-bg: rgba(235, 146, 68, 0.06);
+  --shell-fg: #f0a45e;
+  --shell-badge-bg: rgba(235, 146, 68, 0.16);
+  --shell-run-bg: #e08d42;
+  --shell-run-fg: #181614;
+  --cmd-border: rgba(122, 167, 224, 0.42);
+  --cmd-border-focus: rgba(122, 167, 224, 0.72);
+  --cmd-bg: rgba(122, 167, 224, 0.04);
+  --cmd-fg: #8ab4ea;
 
   /* xterm.js reads these when a terminal opens and when the system theme changes. */
   --term-bg: #1e1f22;
@@ -156,6 +170,18 @@
     --del-bg: rgba(196, 50, 47, 0.08);
     --del-fg: #b8302d;
 
+    --shell-border: rgba(196, 102, 22, 0.42);
+    --shell-border-focus: rgba(196, 102, 22, 0.75);
+    --shell-bg: rgba(196, 102, 22, 0.055);
+    --shell-fg: #b4570c;
+    --shell-badge-bg: rgba(196, 102, 22, 0.12);
+    --shell-run-bg: #c46616;
+    --shell-run-fg: #ffffff;
+    --cmd-border: rgba(47, 111, 196, 0.36);
+    --cmd-border-focus: rgba(47, 111, 196, 0.68);
+    --cmd-bg: rgba(47, 111, 196, 0.035);
+    --cmd-fg: #2660ad;
+
     --term-bg: #ffffff;
     --term-fg: #1d1d1f;
     --term-cursor: #1d1d1f;
@@ -236,6 +262,18 @@
   --add-fg: #2f7a22;
   --del-bg: rgba(196, 50, 47, 0.08);
   --del-fg: #b8302d;
+
+  --shell-border: rgba(196, 102, 22, 0.42);
+  --shell-border-focus: rgba(196, 102, 22, 0.75);
+  --shell-bg: rgba(196, 102, 22, 0.055);
+  --shell-fg: #b4570c;
+  --shell-badge-bg: rgba(196, 102, 22, 0.12);
+  --shell-run-bg: #c46616;
+  --shell-run-fg: #ffffff;
+  --cmd-border: rgba(47, 111, 196, 0.36);
+  --cmd-border-focus: rgba(47, 111, 196, 0.68);
+  --cmd-bg: rgba(47, 111, 196, 0.035);
+  --cmd-fg: #2660ad;
 
   --term-bg: #ffffff;
   --term-fg: #1d1d1f;

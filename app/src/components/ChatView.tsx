@@ -1,5 +1,5 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Job, Session } from "../lib/api";
+import type { ChatCommand, Job, Session, SessionCommands } from "../lib/api";
 import { ChatClient, initial, type ChatState } from "../lib/chat";
 import { errorText, type ServerLink } from "../lib/connection";
 import { useSettings } from "../lib/settings";
@@ -8,12 +8,23 @@ import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
 import { agentName, chatPrompt, isQueued } from "../lib/chatview";
 import { dayLabel, effortLabel, newMessages, sameDay, turnMeta, type TurnMeta } from "../lib/chatdoc";
-import { insertMention, markLastShown, mentionAt, readLastShown, sinceYouLeftFirst } from "../lib/chatrules";
+import {
+  activeSlashCommand,
+  filterCommands,
+  insertMention,
+  insertSlash,
+  markLastShown,
+  mentionAt,
+  readLastShown,
+  sinceYouLeftFirst,
+  slashAt,
+} from "../lib/chatrules";
 import { sessionTitle } from "../lib/sessions";
 import { money } from "../lib/usage";
 import { ChatActivity, ChatJobs } from "./ChatActivity";
 import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCards";
 import { ChatMention, buildMentionItems, type MentionItem } from "./ChatMention";
+import { ChatSlashMenu } from "./ChatSlashMenu";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { Icon } from "./ChatIcons";
 import { EffortPicker } from "./EffortPicker";
@@ -297,12 +308,54 @@ export function ChatView(props: {
   const activeEffort = session.harness === "glm" ? undefined : (state.effort ?? session.effort);
   const canPickEffort = Boolean(session.chat && !session.worker && session.harness !== "glm");
 
+  // Slash commands and "!" shell mode capabilities (lazily fetched per session/harness/cwd; 404 on older servers).
+  const linkConnected = props.link.status === "connected";
+  const cmdKey = `${session.name}:${session.harness ?? ""}:${session.git?.cwd ?? session.dir}`;
+  const [cmdState, setCmdState] = useState<{ key: string; session: string; info: SessionCommands } | null>(null);
+  const [loadingCmds, setLoadingCmds] = useState(false);
+  useEffect(() => {
+    if (!linkConnected) setCmdState(null);
+  }, [linkConnected]);
+  useEffect(() => {
+    if (!props.visible || !linkConnected || !props.link.api) return;
+    if (cmdState?.key === cmdKey) return;
+    let cancelled = false;
+    setLoadingCmds(true);
+    void props.link.api
+      .sessionCommands(session.name)
+      .then(
+        (info) => {
+          if (!cancelled) setCmdState({ key: cmdKey, session: session.name, info });
+        },
+        () => {
+          if (!cancelled) setCmdState({ key: cmdKey, session: session.name, info: { slash: false, bang: false, commands: [] } });
+        },
+      )
+      .finally(() => {
+        if (!cancelled) setLoadingCmds(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [props.visible, linkConnected, props.link.api, session.name, cmdKey, cmdState?.key]);
+  const cmdInfo = cmdState && cmdState.session === session.name ? cmdState.info : null;
+  const supportsSlash = cmdInfo?.slash ?? false;
+  const supportsBang = cmdInfo?.bang ?? false;
+
+  const [shellMode, setShellMode] = useState(false);
+  useEffect(() => {
+    setShellMode(false);
+  }, [session.name]);
+  useEffect(() => {
+    if (!supportsBang) setShellMode(false);
+  }, [supportsBang]);
+
   const live = state.phase === "live";
   // While Claude asks something the card answers it; blimpd would refuse a message. An Antigravity or Codex session
   // that waits gets the card that sends you to the terminal (chatPrompt).
   const prompt = chatPrompt(session);
   const asked = !!prompt;
-  const canSend = live && !uploading && (!!text.trim() || files.length > 0) && !asked && !switching;
+  const canSend = live && !uploading && (shellMode ? !!text.trim() : !!text.trim() || files.length > 0) && !asked && !switching;
 
   const onCancelSwitch = async () => {
     if (!props.link.api || switchBusy) return;
@@ -394,7 +447,42 @@ export function ChatView(props: {
     if (caret.current === null) return;
     box.current!.setSelectionRange(caret.current, caret.current);
     caret.current = null;
-  }, [text]);
+  }, [text, shellMode]);
+
+  // "/" slash command menu in the message box (never active in shell mode).
+  const rawSlash = supportsSlash && !shellMode ? slashAt(text, caretPos) : null;
+  const [slashDismissed, setSlashDismissed] = useState<string | null>(null);
+  useEffect(() => {
+    if (slashDismissed !== null && (!rawSlash || rawSlash.query !== slashDismissed)) {
+      setSlashDismissed(null);
+    }
+  }, [rawSlash?.query, !!rawSlash, slashDismissed]);
+  const slash = rawSlash && slashDismissed !== rawSlash.query ? rawSlash : null;
+  const slashOpen = slash !== null;
+  const slashItems = useMemo(
+    () => (slash ? filterCommands(cmdInfo?.commands ?? [], slash.query) : []),
+    [slash?.query, slashOpen, cmdInfo?.commands],
+  );
+  const [slashIndex, setSlashIndex] = useState(0);
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slash?.query, slashOpen]);
+  const activeSlashIndex = slashItems.length > 0 ? Math.min(slashIndex, slashItems.length - 1) : 0;
+  const pickSlash = (cmd: ChatCommand) => {
+    if (!slash) return;
+    const next = insertSlash(text, slash, cmd.name);
+    caret.current = next.caret;
+    setText(next.text);
+    setCaretPos(next.caret);
+    box.current?.focus();
+  };
+
+  const commandMode = !shellMode && supportsSlash && text.startsWith("/");
+  const activeCmdName = commandMode ? activeSlashCommand(text) : null;
+  const matchedCmd = useMemo(
+    () => (activeCmdName && cmdInfo ? (cmdInfo.commands.find((c) => c.name.toLowerCase() === activeCmdName) ?? null) : null),
+    [activeCmdName, cmdInfo],
+  );
 
   // "@" mention menu in the message box: sessions in this folder and project files (lazily fetched).
   const rawMention = mentionAt(text, caretPos);
@@ -408,7 +496,6 @@ export function ChatView(props: {
   const mentionOpen = mention !== null;
   const [projectFiles, setProjectFiles] = useState<{ dir: string; files: string[] } | null>(null);
   const [loadingFiles, setLoadingFiles] = useState(false);
-  const linkConnected = props.link.status === "connected";
   useEffect(() => {
     setProjectFiles(null);
   }, [session.dir, linkConnected]);
@@ -462,11 +549,16 @@ export function ChatView(props: {
     setLocal(null);
     setSinceId(undefined);
     markLastShown(sessionKey);
-    c.send(text.trim(), files);
+    const payload = shellMode ? `!${text.trim()}` : text.trim();
+    c.send(payload, shellMode ? [] : files);
     setText("");
     setCaretPos(0);
-    setFiles([]);
-    held.current = 0;
+    if (shellMode) {
+      setShellMode(false);
+    } else {
+      setFiles([]);
+      held.current = 0;
+    }
     stick.current = true;
     setAway(false);
     toEnd();
@@ -481,7 +573,7 @@ export function ChatView(props: {
     const el = box.current!;
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
-  }, [text, props.visible, terminalFontSize]);
+  }, [text, props.visible, terminalFontSize, shellMode]);
   // The keyboard goes to the box when this split has it, so nothing typed reaches the terminal under the chat.
   useEffect(() => {
     if (props.visible && props.focused) box.current?.focus();
@@ -557,8 +649,15 @@ export function ChatView(props: {
               />
               {state.outgoing.filter((o) => !(o.state === "sent" && isQueued(o.text, queued))).map((o) => (
                 <div key={o.id} className="chat-r chat-turn">
-                  <div className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>
-                    {o.text}
+                  <div className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "") + (o.text.startsWith("!") ? " shell" : "")}>
+                    {o.text.startsWith("!") ? (
+                      <>
+                        <span className="chat-pending-bang">!</span>
+                        <code>{o.text.slice(1)}</code>
+                      </>
+                    ) : (
+                      o.text
+                    )}
                     {o.state === "failed" && (
                       <div className="chat-error">
                         <span>{o.error}</span>
@@ -567,7 +666,14 @@ export function ChatView(props: {
                           <button
                             onClick={() => {
                               client.current?.discard(o.id);
-                              if (!text) setText(o.text);
+                              if (!text) {
+                                if (o.text.startsWith("!") && supportsBang) {
+                                  setShellMode(true);
+                                  setText(o.text.slice(1));
+                                } else {
+                                  setText(o.text);
+                                }
+                              }
                             }}
                           >
                             Remove
@@ -724,8 +830,17 @@ export function ChatView(props: {
       >
         <div className="chat-r">
           <div className="chat-span">
-            <div className="chat-box-row">
-              {mention && (
+            <div className={"chat-box-row" + (shellMode ? " shell-mode" : commandMode ? " command-mode" : "")}>
+              {slash && (
+                <ChatSlashMenu
+                  items={slashItems}
+                  active={activeSlashIndex}
+                  loading={loadingCmds && !cmdInfo}
+                  onHover={setSlashIndex}
+                  onPick={pickSlash}
+                />
+              )}
+              {!slash && mention && (
                 <ChatMention
                   items={mentionItems}
                   active={activeMentionIndex}
@@ -746,55 +861,127 @@ export function ChatView(props: {
                   ))}
                 </div>
               )}
-              <textarea
-                ref={box}
-                aria-label="Message"
-                placeholder={switching ? "Switching models…" : asked ? "Answer the question above first" : "Message"}
-                rows={1}
-                disabled={switching}
-                value={text}
-                onChange={(e) => {
-                  setText(e.target.value);
-                  setCaretPos(e.target.selectionStart ?? e.target.value.length);
-                }}
-                onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
-                onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
-                onSelect={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
-                onKeyDown={(e) => {
-                  if (mention && !e.nativeEvent.isComposing) {
-                    if (e.key === "Escape") {
-                      e.preventDefault();
-                      setDismissedAt(mention.start);
+              <div className="chat-input-wrap">
+                {shellMode && (
+                  <span className="chat-shell-prompt" aria-hidden="true">
+                    !
+                  </span>
+                )}
+                <textarea
+                  ref={box}
+                  aria-label="Message"
+                  placeholder={switching ? "Switching models…" : asked ? "Answer the question above first" : shellMode ? "Run a shell command…" : "Message"}
+                  rows={1}
+                  disabled={switching}
+                  value={text}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const pos = e.target.selectionStart ?? val.length;
+                    if (!shellMode && supportsBang && text === "" && val.startsWith("!")) {
+                      const trimmed = val.slice(1);
+                      const strip = trimmed.startsWith(" ") ? 2 : 1;
+                      const nextText = val.slice(strip);
+                      const nextCaret = Math.max(0, pos - strip);
+                      caret.current = nextCaret;
+                      setShellMode(true);
+                      setText(nextText);
+                      setCaretPos(nextCaret);
                       return;
                     }
-                    if (mentionItems.length > 0) {
-                      if (e.key === "ArrowDown") {
+                    setText(val);
+                    setCaretPos(pos);
+                  }}
+                  onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
+                  onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
+                  onSelect={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
+                  onKeyDown={(e) => {
+                    if (slash && !e.nativeEvent.isComposing) {
+                      if (e.key === "Escape") {
                         e.preventDefault();
-                        setMentionIndex((i) => (i + 1) % mentionItems.length);
+                        setSlashDismissed(slash.query);
                         return;
                       }
-                      if (e.key === "ArrowUp") {
+                      if (slashItems.length > 0) {
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          setSlashIndex((i) => (i + 1) % slashItems.length);
+                          return;
+                        }
+                        if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          setSlashIndex((i) => (i - 1 + slashItems.length) % slashItems.length);
+                          return;
+                        }
+                        if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                          e.preventDefault();
+                          pickSlash(slashItems[activeSlashIndex]);
+                          return;
+                        }
+                      }
+                    }
+                    if (mention && !e.nativeEvent.isComposing) {
+                      if (e.key === "Escape") {
                         e.preventDefault();
-                        setMentionIndex((i) => (i - 1 + mentionItems.length) % mentionItems.length);
+                        setDismissedAt(mention.start);
                         return;
                       }
-                      if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                      if (mentionItems.length > 0) {
+                        if (e.key === "ArrowDown") {
+                          e.preventDefault();
+                          setMentionIndex((i) => (i + 1) % mentionItems.length);
+                          return;
+                        }
+                        if (e.key === "ArrowUp") {
+                          e.preventDefault();
+                          setMentionIndex((i) => (i - 1 + mentionItems.length) % mentionItems.length);
+                          return;
+                        }
+                        if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                          e.preventDefault();
+                          pickMention(mentionItems[activeMentionIndex]);
+                          return;
+                        }
+                      }
+                    }
+                    if (shellMode && !e.nativeEvent.isComposing) {
+                      if (e.key === "Escape") {
                         e.preventDefault();
-                        pickMention(mentionItems[activeMentionIndex]);
+                        setShellMode(false);
+                        return;
+                      }
+                      if (e.key === "Backspace" && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
+                        e.preventDefault();
+                        setShellMode(false);
                         return;
                       }
                     }
-                  }
-                  // Enter sends, ⇧Enter is a new line, and Enter that ends an input method's composing is the method's.
-                  if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-                  e.preventDefault();
-                  send();
-                }}
-              />
+                    // Enter sends, ⇧Enter is a new line, and Enter that ends an input method's composing is the method's.
+                    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                    e.preventDefault();
+                    send();
+                  }}
+                />
+              </div>
               <div className="chat-box-tools">
                 <button type="button" className="chat-attach" aria-label="Attach files" title="Attach files" disabled={switching} onClick={() => void pickFiles().then((list) => attach(list))}>
                   <Icon name="clip" />
                 </button>
+                {shellMode && (
+                  <span className="chat-mode-badge shell">
+                    Shell
+                    <button
+                      type="button"
+                      aria-label="Exit shell mode"
+                      title="Exit shell mode (Esc)"
+                      onClick={() => {
+                        setShellMode(false);
+                        box.current?.focus();
+                      }}
+                    >
+                      ×
+                    </button>
+                  </span>
+                )}
                 <span className="chat-ctx">
                   {(model || (session.chat && !session.worker && sw)) &&
                     (session.chat && !session.worker ? (
@@ -828,19 +1015,40 @@ export function ChatView(props: {
                     Stop
                   </button>
                 )}
-                <button type="submit" className="chat-send" aria-label="Send" title="Send (Enter)" disabled={!canSend}>
-                  <Icon name="up" />
-                </button>
+                {shellMode ? (
+                  <button type="submit" className="chat-send run" aria-label="Run command" title="Run command (Enter)" disabled={!canSend}>
+                    Run
+                  </button>
+                ) : (
+                  <button type="submit" className="chat-send" aria-label="Send" title="Send (Enter)" disabled={!canSend}>
+                    <Icon name="up" />
+                  </button>
+                )}
               </div>
             </div>
             {/* The background jobs, in place of the hints while there are any. */}
             {doing.back.length ? (
               <ChatJobs jobs={doing.back} now={now} />
+            ) : shellMode ? (
+              <div className="chat-hints">
+                <span>Enter to run</span>
+                <span>Esc or Backspace to exit shell mode</span>
+                <span>@ to mention</span>
+              </div>
+            ) : matchedCmd && !slashOpen ? (
+              <div className="chat-hints">
+                <span className="chat-hint-cmd">
+                  <code>/{matchedCmd.name}</code> — {matchedCmd.description}
+                </span>
+                <span>Enter to send</span>
+              </div>
             ) : (
               <div className="chat-hints">
                 <span>Enter to send</span>
                 <span>Shift+Enter for a new line</span>
-                <span>@ to mention</span>
+                {supportsSlash && <span>/ commands</span>}
+                {supportsBang && <span>! shell</span>}
+                <span>{supportsSlash || supportsBang ? "@ mention" : "@ to mention"}</span>
               </div>
             )}
           </div>

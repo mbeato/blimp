@@ -508,11 +508,16 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
           const s = await (d.find ?? find)(d.name);
           if (s?.state === "waiting") throw asking(s);
           d.typist.out = "";
+          const target = s ?? d.session;
+          if (files.length === 0 && text.startsWith("!") && text.slice(1).trim().length > 0 && target && isChat(target)) {
+            return ["!", "\x1b[200~" + text.slice(1).trimStart() + "\x1b[201~\r"];
+          }
           return [...(files as string[]).map((f) => "\x1b[200~" + f + " \x1b[201~"), "\x1b[200~" + text + "\x1b[201~\r"];
         },
         async (part) => {
           // agy and codex show no [Image #n] mark to wait for.
-          if (PICTURE.test(files[part - 1] as string) && !isAgy(d.session!) && !isCodex(d.session!)) marks = await attached(d.typist, marks);
+          const f = files[part - 1] as string | undefined;
+          if (f && PICTURE.test(f) && !isAgy(d.session!) && !isCodex(d.session!)) marks = await attached(d.typist, marks);
           const s = await (d.find ?? find)(d.name);
           if (s?.state === "waiting") throw asking(s);
         },

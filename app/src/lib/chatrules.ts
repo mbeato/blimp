@@ -1,7 +1,9 @@
 // Pure rules for a chat view: where the "New since you left" divider sits (matching iOS ChatRules.swift),
-// per-session lastShown persistence, and "@" mention trigger/insertion in the message box.
+// per-session lastShown persistence, "@" mention and "/" slash command trigger/insertion in the message box.
 
+import type { ChatCommand } from "./api";
 import type { ChatMessage } from "./chat";
+import { fuzzyScore } from "./fuzzy";
 
 const LAST_SHOWN_KEY = "blimp.chatLastShown";
 const KEEP_MS = 30 * 24 * 60 * 60_000;
@@ -76,4 +78,78 @@ export function insertMention(text: string, match: MentionMatch, value: string):
   const space = after.startsWith(" ") ? "" : " ";
   const nextText = before + value + space + after;
   return { text: nextText, caret: match.start + value.length + 1 };
+}
+
+export type SlashMatch = { start: 0; end: number; query: string };
+
+// Finds an active leading "/" command token when caret is inside it (no whitespace before caret).
+export function slashAt(text: string, caret: number): SlashMatch | null {
+  if (caret <= 0 || !text.startsWith("/")) return null;
+  const pos = Math.min(caret, text.length);
+  let end = text.length;
+  for (let i = 1; i < text.length; i++) {
+    if (/\s/.test(text[i])) {
+      end = i;
+      break;
+    }
+  }
+  if (pos > end) return null;
+  return { start: 0, end, query: text.slice(1, end) };
+}
+
+// Replaces match.start..match.end with "/name " (reusing an existing space at text[match.end] if present).
+export function insertSlash(text: string, match: SlashMatch, name: string): { text: string; caret: number } {
+  const value = `/${name}`;
+  const before = text.slice(0, match.start);
+  const after = text.slice(match.end);
+  const space = after.startsWith(" ") ? "" : " ";
+  return { text: before + value + space + after, caret: match.start + value.length + 1 };
+}
+
+// Extracts the leading slash command name (lowercased) when non-empty, else null.
+export function activeSlashCommand(text: string): string | null {
+  if (!text.startsWith("/")) return null;
+  const m = /^\/([^\s]+)/.exec(text);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function commandScore(cmd: ChatCommand, query: string, q: string): number | null {
+  const name = cmd.name.toLowerCase();
+  const nameScore = fuzzyScore(query, cmd.name);
+  if (nameScore !== null) {
+    if (name === q) return 15000 + nameScore;
+    if (name.startsWith(q)) return 10000 + nameScore;
+    return 5000 + nameScore;
+  }
+  return fuzzyScore(query, cmd.description);
+}
+
+// Filters and ranks slash commands/skills: exact/prefix name > fuzzy name > fuzzy description,
+// with Commands grouped before Skills to match menu sections and keyboard navigation.
+export function filterCommands(commands: ChatCommand[], query: string, limit = 12): ChatCommand[] {
+  if (limit <= 0 || commands.length === 0) return [];
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    const cmds = commands.filter((c) => c.group === "command");
+    const skills = commands.filter((c) => c.group === "skill");
+    if (cmds.length + skills.length <= limit) return [...cmds, ...skills];
+    if (cmds.length === 0) return skills.slice(0, limit);
+    if (skills.length === 0) return cmds.slice(0, limit);
+    const skillCap = Math.min(skills.length, Math.max(4, Math.floor(limit / 3)), limit);
+    const cmdTake = Math.min(cmds.length, limit - skillCap);
+    const skillTake = Math.min(skills.length, limit - cmdTake);
+    return [...cmds.slice(0, cmdTake), ...skills.slice(0, skillTake)];
+  }
+  const scored: { cmd: ChatCommand; score: number }[] = [];
+  for (const cmd of commands) {
+    const s = commandScore(cmd, query, q);
+    if (s !== null) scored.push({ cmd, score: s });
+  }
+  const top = scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((s) => s.cmd);
+  const cmds = top.filter((c) => c.group === "command");
+  const skills = top.filter((c) => c.group === "skill");
+  return [...cmds, ...skills];
 }

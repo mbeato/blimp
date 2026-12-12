@@ -47,6 +47,19 @@ export type SwitchModelGroup = {
   options: SwitchModelOption[];
 };
 
+export type ChatCommand = {
+  name: string;
+  description: string;
+  group: "command" | "skill";
+  source?: string;
+};
+
+export type SessionCommands = {
+  slash: boolean;
+  bang: boolean;
+  commands: ChatCommand[];
+};
+
 export type Session = {
   name: string;
   kind: string; // a Kind's id ("codex-login" for Settings' Codex sign-in)
@@ -264,6 +277,10 @@ export class Api {
 
   models() {
     return this.json<{ groups: SwitchModelGroup[]; efforts?: Record<SwitchHarness, EffortLevel[]> }>("/models");
+  }
+
+  sessionCommands(name: string) {
+    return this.json<SessionCommands>(`/sessions/${encodeURIComponent(name)}/commands`);
   }
 
   switchSession(

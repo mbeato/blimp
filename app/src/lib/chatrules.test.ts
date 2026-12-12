@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test";
+import type { ChatCommand } from "./api";
 import type { ChatMessage } from "./chat";
-import { insertMention, markLastShown, mentionAt, readLastShown, sinceYouLeftFirst } from "./chatrules";
+import {
+  activeSlashCommand,
+  filterCommands,
+  insertMention,
+  insertSlash,
+  markLastShown,
+  mentionAt,
+  readLastShown,
+  sinceYouLeftFirst,
+  slashAt,
+} from "./chatrules";
 
 const user = (id: string, at: number, text = "hi"): ChatMessage => ({ id, at, role: "user", text });
 const says = (id: string, at: number, text = "ok"): ChatMessage => ({ id, at, role: "assistant", text });
@@ -127,4 +138,112 @@ test("insertMention replaces the match with value and a single trailing space wi
     text: "see src/foo.ts .",
     caret: 15,
   });
+});
+
+test("slashAt matches a leading /token when caret is inside it and returns null otherwise", () => {
+  expect(slashAt("/", 1)).toEqual({ start: 0, end: 1, query: "" });
+  expect(slashAt("/com", 4)).toEqual({ start: 0, end: 4, query: "com" });
+  expect(slashAt("/com foo", 4)).toEqual({ start: 0, end: 4, query: "com" });
+  expect(slashAt("/com foo", 2)).toEqual({ start: 0, end: 4, query: "com" });
+  expect(slashAt("/com\nfoo", 4)).toEqual({ start: 0, end: 4, query: "com" });
+  expect(slashAt("/com", 99)).toEqual({ start: 0, end: 4, query: "com" });
+
+  expect(slashAt("", 0)).toBeNull();
+  expect(slashAt("/", 0)).toBeNull();
+  expect(slashAt("/com", 0)).toBeNull();
+  expect(slashAt("/com ", 5)).toBeNull();
+  expect(slashAt("/com foo", 5)).toBeNull();
+  expect(slashAt("/com\nfoo", 5)).toBeNull();
+  expect(slashAt(" /com", 5)).toBeNull();
+  expect(slashAt("hello /com", 10)).toBeNull();
+  expect(slashAt("ls /tmp", 7)).toBeNull();
+});
+
+test("insertSlash replaces the slash token with /name and one space without doubling an existing space", () => {
+  expect(insertSlash("/", slashAt("/", 1)!, "compact")).toEqual({
+    text: "/compact ",
+    caret: 9,
+  });
+
+  expect(insertSlash("/co", slashAt("/co", 3)!, "compact")).toEqual({
+    text: "/compact ",
+    caret: 9,
+  });
+
+  expect(insertSlash("/com foo", slashAt("/com foo", 4)!, "compact")).toEqual({
+    text: "/compact foo",
+    caret: 9,
+  });
+
+  expect(insertSlash("/com foo", slashAt("/com foo", 2)!, "compact")).toEqual({
+    text: "/compact foo",
+    caret: 9,
+  });
+
+  expect(insertSlash("/com\nfoo", slashAt("/com\nfoo", 4)!, "compact")).toEqual({
+    text: "/compact \nfoo",
+    caret: 9,
+  });
+});
+
+test("activeSlashCommand extracts the lowercased command name at the start of the message", () => {
+  expect(activeSlashCommand("/compact focus")).toBe("compact");
+  expect(activeSlashCommand("/plan")).toBe("plan");
+  expect(activeSlashCommand("/COMPACT ")).toBe("compact");
+  expect(activeSlashCommand("/gsd-debug\nmore")).toBe("gsd-debug");
+
+  expect(activeSlashCommand("")).toBeNull();
+  expect(activeSlashCommand("/")).toBeNull();
+  expect(activeSlashCommand("/ foo")).toBeNull();
+  expect(activeSlashCommand(" /plan")).toBeNull();
+  expect(activeSlashCommand("hello /plan")).toBeNull();
+});
+
+test("filterCommands ranks prefix name > fuzzy name > description and groups commands before skills", () => {
+  const catalog: ChatCommand[] = [
+    { name: "deploy-check", description: "Check compact deployment config", group: "skill", source: "project" },
+    { name: "recommit", description: "Amend previous commit", group: "command" },
+    { name: "compact", description: "Compact conversation history", group: "command" },
+    { name: "plan", description: "Enter planning mode", group: "command" },
+    { name: "gsd-debug", description: "Systematic debugging workflow", group: "skill", source: "user" },
+    { name: "comp", description: "Short exact match", group: "command" },
+  ];
+
+  // Empty query puts commands before skills while preserving order within each group.
+  const all = filterCommands(catalog, "");
+  expect(all.map((c) => c.group)).toEqual(["command", "command", "command", "command", "skill", "skill"]);
+  expect(all.map((c) => c.name)).toEqual(["recommit", "compact", "plan", "comp", "deploy-check", "gsd-debug"]);
+
+  // Exact match > prefix name > fuzzy name > description match; commands stay grouped before skills.
+  const qComp = filterCommands(catalog, "comp");
+  expect(qComp.map((c) => c.name)).toEqual(["comp", "compact", "deploy-check"]);
+
+  // Fuzzy name match beats description-only match within the same group.
+  const qCom = filterCommands(catalog, "com");
+  expect(qCom.map((c) => c.name)).toEqual(["comp", "compact", "recommit", "deploy-check"]);
+
+  // Description-only query finds the command.
+  expect(filterCommands(catalog, "history").map((c) => c.name)).toEqual(["compact"]);
+  expect(filterCommands(catalog, "debugging").map((c) => c.name)).toEqual(["gsd-debug"]);
+
+  // No matches or zero limit.
+  expect(filterCommands(catalog, "zzzzzz")).toEqual([]);
+  expect(filterCommands(catalog, "", 0)).toEqual([]);
+});
+
+test("filterCommands keeps skills visible on empty query when commands exceed limit", () => {
+  const many: ChatCommand[] = [
+    ...Array.from({ length: 14 }, (_, i) => ({
+      name: `cmd-${i}`,
+      description: `Built-in command ${i}`,
+      group: "command" as const,
+    })),
+    { name: "project-skill", description: "Project-specific skill", group: "skill", source: "project" },
+  ];
+
+  const out = filterCommands(many, "", 12);
+  expect(out).toHaveLength(12);
+  expect(out.at(-1)?.name).toBe("project-skill");
+  expect(out.filter((c) => c.group === "command")).toHaveLength(11);
+  expect(out.filter((c) => c.group === "skill")).toHaveLength(1);
 });

@@ -14,6 +14,7 @@ import { newScan, readLast } from "./chat";
 import { writeMcpConfig } from "./browser/mcp";
 import { browserTabs, closeTab, hasTab, onBrowserChange, openTab, startBrowserGate, viewTab, wakeTab } from "./browser/service";
 import { type ChatData, chatData, chatMessage, closeChat, openChat } from "./chatsocket";
+import { sessionCommands } from "./commands";
 import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishSessionsNow } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDirAsync, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
 import { conversations, projectFolderName, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
@@ -451,6 +452,15 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     const name = decodeURIComponent(sw[1]);
     await cancelSwitch(name, { onChange: () => publishSessionsNow(server) });
     return new Response(null, { status: 204 });
+  }
+
+  // Slash commands and skills available in a session's harness (commands.ts).
+  const cmds = path.match(/^\/sessions\/([^/]+)\/commands$/);
+  if (cmds && get) {
+    const name = decodeURIComponent(cmds[1]);
+    const s = isSafeName(name) ? listSessionsLite(claudeDir(), await zmxListAsync()).find((x) => x.name === name) : undefined;
+    if (!s) throw new HttpError(404, `no session named ${name}`);
+    return Response.json(sessionCommands(s));
   }
 
   // The return card: what a Claude session is for, what's done, in progress, stuck and next (recaps.ts). min: 404

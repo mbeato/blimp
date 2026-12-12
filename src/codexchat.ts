@@ -258,6 +258,33 @@ export function userMessageText(content: unknown): string {
   return parts.join("\n").trim();
 }
 
+function parseUserShellCommand(text: string): { input: string; output?: string } | undefined {
+  const trimmed = text.trim();
+  const openWrap = "<user_shell_command>";
+  const closeWrap = "</user_shell_command>";
+  if (!trimmed.startsWith(openWrap) || !trimmed.endsWith(closeWrap)) return undefined;
+  const body = trimmed.slice(openWrap.length, trimmed.length - closeWrap.length);
+  const openCmd = "<command>";
+  const closeCmd = "</command>";
+  const cmdStart = body.indexOf(openCmd);
+  if (cmdStart < 0) return undefined;
+  const cmdEnd = body.indexOf(closeCmd, cmdStart + openCmd.length);
+  if (cmdEnd < 0) return undefined;
+  const input = cap(body.slice(cmdStart + openCmd.length, cmdEnd).trim());
+  if (!input) return undefined;
+  const openRes = "<result>";
+  const closeRes = "</result>";
+  const resStart = body.indexOf(openRes, cmdEnd + closeCmd.length);
+  if (resStart >= 0) {
+    const resEnd = body.lastIndexOf(closeRes);
+    if (resEnd >= resStart + openRes.length) {
+      const rawResult = body.slice(resStart + openRes.length, resEnd);
+      return { input, output: cap(rawResult.replace(/^\r?\n/, "").replace(/\r?\n+$/, "")) };
+    }
+  }
+  return { input };
+}
+
 export function assistantMessageText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -305,6 +332,11 @@ export function codexMessagesFromLine(line: string, s: ChatScan): ChatMessage[] 
         const text = userMessageText(item.content);
         if (!text) return [];
         s.lastAssistant = undefined;
+        const shell = parseUserShellCommand(text);
+        if (shell) {
+          const id = (typeof item.id === "string" && item.id.trim()) || `sh-${at}`;
+          return [{ id, at, role: "shell", ...shell }];
+        }
         const id = (typeof item.id === "string" && item.id.trim()) || `u-${at}`;
         return [{ id, at, role: "user", text }];
       }
@@ -357,6 +389,13 @@ export function codexMessagesFromLine(line: string, s: ChatScan): ChatMessage[] 
   if (r.type === "response_item") {
     switch (p.type) {
       case "message": {
+        if (p.role === "user") {
+          const shell = parseUserShellCommand(userMessageText(p.content));
+          if (!shell) return [];
+          s.lastAssistant = undefined;
+          const id = (typeof p.id === "string" && p.id.trim()) || `sh-${at}`;
+          return [{ id, at, role: "shell", ...shell }];
+        }
         if (p.role !== "assistant") return [];
         const text = assistantMessageText(p.content);
         if (!text.trim()) return [];

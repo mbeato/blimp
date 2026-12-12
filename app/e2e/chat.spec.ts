@@ -38,6 +38,8 @@ const effortSwitchSess = `blimpe2e-chateffsw-${process.pid}`;
 const effortCarrySess = `blimpe2e-chateffcarry-${process.pid}`;
 const codexSwitchSess = `blimpe2e-chatcdxsw-${process.pid}`;
 const codexChatSess = `blimpe2e-chatcdx-${process.pid}`;
+const slashSess = `blimpe2e-chatslash-${process.pid}`;
+const shellModeSess = `blimpe2e-chatshell-${process.pid}`;
 
 test.afterAll(() =>
   [
@@ -73,6 +75,8 @@ test.afterAll(() =>
     effortCarrySess,
     codexSwitchSess,
     codexChatSess,
+    slashSess,
+    shellModeSess,
   ].forEach(killSession),
 );
 test.afterEach(() => notWaiting(name));
@@ -2239,4 +2243,146 @@ test("Codex chat opens in Chat view with per-model Ultra effort and Open termina
   } finally {
     notWaiting(codexChatSess);
   }
+});
+
+test("typing / opens the slash command menu with commands and project skills, filters, inserts with Tab/Enter, and sends on second Enter", async ({ page }) => {
+  const dir = fixtureDir("chat-slash");
+  const skillDir = join(dir, ".claude", "skills", "release-check");
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(
+    join(skillDir, "SKILL.md"),
+    "---\nname: release-check\ndescription: Verify release readiness before tagging\n---\n# Release check\n",
+  );
+  fakeClaude(slashSess, dir, [asked("Ready?"), said("Standing by.")]);
+
+  const inputs: string[] = [];
+  await page.routeWebSocket(new RegExp(`/sessions/${slashSess}/chat`), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "input" && typeof parsed.text === "string") inputs.push(parsed.text);
+        } catch {}
+      }
+      server.send(msg);
+    });
+    server.onMessage((msg) => ws.send(msg));
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: slashSess, view: "chat" });
+
+  const chat = frontChat(page);
+  await expect(chat.locator(".chat-msg.assistant")).toBeVisible();
+  await expect(chat.locator(".chat-hints")).toContainText("/ commands");
+
+  const box = chat.getByLabel("Message");
+  await box.click();
+  await box.type("/");
+
+  const menu = chat.getByRole("listbox", { name: "Commands" });
+  await expect(menu).toBeVisible();
+  await expect(menu.locator("h4")).toHaveText(["Commands", "Skills"]);
+  await expect(menu.getByRole("option", { name: /\/compact/ })).toBeVisible();
+  const skillOpt = menu.getByRole("option", { name: /\/release-check/ });
+  await expect(skillOpt).toBeVisible();
+  await expect(skillOpt.locator(".chat-slash-tag")).toHaveText("project");
+  await expect(chat.locator(".chat-box-row")).toHaveClass(/\bcommand-mode\b/);
+
+  // Filter and pick with Tab: inserts "/compact " with trailing space, does not send, shows description hint.
+  await box.type("comp");
+  await expect(menu.getByRole("option").first()).toContainText("/compact");
+  await box.press("Tab");
+  await expect(menu).toHaveCount(0);
+  await expect(box).toHaveValue("/compact ");
+  await expect(box).toBeFocused();
+  expect(inputs).toHaveLength(0);
+  await expect(chat.locator(".chat-hints .chat-hint-cmd")).toContainText("/compact");
+
+  // Pick project skill with Enter: inserts "/release-check " without sending, shows its description, second Enter sends.
+  await box.fill("");
+  await box.type("/release");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("option").first()).toContainText("/release-check");
+  await box.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(box).toHaveValue("/release-check ");
+  expect(inputs).toHaveLength(0);
+  await expect(chat.locator(".chat-hints .chat-hint-cmd")).toContainText("Verify release readiness before tagging");
+
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
+  await expect.poll(() => inputs).toEqual(["/release-check"]);
+});
+
+test("typing ! in an empty box enters shell mode, ignores / menu, exits on Esc/Backspace, and sends !cmd", async ({ page }) => {
+  const dir = fixtureDir("chat-shell-mode");
+  fakeClaude(shellModeSess, dir, [asked("Ready?"), said("Ready.")]);
+
+  const inputs: string[] = [];
+  await page.routeWebSocket(new RegExp(`/sessions/${shellModeSess}/chat`), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "input" && typeof parsed.text === "string") inputs.push(parsed.text);
+        } catch {}
+      }
+      server.send(msg);
+    });
+    server.onMessage((msg) => ws.send(msg));
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: shellModeSess, view: "chat" });
+
+  const chat = frontChat(page);
+  await expect(chat.locator(".chat-msg.assistant")).toBeVisible();
+  await expect(chat.locator(".chat-hints")).toContainText("! shell");
+
+  const boxRow = chat.locator(".chat-box-row");
+  const box = chat.getByLabel("Message");
+  await box.click();
+
+  // "!" inside non-empty text never triggers shell mode.
+  await box.type("hello!");
+  await expect(boxRow).not.toHaveClass(/\bshell-mode\b/);
+  await box.fill("");
+
+  // Typing "!" in an empty box enters shell mode with Shell badge and Run button.
+  await box.type("!");
+  await expect(boxRow).toHaveClass(/\bshell-mode\b/);
+  await expect(boxRow.locator(".chat-mode-badge.shell")).toContainText("Shell");
+  const runBtn = chat.getByRole("button", { name: "Run command" });
+  await expect(runBtn).toBeVisible();
+  await expect(runBtn).toHaveText("Run");
+  await expect(box).toHaveValue("");
+  await expect(box).toHaveAttribute("placeholder", "Run a shell command…");
+
+  // Typing a path with "/" in shell mode never opens the slash command menu.
+  await box.type("ls /tmp");
+  await expect(chat.getByRole("listbox", { name: "Commands" })).toHaveCount(0);
+
+  // Escape exits shell mode cleanly.
+  await box.press("Escape");
+  await expect(boxRow).not.toHaveClass(/\bshell-mode\b/);
+  await expect(boxRow.locator(".chat-mode-badge.shell")).toHaveCount(0);
+
+  // Backspace at caret 0 also exits shell mode cleanly.
+  await box.fill("");
+  await box.type("!");
+  await expect(boxRow).toHaveClass(/\bshell-mode\b/);
+  await box.press("Backspace");
+  await expect(boxRow).not.toHaveClass(/\bshell-mode\b/);
+
+  // Submitting in shell mode sends "!echo hi" over the chat socket and exits shell mode.
+  await box.type("!");
+  await expect(boxRow).toHaveClass(/\bshell-mode\b/);
+  await box.type("echo hi");
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
+  await expect(boxRow).not.toHaveClass(/\bshell-mode\b/);
+  await expect.poll(() => inputs).toEqual(["!echo hi"]);
 });

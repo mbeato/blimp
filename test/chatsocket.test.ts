@@ -552,3 +552,38 @@ test("with drafts on, meta frame is sent right after history for both Claude and
     { drafts: true, screen: () => "" },
   );
 });
+
+test("! shell-mode input sends raw '!' then bracketed paste of the command; bare '!' and normal text keep 1-part paste", async () => {
+  await previewSession("bang", false, () => "", async (ws, sent) => {
+    const keys = fakeClient(ws);
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "b1", text: "!ls -la" }));
+    expect(keys).toEqual(["!", "\x1b[200~ls -la\x1b[201~\r"]);
+    expect(sent.at(-1)).toEqual({ type: "ack", id: "b1" });
+
+    keys.length = 0;
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "b2", text: "!   git status" }));
+    expect(keys).toEqual(["!", "\x1b[200~git status\x1b[201~\r"]);
+    expect(sent.at(-1)).toEqual({ type: "ack", id: "b2" });
+
+    keys.length = 0;
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "b3", text: "!" }));
+    expect(keys).toEqual(["\x1b[200~!\x1b[201~\r"]);
+
+    keys.length = 0;
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "b4", text: "!   " }));
+    expect(keys).toEqual(["\x1b[200~!   \x1b[201~\r"]);
+
+    keys.length = 0;
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "b5", text: "/compact" }));
+    expect(keys).toEqual(["\x1b[200~/compact\x1b[201~\r"]);
+  });
+
+  // Antigravity session also uses 2-part '!' shell delivery
+  await agySession("bang", async ({ ws, sent }) => {
+    await openChat(ws);
+    const keys = fakeClient(ws);
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "ab1", text: "!pwd" }));
+    expect(keys).toEqual(["!", "\x1b[200~pwd\x1b[201~\r"]);
+    expect(sent.at(-1)).toEqual({ type: "ack", id: "ab1" });
+  });
+});

@@ -285,6 +285,81 @@ describe("codexMessagesFromLine", () => {
     expect(s.lastAssistant).toBeUndefined();
     expect(codexMessagesFromLine(line("event_msg", { type: "compacted" }), s)).toEqual([{ id: `compact-${at}`, at, role: "compacted" }]);
   });
+
+  test("parses <user_shell_command> into role: 'shell' from response_item and item_completed", () => {
+    const s = newCodexScan(DIR);
+    s.lastAssistant = { id: "a-prev", at, role: "assistant", text: "prev" };
+
+    // response_item role=user with newlines/whitespace between tags
+    expect(
+      codexMessagesFromLine(
+        line("response_item", {
+          type: "message",
+          id: "sh-1",
+          role: "user",
+          content: [
+            {
+              type: "input_text",
+              text: "<user_shell_command>\n<command>\n  git status -s \n</command>\n<result>\nM src/codexchat.ts\n</result>\n</user_shell_command>",
+            },
+          ],
+        }),
+        s,
+      ),
+    ).toEqual([{ id: "sh-1", at, role: "shell", input: "git status -s", output: "M src/codexchat.ts" }]);
+    expect(s.lastAssistant).toBeUndefined();
+
+    // item_completed UserMessage with empty result -> output: ""
+    expect(
+      codexMessagesFromLine(
+        line("event_msg", {
+          type: "item_completed",
+          item: {
+            type: "UserMessage",
+            id: "sh-2",
+            content: [{ type: "input_text", text: "<user_shell_command><command>true</command><result></result></user_shell_command>" }],
+          },
+        }),
+        s,
+      ),
+    ).toEqual([{ id: "sh-2", at, role: "shell", input: "true", output: "" }]);
+
+    // Without <result> tag -> output omitted, fallback id sh-<at>
+    expect(
+      codexMessagesFromLine(
+        line("response_item", {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "<user_shell_command><command>pwd</command></user_shell_command>" }],
+        }),
+        s,
+      ),
+    ).toEqual([{ id: `sh-${at}`, at, role: "shell", input: "pwd" }]);
+
+    // Result containing literal </result> in stdout
+    expect(
+      codexMessagesFromLine(
+        line("response_item", {
+          type: "message",
+          id: "sh-3",
+          role: "user",
+          content: [{ type: "input_text", text: "<user_shell_command><command>echo '</result>'</command><result></result>\n</result></user_shell_command>" }],
+        }),
+        s,
+      ),
+    ).toEqual([{ id: "sh-3", at, role: "shell", input: "echo '</result>'", output: "</result>" }]);
+
+    // Regular user prompt mentioning <user_shell_command> remains role: "user"
+    expect(
+      codexMessagesFromLine(
+        line("event_msg", {
+          type: "item_completed",
+          item: { type: "UserMessage", id: "u-mention", content: [{ type: "input_text", text: "explain <user_shell_command> format" }] },
+        }),
+        s,
+      ),
+    ).toEqual([{ id: "u-mention", at, role: "user", text: "explain <user_shell_command> format" }]);
+  });
 });
 
 describe("readLast and readAppended with newCodexScan", () => {

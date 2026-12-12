@@ -2877,8 +2877,123 @@ button.chat-card:hover {
   color: var(--fg-faint);
 }
 
+/* "/" slash command menu: shares .chat-mention geometry, slightly wider for /name + 1-line description. */
+.chat-slash {
+  width: 420px;
+}
+
+.chat-slash-name {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.chat-slash-tag {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--pill-neutral-bg);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--fg-dim);
+}
+
 .chat-box-row:focus-within {
   border-color: var(--focus);
+}
+
+.chat-box-row.command-mode {
+  border-color: var(--cmd-border);
+  background: var(--cmd-bg);
+}
+
+.chat-box-row.command-mode:focus-within {
+  border-color: var(--cmd-border-focus);
+}
+
+.chat-box-row.shell-mode {
+  border-color: var(--shell-border);
+  background: var(--shell-bg);
+}
+
+.chat-box-row.shell-mode:focus-within {
+  border-color: var(--shell-border-focus);
+}
+
+.chat-input-wrap {
+  display: flex;
+  align-items: flex-start;
+}
+
+.chat-shell-prompt {
+  flex: none;
+  padding: 10px 0 2px 12px;
+  font-family: var(--mono);
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--shell-fg);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.chat-box-row.shell-mode textarea {
+  font-family: var(--mono);
+  padding-left: 6px;
+}
+
+.chat-mode-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 4px 0 7px;
+  border-radius: 5px;
+  font-size: 0.786em;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.chat-mode-badge.shell {
+  background: var(--shell-badge-bg);
+  color: var(--shell-fg);
+}
+
+.chat-mode-badge button {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1;
+  color: inherit;
+  opacity: 0.8;
+  cursor: pointer;
+}
+
+.chat-mode-badge button:hover {
+  background: var(--hover);
+  opacity: 1;
+}
+
+.chat-msg.user.pending.shell {
+  font-family: var(--mono);
+}
+
+.chat-msg.user.pending.shell code {
+  font: inherit;
+  background: none;
+  padding: 0;
+}
+
+.chat-pending-bang {
+  margin-right: 4px;
+  font-weight: 700;
+  color: var(--shell-fg);
 }
 
 .chat-files {
@@ -2919,6 +3034,8 @@ button.chat-card:hover {
 
 .chat-box textarea {
   display: block;
+  flex: 1;
+  min-width: 0;
   width: 100%;
   min-height: 44px;
   max-height: calc(1.5em * 8 + 12px);
@@ -3191,6 +3308,15 @@ button.chat-card:hover {
   color: var(--bg);
 }
 
+.chat-send.run {
+  width: auto;
+  padding: 0 11px;
+  background: var(--shell-run-bg);
+  color: var(--shell-run-fg);
+  font-size: 0.857em;
+  font-weight: 600;
+}
+
 .chat-stop + .chat-send {
   margin-left: 4px;
 }
@@ -3203,11 +3329,25 @@ button.chat-card:hover {
 
 .chat-hints {
   display: flex;
-  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
   margin-top: 6px;
   padding-left: 2px;
   font-size: 0.82em;
   color: var(--fg-faint);
+}
+
+.chat-hint-cmd {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-hint-cmd code {
+  font-family: var(--mono);
+  color: var(--cmd-fg);
 }
 
 /* The background jobs, in place of the hints while there are any (components/ChatActivity.tsx ChatJobs): a faint
