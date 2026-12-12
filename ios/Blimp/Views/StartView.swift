@@ -52,8 +52,9 @@ struct StartView: View {
                 .padding(.horizontal)
                 .padding(.vertical, 10)
                 .frame(maxWidth: .infinity)
-                .background(.bar)
+                .background(Brand.workspace)
             }
+            .background(Brand.workspace)
             .environment(\.sessionLinks, sessionLinks)
             .environment(\.openURL, OpenURLAction { url in
                 if let target = SessionLinks.sessionName(from: url) {

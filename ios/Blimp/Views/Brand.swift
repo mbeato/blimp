@@ -3,8 +3,24 @@
 // the graphite the icon sits on, an empty inbox's flight path, and a gentle drift that stays still with Reduce Motion
 // or when the app was launched with -noAnimations YES (the UI tests do, and an endless animation would keep them waiting).
 import SwiftUI
+import UIKit
 
 enum Brand {
+    // Match the Mac workspace in both appearances.
+    static let workspace = color(0xffffff, 0x202124)
+    static let sidebar = color(0xf3f4f6, 0x18191c)
+    static let selection = color(0xe0e3e9, 0x303136)
+    static let composer = color(0xffffff, 0x2b2c30)
+    static let waiting = color(0x985900, 0xf2b84b)
+
+    private static func color(_ light: Int, _ dark: Int) -> Color {
+        Color(uiColor: UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        })
+    }
+
     /// The icon's graphite, top to bottom (#2b2c33 → #0c0c0f).
     static let graphite = LinearGradient(
         colors: [Color(red: 0x2b / 255, green: 0x2c / 255, blue: 0x33 / 255), Color(red: 0x0c / 255, green: 0x0c / 255, blue: 0x0f / 255)],

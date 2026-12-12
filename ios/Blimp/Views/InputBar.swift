@@ -50,6 +50,8 @@ struct InputBar: View {
     var commands: SessionCommands = .none
     /// When non-nil and `commands.bang` is true, typing "!" into an empty box switches into shell mode.
     var shellMode: Binding<Bool>? = nil
+    /// Running chats keep the model, effort and cost in the same surface as the draft.
+    var meta: ComposerMetaLine? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var pressedAt: Date?
@@ -137,15 +139,10 @@ struct InputBar: View {
         isDark ? Color(red: 122.0 / 255.0, green: 167.0 / 255.0, blue: 224.0 / 255.0).opacity(focused ? 0.72 : 0.42)
                : Color(red: 47.0 / 255.0, green: 111.0 / 255.0, blue: 196.0 / 255.0).opacity(focused ? 0.68 : 0.36)
     }
-    private var boxFill: AnyShapeStyle {
-        if isShellMode { return AnyShapeStyle(shellBackground) }
-        if isCommandMode { return AnyShapeStyle(cmdBackground) }
-        return AnyShapeStyle(.quaternary)
-    }
     private var boxStroke: Color {
         if isShellMode { return shellBorder }
         if isCommandMode { return cmdBorder }
-        return .clear
+        return Color.primary.opacity(focused ? 0.36 : 0.15)
     }
 
     var body: some View {
@@ -220,15 +217,13 @@ struct InputBar: View {
         }
     }
 
-    private var box: some View {
-        HStack(alignment: .bottom, spacing: 4) {
+    private var inputRow: some View {
+        HStack(alignment: .bottom, spacing: 0) {
             if isShellMode {
                 Text("!")
                     .font(.system(.body, design: .monospaced).weight(.bold))
                     .foregroundStyle(shellForeground)
-                    .frame(width: 26, height: 32)
-                    .padding(.leading, 6)
-                    .padding(.bottom, 4)
+                    .frame(width: 36, height: 44)
                     .accessibilityHidden(true)
             } else if let attachments {
                 attach(attachments)
@@ -248,24 +243,34 @@ struct InputBar: View {
                 }
                 .lineLimit(1...6)
                 .padding(.leading, (isShellMode || attachments != nil) ? 2 : 14)
-                .padding(.vertical, 9)
+                .padding(.vertical, 11)
                 .accessibilityIdentifier("messageField")
             // The mic keeps its place while it listens, so the press never ends under the finger.
-            HStack(spacing: 2) {
+            HStack(spacing: 0) {
                 if onMicDown != nil { mic }
                 if sending {
-                    ProgressView().frame(width: 32, height: 32)
+                    ProgressView().frame(width: 44, height: 44)
                 } else if showsSend {
                     send.disabled(!canSend)
                 }
             }
-            .padding(.trailing, 4)
-            .padding(.bottom, 4)
         }
-        .background(boxFill, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var box: some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        return VStack(spacing: 0) {
+            inputRow
+            meta?.padding(.horizontal, 14)
+        }
+        .background {
+            shape.fill(Brand.composer)
+                .shadow(color: .black.opacity(isDark ? 0.20 : 0.08), radius: 8, y: 3)
+            if isShellMode { shape.fill(shellBackground) }
+            else if isCommandMode { shape.fill(cmdBackground) }
+        }
         .overlay {
-            RoundedRectangle(cornerRadius: 20)
-                .strokeBorder(boxStroke, lineWidth: (isShellMode || isCommandMode) ? (focused ? 1.5 : 1) : 0)
+            shape.strokeBorder(boxStroke, lineWidth: focused ? 1.5 : 1)
         }
         // Hold on the words and drag to move the caret: that drag is the box's, and doesn't pull the drawer.
         .scrollsSideways()
@@ -307,8 +312,8 @@ struct InputBar: View {
     @ViewBuilder private func attach(_ attachments: Attachments) -> some View {
         let plus = Image(systemName: "plus")
             .font(.body.weight(.medium))
-            .frame(width: 32, height: 32)
-            .contentShape(Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         Group {
             if Attachments.demo {
                 // The UI tests: the picker can't be driven, so + adds a picture made here.
@@ -325,8 +330,6 @@ struct InputBar: View {
         .buttonStyle(.plain)
         .foregroundStyle(Color.primary)
         .disabled(attachments.room == 0)
-        .padding(.leading, 4)
-        .padding(.bottom, 4)
         .accessibilityLabel("Add photos or videos")
         .accessibilityIdentifier("attachButton")
         .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(1, attachments.room), matching: .any(of: [.images, .videos]))
@@ -355,7 +358,8 @@ struct InputBar: View {
             .foregroundStyle(listening ? Color(.systemBackground) : Color.primary)
             .frame(width: 32, height: 32)
             .background(listening ? Color.primary : Color.clear, in: Circle())
-            .contentShape(Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 0, coordinateSpace: .global)
                     .updating($pressing) { _, state, _ in state = true }
@@ -400,6 +404,9 @@ struct InputBar: View {
                     .padding(.horizontal, 12)
                     .frame(height: 32)
                     .background(shellRunBackground, in: Capsule())
+                    .padding(.trailing, 6)
+                    .frame(height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Run shell command")
@@ -411,6 +418,8 @@ struct InputBar: View {
                     .foregroundStyle(Color(.systemBackground))
                     .frame(width: 32, height: 32)
                     .background(Color.primary, in: Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Send")

@@ -272,11 +272,8 @@ struct HomeView: View {
                 Button {
                     if fromAssistant { show(.session(AssistantJobs.assistant)) } else { show(.inbox) }
                 } label: {
-                    HStack(spacing: 2) {
-                        Image(systemName: "chevron.left").font(.body.weight(.semibold))
-                        Text(backName).lineLimit(1).frame(maxWidth: 120, alignment: .leading)
-                    }
-                    .overlay(alignment: .topTrailing) { badge.offset(x: 8, y: -3) }
+                    Image(systemName: "chevron.backward").font(.body.weight(.semibold))
+                        .overlay(alignment: .topTrailing) { badge.offset(x: 6, y: -3) }
                 }
                 .accessibilityLabel(badgeLabel.map { "Back to \(backName), \($0)" } ?? "Back to \(backName)")
                 .accessibilityIdentifier("inboxBack")
@@ -286,12 +283,12 @@ struct HomeView: View {
         ToolbarItem(placement: .principal) { title }
     }
 
-    /// What the screen shows; on the inbox the project's name under it (in a chat the back arrow has it).
+    /// Keep the project under the title so the back button leaves room for long session names.
     private var title: some View {
         VStack(spacing: 0) {
             // A long name (blimpd's go up to 40 characters) gets a little smaller to fit, rather than cut off.
             Text(subtitle).font(.headline).lineLimit(1).minimumScaleFactor(0.75)
-            if opened == .inbox {
+            if onScreen != AssistantJobs.assistant {
                 Text(projectName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
         }
@@ -302,7 +299,7 @@ struct HomeView: View {
 
     private var projectName: String { store.dir.map(Drawer.name(of:)) ?? "blimp" }
 
-    /// The back arrow's words: Assistant in a job its jobs bar opened, else the project's name.
+    /// VoiceOver names the back destination, including a job opened from the assistant.
     private var backName: String { fromAssistant ? "Assistant" : projectName }
 
     /// Needs you's rule (Drawer.badge), so the badge and the band agree: Needs you lists every project's waits but the
@@ -314,7 +311,7 @@ struct HomeView: View {
 
     @ViewBuilder private var badge: some View {
         switch mark {
-        case .asking: Image(systemName: "questionmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(.orange)
+        case .asking: Image(systemName: "questionmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(Brand.waiting)
         case .unread: Circle().fill(.blue).frame(width: 8, height: 8)
         case .working, .none: EmptyView()
         }

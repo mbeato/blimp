@@ -553,7 +553,7 @@ struct ModelChangeDivider: View {
     }
 }
 
-/// Thin caption line above the message box: active model · effort · session cost (interactive when switching is allowed).
+/// The message box footer: active model · effort · session cost (interactive when switching is allowed).
 struct ComposerMetaLine: View {
     let model: String?
     let effort: String?
@@ -591,7 +591,8 @@ struct ComposerMetaLine: View {
             interactiveBody
         } else if !plainLine.isEmpty {
             Text(plainLine)
-                .font(.caption2)
+                .font(.caption)
+                .padding(.bottom, 11)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -605,7 +606,7 @@ struct ComposerMetaLine: View {
         let effortText = ChatFormat.effortLabel(effort) ?? "Effort"
         let activeEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
-        return HStack(spacing: 6) {
+        return HStack(spacing: 12) {
             if let onTapModel {
                 Button(action: onTapModel) {
                     HStack(spacing: 3) {
@@ -615,10 +616,8 @@ struct ComposerMetaLine: View {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8, weight: .semibold))
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.quaternary.opacity(0.7), in: Capsule())
-                    .contentShape(Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(disabledReason != nil)
@@ -653,10 +652,8 @@ struct ComposerMetaLine: View {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 8, weight: .semibold))
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.quaternary.opacity(0.7), in: Capsule())
-                    .contentShape(Capsule())
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .disabled(disabledReason != nil)
                 .opacity(disabledReason != nil ? 0.5 : 1)
@@ -664,15 +661,15 @@ struct ComposerMetaLine: View {
                 .accessibilityIdentifier("composer.effortPicker")
             }
 
-            if let cost, cost > 0 {
-                Text("\(ChatFormat.money(cost)) this session")
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-
             Spacer(minLength: 0)
+            if let cost, cost > 0 {
+                Text(ChatFormat.money(cost))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .accessibilityLabel("\(ChatFormat.money(cost)) this session")
+            }
         }
-        .font(.caption2.weight(.medium))
+        .font(.caption.weight(.medium))
         .foregroundStyle(.secondary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)

@@ -73,7 +73,7 @@ struct DrawerView: View {
                         .transition(.opacity)
                     panel
                         .frame(width: width)
-                        .background(Color(.systemBackground).ignoresSafeArea())
+                        .background(Brand.workspace.ignoresSafeArea())
                         .offset(x: out - width)
                         .transition(.move(edge: .leading))
                 }
@@ -107,8 +107,7 @@ struct DrawerView: View {
 
     private var panel: some View {
         HStack(spacing: 0) {
-            strip
-            Divider()
+            strip.background(Brand.sidebar.ignoresSafeArea())
             VStack(alignment: .leading, spacing: 0) {
                 header.padding(.horizontal).padding(.top, 12).padding(.bottom, 8)
                 if dir == nil {
@@ -126,7 +125,10 @@ struct DrawerView: View {
     private var list: some View {
         List {
             if rows.isEmpty {
-                Text("No sessions here yet.").foregroundStyle(.secondary).listRowSeparator(.hidden)
+                Text("No sessions here yet.")
+                    .foregroundStyle(.secondary)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
             }
             if !active.isEmpty {
                 Section("Active") { ForEach(active) { rowButton($0) } }
@@ -137,6 +139,7 @@ struct DrawerView: View {
                     Label("New Tab", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .foregroundStyle(.secondary)
+                .listRowBackground(Color.clear)
                 .accessibilityIdentifier("drawerNewTab")
             }
             if !past.isEmpty {
@@ -151,6 +154,7 @@ struct DrawerView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                     .accessibilityLabel(earlierOpen ? "Earlier, \(past.count), open" : "Earlier, \(past.count), folded")
                     .accessibilityIdentifier("drawerEarlier")
@@ -159,6 +163,7 @@ struct DrawerView: View {
             }
         }
         .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     /// The projects in a column down the drawer's left side, two letters each with their mark, the one shown lit; the
@@ -224,8 +229,8 @@ struct DrawerView: View {
             Text(Strip.letters(p.name))
                 .font(.subheadline.weight(.semibold))
                 .frame(width: 40, height: 40)
-                .background(p.dir == dir ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 10))
+                .foregroundStyle(p.dir == dir ? Brand.workspace : Color.secondary)
+                .background(p.dir == dir ? Color.primary : Color.clear, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(alignment: .topTrailing) { MarkView(mark: p.mark).offset(x: 4, y: -4) }
         }
         .foregroundStyle(.primary)
@@ -281,12 +286,13 @@ struct DrawerView: View {
     /// New session: the project's inbox, its box ready to type into.
     private var newSession: some View {
         Button(action: onNewSession) {
-            Label("New session", systemImage: "plus")
-                .font(.body.weight(.semibold))
+            Label("New session", systemImage: "square.and.pencil")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .frame(minHeight: 44)
+                .background(Brand.sidebar, in: RoundedRectangle(cornerRadius: 12))
         }
         .accessibilityIdentifier("drawerNewSession")
     }
@@ -309,7 +315,13 @@ struct DrawerView: View {
     private func rowButton(_ row: DrawerRow) -> some View {
         Button { onPick(row) } label: { RowLabel(row: row, sessions: store.sessions) }
             .foregroundStyle(.primary)
-            .listRowBackground(row.id == selected ? Color.secondary.opacity(0.15) : Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(row.id == selected ? Brand.selection : Color.clear)
+                    .padding(.horizontal, 8)
+            )
+            .accessibilityAddTraits(row.id == selected ? .isSelected : [])
             .accessibilityIdentifier(row.id)
             // From the left: a swipe left closes the drawer.
             .modifier(RowMenu(item: row.item, edge: .leading, actions: actions, onOpen: onOpen))
@@ -329,6 +341,7 @@ struct DrawerView: View {
             .opacity(tab.isAsleep ? 0.5 : 1)
         }
         .foregroundStyle(.primary)
+        .listRowBackground(Color.clear)
         .accessibilityLabel((tab.openedBy == nil ? tab.label : "\(tab.label), opened by a session") + (tab.isAsleep ? ", asleep" : ""))
         .accessibilityIdentifier("tab-" + tab.id)
         // From the left, as the sessions' rows: a swipe left closes the drawer.
@@ -360,13 +373,6 @@ struct RowLabel: View {
         return nil
     }
 
-    private var pill: SessionPill? {
-        switch row.item {
-        case .running(let s): s.pill
-        case .past(let c): c.pill
-        }
-    }
-
     private var marker: SessionMarker? {
         switch row.item {
         case .running(let s): s.marker
@@ -376,9 +382,10 @@ struct RowLabel: View {
 
     private func content(now: Double) -> some View {
         let caption = session.map { RowCaption($0, all: sessions, now: now) }
-        return HStack(spacing: 10) {
+        return HStack(alignment: .top, spacing: 6) {
             MarkView(mark: row.mark)
-            VStack(alignment: .leading, spacing: 2) {
+                .padding(.top, 3)
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     if let continued = caption?.continued {
                         Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(.secondary).accessibilityLabel(continued)
@@ -387,19 +394,15 @@ struct RowLabel: View {
                         MarkerBadge(marker: marker)
                     }
                     // two lines for a long name, rather than cut off
-                    Text(row.title).lineLimit(2)
+                    Text(row.title).font(.subheadline.weight(.semibold)).lineLimit(2)
                 }
-                HStack(spacing: 6) {
-                    Text([ago(ms: row.activity), caption?.text].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if let pill {
-                        PillBadge(pill: pill)
-                    }
+                SessionDetails(item: row.item, age: ago(ms: row.activity))
+                if let text = caption?.text {
+                    Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }

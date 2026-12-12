@@ -34,19 +34,20 @@ struct InboxView: View {
         let shown = onlyChanged ? left.map { inbox.changed(since: $0) } ?? inbox : inbox
         return List {
             if let left, let words = InboxText.since(left, inbox: inbox, needs: needs) {
-                Section { since(left, words) }
+                Section { since(left, words).listRowBackground(Color.clear) }
             }
             if !needs.isEmpty {
                 Section {
                     ForEach(needs) { line in
                         NeedsRow(line: line, now: now, actions: actions, onPick: onPick)
+                            .listRowBackground(Brand.waiting.opacity(0.05))
                             .modifier(RowMenu(item: line.item, edge: .trailing, actions: actions, onOpen: onOpen))
                     }
                 } header: {
-                    Text("Needs you").foregroundStyle(.orange)
+                    Text("Needs you").foregroundStyle(Brand.waiting)
                 }
             }
-            heading("Finished, not read yet", shown.done, kind: .done, now: now)
+            heading("Unread replies", shown.done, kind: .done, now: now)
             heading("Working", shown.working, kind: .working, now: now)
             if !shown.other.isEmpty {
                 Section {
@@ -58,6 +59,7 @@ struct InboxView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
                     .accessibilityLabel(showOther ? "\(shown.other.count) other sessions, open" : "\(shown.other.count) other sessions, folded")
                     .accessibilityIdentifier("inbox-other")
                     if showOther {
@@ -66,7 +68,8 @@ struct InboxView: View {
                 }
             }
         }
-        .listStyle(.insetGrouped)
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .animation(.snappy, value: showOther)
         .overlay {
             if inbox.isEmpty && needs.isEmpty {
@@ -106,6 +109,7 @@ struct InboxView: View {
     private func row(_ line: InboxLine, kind: LineRow.Kind, now: Double) -> some View {
         Button { onPick(line.item) } label: { LineRow(line: line, kind: kind, now: now, sessions: sessions) }
             .foregroundStyle(.primary)
+            .listRowBackground(Color.clear)
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("inbox-" + line.id)
             .modifier(RowMenu(item: line.item, edge: .trailing, actions: actions, onOpen: onOpen))
@@ -122,13 +126,6 @@ private struct LineRow: View {
     let now: Double
     let sessions: [Session]
 
-    private var pill: SessionPill? {
-        switch line.item {
-        case .running(let s): s.pill
-        case .past(let c): c.pill
-        }
-    }
-
     private var marker: SessionMarker? {
         switch line.item {
         case .running(let s): s.marker
@@ -139,19 +136,15 @@ private struct LineRow: View {
     var body: some View {
         let caption = line.session.map { RowCaption($0, all: sessions, now: now) }
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            mark
-            VStack(alignment: .leading, spacing: 2) {
+            mark.frame(width: 20)
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     if let marker {
                         MarkerBadge(marker: marker)
                     }
-                    Text(line.title).lineLimit(kind == .done ? 2 : 1)
-                    Spacer(minLength: 4)
-                    if let pill {
-                        PillBadge(pill: pill)
-                    }
-                    Text(age).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    Text(line.title).font(.body.weight(.semibold)).lineLimit(2)
                 }
+                SessionDetails(item: line.item, age: age)
                 if let words = line.words {
                     Text(words).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
@@ -171,7 +164,7 @@ private struct LineRow: View {
             if now - line.since >= InboxText.long {
                 Image(systemName: "clock").font(.caption).foregroundStyle(.secondary).accessibilityLabel("Working a long time")
             } else {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.small).accessibilityLabel("Working")
             }
         case .other:
             MarkView(mark: line.session?.mark ?? Mark.none)
@@ -180,9 +173,8 @@ private struct LineRow: View {
 
     private var age: String {
         switch kind {
-        case .done: InboxText.finished(since: line.activity, now: now)
-        case .working: InboxText.working(since: line.since, now: now)
-        case .other: InboxText.ago(line.activity, now: now)
+        case .done, .other: InboxText.ago(line.activity, now: now)
+        case .working: JobsText.duration(now - line.since)
         }
     }
 }
@@ -226,13 +218,6 @@ private struct NeedsRow: View {
         return actions.phase(s.name, p) == .answered
     }
 
-    private var pill: SessionPill? {
-        switch line.item {
-        case .running(let s): s.pill
-        case .past(let c): c.pill
-        }
-    }
-
     private var marker: SessionMarker? {
         switch line.item {
         case .running(let s): s.marker
@@ -241,18 +226,14 @@ private struct NeedsRow: View {
     }
 
     private var label: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 if let marker {
                     MarkerBadge(marker: marker)
                 }
-                Text(line.title).lineLimit(2)
-                Spacer(minLength: 4)
-                if let pill {
-                    PillBadge(pill: pill)
-                }
-                Text(InboxText.asked(since: line.since, now: now)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                Text(line.title).font(.body.weight(.semibold)).lineLimit(2)
             }
+            SessionDetails(item: line.item, age: InboxText.asked(since: line.since, now: now))
             // Read in the row's label too (its children are combined).
             if let place = line.place {
                 Text("in " + place).font(.caption).foregroundStyle(.secondary).lineLimit(1)

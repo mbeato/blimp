@@ -12,7 +12,7 @@ struct MarkView: View {
         Group {
             switch mark {
             case .asking:
-                Image(systemName: "questionmark").font(.caption.weight(.heavy)).foregroundStyle(.orange)
+                Image(systemName: "questionmark").font(.caption.weight(.heavy)).foregroundStyle(Brand.waiting)
                     .accessibilityLabel("Asking you something")
             case .unread:
                 Circle().fill(.blue).frame(width: 9, height: 9).accessibilityLabel("New reply")

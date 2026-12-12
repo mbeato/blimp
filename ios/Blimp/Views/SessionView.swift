@@ -171,10 +171,11 @@ private struct ChatContent: View {
                         .padding(.horizontal)
                         .padding(.vertical, 10)
                         .frame(maxWidth: .infinity)
-                        .background(.bar)
+                        .background(Brand.workspace)
                 }
             }
         }
+        .background(Brand.workspace)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { screenHeight = $0 }
         .toolbar {
             // The context gauge, then the speaker.
@@ -432,7 +433,7 @@ private struct ChatContent: View {
                 let effortOptions = model.session.map {
                     SwitchHelper.effortOptions(response: modelsCache, session: $0, label: activeModelLabel ?? "")
                 } ?? []
-                ComposerMetaLine(
+                let meta = ComposerMetaLine(
                     model: activeModelLabel ?? (canSwitch ? model.session?.agentName : nil),
                     effort: canSwitch ? activeEffort : model.effort,
                     cost: model.cost,
@@ -447,6 +448,7 @@ private struct ChatContent: View {
                 InputBar(
                     text: $draft, sending: model.sendingText || model.redirecting || sendingFiles, listening: micOn || micStopping, onSend: send,
                     onMicDown: micDown, onMicUp: micUp,
+                    placeholder: "Message \(agent)",
                     chips: ReplyChips.row(after: model.log.shown, draft: draft, asking: model.prompt != nil || model.waitingUnknown),
                     onChip: { chip in
                         guard model.session?.isSwitching != true else { return }
@@ -459,7 +461,8 @@ private struct ChatContent: View {
                     fetchFiles: { dir in await store.files(root: dir) },
                     disabled: model.session?.isSwitching == true,
                     commands: sessionCommands,
-                    shellMode: $shellMode)
+                    shellMode: $shellMode,
+                    meta: meta)
             }
         }
     }

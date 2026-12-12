@@ -70,6 +70,14 @@ final class BlimpUITests: XCTestCase {
         try focus(input)
         try wait(keyboard, "the keyboard after tapping the message field")
         try above(input, keyboard)
+        try above(mic, keyboard)
+        if mic.frame.height < 44 || element("attachButton").frame.width < 44 {
+            throw failed("44-point targets for the mic and attachments")
+        }
+        let meta = element("composerMetaLine")
+        try wait(meta, "the demo session's model")
+        try above(meta, keyboard)
+        if meta.frame.minY < input.frame.maxY { throw failed("the model below the message field") }
         shot("2a-keyboard")
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
             .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
@@ -86,6 +94,9 @@ final class BlimpUITests: XCTestCase {
         try wait(send, "Send")
         try until(send, "isEnabled == true", "Send to be enabled")
         if !mic.exists { throw failed("the mic beside Send once there's text") }
+        if send.frame.width < 44 || mic.frame.maxX > send.frame.minX {
+            throw failed("a 44-point Send target clear of the mic")
+        }
         if element("chip-go").exists { throw failed("no one-tap replies once there's text") }
         shot("2b-typing")
         send.tap()
@@ -436,12 +447,14 @@ final class BlimpUITests: XCTestCase {
             throw failed("no Recap, Inbox or ••• menu in the top bar")
         }
         shot("32-chat-top-right")
-        // ‹ at the top left, naming the project, goes back to its inbox; there's no ☰ in a chat
+        // The project sits under the chat title. The back arrow still names its destination to VoiceOver.
+        let title = element("screenTitle")
+        try until(title, "label CONTAINS 'Add a dark mode toggle to settings' AND label CONTAINS 'blimp-demo'", "the chat title and its project")
         let back = element("inboxBack")
         try wait(back, "the back arrow at the top left")
         if element("drawerButton").exists { throw failed("no ☰ in a chat") }
         try until(back, "label CONTAINS 'blimp-demo'", "the back arrow to name the project")
-        if back.frame.maxX > element("screenTitle").frame.minX { throw failed("the back arrow left of the title") }
+        if back.frame.maxX > title.frame.minX { throw failed("the back arrow left of the title") }
         back.tap()
         try until(element("screenTitle"), "label BEGINSWITH 'Inbox'", "the inbox again from the chat")
     }

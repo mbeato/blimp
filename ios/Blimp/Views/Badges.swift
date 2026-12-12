@@ -1,39 +1,30 @@
-// Compact model/harness pill badges and manual color/icon session markers shared by the drawer,
-// inbox, and row context menus.
+// Session details and manual color/icon markers shared by the drawer, inbox, and row menus.
 import BlimpKit
 import SwiftUI
 
-/// Compact harness/model capsule matching the Mac app's harness tints.
-struct PillBadge: View {
-    let pill: SessionPill
+/// Keep a long model name out of the title and leave the time legible on narrow screens.
+struct SessionDetails: View {
+    let item: DrawerRow.Item
+    let age: String
 
-    var body: some View {
-        Text(pill.text)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(foreground)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(background, in: Capsule())
-            .lineLimit(1)
-            .fixedSize()
-    }
-
-    private var tint: Color? {
-        switch pill.harness.lowercased() {
-        case "claude": Color(red: 0.85, green: 0.42, blue: 0.22)
-        case "glm": Color(red: 0.08, green: 0.56, blue: 0.58)
-        case "codex": Color(red: 0.14, green: 0.58, blue: 0.34)
-        case "antigravity": Color(red: 0.44, green: 0.36, blue: 0.88)
-        default: nil
+    private var pill: SessionPill? {
+        switch item {
+        case .running(let s): s.pill
+        case .past(let c): c.pill
         }
     }
 
-    private var foreground: AnyShapeStyle {
-        if let tint { AnyShapeStyle(tint) } else { AnyShapeStyle(.secondary) }
-    }
-
-    private var background: AnyShapeStyle {
-        if let tint { AnyShapeStyle(tint.opacity(0.14)) } else { AnyShapeStyle(.quaternary) }
+    var body: some View {
+        HStack(spacing: 6) {
+            if let pill {
+                Text(pill.text).fontWeight(.medium)
+                Spacer(minLength: 0)
+            }
+            Text(age).monospacedDigit().layoutPriority(1)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
     }
 }
 
