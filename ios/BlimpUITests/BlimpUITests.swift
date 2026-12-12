@@ -830,6 +830,48 @@ final class BlimpUITests: XCTestCase {
         try wait(element("jobsBar"), "the jobs bar again")
     }
 
+    // MARK: - "/" commands & "!" shell mode
+
+    /// Typing "/" opens the slash command menu, picking /compact inserts it with its hint, and typing "!" into
+    /// an empty box enters shell mode (suppressing the slash menu) until exited.
+    func testSlashAndShellComposer() throws {
+        try launchPaired()
+        try openSession("demo-chat", in: "blimp-demo")
+        try wait(message("message.user", "Add a dark mode toggle to settings"), "demo-chat's chat")
+        let input = element("messageField")
+        try wait(input, "the message field")
+
+        try type("/com", into: input)
+        try wait(element("slashMenu"), "the slash command menu")
+        let compact = element("slashItem-compact")
+        try wait(compact, "the /compact item in the slash menu")
+        shot("53a-slash-menu")
+        try tap(compact, until: "exists == true", on: element("slashHint"), "the /compact description hint") {
+            compact.exists && !self.element("slashHint").exists
+        }
+        shot("53b-slash-hint")
+
+        // Clear the box so "!" enters shell mode from an empty box
+        try focus(input)
+        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 16))
+        try until(app.buttons["sendButton"], "exists == false", "the box to be empty again")
+
+        try type("!/com", into: input)
+        let badge = element("shellModeBadge")
+        let exit = element("exitShellMode")
+        try wait(badge, "the shell mode badge")
+        try wait(exit, "the exit shell mode button")
+        shot("53c-shell-mode")
+        if element("slashMenu").exists { throw failed("no slash menu in shell mode") }
+
+        try tap(exit, until: "exists == false", on: badge, "shell mode to exit") { exit.exists }
+
+        // Empty again, so no later test finds words in it
+        try focus(input)
+        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 24))
+        try until(app.buttons["sendButton"], "exists == false", "the box to be empty again")
+    }
+
     // MARK: - Helpers
 
     /// Picks a project from the drawer's strip; its inbox shows behind the drawer, which stays open with its

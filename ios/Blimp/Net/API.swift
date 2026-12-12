@@ -192,6 +192,11 @@ struct API {
         return response.files
     }
 
+    /// Available `/` slash commands, skills, and `!` shell-mode capability for a session (GET /sessions/<enc>/commands).
+    func sessionCommands(name: String) async throws -> SessionCommands {
+        try await decode(call("GET", "/sessions/\(Self.encodeSegment(name))/commands", encodedPath: true))
+    }
+
     /// A past conversation's last messages, read without starting Claude.
     func messages(dir: String, conversation: String) async throws -> [ChatMessage] {
         try await decode(call("GET", "/conversations/\(conversation)/messages", query: [URLQueryItem(name: "dir", value: dir)]))

@@ -90,6 +90,8 @@ private struct ChatContent: View {
     @State private var showModelPicker = false
     @State private var modelsCache: SwitchModelsResponse?
     @State private var switchBusy = false
+    @State private var sessionCommands: SessionCommands = .none
+    @State private var shellMode = false
 
     private static let bottom = "bottom"
     /// The screen's height (less the keyboard), so Claude's questions can take most of it.
@@ -211,7 +213,18 @@ private struct ChatContent: View {
             try? await store.api?.seen(id)
         }
         .onAppear(perform: appeared)
-        .keepsDraft($draft, key: model.name)
+        .keepsDraft($draft, key: model.name, shellMode: $shellMode)
+        .task(id: commandsKey) {
+            let loaded = await store.sessionCommands(name: model.name)
+            guard !Task.isCancelled else { return }
+            sessionCommands = loaded
+            if !loaded.bang {
+                shellMode = false
+            } else if !shellMode, let rest = ChatCommands.stripShellPrefix(draft) {
+                shellMode = true
+                draft = rest
+            }
+        }
         // Words from elsewhere for this box (the browser's Send to Session): after what's typed.
         .onChange(of: store.insert, initial: true) { _, insert in
             guard let insert, insert.chat == model.name else { return }
@@ -444,7 +457,9 @@ private struct ChatContent: View {
                     mentionSessions: store.sessions,
                     currentSession: model.name,
                     fetchFiles: { dir in await store.files(root: dir) },
-                    disabled: model.session?.isSwitching == true)
+                    disabled: model.session?.isSwitching == true,
+                    commands: sessionCommands,
+                    shellMode: $shellMode)
             }
         }
     }
@@ -575,6 +590,7 @@ private struct ChatContent: View {
 
     /// Where blimpd runs a command: the folder of Claude's latest line, else the session's.
     private var runFolder: String { model.session?.git?.cwd ?? model.session?.dir ?? model.folder }
+    private var commandsKey: String { "\(model.name):\(model.session?.harness ?? ""):\(runFolder)" }
 
     /// This visit's first history: at "since you left" (and New, to jump to the end) when there's one, else the end.
     private func place(_ proxy: ScrollViewProxy) {
@@ -624,6 +640,17 @@ private struct ChatContent: View {
     /// Stop and send: the same, after Esc.
     private func stopAndSend() {
         guard model.session?.isSwitching != true else { return }
+        if shellMode {
+            guard let payload = ChatCommands.shellPayload(for: draft) else { return }
+            let raw = draft
+            Task {
+                if await model.stopAndSend(payload) {
+                    if draft.hasPrefix(raw) { draft.removeFirst(raw.count) }
+                    shellMode = false
+                }
+            }
+            return
+        }
         let text = draft
         Task {
             if await model.stopAndSend(text), draft.hasPrefix(text) {
@@ -637,6 +664,17 @@ private struct ChatContent: View {
     /// nothing is sent (the row says why). The words and the files go once blimpd has the message.
     private func send() {
         guard !sendingFiles, model.session?.isSwitching != true else { return }
+        if shellMode {
+            guard let payload = ChatCommands.shellPayload(for: draft) else { return }
+            let raw = draft
+            Task {
+                if await model.send(payload, files: []) {
+                    if draft.hasPrefix(raw) { draft.removeFirst(raw.count) }
+                    shellMode = false
+                }
+            }
+            return
+        }
         let text = draft
         sendingFiles = !model.attachments.isEmpty
         Task {
@@ -666,7 +704,12 @@ private struct ChatContent: View {
             Speaker.shared.say(SpokenText.from(markdown: message.text ?? ""), id: message.id)
         }
         model.onUnqueued = { text in
-            draft = draft.isEmpty ? text : draft + "\n" + text
+            if draft.isEmpty && sessionCommands.bang, let rest = ChatCommands.stripShellPrefix(text) {
+                shellMode = true
+                draft = rest
+            } else {
+                draft = draft.isEmpty ? text : draft + "\n" + text
+            }
         }
     }
 

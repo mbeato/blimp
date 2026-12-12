@@ -172,6 +172,12 @@ final class Store {
         return (try? await api.files(root: root)) ?? []
     }
 
+    /// Slash commands and shell-mode capability for a session (empty on an older server or error).
+    func sessionCommands(name: String) async -> SessionCommands {
+        guard let api else { return .none }
+        return (try? await api.sessionCommands(name: name)) ?? .none
+    }
+
     /// Sets a manual color dot or icon marker on a session or past conversation.
     func setMarker(key: String, marker: SessionMarker) {
         guard let api else { return }

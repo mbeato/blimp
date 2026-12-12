@@ -215,16 +215,51 @@ private struct PeerNoticeRow: View {
     }
 }
 
-/// A ! command you ran: the command as your bubble, what it printed under it in monospace (more
+/// A ! command you ran: the command as a monospace shell bubble, what it printed under it in monospace (more
 /// than 12 lines fold, with Show more). No output yet: it's still running.
 struct ShellRun: View {
     let command: String
     let output: String?
+    @Environment(\.colorScheme) private var colorScheme
     @State private var open = false
+
+    private var isDark: Bool { colorScheme == .dark }
+    private var prefixColor: Color {
+        isDark ? Color(red: 240.0 / 255.0, green: 164.0 / 255.0, blue: 94.0 / 255.0)
+               : Color(red: 180.0 / 255.0, green: 87.0 / 255.0, blue: 12.0 / 255.0)
+    }
+    private var bubbleFill: Color {
+        isDark ? Color(red: 235.0 / 255.0, green: 146.0 / 255.0, blue: 68.0 / 255.0).opacity(0.16)
+               : Color(red: 196.0 / 255.0, green: 102.0 / 255.0, blue: 22.0 / 255.0).opacity(0.10)
+    }
+    private var bubbleBorder: Color {
+        isDark ? Color(red: 235.0 / 255.0, green: 146.0 / 255.0, blue: 68.0 / 255.0).opacity(0.45)
+               : Color(red: 196.0 / 255.0, green: 102.0 / 255.0, blue: 22.0 / 255.0).opacity(0.38)
+    }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            UserBubble(text: "! " + command)
+            HStack {
+                Spacer(minLength: 48)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("!")
+                        .font(.system(.callout, design: .monospaced).weight(.bold))
+                        .foregroundStyle(prefixColor)
+                    Text(command)
+                        .font(.system(.callout, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .textSelection(.enabled)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(bubbleFill, in: RoundedRectangle(cornerRadius: 18))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18)
+                        .strokeBorder(bubbleBorder, lineWidth: 1)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("message.shell.command")
+            }
             if let output, !output.isEmpty {
                 let long = output.split(separator: "\n", omittingEmptySubsequences: false).count > 12
                 VStack(alignment: .leading, spacing: 6) {

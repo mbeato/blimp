@@ -46,7 +46,12 @@ struct InputBar: View {
     var fetchFiles: (@MainActor (String) async -> [String])? = nil
     /// Set: disables typing, mic, attachments, and send (e.g. while switching models/harnesses).
     var disabled = false
+    /// Slash commands and shell-mode capability for this session.
+    var commands: SessionCommands = .none
+    /// When non-nil and `commands.bang` is true, typing "!" into an empty box switches into shell mode.
+    var shellMode: Binding<Bool>? = nil
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var pressedAt: Date?
     /// A tap started it: it listens until the next tap.
     @State private var latched = false
@@ -69,21 +74,94 @@ struct InputBar: View {
     @State private var cachedFiles: [String] = []
     /// Character offset of a "@" mention the user dismissed so it stays hidden while editing that token.
     @State private var dismissedOffset: Int?
+    /// True after the user explicitly dismissed the "/" command menu for the current leading token.
+    @State private var slashDismissed = false
 
     private static let tapTime: TimeInterval = 0.3
     private static let undoTime: Duration = .seconds(2)
 
     private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var hasFiles: Bool { attachments?.isEmpty == false }
-    private var canSend: Bool { hasText || hasFiles || allowEmptySend }
+    private var isShellMode: Bool { commands.bang && shellMode?.wrappedValue == true }
+    private var activeSlash: SlashMatch? {
+        guard commands.slash, !isShellMode, !listening, !sending, !slashDismissed else { return nil }
+        return ChatCommands.match(in: text, at: cursorIndex)
+    }
+    private var activeSlashInfo: SlashCommand? {
+        guard commands.slash, !isShellMode, activeSlash == nil else { return nil }
+        guard let name = ChatCommands.activeCommand(in: text) else { return nil }
+        return commands.commands.first { $0.name.lowercased() == name }
+    }
+    private var isCommandMode: Bool { commands.slash && !isShellMode && text.hasPrefix("/") }
+    private var canSend: Bool { isShellMode ? hasText : (hasText || hasFiles || allowEmptySend) }
     /// Send shows once there's text or a file (or empty send is allowed), not while listening (the words heard
     /// are still coming), or always for a box with no mic.
     private var showsSend: Bool { onMicDown == nil || (canSend && !listening) }
 
+    // MARK: - Mode theme colors (matching app/src/styles/theme.css)
+
+    private var isDark: Bool { colorScheme == .dark }
+    private var shellForeground: Color {
+        isDark ? Color(red: 240.0 / 255.0, green: 164.0 / 255.0, blue: 94.0 / 255.0)
+               : Color(red: 180.0 / 255.0, green: 87.0 / 255.0, blue: 12.0 / 255.0)
+    }
+    private var shellBackground: Color {
+        isDark ? Color(red: 235.0 / 255.0, green: 146.0 / 255.0, blue: 68.0 / 255.0).opacity(0.10)
+               : Color(red: 196.0 / 255.0, green: 102.0 / 255.0, blue: 22.0 / 255.0).opacity(0.08)
+    }
+    private var shellBorder: Color {
+        isDark ? Color(red: 235.0 / 255.0, green: 146.0 / 255.0, blue: 68.0 / 255.0).opacity(focused ? 0.78 : 0.45)
+               : Color(red: 196.0 / 255.0, green: 102.0 / 255.0, blue: 22.0 / 255.0).opacity(focused ? 0.75 : 0.42)
+    }
+    private var shellBadgeBackground: Color {
+        isDark ? Color(red: 235.0 / 255.0, green: 146.0 / 255.0, blue: 68.0 / 255.0).opacity(0.18)
+               : Color(red: 196.0 / 255.0, green: 102.0 / 255.0, blue: 22.0 / 255.0).opacity(0.13)
+    }
+    private var shellRunBackground: Color {
+        isDark ? Color(red: 224.0 / 255.0, green: 141.0 / 255.0, blue: 66.0 / 255.0)
+               : Color(red: 196.0 / 255.0, green: 102.0 / 255.0, blue: 22.0 / 255.0)
+    }
+    private var shellRunForeground: Color {
+        isDark ? Color(red: 24.0 / 255.0, green: 22.0 / 255.0, blue: 20.0 / 255.0)
+               : Color.white
+    }
+    private var cmdForeground: Color {
+        isDark ? Color(red: 138.0 / 255.0, green: 180.0 / 255.0, blue: 234.0 / 255.0)
+               : Color(red: 38.0 / 255.0, green: 96.0 / 255.0, blue: 173.0 / 255.0)
+    }
+    private var cmdBackground: Color {
+        isDark ? Color(red: 122.0 / 255.0, green: 167.0 / 255.0, blue: 224.0 / 255.0).opacity(0.08)
+               : Color(red: 47.0 / 255.0, green: 111.0 / 255.0, blue: 196.0 / 255.0).opacity(0.07)
+    }
+    private var cmdBorder: Color {
+        isDark ? Color(red: 122.0 / 255.0, green: 167.0 / 255.0, blue: 224.0 / 255.0).opacity(focused ? 0.72 : 0.42)
+               : Color(red: 47.0 / 255.0, green: 111.0 / 255.0, blue: 196.0 / 255.0).opacity(focused ? 0.68 : 0.36)
+    }
+    private var boxFill: AnyShapeStyle {
+        if isShellMode { return AnyShapeStyle(shellBackground) }
+        if isCommandMode { return AnyShapeStyle(cmdBackground) }
+        return AnyShapeStyle(.quaternary)
+    }
+    private var boxStroke: Color {
+        if isShellMode { return shellBorder }
+        if isCommandMode { return cmdBorder }
+        return .clear
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !chips.isEmpty, !listening, !sending, !disabled { chipRow }
-            if let attachments, !attachments.isEmpty { AttachRow(attachments: attachments) }
+            if !isShellMode, !chips.isEmpty, !listening, !sending, !disabled { chipRow }
+            if !isShellMode, let attachments, !attachments.isEmpty { AttachRow(attachments: attachments) }
+            if !disabled, isShellMode {
+                shellModeBar
+            } else if !disabled, let match = activeSlash {
+                let items = ChatCommands.filter(commands.commands, query: match.query, limit: 12)
+                if !items.isEmpty {
+                    slashMenu(match: match, items: items)
+                }
+            } else if !disabled, let info = activeSlashInfo, !info.description.isEmpty {
+                slashHint(info)
+            }
             if !disabled, let match = activeMention {
                 let items = mentionItems(for: match)
                 if !items.isEmpty {
@@ -104,7 +182,17 @@ struct InputBar: View {
                 pendingChip = nil
             }
         }
-        .onChange(of: text) { _, _ in
+        .onChange(of: text) { old, now in
+            if !now.hasPrefix("/") { slashDismissed = false }
+            if commands.bang, let shellBinding = shellMode, !shellBinding.wrappedValue, old.isEmpty,
+               let rest = ChatCommands.stripShellPrefix(now) {
+                shellBinding.wrappedValue = true
+                text = rest
+                selection = TextSelection(insertionPoint: rest.endIndex)
+                slashDismissed = false
+                dismissedOffset = nil
+                return
+            }
             guard let dismissedOffset else { return }
             if let m = ChatMentions.match(in: text, at: cursorIndex) {
                 let offset = text.distance(from: text.startIndex, to: m.range.lowerBound)
@@ -134,8 +222,21 @@ struct InputBar: View {
 
     private var box: some View {
         HStack(alignment: .bottom, spacing: 4) {
-            if let attachments { attach(attachments) }
-            TextField(placeholder, text: $text, selection: $selection, axis: .vertical)
+            if isShellMode {
+                Text("!")
+                    .font(.system(.body, design: .monospaced).weight(.bold))
+                    .foregroundStyle(shellForeground)
+                    .frame(width: 26, height: 32)
+                    .padding(.leading, 6)
+                    .padding(.bottom, 4)
+                    .accessibilityHidden(true)
+            } else if let attachments {
+                attach(attachments)
+            }
+            TextField(isShellMode ? "Run a shell command" : placeholder, text: $text, selection: $selection, axis: .vertical)
+                .font(isShellMode ? Font.system(.body, design: .monospaced) : Font.body)
+                .textInputAutocapitalization(isShellMode || activeSlash != nil ? TextInputAutocapitalization.never : TextInputAutocapitalization.sentences)
+                .autocorrectionDisabled(isShellMode || activeSlash != nil)
                 .focused($focused)
                 .onChange(of: text, initial: true) { _, now in
                     if !focused { selection = TextSelection(insertionPoint: now.endIndex) }
@@ -146,7 +247,7 @@ struct InputBar: View {
                     takeFocus.wrappedValue = false
                 }
                 .lineLimit(1...6)
-                .padding(.leading, attachments == nil ? 14 : 2)
+                .padding(.leading, (isShellMode || attachments != nil) ? 2 : 14)
                 .padding(.vertical, 9)
                 .accessibilityIdentifier("messageField")
             // The mic keeps its place while it listens, so the press never ends under the finger.
@@ -161,9 +262,24 @@ struct InputBar: View {
             .padding(.trailing, 4)
             .padding(.bottom, 4)
         }
-        .background(.quaternary, in: RoundedRectangle(cornerRadius: 20))
+        .background(boxFill, in: RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .strokeBorder(boxStroke, lineWidth: (isShellMode || isCommandMode) ? (focused ? 1.5 : 1) : 0)
+        }
         // Hold on the words and drag to move the caret: that drag is the box's, and doesn't pull the drawer.
         .scrollsSideways()
+        .onKeyPress(.escape) {
+            if isShellMode {
+                shellMode?.wrappedValue = false
+                return .handled
+            }
+            if activeSlash != nil {
+                slashDismissed = true
+                return .handled
+            }
+            return .ignored
+        }
         .overlay(alignment: .topTrailing) {
             if let hint {
                 Text(hint)
@@ -275,17 +391,186 @@ struct InputBar: View {
             }
     }
 
-    private var send: some View {
-        Button(action: onSend) {
-            Image(systemName: "arrow.up")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(Color(.systemBackground))
-                .frame(width: 32, height: 32)
-                .background(Color.primary, in: Circle())
+    @ViewBuilder private var send: some View {
+        if isShellMode {
+            Button(action: onSend) {
+                Text("Run")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(shellRunForeground)
+                    .padding(.horizontal, 12)
+                    .frame(height: 32)
+                    .background(shellRunBackground, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Run shell command")
+            .accessibilityIdentifier("sendButton")
+        } else {
+            Button(action: onSend) {
+                Image(systemName: "arrow.up")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color(.systemBackground))
+                    .frame(width: 32, height: 32)
+                    .background(Color.primary, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Send")
+            .accessibilityIdentifier("sendButton")
+        }
+    }
+
+    // MARK: - "/" commands & "!" shell mode
+
+    private var shellModeBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "terminal")
+                    .font(.caption2.weight(.semibold))
+                Text("Shell")
+                    .font(.caption.weight(.semibold))
+                Button {
+                    shellMode?.wrappedValue = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.bold))
+                        .frame(width: 20, height: 20)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Exit shell mode")
+                .accessibilityIdentifier("exitShellMode")
+            }
+            .foregroundStyle(shellForeground)
+            .padding(.leading, 9)
+            .padding(.trailing, 4)
+            .padding(.vertical, 3)
+            .background(shellBadgeBackground, in: Capsule())
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("shellModeBadge")
+
+            Text("Runs in the session shell")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func slashHint(_ info: SlashCommand) -> some View {
+        HStack(spacing: 6) {
+            Text("/" + info.name)
+                .font(.system(.caption, design: .monospaced).weight(.semibold))
+                .foregroundStyle(cmdForeground)
+            Text(info.description)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("slashHint")
+    }
+
+    private func slashMenu(match: SlashMatch, items: [SlashCommand]) -> some View {
+        let cmds = items.filter { !$0.isSkill }
+        let skills = items.filter(\.isSkill)
+        let menuList = VStack(alignment: .leading, spacing: 0) {
+            if !cmds.isEmpty {
+                slashSectionHeader("COMMANDS", showDismiss: true)
+                ForEach(cmds) { cmd in
+                    slashRow(cmd, match: match)
+                }
+            }
+            if !skills.isEmpty {
+                if !cmds.isEmpty {
+                    Divider().padding(.horizontal, 12).padding(.vertical, 2)
+                }
+                slashSectionHeader("SKILLS", showDismiss: cmds.isEmpty)
+                ForEach(skills) { cmd in
+                    slashRow(cmd, match: match)
+                }
+            }
+        }
+        .padding(.bottom, 4)
+
+        return ViewThatFits(in: .vertical) {
+            menuList
+            ScrollView { menuList }
+        }
+        .frame(maxHeight: 220)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(.quaternary, lineWidth: 1)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("slashMenu")
+    }
+
+    private func slashSectionHeader(_ title: String, showDismiss: Bool) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            if showDismiss {
+                Button {
+                    slashDismissed = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss commands")
+                .accessibilityIdentifier("dismissSlashMenu")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+
+    private func slashRow(_ cmd: SlashCommand, match: SlashMatch) -> some View {
+        Button {
+            let next = ChatCommands.insert(in: text, match: match, name: cmd.name)
+            text = next.text
+            selection = TextSelection(insertionPoint: next.cursor)
+            slashDismissed = false
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text("/" + cmd.name)
+                        .font(.system(.subheadline, design: .monospaced).weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if cmd.isProject {
+                        Text("project")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(.quaternary, in: Capsule())
+                    }
+                    Spacer(minLength: 0)
+                }
+                if !cmd.description.isEmpty {
+                    Text(cmd.description)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Send")
-        .accessibilityIdentifier("sendButton")
+        .accessibilityIdentifier("slashItem-" + cmd.name)
     }
 
     // MARK: - One-tap replies
@@ -363,7 +648,7 @@ struct InputBar: View {
     }
 
     private var activeMention: MentionMatch? {
-        guard mentionDir != nil || !mentionSessions.isEmpty, !listening, !sending else { return nil }
+        guard mentionDir != nil || !mentionSessions.isEmpty, !listening, !sending, activeSlash == nil else { return nil }
         guard let match = ChatMentions.match(in: text, at: cursorIndex) else { return nil }
         let offset = text.distance(from: text.startIndex, to: match.range.lowerBound)
         if dismissedOffset == offset { return nil }
@@ -476,17 +761,23 @@ struct InputBar: View {
 struct KeepsDraft: ViewModifier {
     @Binding var text: String
     let key: String
+    var shellMode: Binding<Bool>? = nil
+
+    private var savedText: String {
+        (shellMode?.wrappedValue == true && !text.isEmpty) ? "!" + text : text
+    }
 
     func body(content: Content) -> some View {
         content
             .onAppear { if text.isEmpty { text = DraftBox.text(for: key) } }
-            .onChange(of: text) { _, now in DraftBox.set(now, for: key) }
+            .onChange(of: text) { _, _ in DraftBox.set(savedText, for: key) }
+            .onChange(of: shellMode?.wrappedValue == true) { _, _ in DraftBox.set(savedText, for: key) }
     }
 }
 
 extension View {
-    func keepsDraft(_ text: Binding<String>, key: String) -> some View {
-        modifier(KeepsDraft(text: text, key: key))
+    func keepsDraft(_ text: Binding<String>, key: String, shellMode: Binding<Bool>? = nil) -> some View {
+        modifier(KeepsDraft(text: text, key: key, shellMode: shellMode))
     }
 }
 

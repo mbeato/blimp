@@ -384,6 +384,42 @@ public struct IntegrationTestResult: Codable, Equatable, Sendable {
     }
 }
 
+/// A `/` slash command or skill returned by `GET /sessions/:name/commands` (src/commands.ts).
+public struct SlashCommand: Codable, Hashable, Sendable, Identifiable {
+    public let name: String
+    public let description: String
+    /// "command" (built-in) or "skill" (project/user/plugin skill).
+    public let group: String
+    /// Optional origin tag: "project", "user", "plugin", or nil for built-ins.
+    public let source: String?
+
+    public var id: String { "\(group):\(name)" }
+    public var isSkill: Bool { group == "skill" }
+    public var isProject: Bool { source == "project" }
+
+    public init(name: String, description: String, group: String, source: String? = nil) {
+        self.name = name
+        self.description = description
+        self.group = group
+        self.source = source
+    }
+}
+
+/// Slash commands and `!` shell-mode capability for a session (`GET /sessions/:name/commands`, src/commands.ts).
+public struct SessionCommands: Codable, Hashable, Sendable {
+    public let slash: Bool
+    public let bang: Bool
+    public let commands: [SlashCommand]
+
+    public static let none = SessionCommands(slash: false, bang: false, commands: [])
+
+    public init(slash: Bool, bang: Bool, commands: [SlashCommand]) {
+        self.slash = slash
+        self.bang = bang
+        self.commands = commands
+    }
+}
+
 public struct Session: Codable, Sendable, Equatable, Identifiable {
     public let name: String
     public let created: Double

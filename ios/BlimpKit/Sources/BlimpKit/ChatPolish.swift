@@ -1,4 +1,5 @@
-// Pure date-divider/timestamp formatting and "@" file-mention matching/filtering for iOS chat polish
+// Pure date-divider/timestamp formatting, "@" file-mention and "/" slash-command matching/filtering,
+// and "!" shell-prefix helpers for iOS chat polish
 // (matches app/src/lib/chatdoc.ts, app/src/lib/chatrules.ts, and app/src/lib/fuzzy.ts).
 import Foundation
 
@@ -194,5 +195,118 @@ public enum ChatMentions {
         if isBoundary(lower[index - 1]) { return true }
         if raw.count == lower.count, raw[index].isUppercase, raw[index - 1].isLowercase { return true }
         return false
+    }
+}
+
+public struct SlashMatch: Equatable, Sendable {
+    public let range: Range<String.Index>
+    public let query: String
+
+    public init(range: Range<String.Index>, query: String) {
+        self.range = range
+        self.query = query
+    }
+}
+
+public enum ChatCommands {
+    /// Detects an active leading `/` slash command token when `cursor` is inside it (no whitespace before `cursor`).
+    public static func match(in text: String, at cursor: String.Index) -> SlashMatch? {
+        guard text.hasPrefix("/"), cursor > text.startIndex else { return nil }
+        let clamped = min(cursor, text.endIndex)
+        let afterSlash = text.index(after: text.startIndex)
+        let end = text[afterSlash...].firstIndex(where: \.isWhitespace) ?? text.endIndex
+        guard clamped <= end else { return nil }
+        return SlashMatch(range: text.startIndex..<end, query: String(text[afterSlash..<end]))
+    }
+
+    /// Replaces `match.range` with `/name` followed by a single space (reusing an existing trailing space if present).
+    public static func insert(
+        in text: String,
+        match: SlashMatch,
+        name: String
+    ) -> (text: String, cursor: String.Index) {
+        let value = "/" + name
+        let before = String(text[..<match.range.lowerBound])
+        let after = String(text[match.range.upperBound...])
+        let hasSpace = after.first == " "
+        let pad = hasSpace ? "" : " "
+        let nextText = before + value + pad + after
+        let cursorOffset = min(before.count + value.count + 1, nextText.count)
+        let cursor = nextText.index(nextText.startIndex, offsetBy: cursorOffset)
+        return (text: nextText, cursor: cursor)
+    }
+
+    /// Extracts the leading `/` command name (lowercased) when non-empty, else `nil`.
+    public static func activeCommand(in text: String) -> String? {
+        guard text.hasPrefix("/") else { return nil }
+        let afterSlash = text.index(after: text.startIndex)
+        let end = text[afterSlash...].firstIndex(where: \.isWhitespace) ?? text.endIndex
+        guard afterSlash < end else { return nil }
+        return String(text[afterSlash..<end]).lowercased()
+    }
+
+    /// Filters and ranks slash commands/skills: exact name > prefix name > fuzzy name > fuzzy description,
+    /// with built-in commands grouped before skills. On an empty query, reserves slots for skills so they stay visible.
+    public static func filter(_ commands: [SlashCommand], query: String, limit: Int = 12) -> [SlashCommand] {
+        guard limit > 0, !commands.isEmpty else { return [] }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            let cmds = commands.filter { !$0.isSkill }
+            let skills = commands.filter(\.isSkill)
+            if cmds.count + skills.count <= limit {
+                return cmds + skills
+            }
+            if cmds.isEmpty { return Array(skills.prefix(limit)) }
+            if skills.isEmpty { return Array(cmds.prefix(limit)) }
+            let skillCap = min(skills.count, max(4, limit / 3), limit)
+            let cmdTake = min(cmds.count, limit - skillCap)
+            let skillTake = min(skills.count, limit - cmdTake)
+            return Array(cmds.prefix(cmdTake)) + Array(skills.prefix(skillTake))
+        }
+
+        let lowerQ = trimmed.lowercased()
+        var scored: [(index: Int, command: SlashCommand, score: Int)] = []
+        scored.reserveCapacity(commands.count)
+        for (index, cmd) in commands.enumerated() {
+            let score: Int
+            if let nameScore = ChatMentions.fuzzyScore(trimmed, target: cmd.name) {
+                let lowerName = cmd.name.lowercased()
+                if lowerName == lowerQ {
+                    score = 1_500_000 + nameScore
+                } else if lowerName.hasPrefix(lowerQ) {
+                    score = 1_000_000 + nameScore
+                } else {
+                    score = 500_000 + nameScore
+                }
+            } else if let descScore = ChatMentions.fuzzyScore(trimmed, target: cmd.description) {
+                score = descScore
+            } else {
+                continue
+            }
+            scored.append((index: index, command: cmd, score: score))
+        }
+
+        scored.sort { a, b in
+            if a.score != b.score { return a.score > b.score }
+            return a.index < b.index
+        }
+        let top = scored.prefix(limit).map(\.command)
+        let cmds = top.filter { !$0.isSkill }
+        let skills = top.filter(\.isSkill)
+        return cmds + skills
+    }
+
+    /// If `text` begins with `!`, drops the leading `!` and any following spaces or tabs; otherwise returns `nil`.
+    public static func stripShellPrefix(_ text: String) -> String? {
+        guard text.hasPrefix("!") else { return nil }
+        let rest = text.dropFirst().drop(while: { $0 == " " || $0 == "\t" })
+        return String(rest)
+    }
+
+    /// Formats shell-mode input as `!<trimmed>`, returning `nil` if empty or whitespace-only.
+    public static func shellPayload(for text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return "!" + trimmed
     }
 }

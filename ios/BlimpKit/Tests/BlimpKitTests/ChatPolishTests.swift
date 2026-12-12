@@ -383,3 +383,198 @@ private func utcMs(_ cal: Calendar, year: Int, month: Int, day: Int, hour: Int =
     #expect(filtered[1] == "src/ChatPolish.swift")
     #expect(filtered[2] == "src/mychat.swift")
 }
+
+// MARK: - SlashCommand / SessionCommands & ChatCommands
+
+@Test func slashCommandAndSessionCommandsDecodeWithAndWithoutSource() throws {
+    let json = """
+    {
+      "slash": true,
+      "bang": true,
+      "commands": [
+        {"name": "compact", "description": "Summarize conversation", "group": "command"},
+        {"name": "deploy-check", "description": "Check deploy config", "group": "skill", "source": "project"},
+        {"name": "gsd-debug", "description": "Debug systematically", "group": "skill", "source": "user"}
+      ]
+    }
+    """
+    let decoded = try JSONDecoder().decode(SessionCommands.self, from: Data(json.utf8))
+    #expect(decoded.slash == true)
+    #expect(decoded.bang == true)
+    #expect(decoded.commands.count == 3)
+
+    let cmd = decoded.commands[0]
+    #expect(cmd == SlashCommand(name: "compact", description: "Summarize conversation", group: "command"))
+    #expect(cmd.id == "command:compact")
+    #expect(!cmd.isSkill)
+    #expect(!cmd.isProject)
+    #expect(cmd.source == nil)
+
+    let projSkill = decoded.commands[1]
+    #expect(projSkill == SlashCommand(name: "deploy-check", description: "Check deploy config", group: "skill", source: "project"))
+    #expect(projSkill.id == "skill:deploy-check")
+    #expect(projSkill.isSkill)
+    #expect(projSkill.isProject)
+
+    let userSkill = decoded.commands[2]
+    #expect(userSkill.isSkill)
+    #expect(!userSkill.isProject)
+    #expect(userSkill.source == "user")
+
+    let roundTripped = try JSONDecoder().decode(SessionCommands.self, from: JSONEncoder().encode(decoded))
+    #expect(roundTripped == decoded)
+
+    #expect(SessionCommands.none == SessionCommands(slash: false, bang: false, commands: []))
+}
+
+@Test func chatCommandsMatchDetectsLeadingTokenAndIgnoresInvalidPositions() throws {
+    let bare = "/"
+    let bareMatch = try #require(ChatCommands.match(in: bare, at: bare.endIndex))
+    #expect(bareMatch.query == "")
+    #expect(String(bare[bareMatch.range]) == "/")
+
+    let typing = "/com"
+    let typingMatch = try #require(ChatCommands.match(in: typing, at: typing.endIndex))
+    #expect(typingMatch.query == "com")
+    #expect(String(typing[typingMatch.range]) == "/com")
+
+    let withArgs = "/com foo"
+    let tokenEnd = withArgs.index(withArgs.startIndex, offsetBy: 4)
+    let midToken = withArgs.index(withArgs.startIndex, offsetBy: 2)
+    let afterSpace = withArgs.index(withArgs.startIndex, offsetBy: 5)
+
+    let endMatch = try #require(ChatCommands.match(in: withArgs, at: tokenEnd))
+    #expect(endMatch.query == "com")
+    #expect(String(withArgs[endMatch.range]) == "/com")
+
+    let midMatch = try #require(ChatCommands.match(in: withArgs, at: midToken))
+    #expect(midMatch.query == "com")
+    #expect(String(withArgs[midMatch.range]) == "/com")
+
+    #expect(ChatCommands.match(in: withArgs, at: afterSpace) == nil)
+    #expect(ChatCommands.match(in: withArgs, at: withArgs.endIndex) == nil)
+
+    let withNewline = "/com\nfoo"
+    let nlEnd = withNewline.index(withNewline.startIndex, offsetBy: 4)
+    let afterNl = withNewline.index(withNewline.startIndex, offsetBy: 5)
+    #expect(ChatCommands.match(in: withNewline, at: nlEnd)?.query == "com")
+    #expect(ChatCommands.match(in: withNewline, at: afterNl) == nil)
+
+    #expect(ChatCommands.match(in: "", at: "".startIndex) == nil)
+    #expect(ChatCommands.match(in: "/", at: "/".startIndex) == nil)
+    #expect(ChatCommands.match(in: "/com", at: "/com".startIndex) == nil)
+    #expect(ChatCommands.match(in: "/com ", at: "/com ".endIndex) == nil)
+    #expect(ChatCommands.match(in: " /com", at: " /com".endIndex) == nil)
+    #expect(ChatCommands.match(in: "hello /com", at: "hello /com".endIndex) == nil)
+}
+
+@Test func chatCommandsInsertAddsOrReusesTrailingSpaceAndPlacesCursor() throws {
+    let bare = "/"
+    let m1 = try #require(ChatCommands.match(in: bare, at: bare.endIndex))
+    let r1 = ChatCommands.insert(in: bare, match: m1, name: "compact")
+    #expect(r1.text == "/compact ")
+    #expect(r1.cursor == r1.text.endIndex)
+
+    let partial = "/co"
+    let m2 = try #require(ChatCommands.match(in: partial, at: partial.endIndex))
+    let r2 = ChatCommands.insert(in: partial, match: m2, name: "compact")
+    #expect(r2.text == "/compact ")
+    #expect(r2.cursor == r2.text.endIndex)
+
+    let withArgs = "/com foo"
+    let midToken = withArgs.index(withArgs.startIndex, offsetBy: 2)
+    let m3 = try #require(ChatCommands.match(in: withArgs, at: midToken))
+    let r3 = ChatCommands.insert(in: withArgs, match: m3, name: "compact")
+    #expect(r3.text == "/compact foo")
+    #expect(String(r3.text[r3.cursor...]) == "foo")
+
+    let withNewline = "/com\nfoo"
+    let nlEnd = withNewline.index(withNewline.startIndex, offsetBy: 4)
+    let m4 = try #require(ChatCommands.match(in: withNewline, at: nlEnd))
+    let r4 = ChatCommands.insert(in: withNewline, match: m4, name: "compact")
+    #expect(r4.text == "/compact \nfoo")
+    #expect(String(r4.text[r4.cursor...]) == "\nfoo")
+}
+
+@Test func chatCommandsActiveCommandExtractsLowercasedLeadingName() {
+    #expect(ChatCommands.activeCommand(in: "/compact focus") == "compact")
+    #expect(ChatCommands.activeCommand(in: "/plan") == "plan")
+    #expect(ChatCommands.activeCommand(in: "/COMPACT ") == "compact")
+    #expect(ChatCommands.activeCommand(in: "/gsd-debug\nmore") == "gsd-debug")
+
+    #expect(ChatCommands.activeCommand(in: "") == nil)
+    #expect(ChatCommands.activeCommand(in: "/") == nil)
+    #expect(ChatCommands.activeCommand(in: "/ foo") == nil)
+    #expect(ChatCommands.activeCommand(in: " /plan") == nil)
+    #expect(ChatCommands.activeCommand(in: "hello /plan") == nil)
+}
+
+@Test func chatCommandsFilterRanksTiersGroupsCommandsFirstAndPreservesSkillSlots() {
+    let catalog: [SlashCommand] = [
+        SlashCommand(name: "deploy-check", description: "Check compact deployment config", group: "skill", source: "project"),
+        SlashCommand(name: "recommit", description: "Amend previous commit", group: "command"),
+        SlashCommand(name: "compact", description: "Compact conversation history", group: "command"),
+        SlashCommand(name: "plan", description: "Enter planning mode", group: "command"),
+        SlashCommand(name: "gsd-debug", description: "Systematic debugging workflow", group: "skill", source: "user"),
+        SlashCommand(name: "comp", description: "Short exact match", group: "command"),
+    ]
+
+    // Empty query groups commands before skills while preserving relative order.
+    let all = ChatCommands.filter(catalog, query: "")
+    #expect(all.map(\.group) == ["command", "command", "command", "command", "skill", "skill"])
+    #expect(all.map(\.name) == ["recommit", "compact", "plan", "comp", "deploy-check", "gsd-debug"])
+
+    // Exact > prefix > fuzzy name > description; commands remain grouped before skills.
+    let qComp = ChatCommands.filter(catalog, query: "comp")
+    #expect(qComp.map(\.name) == ["comp", "compact", "deploy-check"])
+
+    let qCom = ChatCommands.filter(catalog, query: "com")
+    #expect(qCom.map(\.name) == ["comp", "compact", "recommit", "deploy-check"])
+    #expect(ChatCommands.filter(catalog, query: "com", limit: 3).map(\.name) == ["comp", "compact", "recommit"])
+
+    // Description-only matches work across both commands and skills.
+    #expect(ChatCommands.filter(catalog, query: "history").map(\.name) == ["compact"])
+    #expect(ChatCommands.filter(catalog, query: "debugging").map(\.name) == ["gsd-debug"])
+
+    // No matches and zero limit return empty.
+    #expect(ChatCommands.filter(catalog, query: "zzzzzz").isEmpty)
+    #expect(ChatCommands.filter(catalog, query: "", limit: 0).isEmpty)
+
+    // Empty query preserves skill slots when built-in commands exceed limit.
+    var many: [SlashCommand] = (0..<14).map { i in
+        SlashCommand(name: "cmd-\(i)", description: "Built-in command \(i)", group: "command")
+    }
+    many.append(SlashCommand(name: "project-skill", description: "Project-specific skill", group: "skill", source: "project"))
+
+    let limited = ChatCommands.filter(many, query: "", limit: 12)
+    #expect(limited.count == 12)
+    #expect(limited.last?.name == "project-skill")
+    #expect(limited.filter { !$0.isSkill }.count == 11)
+    #expect(limited.filter(\.isSkill).count == 1)
+
+    // With many skills as well, reserves at least 4 (or limit/3) slots for skills.
+    let manyBoth = many + (0..<6).map { i in
+        SlashCommand(name: "skill-\(i)", description: "Extra skill \(i)", group: "skill", source: "user")
+    }
+    let balanced = ChatCommands.filter(manyBoth, query: "", limit: 12)
+    #expect(balanced.count == 12)
+    #expect(balanced.filter { !$0.isSkill }.count == 8)
+    #expect(balanced.filter(\.isSkill).count == 4)
+}
+
+@Test func chatCommandsShellPrefixAndPayloadHelpers() {
+    #expect(ChatCommands.stripShellPrefix("") == nil)
+    #expect(ChatCommands.stripShellPrefix("ls") == nil)
+    #expect(ChatCommands.stripShellPrefix(" !ls") == nil)
+    #expect(ChatCommands.stripShellPrefix("!") == "")
+    #expect(ChatCommands.stripShellPrefix("!   ") == "")
+    #expect(ChatCommands.stripShellPrefix("! ls -la") == "ls -la")
+    #expect(ChatCommands.stripShellPrefix("!\t\techo hi") == "echo hi")
+    #expect(ChatCommands.stripShellPrefix("!echo hi") == "echo hi")
+    #expect(ChatCommands.stripShellPrefix("!\necho hi") == "\necho hi")
+
+    #expect(ChatCommands.shellPayload(for: "") == nil)
+    #expect(ChatCommands.shellPayload(for: "   \n\t ") == nil)
+    #expect(ChatCommands.shellPayload(for: "ls -la") == "!ls -la")
+    #expect(ChatCommands.shellPayload(for: "  git status\n") == "!git status")
+}
