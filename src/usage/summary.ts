@@ -7,14 +7,16 @@ import { costOf, type Entry, type Tier } from "./prices";
 
 export type Sum = { replies: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; helperCost: number };
 type ByIds = { byAccount: Record<string, number>; byModel: Record<string, number>; tokensByAccount: Record<string, number>; tokensByModel: Record<string, number> };
+type AccountSum = Sum & { id: string; email?: string };
 export type UsageView = {
   scanning: boolean;
   firstDay?: string; // "2026-10-16", the first local day with a reply
   totals: Sum;
   // byAccount and byModel: cost by id; tokensByAccount and tokensByModel: all tokens by id (a model with no price too).
   days: ({ day: string } & ByIds)[]; // every day of the range, oldest first
-  accounts: (Sum & { id: string; email?: string })[]; // most cost first
-  models: (Sum & { model: string; priced: boolean })[];
+  accountOptions?: { id: string; email?: string }[]; // all recorded accounts, even outside the selected range
+  accounts: AccountSum[]; // most cost first
+  models: (Sum & { model: string; priced: boolean; accounts: AccountSum[] })[];
   projects: (Sum & { project: string })[]; // 20, then { project: "" } for everything else when there is more
   unpriced: string[];
   note?: string; // why prices.json was ignored
@@ -86,7 +88,7 @@ const byCost = <T extends Sum>(list: T[]) => list.sort((a, b) => b.cost - a.cost
 export function summarize(
   db: Database | undefined,
   // The range: the last `days` days up to today, or the local days `from` to `to` ("2026-12-01"), both in.
-  o: ({ days: number } | { from: string; to: string }) & { tz: number; now: number; prices: { extra: Record<string, Entry>; note?: string }; emails: Map<string, string> },
+  o: ({ days: number } | { from: string; to: string }) & { account?: string; tz: number; now: number; prices: { extra: Record<string, Entry>; note?: string }; emails: Map<string, string> },
 ): UsageView {
   if (!db || !db.query("select 1 from meta where key = 'scanEnded'").get())
     return { scanning: true, totals: zero(), days: [], accounts: [], models: [], projects: [], unpriced: [] };
@@ -106,12 +108,13 @@ export function summarize(
   const days = new Map<number, UsageView["days"][number]>();
   for (let d = from; d <= end; d++) days.set(d, { day: dayText(d), ...byIds() });
   const totals = zero();
-  const accounts = new Map<string, Sum & { id: string; email?: string }>();
-  const models = new Map<string, Sum & { model: string; priced: boolean }>();
+  const accounts = new Map<string, AccountSum>();
+  const models = new Map<string, UsageView["models"][number]>();
   const projects = new Map<string, Sum & { project: string }>();
   const unpriced = new Set<string>();
 
   for (const r of from > end ? [] : rowsFrom(db, before ?? from, o.tz, end)) {
+    if (o.account !== undefined && o.account !== r.account) continue;
     const d = dayOf(r.hour, o.tz);
     if (d < from) {
       add(previous!, r, rowCost(r, o.prices.extra) ?? 0);
@@ -132,13 +135,17 @@ export function summarize(
     }
     add(a, r, cost);
     let m = models.get(r.model);
-    if (!m) models.set(r.model, (m = { ...zero(), model: r.model, priced: c !== undefined }));
+    if (!m) models.set(r.model, (m = { ...zero(), model: r.model, priced: c !== undefined, accounts: [] }));
     add(m, r, cost);
+    let owner = m.accounts.find((entry) => entry.id === r.account);
+    if (!owner) m.accounts.push((owner = { ...zero(), id: a.id, email: a.email }));
+    add(owner, r, cost);
     let p = projects.get(r.project);
     if (!p) projects.set(r.project, (p = { ...zero(), project: r.project }));
     add(p, r, cost);
   }
 
+  for (const m of models.values()) byCost(m.accounts);
   const shown = byCost([...projects.values()]);
   const top = shown.slice(0, PROJECTS);
   if (shown.length > PROJECTS) {
@@ -151,6 +158,8 @@ export function summarize(
     ...(firstDay !== undefined && { firstDay: dayText(firstDay) }),
     totals,
     days: [...days.values()],
+    accountOptions: (db.query("select distinct account as id from rows order by account").all() as { id: string }[])
+      .map(({ id }) => ({ id, email: o.emails.get(id) })),
     accounts: byCost([...accounts.values()]),
     models: byCost([...models.values()]),
     projects: top,

@@ -5,6 +5,7 @@
 // go in one transaction, so a scan stopped half way counts no line twice. Once a day it also keeps a copy
 // of the database in <usage dir>/backups, the last 7 kept.
 
+import { createHash } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -32,7 +33,7 @@ const AGY_NEEDLES = [Buffer.from('"input_tokens"')];
 type Kind = "claude" | "codex" | "antigravity";
 
 // What a Codex file keeps between scans: the model and folder of the last turn_context, and the last totals.
-type Kept = { model: string; cwd: string; input: number; cached: number; output: number };
+type Kept = { account: string; model: string; cwd: string; input: number; cached: number; output: number };
 type Row = { hour: number; account: string; model: string; project: string; helper: number; tier: string; replies: number; input: number; output: number; cacheRead: number; write5m: number; write1h: number };
 
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -186,6 +187,13 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
        replies = replies + excluded.replies, input = input + excluded.input, output = output + excluded.output,
        cache_read = cache_read + excluded.cache_read, write_5m = write_5m + excluded.write_5m, write_1h = write_1h + excluded.write_1h`,
   );
+  // A pre-account scan combined Codex sessions by hour, project and model. Move only the
+  // contribution we can replay, preserving totals even for sessions no longer on disk.
+  const debit = db.query(`
+    update rows set replies=replies-?1, input=input-?2, output=output-?3, cache_read=cache_read-?4
+    where account='codex' and hour=?5 and model=?6 and project=?7 and helper=0 and tier=''
+      and input>=?2 and output>=?3 and cache_read>=?4
+      and (replies>?1 or (replies=?1 and input=?2 and output=?3 and cache_read=?4))`);
   const limitRow = db.query("select value from meta where key = 'codexLimit'").get() as { value: string } | null;
   let limitAt = limitRow ? num(JSON.parse(limitRow.value).at) : 0;
 
@@ -213,7 +221,9 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
     const helperFile = path.includes("/subagents/");
     const isCodex = kind === "codex";
     const isAgy = kind === "antigravity";
-    const kept: Kept = isCodex && keptText ? JSON.parse(keptText) : { model: "", cwd: "", input: 0, cached: 0, output: 0 };
+    const saved: Kept | null = isCodex && keptText ? JSON.parse(keptText) : null;
+    const backfill = saved && !saved.account;
+    const kept: Kept = saved?.account ? saved : { account: "codex", model: "", cwd: "", input: 0, cached: 0, output: 0 };
 
     const claudeLine = (line: string) => {
       let j: any;
@@ -246,6 +256,11 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
       }
       const p = j?.payload;
       if (j.type === "session_meta" || j.type === "turn_context") {
+        // The session creator is recorded even when no login email is available. Keep only
+        // a stable pseudonym. Never infer a past session's owner from today's login.
+        if (j.type === "session_meta" && typeof p?.creator_account_id === "string" && p.creator_account_id.trim()) {
+          kept.account = "codex:" + createHash("sha256").update(p.creator_account_id).digest("hex").slice(0, 12);
+        }
         if (typeof p?.cwd === "string") kept.cwd = p.cwd;
         if (j.type === "turn_context" && typeof p?.model === "string") kept.model = p.model;
         return;
@@ -259,7 +274,7 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
         // A total that went down is a new count, not a turn: nothing is counted, and it is kept as it is.
         const down = grown.input < 0 || grown.cached < 0 || grown.output < 0;
         if (!down && (grown.input || grown.cached || grown.output) && !Number.isNaN(ms))
-          count({ hour: Math.floor(ms / 3_600_000), account: "codex", model: kept.model, project: kept.cwd, helper: 0, tier: "", input: Math.max(0, grown.input - grown.cached), output: grown.output, cacheRead: grown.cached, write5m: 0, write1h: 0 });
+          count({ hour: Math.floor(ms / 3_600_000), account: kept.account, model: kept.model, project: kept.cwd, helper: 0, tier: "", input: Math.max(0, grown.input - grown.cached), output: grown.output, cacheRead: grown.cached, write5m: 0, write1h: 0 });
         Object.assign(kept, total);
       }
       const r = p.rate_limits;
@@ -291,9 +306,24 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
     };
 
     const [needles, each] = isCodex ? [CODEX_NEEDLES, codexLine] : isAgy ? [AGY_NEEDLES, agyLine] : [CLAUDE_NEEDLES, claudeLine];
-    const at = readLines(path, from, size, needles, each);
-    for (const r of sums.values())
+    const store = (r: Row) => {
       add.run({ $hour: r.hour, $account: r.account, $model: r.model, $project: r.project, $helper: r.helper, $tier: r.tier, $replies: r.replies, $input: r.input, $output: r.output, $cacheRead: r.cacheRead, $write5m: r.write5m, $write1h: r.write1h });
+    };
+    if (backfill) {
+      const before = replies;
+      const end = readLines(path, 0, from, CODEX_NEEDLES, codexLine);
+      // A rewritten log cannot be matched to the old count. Leave its history alone.
+      if (end === from && kept.input === saved.input && kept.cached === saved.cached && kept.output === saved.output) {
+        for (const r of sums.values()) {
+          if (r.account !== "codex" && debit.run(r.replies, r.input, r.output, r.cacheRead, r.hour, r.model, r.project).changes) store(r);
+        }
+        db.run("delete from rows where account='codex' and replies=0");
+      } else Object.assign(kept, saved, { account: "codex" });
+      replies = before;
+      sums.clear();
+    }
+    const at = readLines(path, from, size, needles, each);
+    for (const r of sums.values()) store(r);
     setFile.run(path, at, isCodex ? JSON.stringify(kept) : isAgy && agyModel ? JSON.stringify({ model: agyModel }) : null);
   });
 
@@ -312,7 +342,8 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
       }
       const k = known.get(path);
       // Equal: nothing new. Smaller: rewritten or cut, left alone rather than counted again.
-      if (k && size <= k.at) continue;
+      if (k && size < k.at) continue;
+      if (k && size === k.at && !(kind === "codex" && k.extra && !JSON.parse(k.extra).account)) continue;
       readFile(path, k?.at ?? 0, size, kind, k?.extra ?? null);
       files++;
     }

@@ -6,14 +6,16 @@ import type { Session } from "./api";
 import { sessionTitle, tildify } from "./sessions";
 
 export type Sum = { replies: number; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; helperCost: number };
+type AccountSum = Sum & { id: string; email?: string };
 export type UsageView = {
   scanning: boolean;
   firstDay?: string; // "2026-10-16", the first local day with a reply
   totals: Sum;
   // byAccount and byModel: cost by id; tokensByAccount and tokensByModel: all tokens by id (older blimpd: absent).
   days: { day: string; byAccount: Record<string, number>; byModel: Record<string, number>; tokensByAccount?: Record<string, number>; tokensByModel?: Record<string, number> }[]; // every day of the range, oldest first
-  accounts: (Sum & { id: string; email?: string })[]; // most cost first
-  models: (Sum & { model: string; priced: boolean })[];
+  accountOptions?: { id: string; email?: string }[]; // all recorded accounts, even outside the selected range
+  accounts: AccountSum[]; // most cost first
+  models: (Sum & { model: string; priced: boolean; accounts?: AccountSum[] })[];
   projects: (Sum & { project: string })[]; // 20, then { project: "" } for everything else when there is more
   unpriced: string[];
   note?: string; // why prices.json was ignored
@@ -69,8 +71,9 @@ export const high = (used: number) => used > 80;
 // "other" (a model that isn't Claude's), "codex" and "antigravity".
 export function accountName(a: { id: string; email?: string }, short?: boolean): string {
   if (a.email) return short ? a.email.split("@")[0] : a.email;
-  if (a.id === "codex") return "Codex";
-  if (a.id === "antigravity") return "Antigravity";
+  if (a.id.startsWith("codex:")) return `Codex · ${a.id.slice(6, 14)}`;
+  if (a.id === "codex") return "Codex · unassigned";
+  if (a.id === "antigravity") return "Antigravity · all logins";
   if (a.id === "other") return "Other models";
   if (a.id === "") return "Before account tracking";
   return a.id.slice(0, 8);

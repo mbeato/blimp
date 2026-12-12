@@ -551,7 +551,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (record?.email && !emails.has(record.id)) emails.set(record.id, record.email);
     const db = openUsage(undefined, true);
     try {
-      return Response.json(summarize(db, { ...range, tz, now: Date.now(), prices: readPrices(), emails }));
+      return Response.json(summarize(db, { ...range, account: q.get("account") ?? undefined, tz, now: Date.now(), prices: readPrices(), emails }));
     } finally {
       db?.close();
     }

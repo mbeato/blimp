@@ -433,3 +433,39 @@ test("the daily copy failing (backups is a file) leaves the scan's result whole 
   expect(meta(d, "scanEnded")).toBe(String(NOW));
   expect(rows(d).length).toBe(1);
 });
+
+test("Codex separates session creators, keeps the creator on append and never stores raw ids", () => {
+  const d = fresh();
+  const file = codexFile(d);
+  for (const [path, id] of [[file, "private-first"], [codexFile(d, "b.jsonl"), "private-second"]]) {
+    put(path, codexLine("session_meta", { creator_account_id: id }) + codexLine("turn_context", { model: "gpt-6-astra" }) + tokenCount([10, 1, 1]));
+  }
+  scan(d, NOW);
+  const before = rows(d);
+  expect(before).toHaveLength(2);
+  for (const r of before) expect(r.account).toMatch(/^codex:[a-f0-9]{12}$/);
+  appendFileSync(file, tokenCount([20, 2, 2]));
+  scan(d, NOW);
+  expect(rows(d).map((r) => r.replies).sort()).toEqual([1, 2]);
+  const db = openUsage(d.usage)!;
+  expect(JSON.stringify(db.query("select extra from files").all())).not.toContain("private-");
+  db.close();
+});
+
+test("old Codex totals move once, leaving history from missing sessions in the original bucket", () => {
+  const d = fresh();
+  const file = codexFile(d);
+  put(file, codexLine("session_meta", { creator_account_id: "private-first" }) + codexLine("turn_context", { model: "gpt-6-astra" }) + tokenCount([10, 1, 1]));
+  scan(d, NOW);
+  const db = openUsage(d.usage)!;
+  db.run("update rows set account='codex', replies=2, input=29, output=3, cache_read=4");
+  db.run("update files set extra=json_remove(extra, '$.account')");
+  db.close();
+  appendFileSync(file, tokenCount([30, 3, 3]));
+  expect(scan(d, NOW).replies).toBe(1);
+  const after = rows(d);
+  expect(after.find((r) => r.account === "codex")).toMatchObject({ replies: 1, input: 20, output: 2, cache_read: 3 });
+  expect(after.find((r) => r.account.startsWith("codex:"))).toMatchObject({ replies: 2, input: 27, output: 3, cache_read: 3 });
+  expect(scan(d, NOW).replies).toBe(0);
+  expect(rows(d)).toEqual(after);
+});

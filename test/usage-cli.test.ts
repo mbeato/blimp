@@ -21,9 +21,9 @@ const view: UsageView = {
     { ...sum({ input: 950 }), id: "" },
   ],
   models: [
-    { ...sum({ input: 1_000_000, output: 150_000, cacheRead: 1_000_000, cacheWrite: 400_000, cost: 1200 }), model: "claude-opus-5-5", priced: true },
-    { ...sum({ input: 200_000, output: 50_000, cacheRead: 500_000, cacheWrite: 100_000, cost: 34.5 }), model: "gpt-6-astra", priced: true },
-    { ...sum({ input: 950, output: 3 }), model: "GLM-5.3", priced: false },
+    { ...sum({ input: 1_000_000, output: 150_000, cacheRead: 1_000_000, cacheWrite: 400_000, cost: 1200 }), model: "claude-opus-5-5", priced: true, accounts: [] },
+    { ...sum({ input: 200_000, output: 50_000, cacheRead: 500_000, cacheWrite: 100_000, cost: 34.5 }), model: "gpt-6-astra", priced: true, accounts: [] },
+    { ...sum({ input: 950, output: 3 }), model: "GLM-5.3", priced: false, accounts: [] },
   ],
   projects: [
     { ...sum({ input: 1_100_000, output: 180_000, cacheRead: 1_400_000, cacheWrite: 450_000, cost: 1100 }), project: "/home/u/blimp" },

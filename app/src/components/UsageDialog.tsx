@@ -34,6 +34,9 @@ type Tab = "account" | "model" | "project";
 export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
   const l = props.link;
   const [range, setRange] = useState<UsageRange>("30");
+  // Undefined is all accounts. The empty id is real usage from before account tracking.
+  const [account, setAccount] = useState<string>();
+  const [accounts, setAccounts] = useState<UsageView["accountOptions"]>();
   const [measure, setMeasure] = useState<Measure>("cost");
   const [by, setBy] = useState<"account" | "model">("model");
   const [tab, setTab] = useState<Tab>("model");
@@ -52,13 +55,20 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = () => {
-      api.usage(ask, tzNow()).then(
+      api.usage(ask, tzNow(), account).then(
         (v) => {
           if (!live) return;
           // A blimpd from before dates ignores them and answers with days: say so, not its numbers.
           if ("from" in ask && !v.scanning && !v.range && v.days.length) {
             setView(null);
             return setError(`blimpd on ${l.name} is too old to pick dates. Update it (Server > Update Server…).`);
+          }
+          if (!v.scanning) {
+            setAccounts(v.accountOptions);
+            if (account !== undefined && !v.accountOptions) {
+              setAccount(undefined);
+              return;
+            }
           }
           setView(v);
           setError("");
@@ -77,7 +87,7 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
       live = false;
       clearTimeout(timer);
     };
-  }, [l.api, asked]);
+  }, [l.api, asked, account]);
 
   // Custom starts as the range that was showing.
   const choose = (value: Preset | "custom") => {
@@ -108,6 +118,21 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
         </svg>
         <h2>Usage</h2>
         <span className="usage-server" title={l.name}>{l.name}</span>
+        {accounts && accounts.length > 0 && (
+          <select
+            className="usage-range usage-account"
+            aria-label="Account"
+            value={account ?? "*"}
+            onChange={(e) => {
+              setView(null);
+              setAccount(e.target.value === "*" ? undefined : e.target.value);
+              if (tab === "account") setTab("model");
+            }}
+          >
+            <option value="*">All accounts</option>
+            {accounts.map((a) => <option key={a.id} value={a.id}>{accountName(a)}</option>)}
+          </select>
+        )}
         {!noTokens && <Choice label="Show" options={MEASURES} value={measure} onChange={setMeasure} />}
         <select className="usage-range" aria-label="Range" value={typeof range === "string" ? range : "custom"} onChange={(e) => choose(e.target.value as Preset | "custom")}>
           {RANGES.map((o) => (
@@ -116,15 +141,18 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
             </option>
           ))}
         </select>
-        {typeof range === "object" &&
-          (["from", "to"] as const).map((which) => (
+        <DialogClose label="Close usage" onClose={props.onClose} />
+      </div>
+      {typeof range === "object" && (
+        <div className="usage-dates">
+          {(["from", "to"] as const).map((which) => (
             <label key={which} className="usage-date">
               {which === "from" ? "From" : "To"}
               <input type="date" value={range[which]} min={view?.firstDay} max={today} onChange={(e) => setRange(pickDate(range, which, e.target.value))} />
             </label>
           ))}
-        <DialogClose label="Close usage" onClose={props.onClose} />
-      </div>
+        </div>
+      )}
       <div className="usage-body">
         {!view && !error && <p className="usage-note">Loading usage…</p>}
         {error && <p className="dialog-error usage-error">{error}</p>}
@@ -132,6 +160,7 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
         {view && !view.scanning && (
           <>
             {dates && <p className="usage-when">{words}</p>}
+            {account?.startsWith("codex:") && <p className="usage-note">Grouped by the account that started each Codex session. Codex reports limits separately, without a login.</p>}
             <Headline view={view} before={before} live={live} measure={m} />
             <section className="usage-card usage-chart" aria-label={title}>
               <div className="usage-card-head">
@@ -150,7 +179,7 @@ export function UsageDialog(props: { link: ServerLink; onClose: () => void }) {
             </section>
           </>
         )}
-        {now && <Limits now={now} />}
+        {now && <Limits now={now} account={account} />}
         {view && !view.scanning && <Breakdown view={view} tab={tab} onTab={setTab} by={by} measure={m} home={l.home} />}
       </div>
     </Dialog>
@@ -177,9 +206,13 @@ function Choice<T extends string | number>(props: { label: string; options: { va
 const windowName = (minutes: number) => (minutes === 300 ? "5-hour" : minutes === 7 * 24 * 60 ? "Weekly" : windowLabel(minutes));
 
 // One card per account and one for Codex: each window's percent, meter and reset, and "in use" or the numbers' age.
-function Limits(props: { now: NowView }) {
+function Limits(props: { now: NowView; account?: string }) {
   const at = Date.now();
-  const { accounts, codex, statusline } = props.now;
+  const { statusline } = props.now;
+  // Codex reports the latest limits without a login. Never assign them to a creator.
+  const accounts = props.now.accounts.filter((a) => props.account === undefined || props.account === a.id);
+  const codex = props.account === undefined ? props.now.codex : undefined;
+  if (props.account !== undefined && !accounts.length) return null;
   if (!accounts.length && !codex && statusline) return null;
   const rows = (list: [string, Window | undefined][]) => {
     const there = list.filter((x): x is [string, Window] => !!x[1]);
@@ -293,11 +326,12 @@ function Headline(props: { view: UsageView; before: string; live: boolean; measu
 // price says so and has no share. By tokens the rows go by tokens, most first, and the bar and Share are the share of
 // the range's tokens, so a model with no price has them too (its Cost still says "no price").
 function Breakdown(props: { view: UsageView; tab: Tab; onTab: (t: Tab) => void; by: "account" | "model"; measure: Measure; home: string }) {
+  const [expanded, setExpanded] = useState<string | null>(null);
   const v = props.view;
   const byTokens = props.measure === "tokens";
   const total = amount(v.totals, props.measure);
   // undefined: no dot column (projects); null: a dot's room, empty, so the names line up.
-  type Row = { key: string; name: ReactNode; title?: string; sum: Sum; priced?: boolean; dot?: string | null };
+  type Row = { key: string; name: ReactNode; title?: string; sum: Sum; priced?: boolean; dot?: string | null; accounts?: UsageView["accounts"]; parent?: string };
   // A dot points at the chart, so rows get theirs only while the chart is drawn by the same thing.
   const dots = (by: "account" | "model") => new Map(by === props.by ? chartSeries(v, by, props.measure).map((s, i) => [s.id, `var(--series-${i + 1})`] as const) : []);
   let rows: Row[];
@@ -306,7 +340,7 @@ function Breakdown(props: { view: UsageView; tab: Tab; onTab: (t: Tab) => void; 
     rows = v.accounts.map((a) => ({ key: a.id, name: accountName(a), title: a.id ? `${accountName(a)} (${a.id})` : accountName(a), sum: a, dot: d.get(a.id) ?? null }));
   } else if (props.tab === "model") {
     const d = dots("model");
-    rows = v.models.map((m) => ({ key: m.model, name: modelName(m.model), title: m.model, sum: m, priced: m.priced, dot: d.get(m.model) ?? null }));
+    rows = v.models.map((m) => ({ key: m.model, name: modelName(m.model), title: m.model, sum: m, priced: m.priced, dot: d.get(m.model) ?? null, accounts: m.accounts }));
   } else {
     rows = v.projects.map((p) => {
       const parts = projectParts(p.project, props.home || undefined);
@@ -322,6 +356,18 @@ function Breakdown(props: { view: UsageView; tab: Tab; onTab: (t: Tab) => void; 
   // blimpd sends them most cost first; by tokens they are sorted again, and "Everything else" (project "") stays last.
   const last = (r: Row) => (props.tab === "project" && r.key === "" ? 1 : 0);
   if (byTokens) rows.sort((a, b) => last(a) - last(b) || sumTokens(b.sum) - sumTokens(a.sum));
+  // Child shares use the same range total as the parent, so they add up to that row.
+  if (props.tab === "model" && expanded !== null) {
+    const index = rows.findIndex((r) => r.key === expanded);
+    const parent = rows[index];
+    if (parent?.accounts) {
+      const children = parent.accounts.map((a) => ({
+        key: JSON.stringify([expanded, a.id]), name: accountName(a), sum: a, priced: parent.priced, parent: expanded,
+      }));
+      if (byTokens) children.sort((a, b) => sumTokens(b.sum) - sumTokens(a.sum));
+      rows.splice(index + 1, 0, ...children);
+    }
+  }
   return (
     <section className="usage-card" aria-label="Breakdown">
       <div className="usage-card-head">
@@ -369,9 +415,21 @@ function Breakdown(props: { view: UsageView; tab: Tab; onTab: (t: Tab) => void; 
               const counts = priced || byTokens; // a model with no price has no share of cost
               const part = amount(r.sum, props.measure);
               return (
-                <tr key={r.key}>
+                <tr key={r.key} className={r.parent !== undefined ? "usage-owner" : undefined}>
                   <td title={r.title}>
                     <span className="usage-name">
+                      {!!r.accounts?.length && (
+                        <button
+                          className="usage-expand"
+                          aria-expanded={expanded === r.key}
+                          aria-label={`Accounts for ${modelName(r.key)}`}
+                          onClick={() => setExpanded(expanded === r.key ? null : r.key)}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+                            <path d="M6 4l4 4-4 4" />
+                          </svg>
+                        </button>
+                      )}
                       {r.dot !== undefined && <span className="usage-dot" style={r.dot ? { background: r.dot } : { visibility: "hidden" }} />}
                       <span className="usage-name-text">{r.name}</span>
                     </span>

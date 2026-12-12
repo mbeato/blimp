@@ -311,7 +311,7 @@ test("dates: a range with nothing left after cutting is no days and zero totals"
     ["2026-10-31", "2026-10-31"],
   ]) {
     const v = summarize(dated(), dates(from, to));
-    expect(v).toEqual({ scanning: false, firstDay: "2026-11-01", totals: zero, days: [], accounts: [], models: [], projects: [], unpriced: [] });
+    expect(v).toEqual({ scanning: false, firstDay: "2026-11-01", totals: zero, days: [], accountOptions: [{ id: "A" }, { id: "B" }], accounts: [], models: [], projects: [], unpriced: [] });
   }
   // No replies at all: today is the only day there could be.
   expect(summarize(filled([]), dates("2026-11-01", "2026-11-10")).days).toEqual([]);
@@ -322,4 +322,43 @@ test("days: the range shown is named too", () => {
   expect(summarize(dated(), opts({ days: 7 })).range).toEqual({ from: "2026-11-13", to: "2026-11-19" });
   expect(summarize(dated(), opts({ days: 3660 })).range).toEqual({ from: "2026-11-01", to: "2026-11-19" });
   expect(summarize(dated(), opts({ days: 1 })).range).toEqual({ from: "2026-11-19", to: "2026-11-19" });
+});
+
+test("account selection filters the entire range, hours, comparison, models and projects, including unknown accounts", () => {
+  const db = filled([
+    { account: "A", input: M, project: "/a" },
+    { account: "A", model: "claude-sonnet-4-6", input: M, project: "/a" },
+    { account: "A", input: 8, at: NOW - 24 * H },
+    { account: "codex:abcd", input: 9, at: NOW - 24 * H },
+    { account: "", input: 10, model: "unpriced-model", project: "/other" },
+  ]);
+  const v = summarize(db, opts({ days: 1, account: "A" }));
+  expect(v.totals.input).toBe(2 * M);
+  expect(v.models).toHaveLength(2);
+  expect(v.accounts.map((a) => a.id)).toEqual(["A"]);
+  expect(v.projects.map((p) => p.project)).toEqual(["/a"]);
+  expect(v.unpriced).toEqual([]);
+  expect(v.previous?.input).toBe(8);
+  expect(v.days[0].tokensByAccount).toEqual({ A: 2 * M });
+  expect(v.hours?.[12].tokensByAccount).toEqual({ A: 2 * M });
+  expect(v.accountOptions?.map((a) => a.id).sort()).toEqual(["", "A", "codex:abcd"]);
+  expect(summarize(db, opts({ account: "" })).totals.input).toBe(10);
+  expect(summarize(db, opts({ account: "missing" })).totals.input).toBe(0);
+  db.close();
+});
+
+test("a model splits by account across projects without duplicating any tokens", () => {
+  const db = filled([
+    { account: "A", input: M, project: "/a" },
+    { account: "A", input: M, project: "/b", cacheRead: 5 },
+    { account: "B", input: 3 * M },
+    { account: "B", input: 8, model: "unpriced" },
+  ]);
+  const v = summarize(db, opts({ emails: new Map([["A", "a@example.com"]]) }));
+  expect(v.models[0].accounts).toMatchObject([
+    { id: "B", replies: 1, input: 3 * M },
+    { id: "A", email: "a@example.com", replies: 2, input: 2 * M, cacheRead: 5 },
+  ]);
+  expect(v.models[1].accounts).toMatchObject([{ id: "B", cost: 0, input: 8 }]);
+  db.close();
 });

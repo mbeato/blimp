@@ -6772,6 +6772,19 @@ button.sb-item:hover .sb-pr {
   flex: none;
 }
 
+.usage-account {
+  max-width: 215px;
+  text-overflow: ellipsis;
+}
+
+.usage-dates {
+  display: flex;
+  justify-content: flex-end;
+  gap: 16px;
+  padding: 10px 22px;
+  border-bottom: 1px solid var(--line);
+}
+
 .usage-date {
   flex: none;
   display: inline-flex;
@@ -7366,6 +7379,32 @@ button.sb-item:hover .sb-pr {
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.usage-expand {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: 0 -4px 0 -6px;
+  border-radius: 6px;
+}
+
+.usage-expand:hover {
+  background: var(--selected);
+}
+
+.usage-expand[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.usage-owner {
+  background: var(--panel);
+}
+
+.usage-owner .usage-name {
+  padding-left: 36px;
 }
 
 .usage-name-text {

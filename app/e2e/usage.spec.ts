@@ -164,3 +164,41 @@ test("Usage keeps the chart, limits and breakdown usable at minimum window size"
   await dialog.getByRole("button", { name: "Close usage" }).click();
   await expect(dialog).toHaveCount(0);
 });
+
+test("account selection scopes models and projects and survives range changes", async ({ page }) => {
+  const today = localDay();
+  const accountOptions = [{ id: "A", email: "first@example.com" }, { id: "codex:123456789abc" }, { id: "" }];
+  const asked: (string | null)[] = [];
+  await page.route((url) => url.pathname === "/usage", (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    const account = q.get("account");
+    asked.push(account);
+    const v = view(addDays(today, 1 - Number(q.get("days") ?? 30)), today);
+    const filtered = account === "codex:123456789abc";
+    return r.fulfill({ json: {
+      ...v, accountOptions,
+      models: filtered ? [{ ...v.totals, model: "gpt-6-astra", priced: true }] : v.models.map((m) => ({
+        ...m, accounts: [{ ...sum(m.cost * 0.6), ...accountOptions[0] }, { ...sum(m.cost * 0.4), id: "" }],
+      })),
+      projects: filtered ? [{ ...v.totals, project: "/home/me/sample" }] : v.projects,
+    } });
+  });
+  const dialog = await openUsage(page);
+  const picker = dialog.getByRole("combobox", { name: "Account", exact: true });
+  const expand = dialog.getByRole("button", { name: "Accounts for Opus 5.5" });
+  await expand.click();
+  await expect(dialog.getByRole("table")).toContainText("first@example.com");
+  await expect(dialog.getByRole("table")).toContainText("Before account tracking");
+  await expand.click();
+  await expect(dialog.getByRole("table")).not.toContainText("first@example.com");
+  await picker.selectOption("codex:123456789abc");
+  await expect(dialog.getByRole("table")).toContainText(/astra/i);
+  await dialog.getByLabel("Range").selectOption("7");
+  await expect.poll(() => asked.slice(-2)).toEqual(["codex:123456789abc", "codex:123456789abc"]);
+  await dialog.getByRole("button", { name: "Projects" }).click();
+  await expect(dialog.getByRole("table")).toContainText("sample");
+  await picker.selectOption({ value: "" });
+  await expect.poll(() => asked.at(-1)).toBe("");
+  await picker.selectOption({ label: "All accounts" });
+  await expect.poll(() => asked.at(-1)).toBeNull();
+});
