@@ -40,6 +40,7 @@ const codexSwitchSess = `blimpe2e-chatcdxsw-${process.pid}`;
 const codexChatSess = `blimpe2e-chatcdx-${process.pid}`;
 const slashSess = `blimpe2e-chatslash-${process.pid}`;
 const shellModeSess = `blimpe2e-chatshell-${process.pid}`;
+const frame = `blimpe2e-chatframe-${process.pid}`;
 
 test.afterAll(() =>
   [
@@ -77,6 +78,7 @@ test.afterAll(() =>
     codexChatSess,
     slashSess,
     shellModeSess,
+    frame,
   ].forEach(killSession),
 );
 test.afterEach(() => notWaiting(name));
@@ -91,6 +93,33 @@ test("a Claude session opens as chat, shows its conversation, and follows new re
   await expect(chat.locator(".chat-msg.assistant code")).toHaveText("b.txt");
   appendFileSync(file, JSON.stringify(said("Anything else?")) + "\n");
   await expect(chat.locator(".chat-msg.assistant").last()).toHaveText("Anything else?");
+});
+
+test("the chat names the selected session and keeps its controls inside a narrow pane", async ({ page }) => {
+  const dir = fixtureDir("chat-frame");
+  const title = "Keep drafts when switching tabs between two projects";
+  fakeClaude(frame, dir, [{ type: "ai-title", aiTitle: title }, asked("How do I check it?"), said("Run this:\n\n```bash\nbun test\n```")]);
+  await openApp(page, { dir, session: frame, view: "chat" });
+  const tab = frontTab(page);
+  const chat = frontChat(page);
+  await expect(tab.getByRole("heading", { name: title })).toBeVisible();
+  const bar = tab.locator(".runbar");
+  await expect(bar).toBeVisible();
+  const commands = (await bar.boundingBox())!;
+  const header = (await tab.locator(".session-head").boundingBox())!;
+  expect(commands.y).toBeGreaterThanOrEqual(header.y + header.height);
+  expect((await chat.boundingBox())!.y).toBeGreaterThanOrEqual(commands.y + commands.height);
+  const hints = chat.locator(".chat-box-tools .chat-hints");
+  await expect(hints).toContainText("! shell");
+  await expect(hints).toBeVisible();
+  const row = sessionRow(page, frame);
+  const titleBox = (await row.locator(".srow-title").boundingBox())!;
+  expect((await row.locator(".srow-side").boundingBox())!.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+  await page.setViewportSize({ width: 790, height: 680 });
+  await expect(hints).toBeHidden();
+  await chat.getByLabel("Message").press("!");
+  await expect(chat.getByRole("button", { name: "Run command" })).toBeVisible();
+  expect(await chat.locator(".chat-box-tools").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
 test("the switch shows the same session's terminal and comes back", async ({ page }) => {

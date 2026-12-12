@@ -14,9 +14,9 @@ const HEADINGS = [
 export function InboxSummary(props: { inbox: Inbox; disabled: boolean; onSession: (s: Session) => void; onPast: (c: Conversation) => void }) {
   const [open, setOpen] = useState(() => {
     try {
-      return localStorage.getItem(OPEN_KEY) !== "closed";
+      return localStorage.getItem(OPEN_KEY) === "open";
     } catch {
-      return true;
+      return false;
     }
   });
   const toggle = () =>
@@ -36,8 +36,9 @@ export function InboxSummary(props: { inbox: Inbox; disabled: boolean; onSession
   return (
     <section className="inbox" aria-label="Inbox">
       <button className="slist-label slist-fold" aria-expanded={open} onClick={toggle}>
+        Inbox
+        {!open && <span className="slist-count">{counts.join(" · ")}</span>}
         <span className={"tree-twisty" + (open ? " open" : "")}>›</span>
-        {open ? "Inbox" : counts.join(" · ")}
       </button>
       {open &&
         HEADINGS.map(([key, label]) =>

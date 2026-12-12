@@ -5,7 +5,13 @@
 :root {
   color-scheme: dark;
   --bg: #1e1f22; /* terminal and editor */
-  --bg-side: #26272b; /* sidebar, tab bar, files chrome */
+  --bg-side: #18191c; /* sidebar, tab bar, files chrome */
+  --workspace: #202124;
+  --control: #333439;
+  --row-active: #303136;
+  --secondary: #a0a1ac;
+  --composer: #2b2c30;
+  --surface-shadow: rgba(0, 0, 0, 0.2);
   --bg-raised: #2e2f34; /* dialogs */
   --bg-input: #1a1b1e;
   --fg: #e4e4e7;
@@ -115,7 +121,13 @@
   :root:not([data-theme="dark"]) {
     color-scheme: light;
     --bg: #ffffff;
-    --bg-side: #f1f1f3;
+    --bg-side: #f3f4f6;
+    --workspace: #ffffff;
+    --control: #ffffff;
+    --row-active: #e0e3e9;
+    --secondary: #656772;
+    --composer: #ffffff;
+    --surface-shadow: rgba(24, 35, 69, 0.08);
     --bg-raised: #ffffff;
     --bg-input: #ffffff;
     --fg: #1d1d1f;
@@ -130,7 +142,7 @@
     --scrim: rgba(0, 0, 0, 0.18);
     --shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
     --danger: #c63636;
-    --waiting: #c27c00;
+    --waiting: #985900;
     --waiting-glow: rgba(194, 124, 0, 0.35);
     --unread: #0a6cff;
     --group: #2f6fc4;
@@ -208,7 +220,13 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #ffffff;
-  --bg-side: #f1f1f3;
+  --bg-side: #f3f4f6;
+  --workspace: #ffffff;
+  --control: #ffffff;
+  --row-active: #e0e3e9;
+  --secondary: #656772;
+  --composer: #ffffff;
+  --surface-shadow: rgba(24, 35, 69, 0.08);
   --bg-raised: #ffffff;
   --bg-input: #ffffff;
   --fg: #1d1d1f;
@@ -223,7 +241,7 @@
   --scrim: rgba(0, 0, 0, 0.18);
   --shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
   --danger: #c63636;
-  --waiting: #c27c00;
+  --waiting: #985900;
   --waiting-glow: rgba(194, 124, 0, 0.35);
   --unread: #0a6cff;
   --group: #2f6fc4;

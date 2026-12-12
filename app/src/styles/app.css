@@ -86,10 +86,9 @@ h2 {
   display: flex;
   align-items: stretch;
   gap: 6px;
-  height: 34px;
-  padding: 0 8px 0 0;
+  height: 43px;
+  padding: 7px 12px 7px 6px;
   background: var(--bg-side);
-  border-bottom: 1px solid var(--line);
 }
 
 .ptabs {
@@ -109,29 +108,32 @@ h2 {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   max-width: 240px;
-  padding: 0 4px 0 12px;
-  border-right: 1px solid var(--line);
+  padding: 0 8px 0 12px;
+  border-radius: 8px;
   color: var(--fg-dim);
 }
 
-/* Home and its server list's chevron (.srv-anchor, just after it) read as one tab. */
+/* Home and the server chevron share a background. */
 .ptab.home {
   padding-right: 2px;
-  border-right: 0;
+  border-radius: 8px 0 0 8px;
 }
 
 .ptab:hover {
+  background: var(--hover);
   color: var(--fg);
 }
 
-/* The tab in front joins the window below it. */
-.ptab.active {
-  background: var(--bg);
+.ptab.active,
+.ptab.home.active + .srv-anchor {
+  background: var(--control);
   color: var(--fg);
-  margin-bottom: -1px;
-  box-shadow: inset 0 1px 0 var(--fg-faint);
+}
+
+.ptab.active:not(.home) {
+  box-shadow: inset 0 0 0 1px var(--line), 0 1px 3px var(--surface-shadow);
 }
 
 .ptab-title {
@@ -167,9 +169,10 @@ h2 {
   color: var(--fg-faint);
 }
 
-/* Home's house keeps its size when a long server name fills the tab. */
-.ptab.home > svg {
+.ptab.home > img {
   flex: none;
+  width: 27px;
+  height: 17px;
 }
 
 /* Home's server, the tab's only words: cut short like a project's name. */
@@ -194,7 +197,11 @@ h2 {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 5px;
+}
+
+.layout-toggles .icon-button[aria-pressed="true"] {
+  color: var(--fg);
 }
 
 .layout-toggles .icon-button[aria-pressed="false"] {
@@ -212,13 +219,8 @@ h2 {
   display: flex;
   align-items: center;
   padding-right: 4px;
-  border-right: 1px solid var(--line);
-}
-
-.ptab.home.active + .srv-anchor {
-  background: var(--bg);
-  margin-bottom: -1px;
-  box-shadow: inset 0 1px 0 var(--fg-faint);
+  margin-right: 8px;
+  border-radius: 0 8px 8px 0;
 }
 
 .srv-switch {
@@ -491,22 +493,20 @@ h2 {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 30px;
-  padding: 0 4px 0 12px;
-  border-bottom: 1px solid var(--line);
+  height: 44px;
+  padding: 0 10px 0 16px;
 }
 
-.pane-title {
+.pane-title,
+.session-title {
   flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 13px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--fg-dim);
+  color: var(--fg);
 }
 
 .icon-button.small {
@@ -537,6 +537,11 @@ h2 {
   position: absolute;
   inset: 0 -3px;
   cursor: col-resize;
+}
+
+.wb:has(.tsplit:not([hidden], .grouped) > .chat-on) > .splitter,
+.tpane:has(.tsplit:not([hidden], .grouped) > .chat-on) > .splitter {
+  background: transparent;
 }
 
 .splitter.splitter-y {
@@ -744,18 +749,18 @@ h2 {
   flex: 1;
   min-width: 0;
   display: flex;
-  border-top: 1px solid var(--line);
 }
 
 .tpane-terms {
   flex: 1;
   min-width: 0;
   position: relative;
-  background: var(--term-bg);
+  background: var(--bg-side);
 }
 
 /* One split: placed by its share of the width (inline left/width). */
 .tsplit {
+  background: var(--term-bg);
   position: absolute;
   top: 0;
   bottom: 0;
@@ -763,20 +768,42 @@ h2 {
   flex-direction: column;
 }
 
+.tsplit.grouped {
+  container: split / inline-size;
+}
+
 .tsplit-head {
   flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 24px;
+  height: 36px;
   padding: 0 4px 0 10px;
   font-size: 12px;
-  color: var(--fg-faint);
+  color: var(--fg-dim);
   border-bottom: 1px solid var(--line);
 }
 
 .tsplit.focused .tsplit-head {
   color: var(--fg);
+}
+
+/* Keep the header height fixed when switching to the underlying terminal. */
+.grouped > .chat-on {
+  --header-height: 0px;
+}
+
+@container split (max-width: 300px) {
+  .tsplit-head .view-switch {
+    position: absolute;
+    top: 38px;
+    right: 6px;
+    z-index: 1;
+  }
+
+  .grouped > .chat-on {
+    --header-height: 28px;
+  }
 }
 
 /* The splits on screen are one group: their headers and their rows in the session list carry
@@ -942,28 +969,40 @@ h2 {
   max-width: 420px;
 }
 
-/* Chat | Terminal (components/ViewSwitch.tsx), at the right end of the strip above an agent session's terminal.
-   Its buttons have a fixed width, so the Run bar beside it knows where to stop. */
-.view-switch {
+/* The compact header shares the terminal strip with Run. A single chat gets
+   a full header. Split sessions already have their own draggable title. */
+.session-head {
   position: absolute;
-  top: 4px;
-  right: 6px;
   z-index: 13;
+  inset: 0 6px auto 12px;
   display: flex;
-  height: 20px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  overflow: hidden;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  pointer-events: none;
+}
+
+.session-title,
+.view-switch {
+  pointer-events: auto;
+}
+
+.view-switch {
+  flex: none;
+  display: flex;
+  margin-left: auto;
+  height: 24px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-side);
   font-size: 11px;
+  font-weight: 500;
 }
 
 .view-switch button {
-  width: 58px;
+  width: 57px;
+  border-radius: 6px;
   color: var(--fg-dim);
-}
-
-.view-switch button + button {
-  border-left: 1px solid var(--line);
 }
 
 .view-switch button:not(:disabled):hover {
@@ -972,7 +1011,8 @@ h2 {
 }
 
 .view-switch button.on {
-  background: var(--selected);
+  background: var(--control);
+  box-shadow: inset 0 0 0 1px var(--line), 0 1px 3px var(--surface-shadow);
   color: var(--fg);
 }
 
@@ -981,9 +1021,46 @@ h2 {
   opacity: 0.6;
 }
 
-/* The Run bar stops short of the switch (2 × 58px, its border, and 6px either side). */
+/* The Run bar stops short of the switch (2 × 57px, padding, and 6px either side). */
 .tsplit-body.runbar-slot > .runbar {
   right: 130px;
+}
+
+.tsplit:not(.grouped):has(> .chat-on) {
+  background: var(--bg-side);
+}
+
+.tsplit:not(.grouped) > .chat-on {
+  --header-height: 44px;
+  background: var(--workspace);
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--line), 0 2px 9px var(--surface-shadow);
+}
+
+.tsplit:not(.grouped) > .chat-on .session-head {
+  inset: 0 1px auto;
+  padding: 0 13px 0 19px;
+  height: var(--header-height);
+  border-bottom: 1px solid var(--line);
+}
+
+.tsplit:not(.grouped) > .chat-on .view-switch {
+  height: 27px;
+  font-size: 12px;
+}
+
+.tsplit:not(.grouped) > .chat-on .view-switch button {
+  width: 65px;
+}
+
+/* In chat, Run sits below the switch so even a narrow split can use the full width. */
+.tsplit-body.chat-on > .runbar {
+  top: var(--header-height, 28px);
+  right: 0;
+}
+
+.chat-on > .runbar ~ .chat {
+  top: calc(var(--header-height, 28px) + 28px);
 }
 
 /* In chat view the terminal is still laid out at its size, with its screen, but not seen and not focusable. */
@@ -999,11 +1076,12 @@ h2 {
 
 .chat {
   position: absolute;
-  inset: 28px 0 0 0;
+  inset: var(--header-height, 28px) 1px 1px;
+  border-radius: 0 0 11px 11px;
   z-index: 1;
   display: flex;
   flex-direction: column;
-  background: var(--bg);
+  background: var(--workspace);
   color: var(--fg);
   line-height: 1.55;
   user-select: text;
@@ -2754,18 +2832,19 @@ button.chat-card:hover {
   background: var(--bg-raised);
 }
 
-/* The message box, lined up with the reading column: the text, then Attach, the session's model and context,
-   Stop and Send; how to send under it. */
+/* The composer spans the chat, including the timestamp margin. */
 .chat-box {
   flex: none;
-  padding: 8px var(--pad-r) 12px var(--pad-l);
+  padding: 8px var(--pad-r) 16px var(--pad-l);
+  --fg-faint: var(--secondary);
 }
 
 .chat-box-row {
   position: relative;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: var(--bg-input);
+  border-radius: 15px;
+  background: var(--composer);
+  box-shadow: 0 3px 12px var(--surface-shadow);
 }
 
 /* "@" mention menu, positioned directly above the message box. */
@@ -2929,7 +3008,7 @@ button.chat-card:hover {
 
 .chat-shell-prompt {
   flex: none;
-  padding: 10px 0 2px 12px;
+  padding: 13px 0 4px 14px;
   font-family: var(--mono);
   font-weight: 700;
   line-height: 1.5;
@@ -3037,9 +3116,9 @@ button.chat-card:hover {
   flex: 1;
   min-width: 0;
   width: 100%;
-  min-height: 44px;
-  max-height: calc(1.5em * 8 + 12px);
-  padding: 10px 12px 2px;
+  min-height: 52px;
+  max-height: calc(1.5em * 8 + 17px);
+  padding: 13px 14px 4px;
   border: 0;
   outline: none;
   resize: none;
@@ -3058,7 +3137,7 @@ button.chat-card:hover {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 6px 6px;
+  padding: 4px 9px 9px;
 }
 
 .chat-attach,
@@ -3091,9 +3170,9 @@ button.chat-card:hover {
 .chat-ctx {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 3px;
   min-width: 0;
-  margin-left: 4px;
+  margin-left: 2px;
   font-size: 0.857em;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -3101,6 +3180,7 @@ button.chat-card:hover {
 }
 
 .chat-ctx-meta {
+  margin-left: 6px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -3115,18 +3195,20 @@ button.chat-card:hover {
 .model-picker,
 .effort-picker {
   position: relative;
-  flex: none;
+  min-width: 0;
 }
 
 .model-picker-btn,
 .effort-picker-btn {
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   gap: 4px;
-  height: 24px;
+  height: 27px;
   padding: 0 7px;
   border-radius: 6px;
   color: var(--fg-dim);
+  font-weight: 500;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
 }
@@ -3304,17 +3386,29 @@ button.chat-card:hover {
 
 .chat-send {
   margin-left: auto;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
   background: var(--fg);
   color: var(--bg);
 }
 
 .chat-send.run {
   width: auto;
+  border-radius: 8px;
   padding: 0 11px;
   background: var(--shell-run-bg);
   color: var(--shell-run-fg);
   font-size: 0.857em;
   font-weight: 600;
+}
+
+.chat-send:not(:disabled):hover {
+  filter: brightness(0.92);
+}
+
+.chat-send:not(:disabled):active {
+  transform: scale(0.94);
 }
 
 .chat-stop + .chat-send {
@@ -3336,6 +3430,58 @@ button.chat-card:hover {
   padding-left: 2px;
   font-size: 0.82em;
   color: var(--fg-faint);
+}
+
+/* Only the discovery hints yield space. Run instructions and picked commands
+   keep their own line under the box. */
+.chat-box-tools .chat-hints {
+  display: none;
+}
+
+.model-picker-btn span,
+.effort-picker-btn span,
+.chat-ctx > .chat-ctx-model {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container chat (min-width: 541px) {
+  .chat-box-tools .chat-hints {
+    display: flex;
+    margin: 0 8px 0 auto;
+    padding: 0;
+    max-height: 1.55em;
+    overflow: hidden;
+    white-space: nowrap;
+    justify-content: flex-end;
+  }
+
+  .chat-box-tools .chat-hints + button {
+    margin-left: 0;
+  }
+}
+
+@container chat (max-width: 380px) {
+  .chat-box-tools {
+    flex-wrap: wrap;
+    padding: 4px 5px 6px;
+  }
+
+  .chat-ctx {
+    flex-basis: 100%;
+    order: 1;
+    margin: 0;
+  }
+
+  .model-picker,
+  .effort-picker {
+    position: static;
+  }
+
+  .model-menu {
+    inset: auto 0 calc(100% + 6px);
+    min-width: 0;
+  }
 }
 
 .chat-hint-cmd {
@@ -3674,7 +3820,7 @@ body.dragging-session * {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 4px 0 10px;
+  padding: 0 9px 10px;
 }
 
 .slist-markers {
@@ -3787,6 +3933,9 @@ body.dragging-session * {
   position: relative;
   display: flex;
   align-items: center;
+  margin-bottom: 2px;
+  border-radius: 8px;
+  color: var(--fg-dim);
 }
 
 .srow-main {
@@ -3800,28 +3949,47 @@ body.dragging-session * {
   text-align: left;
 }
 
-/* A running session's row is two lines tall: its title wraps onto the second line, and on the right,
-   small, the time over what it's doing. Earlier conversations and ports stay one line. */
+/* Give the title the full row width beside its marks. Keep time and status
+   together underneath, including when the title wraps. */
 .srow > .srow-main {
-  height: 40px;
+  align-items: flex-start;
+  gap: 6px;
+  height: auto;
+  min-height: 42px;
+  padding: 5px 8px;
 }
 
-.srow > .srow-main .srow-title {
+.srow-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.srow-info .srow-title {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   white-space: normal;
   overflow-wrap: anywhere;
+  font-weight: 500;
   line-height: 16px;
 }
 
+.srow > .srow-main .srow-mark {
+  height: 16px;
+}
+
 .srow-side {
-  flex: none;
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 2px;
-  max-width: 55%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 1px;
+}
+
+.srow-side .srow-time,
+.srow-side .srow-doing {
+  color: var(--secondary);
+  font-size: 11.5px;
 }
 
 .srow-line {
@@ -3831,7 +3999,7 @@ body.dragging-session * {
   min-width: 0;
 }
 
-/* Under the time. */
+/* Agent activity, jobs and model. */
 .srow-doing {
   display: inline-flex;
   align-items: center;
@@ -3845,7 +4013,7 @@ body.dragging-session * {
 }
 
 .srow-words {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -3933,10 +4101,12 @@ body.dragging-session * {
   color: var(--fg-faint);
 }
 
-/* Compact tinted harness/model pill on running rows, split headers, and Earlier rows. */
-.srow-doing .harness-pill {
-  padding: 0 4px;
-  line-height: 14px;
+/* Running rows already have a state mark. Keep the model quiet beside it. */
+.srow-side .srow-doing .harness-pill {
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
 }
 
 /* How full Claude's context window is, from half full: a thin bar along the row's bottom edge, quieter
@@ -3964,10 +4134,12 @@ body.dragging-session * {
 .srow:hover,
 .srow-main.earlier:hover:not(:disabled) {
   background: var(--hover);
+  color: var(--fg);
 }
 
 .srow.selected {
-  background: var(--selected);
+  background: var(--row-active);
+  color: var(--fg);
 }
 
 /* The splits on screen, first in the list: a bar joins them, as in VS Code's terminal list. */
@@ -4142,6 +4314,7 @@ body.dragging-session * {
 .srow-trash {
   position: absolute;
   right: 6px;
+  bottom: 2px;
   display: none;
   place-items: center;
   width: 22px;
@@ -4157,13 +4330,6 @@ body.dragging-session * {
 
 .srow:hover .srow-time {
   visibility: hidden;
-}
-
-/* On a row with "2 jobs" at the end of its second line, the trash button stays on the first (the
-   time's), so the two never overlap and a click on the trash never opens the jobs. */
-.srow:has(.srow-jobs) .srow-trash {
-  top: 1px;
-  height: 20px;
 }
 
 .srow-trash:hover {
@@ -4227,8 +4393,23 @@ body.dragging-session * {
 
 /* The project's inbox, above the sessions: a line per session to look at, each opening it. */
 .inbox {
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--line);
+  padding-bottom: 8px;
+}
+
+.inbox .slist-fold {
+  justify-content: space-between;
+  padding: 4px 7px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-dim);
+}
+
+.inbox .slist-count {
+  margin-left: auto;
+}
+
+.inbox .slist-fold:hover {
+  color: var(--fg);
 }
 
 .inbox-head {
@@ -4706,7 +4887,7 @@ body.dragging-session * {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 4px 0 10px;
+  padding: 0 9px 10px;
 }
 
 .tree-row.target:not(.selected) {
@@ -4769,9 +4950,6 @@ body.dragging-session * {
   font-size: 12px;
 }
 
-/* The root folder sits above the tree and the file tabs beside it, in one 32 px strip that lines
-   up with the terminal tabs. */
-
 .ftabs {
   flex: 1;
   min-width: 0;
@@ -4811,18 +4989,22 @@ body.dragging-session * {
   display: flex;
   align-items: center;
   width: 100%;
-  height: 22px;
+  height: 26px;
   padding-right: 8px;
+  border-radius: 6px;
+  color: var(--fg-dim);
   text-align: left;
   white-space: nowrap;
 }
 
 .tree-row:hover {
   background: var(--hover);
+  color: var(--fg);
 }
 
 .tree-row.selected {
-  background: var(--selected);
+  background: var(--row-active);
+  color: var(--fg);
 }
 
 .tree-twisty {
@@ -6224,12 +6406,11 @@ body.dragging-session * {
   flex: none;
   display: flex;
   align-items: stretch;
-  height: 24px;
+  height: 28px;
   background: var(--bg-side);
-  border-top: 1px solid var(--line);
   font-size: 11px;
   line-height: 1;
-  color: var(--fg-dim);
+  color: var(--secondary);
   white-space: nowrap;
   overflow: hidden;
 }

@@ -1280,9 +1280,7 @@ export function Workbench(props: {
     <div className="wb" ref={box} hidden={!props.front}>
       <aside className="wb-tree" hidden={!treeOpen} style={{ width: treeWidth }}>
         <div className="pane-head">
-          <span className="pane-title" title={root}>
-            {baseName(root) || root}
-          </span>
+          <span className="pane-title" title={root}>Files</span>
           <button className="icon-button small" title="New file" aria-label="New file" onClick={() => startCreate("file")}>
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
               <path d="M4 1.5h5l3 3v10H4z M9 1.5v3h3" fill="none" stroke="currentColor" />

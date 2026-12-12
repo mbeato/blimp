@@ -67,7 +67,8 @@ test("Home: the tree shows home, Open Folder makes a new folder and opens it, an
   // A new tab, in front.
   await expect(projectTab(page, "wbhome-made")).toHaveAttribute("aria-selected", "true");
   await expect(projectTab(page, "wbhome-made")).toHaveAttribute("title", "~/wbhome-made");
-  await expect(ws.locator(".pane-head .pane-title").first()).toHaveText("wbhome-made");
+  await expect(ws.locator(".wb-tree .pane-title")).toHaveText("Files");
+  await expect(ws.locator(".wb-tree .pane-title")).toHaveAttribute("title", join(fixtures, "wbhome-made"));
   await expect(ws.locator(".welcome-page")).toHaveCount(0);
   // An empty folder: the terminal pane offers to start something.
   await expect(ws.locator(".tpane-terms").getByRole("button", { name: "New shell" })).toBeVisible();

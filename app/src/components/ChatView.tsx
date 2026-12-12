@@ -870,7 +870,8 @@ export function ChatView(props: {
                 <textarea
                   ref={box}
                   aria-label="Message"
-                  placeholder={switching ? "Switching models…" : asked ? "Answer the question above first" : shellMode ? "Run a shell command…" : "Message"}
+                  placeholder={switching ? "Switching models…" : asked ? "Answer the question above first" : shellMode ? "Run a shell command…" : `Message ${agentName(session)}…`}
+                  title={shellMode ? "Enter to run" : "Enter to send · Shift+Enter for a new line"}
                   rows={1}
                   disabled={switching}
                   value={text}
@@ -1009,6 +1010,13 @@ export function ChatView(props: {
                     </span>
                   )}
                 </span>
+                {!doing.back.length && !shellMode && !(matchedCmd && !slashOpen) && (
+                  <span className="chat-hints">
+                    {supportsSlash && <span>/ commands</span>}
+                    {supportsBang && <span>! shell</span>}
+                    <span>@ mention</span>
+                  </span>
+                )}
                 {session.state === "working" && !asked && (
                   <button type="button" className="chat-stop" aria-label="Stop" title={`Stop ${agentName(session)}`} onClick={() => client.current?.stop()}>
                     <Icon name="stop" />
@@ -1042,15 +1050,7 @@ export function ChatView(props: {
                 </span>
                 <span>Enter to send</span>
               </div>
-            ) : (
-              <div className="chat-hints">
-                <span>Enter to send</span>
-                <span>Shift+Enter for a new line</span>
-                {supportsSlash && <span>/ commands</span>}
-                {supportsBang && <span>! shell</span>}
-                <span>{supportsSlash || supportsBang ? "@ mention" : "@ to mention"}</span>
-              </div>
-            )}
+            ) : null}
           </div>
         </div>
       </form>

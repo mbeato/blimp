@@ -33,12 +33,17 @@ test("a done session's note is in the inbox; a click opens it and it leaves; the
   await page.bringToFront();
   const box = page.locator(".wb:not([hidden]) .inbox");
   const line = box.getByRole("group", { name: "Done" }).locator(".inbox-line", { hasText: "released v0.2.16" });
+  const fold = box.locator(".slist-fold");
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect(fold).toContainText("1 done");
+  await fold.click();
+  await page.reload();
   await expect(line).toBeVisible({ timeout: 5000 });
 
-  await box.locator(".slist-fold").click();
-  await expect(box.locator(".slist-fold")).toHaveText(/1 done/);
+  await fold.click();
+  await expect(fold).toHaveText(/1 done/);
   await expect(line).toHaveCount(0);
-  await box.locator(".slist-fold").click();
+  await fold.click();
 
   await line.click();
   await expect(sessionRow(page, name)).toHaveClass(/selected/);

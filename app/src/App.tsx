@@ -799,9 +799,10 @@ export function App() {
                   onAuxClick={(e) => e.button === 1 && close(i)}
                 >
                   {i === 0 && (
-                    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
-                      <path d="M2.5 7.5L8 2.5l5.5 5M4 6.5v7h3v-4h2v4h3v-7" fill="none" stroke="currentColor" />
-                    </svg>
+                    <>
+                      <img className="brand-mark-dark" src={blimpSilver} alt="" />
+                      <img className="brand-mark-light" src={blimpInk} alt="" />
+                    </>
                   )}
                   {/* Home names its server, also when there is one: the server list hangs off it. */}
                   {i === 0 && <ServerDot status={homeLink.status} />}

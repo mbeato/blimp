@@ -114,8 +114,10 @@ function sessionPill(s: Session): Pill | null {
 
 // A running session's row says what it's doing under its title: its state, else its kind; and
 // the pill beside it (omitting redundant "Shell" / "Claude Code" when a pill is shown).
-const doing = (s: Session, hasPill: boolean) =>
-  STATE_LABEL[s.state] || (hasPill ? "" : s.kind === "shell" ? "Shell" : isClaude(s) ? "Claude Code" : "");
+const doing = (s: Session, hasPill: boolean) => {
+  if (hasPill) return s.state === "done" ? "" : STATE_LABEL[s.state];
+  return STATE_LABEL[s.state] || (s.kind === "shell" ? "Shell" : isClaude(s) ? "Claude Code" : "");
+};
 
 // A session being dragged from the list, and where it would land.
 // The row (or split header) being dragged is drawn at the pointer, as grabbed: (dx, dy) from
@@ -796,17 +798,19 @@ export function TerminalPane(props: {
               <Mark s={s} />
               {s.marker && <MarkerBadge marker={s.marker} bar />}
               {num && <span className="split-num">{num}</span>}
-              <span className="srow-title">
-                {s.parent && (
-                  <span className="srow-parent" title={`Continued from ${parent ? sessionTitle(parent) : s.parent}`}>
-                    ↳{" "}
-                  </span>
-                )}
-                {sessionTitle(s)}
-              </span>
-              <span className="srow-side">
-                <span className="srow-time">{relTime(lastActivity(s), now)}</span>
-                <Doing s={s} now={now} onJobs={(at) => setJobsAt({ name: s.name, at })} />
+              <span className="srow-info">
+                <span className="srow-title">
+                  {s.parent && (
+                    <span className="srow-parent" title={`Continued from ${parent ? sessionTitle(parent) : s.parent}`}>
+                      ↳{" "}
+                    </span>
+                  )}
+                  {sessionTitle(s)}
+                </span>
+                <span className="srow-side">
+                  <Doing s={s} now={now} onJobs={(at) => setJobsAt({ name: s.name, at })} />
+                  <span className="srow-time">{relTime(lastActivity(s), now)}</span>
+                </span>
               </span>
             </button>
             <button className="srow-trash" title="End session" aria-label={`End ${sessionTitle(s)}`} onClick={() => trash(s)}>
@@ -833,6 +837,9 @@ export function TerminalPane(props: {
           const session = sessionOf(name);
           const view = viewOf(session);
           const chat = i >= 0 && view === "chat";
+          const switcher = session && hasSwitch(session) && (
+            <ViewSwitch view={view} off={whyNoChat(session)} onPick={(v) => v !== view && setView(name, v)} />
+          );
           if (chat) chatted.add(name);
           return (
             <div
@@ -861,6 +868,7 @@ export function TerminalPane(props: {
                     const splitPill = splitSession ? sessionPill(splitSession) : null;
                     return splitPill && <HarnessPill pill={splitPill} />;
                   })()}
+                  {chat && switcher}
                   <button className="tab-close" title="Close split (the session keeps running)" aria-label={`Close split: ${titleOf(name)}`} onClick={() => closeSplit(name)}>
                     ×
                   </button>
@@ -894,7 +902,12 @@ export function TerminalPane(props: {
                     onHide={() => setHiddenRuns((h) => [...h.slice(-50), bar.key])}
                   />
                 )}
-                {session && hasSwitch(session) && <ViewSwitch view={view} off={whyNoChat(session)} onPick={(v) => v !== view && setView(name, v)} />}
+                {switcher && !(split && chat) && (
+                  <div className="session-head">
+                    {!split && (chat || !bar) && <h2 className="session-title" title={sessionTitle(session)}>{sessionTitle(session)}</h2>}
+                    {switcher}
+                  </div>
+                )}
                 <TerminalView
                   link={link}
                   name={name}
@@ -1341,7 +1354,8 @@ function MarkerPicker(props: { current?: Marker; disabled: boolean; onPick: (m: 
 // click on it opens the jobs popover (onJobs, with where it is), not the session.
 function Doing(props: { s: Session; now?: number; onJobs?: (at: DOMRect) => void }) {
   const { s, onJobs } = props;
-  const pill = sessionPill(s);
+  // Leave the full line to the waiting state. The model remains in the row's tooltip.
+  const pill = s.state === "waiting" ? null : sessionPill(s);
   const words = handoffWords(s) ?? doing(s, !!pill);
   const jobs = jobsWords(s.jobs, props.now);
   const hasLeft = !!(words || jobs);
