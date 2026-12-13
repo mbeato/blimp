@@ -6,17 +6,19 @@
 
 import { readHidden } from "../hidden";
 import { assistantOn as isAssistantOn } from "../assistant";
+import { GENERAL_CHANNEL_ID, readChannels, workspaceChannelsFor } from "../channels";
 import { theTexter } from "../messages/texter";
 import { follow, newSummary, type Summary } from "../names";
 import { lastReportTyped } from "../reports";
+import { type BotPost, listBotPosts } from "../schedules";
 import { claudeDir, listSessionsLite, type Session, zmxListAsync } from "../sessions";
 import { Apns, goneDevice, type Sent } from "./apns";
-import { pushPayload } from "./payload";
+import { ascii64, botPostPushPayload, pushPayload } from "./payload";
 import { dueAt, type PushEvent, pushChanges, type PushSession, type Seen, stillDue } from "./rule";
 import { type Creds, type Device, readCreds, readDevices, readWidgets, removeDevice, removeWidget } from "./store";
 import { PING, type WidgetDeps, WidgetPinger } from "./widgets";
 
-export type WatchedSession = PushSession & Pick<Session, "title" | "dir" | "transcript">;
+export type WatchedSession = PushSession & Pick<Session, "title" | "dir" | "transcript" | "coordinator">;
 export type PushDeps = {
   sessions: () => Promise<WatchedSession[]>;
   creds: () => Creds | undefined;
@@ -25,6 +27,7 @@ export type PushDeps = {
   gone: (d: Device) => void;
   // Claude's last reply in a transcript.
   reply: (transcript: string) => Promise<string | undefined>;
+  channelName?: (workspace: string, channelId: string) => string | undefined;
   now: () => number;
   // When the Mac app last said a blimp window was in front.
   active: () => number;
@@ -35,6 +38,37 @@ export type PushDeps = {
   texting: () => boolean;
   log: (line: string) => void;
 };
+
+export type BotPushDeps = {
+  posts: () => BotPost[];
+  creds: () => Creds | undefined;
+  devices: () => Device[];
+  send: (c: Creds, d: Device, payload: object, collapseId: string) => Promise<Sent>;
+  gone: (d: Device) => void;
+  channelName?: (workspace: string, channelId: string) => string | undefined;
+  now: () => number;
+  active: () => number;
+  log: (line: string) => void;
+};
+
+async function sendToDevices(
+  deps: Pick<PushDeps, "send" | "gone" | "log">,
+  creds: Creds,
+  devices: Device[],
+  payload: object,
+  collapseId: string,
+  label: string,
+): Promise<void> {
+  for (const d of devices) {
+    const r = await deps.send(creds, d, payload, collapseId);
+    if (goneDevice(r)) {
+      deps.gone(d);
+      deps.log(`push: Apple says a phone's token no longer works (${r.reason ?? r.status}), so it's removed`);
+    } else if (r.status !== 200) {
+      deps.log(`push: Apple said ${r.status || "nothing"}${r.reason ? ` (${r.reason})` : ""} to ${label}`);
+    }
+  }
+}
 
 export class PushWatcher {
   private seen?: Map<string, Seen>;
@@ -91,14 +125,66 @@ export class PushWatcher {
       } catch (err) {
         this.deps.log(`push: couldn't read ${s.name}'s last reply (${(err as Error).message}), so the notification says the folder`);
       }
-    const payload = pushPayload(s, e, reply);
-    for (const d of devices) {
-      // A newer notification for a session replaces the older one (Apple allows 64 bytes; names are ASCII).
-      const r = await this.deps.send(creds, d, payload, s.name.slice(0, 64));
-      if (goneDevice(r)) {
-        this.deps.gone(d);
-        this.deps.log(`push: Apple says a phone's token no longer works (${r.reason ?? r.status}), so it's removed`);
-      } else if (r.status !== 200) this.deps.log(`push: Apple said ${r.status || "nothing"}${r.reason ? ` (${r.reason})` : ""} to ${s.name}'s ${e.kind}`);
+    const chName = s.coordinator ? this.deps.channelName?.(s.coordinator.workspace, s.coordinator.channelId) : undefined;
+    const payload = pushPayload(s, e, reply, chName);
+    // A newer notification for a session replaces the older one (Apple allows 64 bytes; ASCII only).
+    await sendToDevices(this.deps, creds, devices, payload, ascii64(s.name), `${s.name}'s ${e.kind}`);
+  }
+}
+
+type HeldBotPost = { postId: string; status: BotPost["status"]; due: number };
+
+/** Watches quiet-when-green bot posts and sends APNs alerts only for unread attention/error posts. */
+export class BotPushWatcher {
+  private seen?: Map<string, BotPost["status"]>;
+  private held: HeldBotPost[] = [];
+  private busy = false;
+
+  constructor(private deps: BotPushDeps) {}
+
+  async tick(): Promise<void> {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const devices = this.deps.devices();
+      const creds = devices.length ? this.deps.creds() : undefined;
+      if (!creds) {
+        this.seen = undefined;
+        this.held = [];
+        return;
+      }
+      const now = this.deps.now();
+      const posts = this.deps.posts();
+      if (!this.seen) {
+        this.seen = new Map(posts.map((p) => [p.id, p.status]));
+        return;
+      }
+      const due = dueAt(now, this.deps.active());
+      for (const post of posts) {
+        if (
+          post.unread === true &&
+          (post.status === "attention" || post.status === "error") &&
+          this.seen.get(post.id) !== post.status &&
+          !this.held.some((h) => h.postId === post.id && h.status === post.status)
+        ) {
+          this.held.push({ postId: post.id, status: post.status, due });
+        }
+      }
+      this.seen = new Map(posts.map((p) => [p.id, p.status]));
+      const ready = this.held.filter((h) => h.due <= now);
+      this.held = this.held.filter((h) => h.due > now);
+      for (const h of ready) {
+        const cur = posts.find((p) => p.id === h.postId);
+        if (cur && cur.unread === true && (cur.status === "attention" || cur.status === "error") && cur.status === h.status) {
+          const chName = this.deps.channelName?.(cur.workspace, cur.channelId);
+          const payload = botPostPushPayload(cur, chName);
+          await sendToDevices(this.deps, creds, devices, payload, ascii64(`bot-${cur.id}`), `bot post ${cur.id}`);
+        }
+      }
+    } catch (e) {
+      this.deps.log(`push: bot: ${(e as Error).message}`);
+    } finally {
+      this.busy = false;
     }
   }
 }
@@ -122,6 +208,11 @@ export function apnsFor(c: Creds): Apns {
   return client.apns;
 }
 
+function resolveChannelName(workspace: string, channelId: string): string | undefined {
+  if (channelId === GENERAL_CHANNEL_ID) return GENERAL_CHANNEL_ID;
+  return workspaceChannelsFor(readChannels(), workspace).find((c) => c.id === channelId)?.name;
+}
+
 const live: PushDeps = {
   sessions: async () => listSessionsLite(claudeDir(), await zmxListAsync({ maxAgeMs: 400 })),
   creds: () => readCreds(),
@@ -135,6 +226,7 @@ const live: PushDeps = {
     await follow(file, sum);
     return sum.reply;
   },
+  channelName: resolveChannelName,
   now: Date.now,
   active: lastActiveAt,
   updated: lastReportTyped,
@@ -154,11 +246,25 @@ const widgetsLive: WidgetDeps = {
   log: (line) => console.log(line),
 };
 
+const botLive: BotPushDeps = {
+  posts: () => listBotPosts(),
+  creds: () => readCreds(),
+  devices: () => readDevices(),
+  send: (c, d, payload, collapseId) => apnsFor(c).send(d, payload, { collapseId }),
+  gone: (d) => void removeDevice(d.token),
+  channelName: resolveChannelName,
+  now: Date.now,
+  active: lastActiveAt,
+  log: (line) => console.log(line),
+};
+
 export function startPush(every = 1000) {
   const w = new PushWatcher(live);
   const p = new WidgetPinger(widgetsLive);
+  const b = new BotPushWatcher(botLive);
   setInterval(() => {
     void w.tick();
     void p.tick();
+    void b.tick();
   }, every);
 }
