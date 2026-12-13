@@ -28,6 +28,7 @@ struct ChannelView: View {
     @Environment(\.covered) private var covered
 
     @State private var coordModel: ChatModel?
+    @State private var coordBaselineHistories = 0
     @State private var wokenCoordName: String?
     @State private var waking = false
     @State private var coordinatorUnsupported = false
@@ -35,6 +36,7 @@ struct ChannelView: View {
     @State private var asleepModel: String?
     @State private var asleepLoading = false
     @State private var asleepAttachments: Attachments?
+    @State private var isVisible = false
 
     @State private var draft = ""
     @State private var sending = false
@@ -76,11 +78,17 @@ struct ChannelView: View {
 
     private var activeAttachments: Attachments? {
         guard coordinatorEnabled else { return nil }
+        if let asleep = asleepAttachments, !asleep.isEmpty, coordModel?.attachments.isEmpty ?? true {
+            return asleep
+        }
         return coordModel?.attachments ?? asleepAttachments
     }
 
     private var displayedCoordMessages: [ChatMessage] {
         if let coordModel, !coordModel.ended {
+            if coordModel.histories <= coordBaselineHistories, !asleepMessages.isEmpty {
+                return asleepMessages
+            }
             if coordModel.log.messages.isEmpty && !coordModel.loaded {
                 return asleepMessages
             }
@@ -148,13 +156,25 @@ struct ChannelView: View {
         )
     }
 
+    private var hasCoordinatorMeta: Bool {
+        store.channels?.coordinators?.values.contains {
+            Channels.sameDir($0.workspace, dir) && $0.channelId == channel.id
+        } == true
+    }
+
     private var effectiveCoordModelName: String? {
-        Channels.coordinatorModel(
+        if let configured = Channels.coordinatorModel(
             for: store.channels,
             workspace: dir,
             channelId: channel.id,
             liveSession: coordSession
-        ) ?? asleepModel
+        ) {
+            return configured
+        }
+        if hasCoordinatorMeta || coordSession != nil {
+            return nil
+        }
+        return asleepModel
     }
 
     private var coordinatorModelChipLabel: String {
@@ -209,8 +229,10 @@ struct ChannelView: View {
     private func withChannelLifecycle<V: View>(_ content: V) -> some View {
         content
             .onAppear {
+                isVisible = true
                 if asleepAttachments == nil {
-                    asleepAttachments = Attachments { [weak store] in store?.api }
+                    let storeRef = store
+                    asleepAttachments = Attachments { [weak storeRef] in storeRef?.api }
                 }
                 if store.channels?.coordinators != nil {
                     coordinatorUnsupported = false
@@ -219,8 +241,10 @@ struct ChannelView: View {
                 store.refreshKinds()
             }
             .onDisappear {
+                isVisible = false
                 coordModel?.onUnqueued = nil
                 coordModel?.close()
+                coordModel = nil
                 micUp()
             }
             .onChange(of: channelKey) { _, _ in
@@ -232,6 +256,9 @@ struct ChannelView: View {
                 asleepModel = nil
                 wokenCoordName = nil
                 waking = false
+                sending = false
+                sendingFiles = false
+                coordBaselineHistories = 0
                 coordModel?.onUnqueued = nil
                 coordModel?.close()
                 coordModel = nil
@@ -251,6 +278,9 @@ struct ChannelView: View {
             .onChange(of: store.channels?.coordinators != nil) { _, hasCatalog in
                 if hasCatalog { coordinatorUnsupported = false }
             }
+            .onChange(of: store.channels?.coordinators) { _, _ in
+                asleepModel = nil
+            }
             .onChange(of: coordSession?.name) { _, liveName in
                 if let liveName, liveName == wokenCoordName {
                     wokenCoordName = nil
@@ -267,6 +297,7 @@ struct ChannelView: View {
                 coordModel?.onUnqueued = nil
                 coordModel?.close()
                 coordModel = nil
+                coordBaselineHistories = 0
                 wokenCoordName = nil
                 waking = false
             }
@@ -416,13 +447,13 @@ struct ChannelView: View {
                 atBottom = bottom
                 if bottom { unseen = false }
             }
-            .onChange(of: displayCount) { oldCount, newCount in
+            .onChange(of: displayCount, initial: true) { oldCount, newCount in
                 if !placed && newCount > 0 {
                     placed = true
                     atBottom = true
                     unseen = false
                     Task { @MainActor in proxy.scrollTo(Self.bottomId, anchor: .bottom) }
-                } else if newCount > oldCount {
+                } else if placed && newCount > oldCount {
                     if atBottom {
                         Task { @MainActor in proxy.scrollTo(Self.bottomId, anchor: .bottom) }
                     } else {
@@ -864,6 +895,7 @@ struct ChannelView: View {
         coordModel?.close()
         let warmed = ChatModel.warm(name, store: store)
         let model = warmed.ended ? ChatModel(name: name, store: store) : warmed
+        coordBaselineHistories = model.histories
         model.onUnqueued = { text in
             draft = draft.isEmpty ? text : draft + "\n" + text
         }
@@ -882,6 +914,7 @@ struct ChannelView: View {
             existing.onUnqueued = nil
             existing.close()
             coordModel = nil
+            coordBaselineHistories = 0
         }
     }
 
@@ -971,9 +1004,11 @@ struct ChannelView: View {
                         channelId: channel.id,
                         model: match.option.model
                     )
+                    guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                     clearSentDraft(raw, expectedChannelKey: reqKey, draftKey: reqDraftKey)
                     onOpenSession(name)
                 } catch {
+                    guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                     sendError = Store.words(for: error)
                 }
             }
@@ -990,9 +1025,11 @@ struct ChannelView: View {
                 defer { sending = false }
                 do {
                     let name = try await store.start(dir: dir, prompt: trimmed, channelId: channel.id)
+                    guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                     clearSentDraft(raw, expectedChannelKey: reqKey, draftKey: reqDraftKey)
                     onOpenSession(name)
                 } catch {
+                    guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                     sendError = Store.words(for: error)
                 }
             }
@@ -1007,9 +1044,14 @@ struct ChannelView: View {
         let reqDraftKey = draftKey
 
         if let existing = coordModel, !existing.ended {
+            sending = true
             sendingFiles = hasFiles
+            let baseline = coordBaselineHistories
             Task {
-                defer { sendingFiles = false }
+                defer {
+                    sending = false
+                    sendingFiles = false
+                }
                 let files: [String]
                 if let attachments, !attachments.isEmpty {
                     guard let uploaded = await attachments.paths() else { return }
@@ -1017,8 +1059,10 @@ struct ChannelView: View {
                 } else {
                     files = []
                 }
-                if !existing.loaded {
-                    let ready = await waitForCoordinatorSocket(existing)
+                guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
+                if existing.histories <= baseline {
+                    let ready = await waitForCoordinatorSocket(existing, baselineHistories: baseline)
+                    guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                     guard ready else {
                         if sendError == nil && existing.lastError == nil {
                             sendError = ChatModel.notSent
@@ -1026,7 +1070,9 @@ struct ChannelView: View {
                         return
                     }
                 }
-                if await existing.send(raw, files: files) {
+                let sentOk = await existing.send(raw, files: files)
+                guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
+                if sentOk {
                     clearSentDraft(raw, expectedChannelKey: reqKey, draftKey: reqDraftKey)
                     attachments?.sent(files)
                 }
@@ -1048,23 +1094,29 @@ struct ChannelView: View {
             } else {
                 files = []
             }
+            guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
             do {
                 let res = try await store.wakeCoordinator(channelId: channel.id, dir: dir)
-                guard !Task.isCancelled, channelKey == reqKey else { return }
+                guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                 wokenCoordName = res.name
                 let model = attachCoordinatorModel(name: res.name)
-                let ready = await waitForCoordinatorSocket(model)
+                let baseline = coordBaselineHistories
+                let ready = await waitForCoordinatorSocket(model, baselineHistories: baseline)
+                guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                 guard ready else {
                     if sendError == nil && model.lastError == nil {
                         sendError = ChatModel.notSent
                     }
                     return
                 }
-                if await model.send(raw, files: files) {
+                let sentOk = await model.send(raw, files: files)
+                guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
+                if sentOk {
                     clearSentDraft(raw, expectedChannelKey: reqKey, draftKey: reqDraftKey)
                     attachments?.sent(files)
                 }
             } catch APIError.notFound {
+                guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                 if store.channels?.coordinators == nil {
                     coordinatorUnsupported = true
                     sendError = "Channel coordinators aren't supported on this server. Send again to start a thread."
@@ -1072,6 +1124,7 @@ struct ChannelView: View {
                     sendError = Store.words(for: APIError.notFound)
                 }
             } catch {
+                guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                 sendError = Store.words(for: error)
             }
         }
@@ -1084,19 +1137,21 @@ struct ChannelView: View {
         let reqKey = channelKey
         let reqDraftKey = draftKey
         Task {
-            if await model.stopAndSend(raw) {
+            let sentOk = await model.stopAndSend(raw)
+            guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
+            if sentOk {
                 clearSentDraft(raw, expectedChannelKey: reqKey, draftKey: reqDraftKey)
             }
         }
     }
 
-    private func waitForCoordinatorSocket(_ model: ChatModel) async -> Bool {
+    private func waitForCoordinatorSocket(_ model: ChatModel, baselineHistories: Int) async -> Bool {
         let deadline = Date.now.addingTimeInterval(12)
-        while !model.loaded && !model.ended && !model.noChat && Date.now < deadline {
-            if Task.isCancelled { return false }
+        while model.histories <= baselineHistories && !model.ended && !model.noChat && Date.now < deadline {
+            if Task.isCancelled || !isVisible { return false }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        return model.loaded && !model.ended && !model.noChat
+        return model.histories > baselineHistories && !model.ended && !model.noChat
     }
 
     private func clearSentDraft(_ sent: String, expectedChannelKey: String, draftKey: String) {

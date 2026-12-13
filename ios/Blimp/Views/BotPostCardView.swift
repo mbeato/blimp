@@ -236,17 +236,24 @@ struct BotPostCardView: View {
         }
     }
 
+    private var outputContent: some View {
+        ScrollView(.horizontal) {
+            Text(formattedOutput)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(.primary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+        }
+        .scrollsSideways()
+    }
+
     private var outputBox: some View {
-        ScrollView(.vertical) {
-            ScrollView(.horizontal) {
-                Text(formattedOutput)
-                    .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
+        ViewThatFits(in: .vertical) {
+            outputContent
+            ScrollView(.vertical) {
+                outputContent
             }
-            .scrollsSideways()
         }
         .frame(maxHeight: 200)
         .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 8))

@@ -421,8 +421,9 @@ struct HomeView: View {
 
     /// Keep the project under the title so the back button leaves room for long session names.
     private var title: some View {
-        VStack(spacing: 0) {
-            if opened == .inbox, store.channels != nil, let dir = store.dir {
+        let isChannelTitle = opened == .inbox && store.channels != nil && store.dir != nil
+        return VStack(spacing: 0) {
+            if isChannelTitle, let dir = store.dir {
                 let channel = activeChannel(for: dir)
                 let coordSession = Channels.findChannelCoordinator(store.sessions, workspace: dir, channelId: channel.id)
                 let showCoordPill = store.channels?.coordinators != nil || coordSession != nil
@@ -438,6 +439,8 @@ struct HomeView: View {
                             CoordinatorStatusPill(session: coordSession)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Coordinator: \(Channels.coordinatorStatusLabel(session: coordSession))")
+                        .accessibilityIdentifier("coordinatorStatusPill")
                     }
                 }
                 Text(projectName)
@@ -452,7 +455,7 @@ struct HomeView: View {
                 }
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: isChannelTitle ? .contain : .combine)
         .accessibilityIdentifier("screenTitle")
         .accessibilityHidden(covered)
     }
@@ -965,8 +968,6 @@ private struct CoordinatorStatusPill: View {
         .background(.quaternary.opacity(0.6), in: Capsule())
         .lineLimit(1)
         .fixedSize()
-        .accessibilityLabel("Coordinator: \(label)")
-        .accessibilityIdentifier("coordinatorStatusPill")
     }
 }
 
