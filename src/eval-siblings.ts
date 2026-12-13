@@ -722,7 +722,12 @@ export async function runFixtureEval(opts?: {
       }
       const prompt = relevancePrompt(f.source, targets);
       const t0 = Date.now();
-      const raw = await ask(prompt);
+      let raw: string | undefined;
+      try {
+        raw = await ask(prompt);
+      } catch {
+        raw = undefined;
+      }
       const durationMs = Math.max(0, Date.now() - t0);
       if (raw === undefined) {
         return {
@@ -778,7 +783,11 @@ export async function runFixtureEval(opts?: {
   const v1Passed = v1Checks.filter((c) => c.passed).length;
   const v3Passed = v3GateChecks.filter((c) => c.passed).length;
   const parserPassed = parserChecks.filter((c) => c.passed).length;
-  const ok = v1Passed === v1Checks.length && v3Passed === v3GateChecks.length && parserPassed === parserChecks.length;
+  const ok =
+    v1Passed === v1Checks.length &&
+    v3Passed === v3GateChecks.length &&
+    parserPassed === parserChecks.length &&
+    (!liveLlm || liveLlm.errors === 0);
 
   return {
     v1: { passed: v1Passed, total: v1Checks.length, checks: v1Checks },
@@ -899,7 +908,11 @@ type RecenseInjectRow = {
   preview: string;
 };
 
-function readRecenseInjectLog(recenseHome: string, sinceMs: number): { available: boolean; rows: RecenseInjectRow[] } {
+function readRecenseInjectLog(
+  recenseHome: string,
+  sinceMs: number,
+  nowMs: number,
+): { available: boolean; rows: RecenseInjectRow[] } {
   const file = join(recenseHome, "logs", "inject.jsonl");
   if (!existsSync(file)) return { available: false, rows: [] };
   let raw: string;
@@ -919,7 +932,7 @@ function readRecenseInjectLog(recenseHome: string, sinceMs: number): { available
       const parsedTs = typeof obj.ts === "string" ? Date.parse(obj.ts) : NaN;
       // start_ms in recense-next may be epoch ms (> 1e12) or duration; fall back to ISO ts when not epoch ms.
       const ts = startMs > 1_000_000_000_000 ? startMs : parsedTs;
-      if (!Number.isFinite(ts) || ts < sinceMs) continue;
+      if (!Number.isFinite(ts) || ts < sinceMs || ts > nowMs) continue;
       const sessionId = typeof obj.session_id === "string" ? obj.session_id : "";
       const prompt = typeof obj.prompt === "string" ? obj.prompt : "";
       const shown = Array.isArray(obj.shown) ? obj.shown.filter((s: unknown): s is string => typeof s === "string") : [];
@@ -957,7 +970,9 @@ export function analyzeLiveLogs(opts?: {
   const days = opts?.days ?? 7;
   const nowMs = opts?.now ?? Date.now();
   const sinceMs = nowMs - days * 86_400_000;
-  const events = readSiblingsLog(opts?.logFile ?? siblingsLogFile(), { sinceMs });
+  const events = readSiblingsLog(opts?.logFile ?? siblingsLogFile(), { sinceMs })
+    .filter((ev) => ev.ts <= nowMs)
+    .sort((a, b) => a.ts - b.ts);
 
   let whiteboardInjections = 0;
   let overlapWarnings = 0;
@@ -980,12 +995,27 @@ export function analyzeLiveLogs(opts?: {
 
   type PromptGroup = {
     ts: number;
+    lastTs: number;
     session: string;
     sessionId?: string;
     blimpChars: number;
     summaries: string[];
   };
-  const promptGroups = new Map<string, PromptGroup>();
+  const blimpGroups: PromptGroup[] = [];
+  const lastGroupBySession = new Map<string, PromptGroup>();
+  const recordPromptGroup = (session: string, sessionId: string | undefined, ts: number, chars: number, summary: string) => {
+    const prev = lastGroupBySession.get(session);
+    if (prev && ts - prev.lastTs <= 2000) {
+      prev.lastTs = Math.max(prev.lastTs, ts);
+      if (sessionId && !prev.sessionId) prev.sessionId = sessionId;
+      prev.blimpChars += chars;
+      prev.summaries.push(summary);
+      return;
+    }
+    const grp: PromptGroup = { ts, lastTs: ts, session, sessionId, blimpChars: chars, summaries: [summary] };
+    blimpGroups.push(grp);
+    lastGroupBySession.set(session, grp);
+  };
 
   const pingTextById = new Map<string, string>();
   for (const ev of events) {
@@ -997,50 +1027,36 @@ export function analyzeLiveLogs(opts?: {
   for (const ev of events) {
     if (ev.event === "whiteboard") {
       whiteboardInjections++;
-      lastInjectionBySession.set(ev.session, ev.ts);
-      const key = `${ev.sessionId || ev.session}\0${Math.floor(ev.ts / 2000)}`;
-      const grp = promptGroups.get(key) ?? {
-        ts: ev.ts,
-        session: ev.session,
-        sessionId: ev.sessionId,
-        blimpChars: 0,
-        summaries: [],
-      };
-      if (ev.sessionId && !grp.sessionId) grp.sessionId = ev.sessionId;
-      grp.blimpChars += ev.chars;
-      grp.summaries.push(
+      lastInjectionBySession.set(ev.session, Math.max(lastInjectionBySession.get(ev.session) ?? -Infinity, ev.ts));
+      recordPromptGroup(
+        ev.session,
+        ev.sessionId,
+        ev.ts,
+        ev.chars,
         `whiteboard(repo=${ev.repo}, siblings=${ev.siblings}, overlaps=${ev.overlaps}${ev.reminded ? ", reminded" : ""})`,
       );
-      promptGroups.set(key, grp);
     } else if (ev.event === "overlap") {
       overlapWarnings++;
-      lastInjectionBySession.set(ev.session, ev.ts);
+      lastInjectionBySession.set(ev.session, Math.max(lastInjectionBySession.get(ev.session) ?? -Infinity, ev.ts));
       for (const f of ev.files) {
         overlapFileCounts.set(f, (overlapFileCounts.get(f) ?? 0) + 1);
       }
     } else if (ev.event === "ping-deliver") {
       deliveredCount += ev.pingIds.length;
-      lastInjectionBySession.set(ev.session, ev.ts);
-      const key = `${ev.sessionId || ev.session}\0${Math.floor(ev.ts / 2000)}`;
-      const grp = promptGroups.get(key) ?? {
-        ts: ev.ts,
-        session: ev.session,
-        sessionId: ev.sessionId,
-        blimpChars: 0,
-        summaries: [],
-      };
-      if (ev.sessionId && !grp.sessionId) grp.sessionId = ev.sessionId;
-      grp.blimpChars += ev.chars;
+      lastInjectionBySession.set(ev.session, Math.max(lastInjectionBySession.get(ev.session) ?? -Infinity, ev.ts));
       const texts = ev.pingIds
         .map((id) => pingTextById.get(id))
         .filter((t): t is string => Boolean(t))
         .map((t) => clipRedacted(t, 140));
-      grp.summaries.push(
+      recordPromptGroup(
+        ev.session,
+        ev.sessionId,
+        ev.ts,
+        ev.chars,
         texts.length
           ? `ping-deliver(${ev.pingIds.length} from ${ev.fromSessions.join(",")}: ${texts.join(" | ")})`
           : `ping-deliver(${ev.pingIds.length} from ${ev.fromSessions.join(",")})`,
       );
-      promptGroups.set(key, grp);
     } else if (ev.event === "sibling-action") {
       if (ev.session) {
         const lastInj = lastInjectionBySession.get(ev.session);
@@ -1075,7 +1091,7 @@ export function analyzeLiveLogs(opts?: {
   const pingRate = evaluated > 0 ? evalWithPing / evaluated : 0;
   const errorRate = evaluated > 0 ? evalError / evaluated : 0;
 
-  const recense = readRecenseInjectLog(opts?.recenseHome ?? defaultRecenseHome(), sinceMs);
+  const recense = readRecenseInjectLog(opts?.recenseHome ?? defaultRecenseHome(), sinceMs, nowMs);
   const recenseBySession = new Map<string, RecenseInjectRow[]>();
   for (const r of recense.rows) {
     if (!r.sessionId) continue;
@@ -1084,35 +1100,43 @@ export function analyzeLiveLogs(opts?: {
     recenseBySession.set(r.sessionId, list);
   }
 
-  const blimpGroups = [...promptGroups.values()].sort((a, b) => a.ts - b.ts);
-  const combinedChars: number[] = [];
-  const allCoInjected: CoInjectedSample[] = [];
-  let doubleInjections = 0;
-
+  blimpGroups.sort((a, b) => a.ts - b.ts);
+  // 1-to-1 greedy closest-delta matching so one recense-next row can never match two Blimp groups.
+  const pairCandidates: { grp: PromptGroup; rec: RecenseInjectRow; dt: number }[] = [];
   for (const grp of blimpGroups) {
     if (!grp.sessionId) continue;
     const candidates = recenseBySession.get(grp.sessionId);
     if (!candidates?.length) continue;
-    let best: RecenseInjectRow | undefined;
-    let bestDelta = Infinity;
     for (const r of candidates) {
       const dt = Math.abs(r.ts - grp.ts);
-      if (dt <= RECENSE_MATCH_WINDOW_MS && dt < bestDelta) {
-        best = r;
-        bestDelta = dt;
-      }
+      if (dt <= RECENSE_MATCH_WINDOW_MS) pairCandidates.push({ grp, rec: r, dt });
     }
-    if (!best) continue;
-    doubleInjections++;
-    combinedChars.push(grp.blimpChars + best.blockChars);
+  }
+  pairCandidates.sort((a, b) => a.dt - b.dt || a.grp.ts - b.grp.ts);
+  const usedGroups = new Set<PromptGroup>();
+  const usedRecense = new Set<RecenseInjectRow>();
+  const matchedPairs: { grp: PromptGroup; rec: RecenseInjectRow }[] = [];
+  for (const pair of pairCandidates) {
+    if (usedGroups.has(pair.grp) || usedRecense.has(pair.rec)) continue;
+    usedGroups.add(pair.grp);
+    usedRecense.add(pair.rec);
+    matchedPairs.push({ grp: pair.grp, rec: pair.rec });
+  }
+  matchedPairs.sort((a, b) => a.grp.ts - b.grp.ts);
+
+  const combinedChars: number[] = [];
+  const allCoInjected: CoInjectedSample[] = [];
+  const doubleInjections = matchedPairs.length;
+  for (const { grp, rec } of matchedPairs) {
+    combinedChars.push(grp.blimpChars + rec.blockChars);
     allCoInjected.push({
       ts: grp.ts,
-      sessionId: grp.sessionId,
+      sessionId: grp.sessionId!,
       blimpSummary: grp.summaries.join(" + "),
-      recenseChars: best.blockChars,
+      recenseChars: rec.blockChars,
       blimpChars: grp.blimpChars,
-      promptPreview: clipRedacted(best.prompt, 240),
-      recensePreview: clipRedacted(best.preview, 320),
+      promptPreview: clipRedacted(rec.prompt, 240),
+      recensePreview: clipRedacted(rec.preview, 320),
     });
   }
 
@@ -1198,14 +1222,19 @@ export type LiveGradeResult = {
   reportPath: string;
 };
 
-export function extractJsonObject(raw: string): Record<string, unknown> | undefined {
+export function extractJsonObject(
+  raw: string,
+  predicate?: (obj: Record<string, unknown>) => boolean,
+): Record<string, unknown> | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
 
   const tryParse = (s: string): Record<string, unknown> | undefined => {
     try {
       const v = JSON.parse(s);
-      return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+      if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+      const obj = v as Record<string, unknown>;
+      return !predicate || predicate(obj) ? obj : undefined;
     } catch {
       return undefined;
     }
@@ -1221,12 +1250,36 @@ export function extractJsonObject(raw: string): Record<string, unknown> | undefi
     if (parsed) return parsed;
   }
 
-  // Fallback: outermost { ... }
-  const first = trimmed.indexOf("{");
-  const last = trimmed.lastIndexOf("}");
-  if (first >= 0 && last > first) {
-    const parsed = tryParse(trimmed.slice(first, last + 1));
-    if (parsed) return parsed;
+  // Fallback: scan balanced { ... } spans while respecting JSON string literals.
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === "}") {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && start >= 0) {
+          const parsed = tryParse(trimmed.slice(start, i + 1));
+          if (parsed) return parsed;
+          start = -1;
+        }
+      }
+    }
   }
 
   return undefined;
@@ -1238,18 +1291,21 @@ function parseGradeLabels<C extends string>(
   allowedChoices: Set<C>,
 ): { items: GradeItem<C>[]; error?: string } {
   if (raw === undefined) return { items: [], error: "classifier call returned no output" };
-  const obj = extractJsonObject(raw);
+  const obj = extractJsonObject(raw, (o) => Array.isArray(o.labels));
   if (!obj || !Array.isArray(obj.labels)) return { items: [], error: "response missing valid JSON labels array" };
   const seen = new Set<string>();
   const items: GradeItem<C>[] = [];
   for (const row of obj.labels) {
     if (!row || typeof row !== "object") continue;
     const id = typeof (row as any).id === "string" ? (row as any).id.trim() : "";
-    const choice = typeof (row as any).choice === "string" ? (row as any).choice.trim() : "";
+    const choice = typeof (row as any).choice === "string" ? (row as any).choice.trim().toLowerCase() : "";
     if (!allowedIds.has(id) || seen.has(id) || !allowedChoices.has(choice as C)) continue;
     const reason = typeof (row as any).reason === "string" ? clipRedacted((row as any).reason, 220) : "";
     seen.add(id);
     items.push({ id, choice: choice as C, reason });
+  }
+  if (allowedIds.size > 0 && items.length === 0) {
+    return { items: [], error: "response contained no valid grade labels" };
   }
   return { items };
 }
@@ -1359,6 +1415,7 @@ export async function gradeLiveLogs(opts?: {
   limit?: number;
   now?: number;
   reportDir?: string;
+  analysis?: LiveLogAnalysis;
   ask?: (prompt: string) => Promise<string | undefined>;
 }): Promise<LiveGradeResult> {
   const days = opts?.days ?? 7;
@@ -1368,9 +1425,16 @@ export async function gradeLiveLogs(opts?: {
   const logFile = opts?.logFile ?? siblingsLogFile();
   const recenseHome = opts?.recenseHome ?? defaultRecenseHome();
   const ask = opts?.ask ?? askClaude;
+  const safeAsk = async (prompt: string): Promise<string | undefined> => {
+    try {
+      return await ask(prompt);
+    } catch {
+      return undefined;
+    }
+  };
 
-  const events = readSiblingsLog(logFile, { sinceMs });
-  const analysis = analyzeLiveLogs({ logFile, recenseHome, days, now: nowMs });
+  const events = readSiblingsLog(logFile, { sinceMs }).filter((ev) => ev.ts <= nowMs);
+  const analysis = opts?.analysis ?? analyzeLiveLogs({ logFile, recenseHome, days, now: nowMs });
 
   const allEmitted: Omit<EmittedCandidate, "id">[] = [];
   const allSkipped: Omit<SkippedCandidate, "id">[] = [];
@@ -1431,7 +1495,7 @@ export async function gradeLiveLogs(opts?: {
     id: `S${i + 1}`,
     ...item,
   }));
-  const coSample = analysis.recenseOverlap.coInjectedSamples.slice(0, 10).map((sample, i) => ({
+  const coSample = analysis.recenseOverlap.coInjectedSamples.slice(0, Math.min(10, limit)).map((sample, i) => ({
     id: `C${i + 1}`,
     sample,
   }));
@@ -1442,7 +1506,7 @@ export async function gradeLiveLogs(opts?: {
   let coInjectedGrades: GradeItem<"complementary" | "redundant">[] = [];
 
   if (emittedSample.length) {
-    const raw = await ask(emittedGradingPrompt(emittedSample));
+    const raw = await safeAsk(emittedGradingPrompt(emittedSample));
     const parsed = parseGradeLabels<"useful" | "noise">(
       raw,
       new Set(emittedSample.map((x) => x.id)),
@@ -1453,7 +1517,7 @@ export async function gradeLiveLogs(opts?: {
   }
 
   if (skippedSample.length) {
-    const raw = await ask(skippedGradingPrompt(skippedSample));
+    const raw = await safeAsk(skippedGradingPrompt(skippedSample));
     const parsed = parseGradeLabels<"correctly_skipped" | "missed_useful">(
       raw,
       new Set(skippedSample.map((x) => x.id)),
@@ -1464,7 +1528,7 @@ export async function gradeLiveLogs(opts?: {
   }
 
   if (coSample.length) {
-    const raw = await ask(coInjectedGradingPrompt(coSample));
+    const raw = await safeAsk(coInjectedGradingPrompt(coSample));
     const parsed = parseGradeLabels<"complementary" | "redundant">(
       raw,
       new Set(coSample.map((x) => x.id)),
@@ -1639,13 +1703,16 @@ export async function runEvalSiblings(
         return 1;
       }
     }
-    const analysis = analyzeLiveLogs({ logFile: opts?.logFile, recenseHome, days });
+    const now = Date.now();
+    const analysis = analyzeLiveLogs({ logFile: opts?.logFile, recenseHome, days, now });
     const gradeRes = grade
       ? await gradeLiveLogs({
           logFile: opts?.logFile,
           recenseHome,
           days,
           limit,
+          now,
+          analysis,
           reportDir: opts?.reportDir,
           ask: opts?.ask,
         })

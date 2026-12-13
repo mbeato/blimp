@@ -628,6 +628,8 @@ export function dismissPing(
   if (!match) return false;
   if (!match.dismissed) {
     const t = now();
+    const wasInjected =
+      Boolean(match.injectedAt) || readDeliveredPings(match.to, join(dirname(file), "status")).includes(match.id);
     match.dismissed = true;
     store.updatedAt = t;
     savePings(store, file);
@@ -639,7 +641,7 @@ export function dismissPing(
         from: match.from,
         to: match.to,
         ageMs: Math.max(0, t - match.at),
-        wasInjected: Boolean(match.injectedAt),
+        wasInjected,
       },
       logFile,
     );
@@ -919,22 +921,27 @@ export async function pingsTick(ask = askClaude, now = Date.now, deps: PingsDeps
       if (!allRelated.length) {
         // Truly unrelated to all current siblings: mark turn evaluated so we don't rescan it.
         lastTurnBySession.set(s.name, turn.turnKey);
-        appendSiblingsLog(
-          {
-            ts: t,
-            event: "ping-skip",
-            from: s.name,
-            fromHarness: s.harness,
-            fromTitle: s.title,
-            ...(sourceBranch && { fromBranch: sourceBranch }),
-            repo: sw.repoName,
-            siblingCount: sw.siblings.length,
-            reason: "unrelated",
-            ...(turn.prompt && { promptPreview: turn.prompt }),
-            replyPreview: turn.reply,
-          },
-          logFile,
-        );
+        const eligibleCount = sw.siblings.filter(
+          (sib) => chatable(sib.harness) && t - sib.updatedAt <= TARGET_ACTIVE_MS,
+        ).length;
+        if (eligibleCount > 0) {
+          appendSiblingsLog(
+            {
+              ts: t,
+              event: "ping-skip",
+              from: s.name,
+              fromHarness: s.harness,
+              fromTitle: s.title,
+              ...(sourceBranch && { fromBranch: sourceBranch }),
+              repo: sw.repoName,
+              siblingCount: eligibleCount,
+              reason: "unrelated",
+              ...(turn.prompt && { promptPreview: turn.prompt }),
+              replyPreview: turn.reply,
+            },
+            logFile,
+          );
+        }
         continue;
       }
       const targets = selectCandidateTargets(srcInfo, sw, t, { lastEval: lastEvalByPair, lastPing: lastPingByPair });

@@ -122,6 +122,35 @@ describe("redacted append-only telemetry log (siblings-log.ts)", () => {
     expect(clean).toContain("Normal prose: updated OAuth token lifetime to 15m in src/pings.ts.");
     // Idempotent: re-redacting already redacted text does not double-wrap markers
     expect(redactText(clean)).toBe(clean);
+
+    // Prefixed env vars, camelCase/snake_case keys, fine-grained PATs, URL creds, truncated JWTs & truncated quotes
+    const extra = [
+      "DATABASE_PASSWORD=pg_super_secret",
+      "ZAI_API_KEY=zai_live_987654321",
+      "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLE",
+      'access_token="oauth_acc_123456"',
+      'refreshToken: "oauth_ref_654321"',
+      "pat github_pat_11ABCDEF1234567890_xyz",
+      "url postgres://admin:dbpass99@db.internal:5432/prod",
+      "trunc_jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+      'trunc_quote secret="unterminated_secret_val',
+    ].join("\n");
+    const cleanExtra = redactText(extra);
+    for (const leaked of [
+      "pg_super_secret",
+      "zai_live_987654321",
+      "wJalrXUtnFEMI",
+      "oauth_acc_123456",
+      "oauth_ref_654321",
+      "github_pat_11ABCDEF1234567890_xyz",
+      "dbpass99",
+      "eyJhbGciOiJIUzI1NiJ9",
+      "unterminated_secret_val",
+    ]) {
+      expect(cleanExtra).not.toContain(leaked);
+    }
+    expect(cleanExtra).toContain("[REDACTED:url-secret]");
+    expect(redactText(cleanExtra)).toBe(cleanExtra);
   });
 
   test("appendSiblingsLog deep-redacts & clips previews, enforces 0600/0700 modes, rotates to .1, and readSiblingsLog reads across rotation and skips bad lines", () => {
@@ -574,6 +603,17 @@ describe("offline & live-LLM fixture eval (runFixtureEval)", () => {
     expect(m.recall).toBeCloseTo(6 / 7, 5);
     expect(m.f1).toBeCloseTo(6 / 7, 5);
     expect(m.falsePositiveRate).toBeCloseTo(1 / 6, 5);
+    expect(res.ok).toBe(false); // liveLlm had 1 error
+
+    // Rejected ask promises are caught per-case without aborting Promise.all
+    const rejRes = await runFixtureEval({
+      liveLlm: true,
+      ask: async () => {
+        throw new Error("boom");
+      },
+    });
+    expect(rejRes.ok).toBe(false);
+    expect(rejRes.liveLlm!.errors).toBe(11);
 
     const formatted = formatFixtureReport(res);
     expect(formatted).toContain("TP=6  FP=1  TN=5  FN=1  Errors=1");
@@ -800,6 +840,20 @@ describe("live blind grader & CLI (gradeLiveLogs, runEvalSiblings)", () => {
       },
       logFile,
     );
+    appendSiblingsLog(
+      {
+        ts: t0 + 3500,
+        event: "ping-skip",
+        from: "s4",
+        fromHarness: "claude",
+        fromTitle: "Typo fix in README",
+        repo: "blimp",
+        siblingCount: 1,
+        reason: "unrelated",
+        replyPreview: "Fixed spelling of receive in README.",
+      },
+      logFile,
+    );
     // Co-injected pair
     appendSiblingsLog(
       { ts: t0 + 4000, event: "whiteboard", session: "s2", sessionId: "sid-grade", repo: "blimp", siblings: 1, overlaps: 0, overlapKinds: [], chars: 200, reminded: false },
@@ -822,14 +876,14 @@ describe("live blind grader & CLI (gradeLiveLogs, runEvalSiblings)", () => {
     const mockAsk = async (prompt: string): Promise<string> => {
       seenPrompts.push(prompt);
       if (prompt.includes("Emitted ping:")) {
-        // Markdown-fenced JSON + an invalid choice & unknown ID that must be filtered out
+        // Preamble JSON + Markdown-fenced JSON + case-insensitive choices + unknown/duplicate IDs
         return [
-          "Here are the labels:",
+          'Preamble snippet {"ignored": true} before the actual block:',
           "```json",
           JSON.stringify({
             labels: [
-              { id: "E1", choice: "useful", reason: "Concrete pagination breaking change." },
-              { id: "E2", choice: "noise", reason: "Formatter-only update." },
+              { id: "E1", choice: "Useful", reason: "Concrete pagination breaking change." },
+              { id: "E2", choice: "NOISE", reason: "Formatter-only update." },
               { id: "E999", choice: "useful", reason: "Unknown ID ignored." },
               { id: "E1", choice: "noise", reason: "Duplicate ID ignored." },
             ],
@@ -842,6 +896,7 @@ describe("live blind grader & CLI (gradeLiveLogs, runEvalSiblings)", () => {
           labels: [
             { id: "S1", choice: "correctly_skipped", reason: "Routine test run." },
             { id: "S2", choice: "missed_useful", reason: "Breaking NOT NULL DB migration." },
+            { id: "S3", choice: "correctly_skipped", reason: "Harmless README typo." },
           ],
         });
       }
@@ -859,16 +914,16 @@ describe("live blind grader & CLI (gradeLiveLogs, runEvalSiblings)", () => {
     }
 
     expect(grade.emittedPrecision).toBeCloseTo(0.5, 5);
-    expect(grade.missedRate).toBeCloseTo(0.5, 5);
+    expect(grade.missedRate).toBeCloseTo(1 / 3, 5);
     expect(grade.redundancyRate).toBeCloseTo(0, 5);
     expect(grade.counts).toEqual({
       emittedSampled: 2,
       emittedGraded: 2,
       useful: 1,
       noise: 1,
-      skippedSampled: 2,
-      skippedGraded: 2,
-      correctlySkipped: 1,
+      skippedSampled: 3,
+      skippedGraded: 3,
+      correctlySkipped: 2,
       missedUseful: 1,
       coInjectedSampled: 1,
       coInjectedGraded: 1,
@@ -898,6 +953,179 @@ describe("live blind grader & CLI (gradeLiveLogs, runEvalSiblings)", () => {
 
     expect(extractJsonObject("not json")).toBeUndefined();
     expect(extractJsonObject("```json\n{\"a\":1}\n```")).toEqual({ a: 1 });
+    expect(
+      extractJsonObject('note {"foo":1} then {"labels":[{"id":"E1","choice":"useful"}]} end', (o) => Array.isArray(o.labels)),
+    ).toEqual({ labels: [{ id: "E1", choice: "useful" }] });
+
+    // Empty labels array when samples exist must surface an error
+    const emptyLabelsGrade = await gradeLiveLogs({
+      logFile,
+      recenseHome: join(dir, "no-recense"),
+      reportDir,
+      days: 7,
+      now: now + 2000,
+      ask: async () => JSON.stringify({ labels: [] }),
+    });
+    expect(emptyLabelsGrade.errors).toHaveLength(2);
+    expect(emptyLabelsGrade.errors[0]).toContain("no valid grade labels");
+  });
+
+  test("analyzeLiveLogs enforces 1-to-1 recense matching, merges across 2s boundaries, respects nowMs upper bound, and prefers candidate text + delivered ping text", () => {
+    const dir = join(tmp, "edge-analysis");
+    const logFile = join(dir, "siblings-log.jsonl");
+    const recenseHome = join(dir, "recense");
+    mkdirSync(join(recenseHome, "logs"), { recursive: true });
+
+    const now = 1_800_200_000_000;
+    // Boundary-straddling prompt pair (ending in 1999 & 2001) where first lacks sessionId and second supplies it
+    const boundary = 1_800_199_991_999; // ends in 1999, well before now
+    appendSiblingsLog(
+      {
+        ts: boundary - 5000,
+        event: "ping-eval",
+        from: "s-peer",
+        fromHarness: "codex",
+        fromTitle: "Schema change",
+        repo: "blimp",
+        targets: [{ name: "s-main", harness: "claude", title: "UI", reason: "shared-area" }],
+        outcome: "ping",
+        durationMs: 120,
+        pings: [{ id: "p-edge", to: "s-main", text: "Added cursor field to GET /feed." }],
+        replyPreview: "Added cursor field.",
+      },
+      logFile,
+    );
+    appendSiblingsLog(
+      { ts: boundary, event: "whiteboard", session: "s-main", repo: "blimp", siblings: 1, overlaps: 0, overlapKinds: [], chars: 150, reminded: false },
+      logFile,
+    );
+    appendSiblingsLog(
+      { ts: boundary + 2, event: "ping-deliver", session: "s-main", sessionId: "sid-edge", pingIds: ["p-edge"], fromSessions: ["s-peer"], chars: 120 },
+      logFile,
+    );
+    // Second Blimp prompt 3s later on same session — within 5s of the SAME single recense row!
+    appendSiblingsLog(
+      { ts: boundary + 3000, event: "whiteboard", session: "s-main", sessionId: "sid-edge", repo: "blimp", siblings: 1, overlaps: 0, overlapKinds: [], chars: 100, reminded: false },
+      logFile,
+    );
+    // Future event (> now) must be excluded
+    appendSiblingsLog(
+      { ts: now + 60_000, event: "whiteboard", session: "s-future", sessionId: "sid-edge", repo: "blimp", siblings: 1, overlaps: 0, overlapKinds: [], chars: 99, reminded: false },
+      logFile,
+    );
+
+    writeFileSync(
+      join(recenseHome, "logs", "inject.jsonl"),
+      [
+        JSON.stringify({
+          ts: new Date(boundary + 500).toISOString(),
+          event: "prompt",
+          session_id: "sid-edge",
+          start_ms: boundary + 500,
+          block_chars: 400,
+          prompt: "Wire up feed",
+          candidate: "Recalled from recense-next:\n- Dec 1, 2026: Prior feed pagination note",
+          shown: ["seg:id-should-not-win"],
+        }),
+        // Future recense row (> now) must be excluded
+        JSON.stringify({
+          ts: new Date(now + 60_000).toISOString(),
+          event: "prompt",
+          session_id: "sid-edge",
+          start_ms: now + 60_000,
+          block_chars: 500,
+          prompt: "Future prompt",
+          candidate: "Future recall",
+        }),
+      ].join("\n") + "\n",
+    );
+
+    const a = analyzeLiveLogs({ logFile, recenseHome, days: 7, now });
+    expect(a.v1.whiteboardInjections).toBe(2); // future event excluded
+    expect(a.recenseOverlap.recenseInjections).toBe(1); // future row excluded
+    expect(a.recenseOverlap.blimpPromptInjections).toBe(2); // boundary + boundary+2 merged; boundary+3000 separate
+    expect(a.recenseOverlap.doubleInjections).toBe(1); // 1-to-1 matching prevents double-counting!
+    expect(a.recenseOverlap.coInjectedSamples).toHaveLength(1);
+    expect(a.recenseOverlap.coInjectedSamples[0].blimpChars).toBe(270); // 150 + 120 merged
+    expect(a.recenseOverlap.coInjectedSamples[0].blimpSummary).toContain("Added cursor field to GET /feed.");
+    expect(a.recenseOverlap.coInjectedSamples[0].recensePreview).toContain("Prior feed pagination note");
+  });
+
+  test("dismissPing detects wasInjected from status deliveredPings before pingsTick reconciles, and pingsTick skips ping-skip when only stale siblings exist", async () => {
+    resetPingsStateForTest();
+    const dir = join(tmp, "pings-minor-fixes");
+    mkdirSync(join(dir, "status"), { recursive: true });
+    const pFile = join(dir, "pings.json");
+    const logFile = join(dir, "siblings-log.jsonl");
+    const tNow = 1_800_300_000_000;
+
+    // Ping not yet reconciled into pings.json (no injectedAt), but already in status/s-dst.json deliveredPings
+    savePings(
+      {
+        updatedAt: tNow - 10_000,
+        pings: [
+          {
+            id: "ping_unreconciled",
+            from: "s-src",
+            fromTitle: "Fix",
+            fromHarness: "claude",
+            to: "s-dst",
+            text: "Contract changed.",
+            at: tNow - 10_000,
+          },
+        ],
+      },
+      pFile,
+    );
+    writeFileSync(join(dir, "status", "s-dst.json"), JSON.stringify({ state: "working", deliveredPings: ["ping_unreconciled"] }));
+    expect(dismissPing("ping_unreconciled", pFile, logFile, () => tNow)).toBe(true);
+
+    // pingsTick with only a stale (3h idle) sibling -> should NOT log ping-skip
+    const staleWb: Whiteboard = {
+      updatedAt: tNow,
+      bySession: {
+        "s-src": {
+          repoKey: "/repo",
+          repoName: "blimp",
+          workRoot: "/repo",
+          siblings: [makeSibling({ name: "s-stale", updatedAt: tNow - 3 * 3600_000 })],
+          overlaps: [],
+        },
+      },
+    };
+    await pingsTick(
+      async () => "NONE",
+      () => tNow,
+      {
+        on: () => true,
+        file: pFile,
+        logFile,
+        statusDir: join(dir, "status"),
+        startedAt: tNow - 60_000,
+        whiteboard: () => staleWb,
+        listSessions: async () => [makeSession({ name: "s-src", title: "Unrelated work", state: "done", updatedAt: tNow })],
+        readTurn: async () => ({ turnKey: "k1", reply: "Finished an unrelated turn with plenty of characters here.", replyLen: 60, at: tNow }),
+      },
+    );
+    // Also seed tick -> second tick evaluates the turn
+    await pingsTick(
+      async () => "NONE",
+      () => tNow + 1000,
+      {
+        on: () => true,
+        file: pFile,
+        logFile,
+        statusDir: join(dir, "status"),
+        startedAt: tNow - 60_000,
+        whiteboard: () => staleWb,
+        listSessions: async () => [makeSession({ name: "s-src", title: "Unrelated work", state: "done", updatedAt: tNow + 1000 })],
+        readTurn: async () => ({ turnKey: "k2", reply: "Second unrelated turn with plenty of characters to evaluate.", replyLen: 60, at: tNow + 1000 }),
+      },
+    );
+
+    const evs = readSiblingsLog(logFile);
+    expect(evs).toHaveLength(1);
+    expect(evs[0]).toMatchObject({ event: "ping-dismiss", pingId: "ping_unreconciled", wasInjected: true });
   });
 
   test("runEvalSiblings CLI supports fixtures, report, --json, and rejects unknown options", async () => {

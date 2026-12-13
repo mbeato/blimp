@@ -4,7 +4,7 @@
 // Writes JSONL to ~/.blimp/siblings-log.jsonl (0o600, rotating to .1 at 5 MiB). Strictly fail-open
 // so logging can never throw or stall Claude/Codex hooks or background daemon ticks.
 
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Harness } from "./kinds";
 import type { RelatedReason } from "./pings";
@@ -117,12 +117,13 @@ export type SiblingsLogEvent =
 const REDACT_RULES: [RegExp, string][] = [
   [/\bsk-ant-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED:anthropic-key]"],
   [/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[REDACTED:api-key]"],
-  [/\bgh[poasr]_[A-Za-z0-9_]{12,}\b/g, "[REDACTED:github-token]"],
+  [/\b(?:gh[poasr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,})\b/g, "[REDACTED:github-token]"],
   [/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED:aws-key]"],
-  [/\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g, "[REDACTED:jwt]"],
+  [/\beyJ[A-Za-z0-9_-]{6,}\.eyJ[A-Za-z0-9_-]{6,}(?:\.[A-Za-z0-9_-]*)?/g, "[REDACTED:jwt]"],
   [/\bBearer\s+(?!\[REDACTED:)[A-Za-z0-9._~+/=-]{12,}/gi, "Bearer [REDACTED:bearer]"],
+  [/([a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:)(?!\[REDACTED:)[^/\s@]{3,}(@)/gi, "$1[REDACTED:url-secret]$2"],
   [
-    /\b((?:password|passwd|pwd|secret|token|api[_-]?key)["']?\s*[:=]\s*)(?!\[REDACTED:)(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s,;'"`)\]}]{3,})/gi,
+    /\b([A-Za-z0-9_-]*(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)["']?\s*[:=]\s*)(?!\[REDACTED:)(?:"[^"\n]{3,}(?:"|$)|'[^'\n]{3,}(?:'|$)|[^\s,;'"`)\]}]{3,})/gi,
     "$1[REDACTED:secret]",
   ],
 ];
@@ -165,17 +166,58 @@ function sanitizeEvent(entry: SiblingsLogEvent): SiblingsLogEvent {
   return entry;
 }
 
+const ROTATE_LOCK_STALE_MS = 30_000;
+
+function rotateIfOversized(file: string, maxBytes: number): boolean {
+  try {
+    if (statSync(file).size < maxBytes) return false;
+  } catch {
+    return false;
+  }
+  const lock = `${file}.rot.lock`;
+  let fd: number | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fd = openSync(lock, "wx", 0o600);
+      break;
+    } catch (e: any) {
+      if (e?.code !== "EEXIST") return false;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > ROTATE_LOCK_STALE_MS) {
+          unlinkSync(lock);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      return false; // another process is currently rotating
+    }
+  }
+  if (fd === undefined) return false;
+  try {
+    try {
+      closeSync(fd);
+    } catch {}
+    if (statSync(file).size >= maxBytes) {
+      renameSync(file, `${file}.1`);
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    try {
+      unlinkSync(lock);
+    } catch {}
+  }
+}
+
 export function appendSiblingsLog(entry: SiblingsLogEvent, file = siblingsLogFile(), maxBytes = MAX_LOG_BYTES): void {
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     let existed = existsSync(file);
-    if (existed) {
-      try {
-        if (statSync(file).size >= maxBytes) {
-          renameSync(file, `${file}.1`);
-          existed = false;
-        }
-      } catch {}
+    if (existed && rotateIfOversized(file, maxBytes)) {
+      existed = false;
     }
     const clean = sanitizeEvent(entry);
     appendFileSync(file, JSON.stringify(clean) + "\n", { mode: 0o600 });
