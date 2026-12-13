@@ -20,10 +20,10 @@ export type Tab = Panes & {
   activeThread?: ThreadRef;
 };
 // The buttons at the top right (and ⌘B, ⌥⌘J, ⌘J, ⌘⌥B); browsers: the globe's, which hides the browser tabs.
-export type Show = { files: boolean; editor: boolean; term: boolean; sessions: boolean; browsers: boolean };
+export type Show = { files: boolean; editor: boolean; term: boolean; sessions: boolean; browsers: boolean; desk: boolean };
 export type Layout = { tabs: Tab[]; active: number; show: Show };
 
-const SHOW_ALL: Show = { files: true, editor: true, term: true, sessions: true, browsers: true };
+const SHOW_ALL: Show = { files: true, editor: true, term: true, sessions: true, browsers: true, desk: true };
 
 export const homeTab = (server: string): Tab => ({ server, dir: null, panes: [], focus: 0, groups: [] });
 export const newLayout = (server: string): Layout => ({ tabs: [homeTab(server)], active: 0, show: SHOW_ALL });
@@ -303,7 +303,14 @@ export function decodeLayout(text: string): Layout | null {
   const home = tabs[0].dir === null ? tabs[0] : homeTab(tabs[0].server);
   const out = [home, ...tabs.filter((t) => t.dir !== null)];
   const s = v.show ?? {};
-  const show = { files: s.files !== false, editor: s.editor !== false || s.term === false, term: s.term !== false, sessions: s.sessions !== false, browsers: s.browsers !== false };
+  const show = {
+    files: s.files !== false,
+    editor: s.editor !== false || s.term === false,
+    term: s.term !== false,
+    sessions: s.sessions !== false,
+    browsers: s.browsers !== false,
+    desk: s.desk !== false,
+  };
   return { tabs: out, active: Math.max(0, out.indexOf(front)), show };
 }
 

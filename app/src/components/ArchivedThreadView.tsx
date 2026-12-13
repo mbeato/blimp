@@ -172,9 +172,16 @@ export function ThreadHeader(props: {
           className={"ch-topbar-btn" + (props.pinned ? " active" : "")}
           aria-pressed={props.pinned}
           title={props.pinned ? "Unpin thread" : "Pin thread"}
+          aria-label={props.pinned ? "Unpin" : "Pin"}
           onClick={() => props.onPin(!props.pinned)}
         >
-          {props.pinned ? "Unpin" : "Pin"}
+          <span className="ch-btn-icon" aria-hidden="true">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M5.5 2.5h5l-.7 3.8 1.9 2.2v1.2H4.3V8.5l1.9-2.2z" />
+              <path d="M8 9.7v4.3" />
+            </svg>
+          </span>
+          <span className="ch-btn-label">{props.pinned ? "Unpin" : "Pin"}</span>
         </button>
 
         {props.channels.length > 1 && otherChannels.length > 0 && (
@@ -186,9 +193,16 @@ export function ThreadHeader(props: {
               aria-haspopup="menu"
               aria-expanded={moveOpen}
               title="Move to channel…"
+              aria-label="Move to channel"
               onClick={() => setMoveOpen((o) => !o)}
             >
-              <span>Move</span>
+              <span className="ch-btn-icon" aria-hidden="true">
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M2 4.5h4l1.5 1.5H14v6.5H2z" />
+                  <path d="M7.5 9.25h3.5M9.5 7.5L11.25 9.25 9.5 11" />
+                </svg>
+              </span>
+              <span className="ch-btn-label">Move</span>
               <PickerChevron />
             </button>
             {moveOpen && (
@@ -220,9 +234,16 @@ export function ThreadHeader(props: {
             type="button"
             className="ch-topbar-btn danger"
             title="Archive / Close thread"
+            aria-label="Archive"
             onClick={props.onArchive}
           >
-            Archive
+            <span className="ch-btn-icon" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2" y="3" width="12" height="3" rx="1" />
+                <path d="M3.25 6v6.5a1 1 0 0 0 1 1h7.5a1 1 0 0 0 1-1V6M6.5 9h3" />
+              </svg>
+            </span>
+            <span className="ch-btn-label">Archive</span>
           </button>
         )}
 

@@ -69,8 +69,17 @@ describe("closeTab", () => {
 
 describe("encode and decode", () => {
   test("round trip", () => {
-    const l = { ...openTab(two(), "s1", "/h/b", "x"), show: { files: false, editor: false, term: true, sessions: false, browsers: true } };
+    const l = { ...openTab(two(), "s1", "/h/b", "x"), show: { files: false, editor: false, term: true, sessions: false, browsers: true, desk: false } };
     expect(decodeLayout(encodeLayout(l))).toEqual(l);
+  });
+  test("missing show.desk defaults to true for backward compatibility", () => {
+    const legacy = JSON.stringify({
+      tabs: [{ server: "s1", dir: null, panes: [], focus: 0 }],
+      active: 0,
+      show: { files: true, editor: true, term: true, sessions: true, browsers: true },
+    });
+    expect(decodeLayout(legacy)?.show.desk).toBe(true);
+    expect(newLayout("s1").show.desk).toBe(true);
   });
   test("anything malformed is null, and bad parts are dropped", () => {
     expect(decodeLayout("nope")).toBeNull();
@@ -84,7 +93,7 @@ describe("encode and decode", () => {
         { server: "s", dir: "/x", panes: [], focus: 0, groups: [] },
       ],
       active: 1,
-      show: { files: true, editor: true, term: true, sessions: true, browsers: true },
+      show: { files: true, editor: true, term: true, sessions: true, browsers: true, desk: true },
     });
   });
   test("kept split groups load, minus bad ones; layouts saved before them load with none", () => {

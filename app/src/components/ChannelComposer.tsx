@@ -472,12 +472,17 @@ export function resolveChannelSubmitRoute(opts: {
   };
 }
 
+export function shouldFocusComposer(focusTick: number | undefined, prevFocusTick: number): boolean {
+  return focusTick !== undefined && focusTick > 0 && focusTick !== prevFocusTick;
+}
+
 export function ChannelComposer(props: {
   link: ServerLink;
   dir: string;
   channelId: string;
   channelName: string;
   focusTick?: number;
+  onComposerFocused?: () => void;
   coordinatorEnabled?: boolean;
   coordinatorModel?: string;
   coordinatorWorking?: boolean;
@@ -634,11 +639,15 @@ export function ChannelComposer(props: {
     setModelMenuOpen(false);
   }, [props.coordinatorEnabled]);
 
-  // Focus textarea when parent increments focusTick (e.g. ⌘N).
+  // Focus textarea when parent increments focusTick (e.g. ⌘N or + New), then notify parent to consume it.
   useEffect(() => {
-    if (props.focusTick !== undefined && props.focusTick > 0 && props.focusTick !== prevFocusTickRef.current) {
-      prevFocusTickRef.current = props.focusTick;
+    const tick = props.focusTick ?? 0;
+    if (shouldFocusComposer(tick, prevFocusTickRef.current)) {
+      prevFocusTickRef.current = tick;
       textareaRef.current?.focus();
+      props.onComposerFocused?.();
+    } else {
+      prevFocusTickRef.current = tick;
     }
   }, [props.focusTick]);
 

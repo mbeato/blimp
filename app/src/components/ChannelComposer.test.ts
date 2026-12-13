@@ -21,6 +21,7 @@ import {
   resolveCoordinatorModel,
   resolveDefaultModel,
   resolveSubmitCatalog,
+  shouldFocusComposer,
   uploadComposerAttachments,
   writeStoredDefaultModel,
   type CatalogSnapshot,
@@ -774,5 +775,14 @@ describe("resolveChannelSubmitRoute", () => {
         hasAttachments: false,
       }),
     ).toEqual({ action: "error", message: "not signed in", showModels: true });
+  });
+
+  test("shouldFocusComposer fires only on positive tick transitions and resets cleanly once consumed", () => {
+    expect(shouldFocusComposer(undefined, 0)).toBe(false);
+    expect(shouldFocusComposer(0, 0)).toBe(false);
+    expect(shouldFocusComposer(1, 0)).toBe(true);
+    expect(shouldFocusComposer(1, 1)).toBe(false);
+    expect(shouldFocusComposer(0, 1)).toBe(false);
+    expect(shouldFocusComposer(1, 0)).toBe(true);
   });
 });
