@@ -84,7 +84,7 @@ private struct Root: View {
         }
         // A widget's tap (WidgetLink): its session's chat, the way a tapped notification opens one.
         .onOpenURL { url in
-            if let name = WidgetLink.session(url) { Push.shared.open = name }
+            if let name = WidgetLink.session(url) { Push.shared.open = .session(name) }
         }
     }
 

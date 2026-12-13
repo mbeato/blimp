@@ -195,25 +195,38 @@ struct HomeView: View {
         // after the app was in the background (a session started on the Mac since), so it waits for 10 s of being
         // online (a cold launch connects first); a session that has ended by then opens nothing.
         .task(id: Push.shared.open) {
-            guard let name = Push.shared.open else { return }
-            var online = 0
-            while online < 40 {
-                if store.sessions.contains(where: { $0.name == name }) {
-                    Push.shared.open = nil
-                    // Close what could cover the chat.
-                    browserTab = nil
-                    showFeed = false
-                    openVisual.message = nil
-                    showSettings = false
-                    showFolders = false
-                    show(.session(name))
-                    return
+            guard let destination = Push.shared.open else { return }
+            switch destination {
+            case .session(let name):
+                var online = 0
+                while online < 40 {
+                    if store.sessions.contains(where: { $0.name == name }) {
+                        Push.shared.open = nil
+                        // Close what could cover the chat.
+                        browserTab = nil
+                        showFeed = false
+                        openVisual.message = nil
+                        showSettings = false
+                        showFolders = false
+                        show(.session(name))
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(250))
+                    if Task.isCancelled { return }
+                    if store.connection == .online { online += 1 }
                 }
-                try? await Task.sleep(for: .milliseconds(250))
-                if Task.isCancelled { return }
-                if store.connection == .online { online += 1 }
+                Push.shared.open = nil
+            case .channel(let workspace, let channelId):
+                Push.shared.open = nil
+                browserTab = nil
+                showFeed = false
+                openVisual.message = nil
+                showSettings = false
+                showFolders = false
+                store.dir = workspace
+                store.selectChannel(channelId, for: workspace)
+                show(.inbox)
             }
-            Push.shared.open = nil
         }
         // Opening a chat takes its notifications away.
         .onChange(of: opened) { _, now in
