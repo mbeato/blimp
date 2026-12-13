@@ -123,6 +123,13 @@ describe("path normalization & filtering", () => {
     expect(isIgnoredPath("uv.lock")).toBe(true);
     expect(isIgnoredPath("node_modules/pkg/index.js")).toBe(true);
     expect(isIgnoredPath(".git/HEAD")).toBe(true);
+    expect(isIgnoredPath(".superpowers")).toBe(true);
+    expect(isIgnoredPath(".superpowers/task.md")).toBe(true);
+    expect(isIgnoredPath(".worktrees/channels-threads-slice-1/.superpowers/sdd/progress.md")).toBe(true);
+    expect(isIgnoredPath(".planning/ROADMAP.md")).toBe(true);
+    expect(isIgnoredPath(".worktrees/slice-1/.planning/PHASE.md")).toBe(true);
+    expect(isIgnoredPath(".worktrees/channels-threads-slice-1/src/server.ts")).toBe(false);
+    expect(isIgnoredPath(".claude/worktrees/feat/src/hooks.ts")).toBe(false);
     expect(isIgnoredPath("src/index.ts")).toBe(false);
   });
 

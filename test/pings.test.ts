@@ -37,6 +37,7 @@ import {
 } from "../src/pings";
 import type { Session } from "../src/sessions";
 import { formatSiblingsCli, saveWhiteboard, type SessionWhiteboard, type SiblingEntry, type Whiteboard } from "../src/siblings";
+import { readSiblingsLog } from "../src/siblings-log";
 
 const tmp = mkdtempSync(join(tmpdir(), "blimp-pings-test-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -285,10 +286,14 @@ describe("storage, pruning, dismissal, and cross-model transcript reading", () =
     expect(isValidPingId("../etc")).toBe(false);
 
     const pFile2 = join(tmp, "dismiss-pings.json");
+    const dismissLog = join(tmp, "dismiss-log.jsonl");
     savePings({ updatedAt: now, pings: [makePing("ping1234", now - 1000)] }, pFile2);
-    expect(dismissPing("nope1234", pFile2)).toBe(false);
-    expect(dismissPing("ping1234", pFile2)).toBe(true);
+    expect(dismissPing("nope1234", pFile2, dismissLog, () => now)).toBe(false);
+    expect(dismissPing("ping1234", pFile2, dismissLog, () => now)).toBe(true);
     expect(readPings(pFile2).pings[0].dismissed).toBe(true);
+    expect(readSiblingsLog(dismissLog)).toEqual([
+      { ts: now, event: "ping-dismiss", pingId: "ping1234", from: "src-b", to: "target-a", ageMs: 1000, wasInjected: false },
+    ]);
   });
 
   test("readLatestTurn parses Claude, Codex, and Antigravity transcripts and tracks turnKey changes", async () => {
