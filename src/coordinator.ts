@@ -7,7 +7,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { hasConversation, SECRET_FILES, SEND_TOOLS } from "./assistant";
 import { selfCommand } from "./browser/mcp";
 import {
@@ -89,7 +89,9 @@ export const channelSnapshotsFile = (dir?: string): string => join(dir ?? blimpD
 export function coordinatorSettings(cmd: string, workspace: string) {
   const ws = realDir(workspace);
   const both = (rule: string) => [...new Set([`Bash(blimpd ${rule})`, `Bash(${cmd} ${rule})`])];
-  const readWs = ws === "/" ? "Read(/**)" : `Read(${ws}/**)`;
+  const readWs = ws === "/" ? "Read(//**)" : `Read(/${ws}/**)`;
+  const coordsRoot = realDir(coordinatorsRoot());
+  const denyCoords = coordsRoot === "/" ? "Read(//**)" : `Read(/${coordsRoot}/**)`;
   return {
     permissions: {
       defaultMode: "default" as const,
@@ -103,7 +105,7 @@ export function coordinatorSettings(cmd: string, workspace: string) {
         "NotebookEdit",
         ...SEND_TOOLS,
       ],
-      deny: [...SECRET_FILES, "Read(~/.blimp/coordinators/**)"],
+      deny: [...new Set([...SECRET_FILES, "Read(~/.blimp/coordinators/**)", denyCoords])],
     },
   };
 }
@@ -152,6 +154,7 @@ Don't bypass prompts with other commands (curl to blimpd's socket, zmx, or typin
 }
 
 function writeAtomic(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
   try {
     writeFileSync(tmp, text, { mode: 0o600 });
@@ -314,59 +317,63 @@ export async function setCoordinatorModel(
   const chFile = deps.channelsFile ?? channelsFile();
   const cDir = deps.claudeDir ?? claudeDir();
   const now = deps.now ?? Date.now;
-  const store = readChannels(chFile);
-  if (!hasChannel(store, ws, channelId)) throw new HttpError(404, "no such channel");
-
   const name = coordinatorName(ws, channelId);
-  const prevModel = store.coordinators && Object.hasOwn(store.coordinators, name) ? store.coordinators[name]?.model : undefined;
+  const lockKey = `${chFile}\0${name}`;
 
-  setCoordinatorMeta(
-    name,
-    {
-      workspace: ws,
-      channelId,
-      ...(nextModel && { model: nextModel }),
-      updatedAt: now(),
-    },
-    chFile,
-  );
+  return withWakeLock(lockKey, async () => {
+    const store = readChannels(chFile);
+    if (!hasChannel(store, ws, channelId)) throw new HttpError(404, "no such channel");
 
-  if (prevModel !== nextModel) {
-    const getSessions =
-      deps.listSessions ??
-      (async () =>
-        listSessions(
-          cDir,
-          await zmxListAsync(),
-          deps.statusDir,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          false,
-          false,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          chFile,
-        ));
-    const kill = deps.kill ?? ((n: string) => killSession(n));
-    const sessions = await getSessions();
-    const cur = sessions.find((s) => s.name === name);
-    if (cur && cur.state === "done") {
-      try {
-        await kill(name);
-      } catch {}
+    const prevModel = store.coordinators && Object.hasOwn(store.coordinators, name) ? store.coordinators[name]?.model : undefined;
+
+    setCoordinatorMeta(
+      name,
+      {
+        workspace: ws,
+        channelId,
+        ...(nextModel && { model: nextModel }),
+        updatedAt: now(),
+      },
+      chFile,
+    );
+
+    if (prevModel !== nextModel) {
+      const getSessions =
+        deps.listSessions ??
+        (async () =>
+          listSessions(
+            cDir,
+            await zmxListAsync(),
+            deps.statusDir,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            false,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            chFile,
+          ));
+      const kill = deps.kill ?? ((n: string) => killSession(n));
+      const sessions = await getSessions();
+      const cur = sessions.find((s) => s.name === name);
+      if (cur && cur.state === "done") {
+        try {
+          await kill(name);
+        } catch {}
+      }
     }
-  }
 
-  return nextModel ? { model: nextModel } : {};
+    return nextModel ? { model: nextModel } : {};
+  });
 }
 
 export type KillDeps = {
@@ -411,7 +418,11 @@ export async function readCoordinatorMessages(
   }
   files.sort((a, b) => b.mtimeMs - a.mtimeMs || b.file.localeCompare(a.file));
   if (!files.length) return [];
-  const limit = Math.min(Math.max(opts.limit ?? 200, 1), 1000);
+  const rawLimit = opts.limit;
+  const limit =
+    typeof rawLimit === "number" && Number.isFinite(rawLimit)
+      ? Math.min(Math.max(Math.trunc(rawLimit), 1), 1000)
+      : 200;
   return readLast(files[0].file, newScan(ws), limit);
 }
 
@@ -565,7 +576,8 @@ export function buildChannelSnapshot(
   }
   lines.push(`Use \`blimpd read <session-or-id>\` to inspect a thread, or \`blimpd overview --dir ${quoteArg(ws)} --channel ${channelId}\` for details.`);
   let text = lines.join("\n");
-  if (text.length > MAX_SNAPSHOT_CHARS) text = text.slice(0, MAX_SNAPSHOT_CHARS - 1) + "…";
+  const chars = Array.from(text);
+  if (chars.length > MAX_SNAPSHOT_CHARS) text = chars.slice(0, MAX_SNAPSHOT_CHARS - 1).join("") + "…";
   return { hash, text };
 }
 

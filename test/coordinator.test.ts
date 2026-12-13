@@ -138,7 +138,7 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
       "Bash(/opt/blimpd overview*)",
       "Bash(blimpd read:*)",
       "Bash(/opt/blimpd read:*)",
-      `Read(${ws}/**)`,
+      `Read(/${ws}/**)`,
       "Grep",
       "Glob",
     ]);
@@ -149,7 +149,8 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     for (const tool of ["Edit", "Write", "NotebookEdit", ...SEND_TOOLS]) {
       expect(s.permissions.ask).toContain(tool);
     }
-    expect(s.permissions.deny).toEqual([...SECRET_FILES, "Read(~/.blimp/coordinators/**)"]);
+    const denyCoords = `Read(/${realDir(coordinatorsRoot())}/**)`;
+    expect(s.permissions.deny).toEqual([...new Set([...SECRET_FILES, "Read(~/.blimp/coordinators/**)", denyCoords])]);
     expect(s.permissions.allow.filter((r) => s.permissions.ask.includes(r))).toEqual([]);
     expect(s.permissions.deny.filter((r) => s.permissions.allow.includes(r) || s.permissions.ask.includes(r))).toEqual([]);
 
@@ -441,6 +442,7 @@ describe("readCoordinatorMessages", () => {
       ["assistant", "Two threads are running."],
     ]);
     expect(await readCoordinatorMessages(ws, GENERAL_CHANNEL_ID, { blimpDir: blimp, claudeDir: claude, limit: 1 })).toHaveLength(1);
+    expect(await readCoordinatorMessages(ws, GENERAL_CHANNEL_ID, { blimpDir: blimp, claudeDir: claude, limit: Number.NaN })).toHaveLength(2);
     expect(typeof startCoordinators).toBe("function");
   });
 });
@@ -496,6 +498,22 @@ describe("buildChannelSnapshot, coordinatorSnapshotTick, and hook snapshot injec
     const snapDone = buildChannelSnapshot(ws, "ch_aaaa1111", "bugs", [{ ...sLive, state: "done" }, sOtherCh, sCoord], convs, t0 + 50_000);
     expect(snapDone.hash).not.toBe(snap1.hash);
     expect(snapDone.text).toContain("idle");
+
+    // Long snapshot truncates surrogate-safely without splitting emoji pairs
+    const manySessions = Array.from({ length: 15 }, (_, i) =>
+      makeSession({
+        name: `repo-s${i}`,
+        dir: ws,
+        channelId: "ch_aaaa1111",
+        title: "🚀".repeat(30) + ` task ${i}`,
+        note: { status: "progress", text: "✨".repeat(40), at: t0 },
+        updatedAt: t0 - i * 1000,
+      }),
+    );
+    const snapLong = buildChannelSnapshot(ws, "ch_aaaa1111", "bugs", manySessions, [], t0);
+    expect(Array.from(snapLong.text).length).toBeLessThanOrEqual(2000);
+    expect(() => JSON.stringify(snapLong.text)).not.toThrow();
+    expect(/[\ud800-\udbff]$/.test(snapLong.text.slice(0, -1))).toBe(false);
   });
 
   test("coordinatorSnapshotTick + writeHookStatus emit additionalContext on change, skip identical hash, and re-emit on change", async () => {
@@ -551,7 +569,11 @@ describe("buildChannelSnapshot, coordinatorSnapshotTick, and hook snapshot injec
         snapFile,
       ] as const;
 
-    // First prompt emits additionalContext
+    // Subagent prompt (agent_id present) skips coordinator snapshot injection and leaves pending snapshot for main thread
+    const subOut = writeHookStatus(...hookArgs({ hook_event_name: "UserPromptSubmit", agent_id: "subagent-1" }));
+    expect(subOut).toBeUndefined();
+
+    // First main-thread prompt emits additionalContext
     const out1 = writeHookStatus(...hookArgs({ hook_event_name: "UserPromptSubmit" }));
     expect(out1).toBeDefined();
     expect(JSON.parse(out1!).hookSpecificOutput).toMatchObject({
@@ -704,6 +726,7 @@ describe("channels.ts coordinator metadata & listSessions exclusion", () => {
     // Even if a stale name:<coord> binding existed, listSessions must never promote it to sessionId or assign channelId
     const coordSid = "77777777-7777-4777-8777-777777777777";
     const threadSid = "88888888-8888-4888-8888-888888888888";
+    bindThreadChannel(ws, `name:${coord}`, bugs.id, {}, chFile, 1150);
     bindThreadChannel(ws, `name:normal-sess`, bugs.id, {}, chFile, 1200);
 
     writeFileSync(join(claude, "sessions", "201.json"), JSON.stringify({ sessionId: coordSid, cwd: coordFolder, status: "idle" }));
@@ -746,7 +769,6 @@ describe("channels.ts coordinator metadata & listSessions exclusion", () => {
 
     const afterStore = readChannels(chFile);
     expect(afterStore.bindings[coordSid]).toBeUndefined();
-    expect(afterStore.bindings[`name:${coord}`]).toBeUndefined();
     expect(afterStore.bindings[threadSid]?.channelId).toBe(bugs.id);
 
     // Fallback when CoordinatorMeta is removed: parseCoordinatorName still tags coordinator and skips bindings
