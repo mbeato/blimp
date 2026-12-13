@@ -1001,25 +1001,82 @@ struct ChannelView: View {
     private func send() {
         let raw = draft
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let attachments = activeAttachments
+        let hasFiles = attachments?.isEmpty == false
 
         if let match = Channels.leadingModelMention(in: raw, catalog: modelOptions) {
-            guard !sending, !waking else { return }
+            let isChatable = match.option.harness != "shell" && match.option.harness != "run" && match.option.harness != "custom"
+            guard !sending, !sendingFiles, !waking else { return }
+            if !isChatable {
+                if !match.prompt.isEmpty || hasFiles {
+                    sendError = "@\(match.option.slug) opens a terminal without an initial message or attachments — send @\(match.option.slug) by itself."
+                    return
+                }
+                sending = true
+                sendError = nil
+                let reqKey = channelKey
+                let reqDraftKey = draftKey
+                Task {
+                    defer {
+                        if channelKey == reqKey { sending = false }
+                    }
+                    do {
+                        let name = try await store.start(
+                            dir: dir,
+                            kind: match.option.kind,
+                            channelId: channel.id
+                        )
+                        guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
+                        clearSentDraft(raw, expectedChannelKey: reqKey, draftKey: reqDraftKey)
+                        onOpenSession(name)
+                    } catch {
+                        guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
+                        sendError = Store.words(for: error)
+                    }
+                }
+                return
+            }
+
             sending = true
+            sendingFiles = hasFiles
             sendError = nil
             let reqKey = channelKey
             let reqDraftKey = draftKey
             Task {
-                defer { sending = false }
+                defer {
+                    if channelKey == reqKey {
+                        sending = false
+                        sendingFiles = false
+                    }
+                }
+                let files: [String]
+                if let attachments, !attachments.isEmpty {
+                    guard let uploaded = await attachments.paths() else { return }
+                    files = uploaded
+                } else {
+                    files = []
+                }
+                guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
+                let fileRefs = files.map { "@\($0)" }.joined(separator: " ")
+                let composedPrompt: String?
+                if !fileRefs.isEmpty && !match.prompt.isEmpty {
+                    composedPrompt = "\(fileRefs)\n\(match.prompt)"
+                } else if !fileRefs.isEmpty {
+                    composedPrompt = fileRefs
+                } else {
+                    composedPrompt = match.prompt.isEmpty ? nil : match.prompt
+                }
                 do {
                     let name = try await store.start(
                         dir: dir,
                         kind: match.option.kind,
-                        prompt: match.prompt.isEmpty ? nil : match.prompt,
+                        prompt: composedPrompt,
                         channelId: channel.id,
                         model: match.option.model
                     )
                     guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                     clearSentDraft(raw, expectedChannelKey: reqKey, draftKey: reqDraftKey)
+                    attachments?.sent(files)
                     onOpenSession(name)
                 } catch {
                     guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
@@ -1050,8 +1107,6 @@ struct ChannelView: View {
             return
         }
 
-        let attachments = activeAttachments
-        let hasFiles = attachments?.isEmpty == false
         guard !trimmed.isEmpty || hasFiles, !sending, !sendingFiles, !waking, coordSession?.isSwitching != true else { return }
         sendError = nil
         let reqKey = channelKey

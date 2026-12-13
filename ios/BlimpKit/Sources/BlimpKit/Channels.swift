@@ -868,7 +868,9 @@ public enum Channels {
             var v = start
             while v <= end {
                 out.insert(v)
-                v += step
+                let (next, overflow) = v.addingReportingOverflow(step)
+                if overflow { break }
+                v = next
             }
         }
         if out.isEmpty {

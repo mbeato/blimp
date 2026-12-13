@@ -66,6 +66,8 @@ struct HomeView: View {
     @State private var channelSheet: ChannelSheetKind?
     /// Live thread waiting for `.endConfirmation` after `ActiveThreadsSheet` finishes dismissing.
     @State private var pendingArchiveSession: Session?
+    /// Set as soon as a push notification or widget deep link arrives so cold-launch `KeepsPlace` won't hijack it.
+    @State private var deepLinked = Push.shared.open != nil
 
     var body: some View {
         NavigationStack {
@@ -159,7 +161,7 @@ struct HomeView: View {
                 channelSheetContent(for: kind, dir: dir)
             }
         }
-        .modifier(KeepsPlace(opened: $opened, drawer: drawer))
+        .modifier(KeepsPlace(opened: $opened, drawer: drawer, suppressReopen: deepLinked))
         .endConfirmation(Binding(get: { actions.pendingEnd }, set: { actions.pendingEnd = $0 }), store: store)
         .plainAlert("Couldn't do that", message: Binding(get: { actions.failure }, set: { actions.failure = $0 }))
         .sensoryFeedback(.warning, trigger: waitingTicks)
@@ -218,6 +220,7 @@ struct HomeView: View {
         // directly to a workspace channel for coordinator/bot notifications.
         .task(id: Push.shared.open) {
             guard let destination = Push.shared.open else { return }
+            deepLinked = true
             switch destination {
             case .session(let name):
                 var online = 0
@@ -267,7 +270,11 @@ struct HomeView: View {
                 await Push.clear(workspace: dir, channelId: activeChannel(for: dir).id)
             }
         }
+        .onChange(of: Push.shared.open != nil, initial: true) { _, hasOpen in
+            if hasOpen { deepLinked = true }
+        }
         .onAppear {
+            if Push.shared.open != nil { deepLinked = true }
             lastStates = Arrivals.states(store.sessions)
             cameBack()
         }

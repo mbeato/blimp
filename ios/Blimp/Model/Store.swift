@@ -425,7 +425,7 @@ final class Store {
             let updated = ChannelsState(workspaces: nextWorkspaces, bindings: nextBindings, coordinators: nextCoords)
             channels = updated
             reconcileSelectedChannels(with: updated)
-        } else if channelId(for: dir) == id {
+        } else if server == api.server, channelId(for: dir) == id {
             selectChannel(Channels.generalId, for: dir)
         }
     }

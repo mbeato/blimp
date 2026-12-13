@@ -491,6 +491,16 @@ private func mkSchedule(
     #expect(!Channels.isExpiredOneShot(sameMinJob, now: sameMinNow))
 }
 
+@Test func validateCronFieldHandlesIntMaxStepWithoutOverflow() throws {
+    let cal = makeUTCCalendar()
+    let now = utcMs(cal, year: 2026, month: 12, day: 13, hour: 10, minute: 0)
+
+    for expr in ["* * */9223372036854775807 * *", "1-59/9223372036854775807 * * * *", "0 0 1-31/9223372036854775807 1-12/9223372036854775807 1-7/9223372036854775807"] {
+        let form = ScheduleFormState(preset: .cron, cronExpr: expr)
+        #expect(try Channels.formToSchedule(form, now: now, calendar: cal).get() == .cron(expr: expr))
+    }
+}
+
 @Test func activeMentionSplitsAtAndCaretWithOpenBracketBoundaries() {
     #expect(Channels.activeMention(in: "@", cursorOffset: 1) == MentionToken(trigger: .at, startOffset: 0, endOffset: 1, query: ""))
     #expect(Channels.activeMention(in: "see (@opus", cursorOffset: 10) == MentionToken(trigger: .at, startOffset: 5, endOffset: 10, query: "opus"))

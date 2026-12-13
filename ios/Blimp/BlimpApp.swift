@@ -131,6 +131,7 @@ private struct ReturnFromBackground: ViewModifier {
 struct KeepsPlace: ViewModifier {
     @Binding var opened: Opened
     let drawer: Bool
+    var suppressReopen: Bool = false
     @Environment(Store.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @State private var tried = false
@@ -139,12 +140,25 @@ struct KeepsPlace: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .onAppear {
+                if suppressReopen || Push.shared.open != nil {
+                    tried = true
+                }
+            }
+            .onChange(of: suppressReopen, initial: true) { _, suppressed in
+                if suppressed { tried = true }
+            }
+            .onChange(of: Push.shared.open != nil, initial: true) { _, hasOpen in
+                if hasOpen { tried = true }
+            }
             .onChange(of: store.sessions) { _, sessions in
                 guard !tried else { return }
                 tried = true
+                guard !suppressReopen, Push.shared.open == nil else { return }
                 guard opened == .inbox, let name = Self.saved?.reopen(listed: sessions.map(\.name), now: Self.now),
                       let session = sessions.first(where: { $0.name == name }) else { return }
-                store.dir = session.dir
+                let ws = Channels.normalizeDir(session.canonicalWorkspace)
+                store.dir = ws.isEmpty ? session.canonicalWorkspace : ws
                 opened = .session(name)
             }
             .onChange(of: opened) { _, now in

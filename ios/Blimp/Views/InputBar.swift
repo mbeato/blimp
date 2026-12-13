@@ -284,7 +284,7 @@ struct InputBar: View {
                 slashDismissed = true
                 return .handled
             }
-            if let token = activeMention {
+            if let token = activeMention, !mentionItems(for: token).isEmpty {
                 dismissedMention = mentionDismissKey(token)
                 return .handled
             }
