@@ -106,11 +106,23 @@ export function coordinatorSettings(cmd: string, workspace: string, bDir = blimp
   return {
     permissions: {
       defaultMode: "default" as const,
-      allow: [...both("overview*"), ...both("read:*"), scope("Read", ws), scope("Grep", ws), scope("Glob", ws)],
+      allow: [
+        ...both("overview*"),
+        ...both("read:*"),
+        ...both("schedule list*"),
+        scope("Read", ws),
+        scope("Grep", ws),
+        scope("Glob", ws),
+      ],
       ask: [
         ...both("start:*"),
         ...both("send:*"),
         ...both("answer:*"),
+        ...both("schedule add*"),
+        ...both("schedule run*"),
+        ...both("schedule pause*"),
+        ...both("schedule resume*"),
+        ...both("schedule delete*"),
         "Edit",
         "Write",
         "NotebookEdit",
@@ -146,6 +158,7 @@ These don't ask the user:
 - \`${cmd} overview --dir ${qWs} --channel ${channelId}\`: running threads and unread past threads in #${channelName}
   (names, titles, state, notes, branches, pull requests, overlaps, and what any waiting thread asks with numbered options).
 - \`${cmd} read <session or conversation id> [--last N]\`: read the latest messages of a thread (20 by default, up to 200).
+- \`${cmd} schedule list --dir ${qWs} --channel ${channelId}\`: list scheduled jobs in #${channelName} (schedule, status, and next run).
 - \`Read\`, \`Grep\`, and \`Glob\` for files under \`${ws}\`. Shell commands (ls, cat, grep, git) ask the user every time,
   so prefer \`Read\`, \`Grep\`, and \`Glob\` when reading code or docs.
 
@@ -159,6 +172,8 @@ These change sessions or files, so each shows the user an inline Allow/Deny prom
   #${channelName} with that first message. For isolated branch work from a clear brief, add \`--worker --worktree <name>\`.
 - \`${cmd} send <session> <message>\`: send a message to a running thread.
 - \`${cmd} answer <session> <option number>\`: pick one of a waiting thread's numbered options.
+- \`${cmd} schedule add --dir ${qWs} --channel ${channelId} --name <name> (--every <mins> | --cron <expr> | --at <iso|ms>) (--command <cmd> | --prompt <text> [--kind <kind>] [--mode fresh|reuse] [--permission readonly|worker])\`: create a scheduled job in #${channelName}.
+- \`${cmd} schedule run|pause|resume|delete <id>\`: run, pause, resume, or delete a scheduled job.
 - \`Edit\`, \`Write\`, and \`NotebookEdit\` also ask first; for substantive repo changes, prefer delegating to a thread via \`start\`.
 
 Don't bypass prompts with other commands (curl to blimpd's socket, zmx, or typing into a terminal).

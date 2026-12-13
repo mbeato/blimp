@@ -14,6 +14,8 @@ import { feedMessage } from "./feed/store";
 import { guard } from "./files";
 import { sessionPorts } from "./ports";
 import { markActive } from "./push/watch";
+import { getScheduler } from "./scheduler";
+import { listBotPosts, listSchedules } from "./schedules";
 import { claudeDir, listSessions, parseZmxList, warmSessionScreens, zmxListAsync } from "./sessions";
 
 export type EventsData = {
@@ -47,6 +49,9 @@ export const channelsMessage = () => {
   const { workspaces, bindings, coordinators } = readChannels();
   return JSON.stringify({ type: "channels", workspaces, bindings, coordinators: coordinators ?? {} });
 };
+export const schedulesMessage = () =>
+  JSON.stringify({ type: "schedules", schedules: listSchedules(), runningIds: getScheduler().runningIds() });
+export const botPostsMessage = () => JSON.stringify({ type: "bot-posts", posts: listBotPosts() });
 const portsMessage = async (zmx: string) => JSON.stringify({ type: "ports", ports: await sessionPorts(parseZmxList(zmx)) });
 
 async function tick(server: Server, fresh = false) {
@@ -86,6 +91,16 @@ export function publishChannelsNow(server: Server): void {
   server.publish("sessions", channelsMessage());
 }
 
+export function publishSchedulesNow(server: Server): void {
+  if (listeners <= 0) return;
+  server.publish("sessions", schedulesMessage());
+}
+
+export function publishBotPostsNow(server: Server): void {
+  if (listeners <= 0) return;
+  server.publish("sessions", botPostsMessage());
+}
+
 export async function openEvents(ws: ServerWebSocket<EventsData>, server: Server) {
   ws.subscribe("sessions");
   listeners++;
@@ -100,6 +115,8 @@ export async function openEvents(ws: ServerWebSocket<EventsData>, server: Server
   ws.send(feedMessage());
   ws.send(assistantMessage());
   ws.send(channelsMessage());
+  ws.send(schedulesMessage());
+  ws.send(botPostsMessage());
 }
 
 const MAX_WATCHES = 2000;

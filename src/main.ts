@@ -24,6 +24,7 @@
 //   blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message>  a new agent session there with that first message, a worker with --worker (act.ts, worker.ts)
 //   blimpd handoff <session> [--kind <k>] [--model <m>] [--effort <e>]  have <session> write a handoff and continue in a new (optionally cross-model) session (act.ts, handoff.ts)
 //   blimpd answer <session> <n>      pick option n of what a session asks (act.ts)
+//   blimpd schedule list|add|run|pause|resume|delete ...  manage workspace scheduled jobs (schedule-cli.ts)
 //   blimpd accounts            the saved Claude logins: which is in use, which is out (accounts/cli.ts)
 //   blimpd account use|forget <email>  put a saved login in place now, or remove one (accounts/cli.ts)
 //   blimpd usage [--days N | --from D [--to D]]    tokens and cost at API prices, and the limits, from the running blimpd (usage/cli.ts)
@@ -48,6 +49,7 @@ import { runOverview, runRead } from "./overview";
 import { runPair } from "./pair";
 import { runPushKey, runPushTest } from "./push/cli";
 import { runRedditKey } from "./feed/reddit";
+import { runSchedule } from "./schedule-cli";
 import { runSend } from "./send";
 import { serve } from "./server";
 import { formatList, listSessions } from "./sessions";
@@ -143,6 +145,8 @@ if (cmd === "sessions") {
   process.exit(await runHandoff(args));
 } else if (cmd === "answer") {
   process.exit(await runAnswer(args));
+} else if (cmd === "schedule") {
+  process.exit(await runSchedule(args));
 } else if (cmd === "accounts") {
   process.exit(runAccounts());
 } else if (cmd === "account") {
@@ -165,6 +169,6 @@ if (cmd === "sessions") {
 } else if (cmd === "--version" || cmd === "version") {
   console.log(pkg.version);
 } else {
-  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview [--dir <folder>] [--channel <channelId>] | siblings [session] [--json] | eval-siblings fixtures [--live-llm] [--json] | eval-siblings report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json] | read <session or conversation id> [--last N] | start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
+  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview [--dir <folder>] [--channel <channelId>] | siblings [session] [--json] | eval-siblings fixtures [--live-llm] [--json] | eval-siblings report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json] | read <session or conversation id> [--last N] | start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | schedule list|add|run|pause|resume|delete ... | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
   process.exit(cmd ? 1 : 0);
 }

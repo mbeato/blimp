@@ -4280,3 +4280,329 @@ describe("channels", () => {
     }
   }, 30000);
 });
+
+describe("schedules", () => {
+  const schedProj = join(homeDir, "sched-proj");
+  const schedOther = join(homeDir, "sched-other");
+  const schedFile = join(schedProj, "note.txt");
+
+  const req = (method: string, path: string, body?: unknown, auth = true) =>
+    api(
+      path,
+      {
+        method,
+        ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body), headers: { "Content-Type": "application/json" } } : {}),
+      },
+      auth,
+    );
+
+  test("HTTP CRUD, harness validation, /schedules/:id/run + 409, /bot-posts, /events broadcasts, DELETE /channels cleanup, and CLI", async () => {
+    mkdirSync(schedProj, { recursive: true });
+    mkdirSync(schedOther, { recursive: true });
+    writeFileSync(schedFile, "hello\n");
+
+    const bugsRes = await req("POST", "/channels", { dir: schedProj, name: "bugs" });
+    expect(bugsRes.status).toBe(201);
+    const bugs = (await bugsRes.json()) as { id: string; name: string };
+    const otherChRes = await req("POST", "/channels", { dir: schedOther, name: "side" });
+    expect(otherChRes.status).toBe(201);
+    const side = (await otherChRes.json()) as { id: string; name: string };
+
+    // 401 without token
+    expect((await req("GET", "/schedules", undefined, false)).status).toBe(401);
+    expect((await req("POST", "/schedules", { dir: schedProj, name: "a", schedule: { kind: "every", minutes: 5 }, action: { kind: "shell", command: "echo hi" } }, false)).status).toBe(401);
+    expect((await req("PATCH", "/schedules/job_00000000", { enabled: false }, false)).status).toBe(401);
+    expect((await req("DELETE", "/schedules/job_00000000", undefined, false)).status).toBe(401);
+    expect((await req("POST", "/schedules/job_00000000/run", undefined, false)).status).toBe(401);
+    expect((await req("GET", "/bot-posts", undefined, false)).status).toBe(401);
+    expect((await req("POST", "/bot-posts/seen", { dir: schedProj }, false)).status).toBe(401);
+    expect((await req("DELETE", "/bot-posts/post_00000000", undefined, false)).status).toBe(401);
+
+    // 403 outside home
+    expect((await req("GET", `/schedules?dir=${encodeURIComponent(tmp)}`)).status).toBe(403);
+    expect((await req("POST", "/schedules", { dir: tmp, name: "a", schedule: { kind: "every", minutes: 5 }, action: { kind: "shell", command: "echo hi" } })).status).toBe(403);
+    expect((await req("GET", `/bot-posts?dir=${encodeURIComponent(tmp)}`)).status).toBe(403);
+    expect((await req("POST", "/bot-posts/seen", { dir: tmp })).status).toBe(403);
+
+    // 400/404 validation
+    expect((await req("POST", "/schedules", { dir: schedFile, name: "a", schedule: { kind: "every", minutes: 5 }, action: { kind: "shell", command: "echo hi" } })).status).toBe(400);
+    expect((await req("POST", "/schedules", { dir: schedProj, channelId: "ch_00000000", name: "a", schedule: { kind: "every", minutes: 5 }, action: { kind: "shell", command: "echo hi" } })).status).toBe(400);
+    expect((await req("POST", "/schedules", { dir: schedProj, channelId: side.id, name: "a", schedule: { kind: "every", minutes: 5 }, action: { kind: "shell", command: "echo hi" } })).status).toBe(400);
+
+    for (const badKind of ["shell", "run", "codex-login", "unknown-kind"]) {
+      const r = await req("POST", "/schedules", {
+        dir: schedProj,
+        name: "Bad prompt",
+        schedule: { kind: "every", minutes: 5 },
+        action: { kind: "prompt", prompt: "check", harnessKind: badKind, mode: "fresh", permission: "readonly" },
+      });
+      expect(r.status).toBe(400);
+    }
+
+    expect((await req("PATCH", "/schedules/job_00000000", { enabled: false })).status).toBe(404);
+    expect((await req("DELETE", "/schedules/job_00000000")).status).toBe(404);
+    expect((await req("POST", "/schedules/job_00000000/run")).status).toBe(404);
+    expect((await req("DELETE", "/bot-posts/post_00000000")).status).toBe(404);
+
+    for (const badLimit of ["0", "501", "1.5", "abc"]) {
+      expect((await req("GET", `/bot-posts?limit=${badLimit}`)).status).toBe(400);
+    }
+    expect((await req("GET", "/schedules?channelId=bad")).status).toBe(400);
+    expect((await req("GET", "/bot-posts?channelId=bad")).status).toBe(400);
+    for (const badSeen of [{}, { channelId: "general" }, { dir: schedProj, channelId: "bad" }, { ids: [] }, { ids: [""] }, { ids: [123] }]) {
+      expect((await req("POST", "/bot-posts/seen", badSeen)).status).toBe(400);
+    }
+
+    // Built-in non-shell kinds and custom kind in kinds.json are accepted on POST/PATCH /schedules
+    const kindsPath = join(tmp, "kinds.json");
+    writeFileSync(
+      kindsPath,
+      JSON.stringify({ kinds: [{ id: "custom-claude", label: "Custom Claude", command: ["claude-alt"], kind: "claude" }] }),
+    );
+    const createdPromptIds: string[] = [];
+    try {
+      for (const harnessKind of ["claude", "claude-glm", "codex", "antigravity", "custom-claude"]) {
+        const pr = await req("POST", "/schedules", {
+          dir: schedProj,
+          name: `Prompt ${harnessKind}`,
+          enabled: false,
+          schedule: { kind: "every", minutes: 60 },
+          action: { kind: "prompt", prompt: "Inspect status", harnessKind, mode: "fresh", permission: "readonly" },
+        });
+        expect(pr.status).toBe(201);
+        createdPromptIds.push(((await pr.json()) as { id: string }).id);
+      }
+      // PATCH rejects invalid harnessKind and unknown/cross-workspace channelId
+      expect(
+        (
+          await req("PATCH", `/schedules/${createdPromptIds[0]}`, {
+            action: { kind: "prompt", prompt: "Inspect", harnessKind: "shell", mode: "fresh", permission: "readonly" },
+          })
+        ).status,
+      ).toBe(400);
+      expect((await req("PATCH", `/schedules/${createdPromptIds[0]}`, { channelId: side.id })).status).toBe(400);
+      for (const id of createdPromptIds) {
+        expect((await req("DELETE", `/schedules/${id}`)).status).toBe(204);
+      }
+    } finally {
+      rmSync(kindsPath, { force: true });
+    }
+
+    // Connect /events and observe initial schedules + bot-posts messages
+    const ev = await socket("/events");
+    try {
+      const initScheds = await until(() => ev.messages.find((m) => m.type === "schedules"), "initial schedules event");
+      expect(initScheds).toMatchObject({ type: "schedules", schedules: expect.any(Array), runningIds: expect.any(Array) });
+      const initPosts = await until(() => ev.messages.find((m) => m.type === "bot-posts"), "initial bot-posts event");
+      expect(initPosts).toMatchObject({ type: "bot-posts", posts: expect.any(Array) });
+
+      // Create shell job in #bugs and verify broadcast
+      ev.messages.length = 0;
+      const createRes = await req("POST", "/schedules", {
+        dir: schedProj,
+        channelId: bugs.id,
+        name: "Echo check",
+        schedule: { kind: "every", minutes: 10 },
+        action: { kind: "shell", command: "sleep 0.25 && echo shell-green-ok" },
+      });
+      expect(createRes.status).toBe(201);
+      const job = (await createRes.json()) as { id: string; channelId: string; name: string };
+      expect(job.channelId).toBe(bugs.id);
+
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && m.schedules?.some((j: any) => j.id === job.id)),
+        "schedules broadcast after create",
+      );
+
+      // PATCH updates name and broadcasts
+      ev.messages.length = 0;
+      const patchRes = await req("PATCH", `/schedules/${job.id}`, { name: "Echo check v2" });
+      expect(patchRes.status).toBe(200);
+      expect(((await patchRes.json()) as { name: string }).name).toBe("Echo check v2");
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && m.schedules?.find((j: any) => j.id === job.id)?.name === "Echo check v2"),
+        "schedules broadcast after patch",
+      );
+
+      // POST /schedules/:id/run returns 202 immediately, returns 409 while running, and broadcasts running -> ok
+      ev.messages.length = 0;
+      const runRes = await req("POST", `/schedules/${job.id}/run`);
+      expect(runRes.status).toBe(202);
+      const runBody = (await runRes.json()) as { post: { id: string; status: string } };
+      expect(runBody.post.status).toBe("running");
+
+      expect((await req("POST", `/schedules/${job.id}/run`)).status).toBe(409);
+
+      const runningScoped = (await (await req("GET", `/schedules?dir=${encodeURIComponent(schedProj)}&channelId=${bugs.id}`)).json()) as { schedules: any[]; runningIds: string[] };
+      expect(runningScoped.schedules.map((j) => j.id)).toEqual([job.id]);
+      expect(runningScoped.runningIds).toEqual([job.id]);
+      const otherScoped = (await (await req("GET", `/schedules?dir=${encodeURIComponent(schedOther)}`)).json()) as { schedules: any[]; runningIds: string[] };
+      expect(otherScoped.runningIds).toEqual([]);
+
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && m.runningIds?.includes(job.id)),
+        "schedules broadcast with runningIds",
+      );
+      const okPostsEv = await until(
+        () =>
+          ev.messages.find(
+            (m) => m.type === "bot-posts" && m.posts?.find((p: any) => p.id === runBody.post.id)?.status === "ok",
+          ),
+        "bot-posts broadcast after green shell job finishes",
+        10000,
+      );
+      const okPost = okPostsEv.posts.find((p: any) => p.id === runBody.post.id);
+      expect(okPost.output).toContain("shell-green-ok");
+      expect(okPost.unread).toBeUndefined(); // quiet when green
+
+      await until(
+        () =>
+          ev.messages.find(
+            (m) =>
+              m.type === "schedules" &&
+              !m.runningIds?.includes(job.id) &&
+              m.schedules?.find((j: any) => j.id === job.id)?.lastStatus === "ok",
+          ),
+        "schedules broadcast after job finishes",
+      );
+
+      // Failing shell job creates unread error bot post
+      const failJobRes = await req("POST", "/schedules", {
+        dir: schedProj,
+        channelId: bugs.id,
+        name: "Failing check",
+        enabled: false,
+        schedule: { kind: "every", minutes: 30 },
+        action: { kind: "shell", command: "echo shell-boom && exit 2" },
+      });
+      expect(failJobRes.status).toBe(201);
+      const failJob = (await failJobRes.json()) as { id: string };
+
+      ev.messages.length = 0;
+      const failRunRes = await req("POST", `/schedules/${failJob.id}/run`);
+      expect(failRunRes.status).toBe(202);
+      const failPostId = ((await failRunRes.json()) as { post: { id: string } }).post.id;
+
+      const errPostsEv = await until(
+        () =>
+          ev.messages.find(
+            (m) => m.type === "bot-posts" && m.posts?.find((p: any) => p.id === failPostId)?.status === "error",
+          ),
+        "bot-posts broadcast after failing shell job",
+        10000,
+      );
+      const errPost = errPostsEv.posts.find((p: any) => p.id === failPostId);
+      expect(errPost.exitCode).toBe(2);
+      expect(errPost.unread).toBe(true);
+
+      // GET /bot-posts scoping and limit
+      const scopedPosts = (await (
+        await req("GET", `/bot-posts?dir=${encodeURIComponent(schedProj)}&channelId=${bugs.id}&limit=1`)
+      ).json()) as { posts: any[] };
+      expect(scopedPosts.posts).toHaveLength(1);
+      expect(scopedPosts.posts[0].id).toBe(failPostId);
+
+      // POST /bot-posts/seen marks unread post seen and broadcasts bot-posts
+      ev.messages.length = 0;
+      const seenRes = await req("POST", "/bot-posts/seen", { dir: schedProj, channelId: bugs.id });
+      expect(seenRes.status).toBe(200);
+      expect(await seenRes.json()).toEqual({ count: 1 });
+      await until(
+        () =>
+          ev.messages.find(
+            (m) => m.type === "bot-posts" && m.posts?.find((p: any) => p.id === failPostId)?.unread === undefined,
+          ),
+        "bot-posts broadcast after seen",
+      );
+      expect(await (await req("POST", "/bot-posts/seen", { ids: [failPostId] })).json()).toEqual({ count: 0 });
+
+      // DELETE /channels/:id deletes schedules in that channel and moves bot posts to #general
+      ev.messages.length = 0;
+      expect((await req("DELETE", `/channels/${bugs.id}?dir=${encodeURIComponent(schedProj)}`)).status).toBe(204);
+      await until(
+        () =>
+          ev.messages.find(
+            (m) =>
+              m.type === "schedules" &&
+              !m.schedules?.some((j: any) => j.id === job.id || j.id === failJob.id),
+          ),
+        "schedules broadcast after channel delete",
+      );
+      await until(
+        () =>
+          ev.messages.find(
+            (m) =>
+              m.type === "bot-posts" &&
+              m.posts?.find((p: any) => p.id === runBody.post.id)?.channelId === "general" &&
+              m.posts?.find((p: any) => p.id === failPostId)?.channelId === "general",
+          ),
+        "bot-posts moved to general after channel delete",
+      );
+
+      const remainingScheds = (await (await req("GET", `/schedules?dir=${encodeURIComponent(schedProj)}`)).json()) as { schedules: any[] };
+      expect(remainingScheds.schedules.some((j) => j.id === job.id || j.id === failJob.id)).toBe(false);
+
+      // DELETE /bot-posts/:id deletes post and broadcasts
+      ev.messages.length = 0;
+      expect((await req("DELETE", `/bot-posts/${failPostId}`)).status).toBe(204);
+      await until(
+        () => ev.messages.find((m) => m.type === "bot-posts" && !m.posts?.some((p: any) => p.id === failPostId)),
+        "bot-posts broadcast after delete",
+      );
+      expect((await req("DELETE", `/bot-posts/${runBody.post.id}`)).status).toBe(204);
+
+      // CLI integration: blimpd schedule add/list/pause/resume/run/delete with channel slug
+      const opsRes = await req("POST", "/channels", { dir: schedProj, name: "ops" });
+      expect(opsRes.status).toBe(201);
+      const ops = (await opsRes.json()) as { id: string };
+
+      const cliAdd = await cli([
+        "schedule",
+        "add",
+        "--dir",
+        schedProj,
+        "--channel",
+        "ops",
+        "--name",
+        "CLI job",
+        "--every",
+        "20",
+        "--command",
+        "echo cli-ok",
+      ]);
+      expect(cliAdd.code).toBe(0);
+      const cliJobId = cliAdd.out.match(/(job_[0-9a-f]{8})/)![1];
+
+      const cliList = await cli(["schedule", "list", "--dir", schedProj, "--channel", "ops"]);
+      expect(cliList.code).toBe(0);
+      expect(cliList.out).toContain(cliJobId);
+      expect(cliList.out).toContain("#ops");
+
+      expect((await cli(["schedule", "pause", cliJobId])).code).toBe(0);
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && m.schedules?.find((j: any) => j.id === cliJobId)?.enabled === false),
+        "schedules broadcast after cli pause",
+      );
+      expect((await cli(["schedule", "resume", cliJobId])).code).toBe(0);
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && m.schedules?.find((j: any) => j.id === cliJobId)?.enabled === true),
+        "schedules broadcast after cli resume",
+      );
+      expect((await cli(["schedule", "run", cliJobId])).code).toBe(0);
+      await until(
+        () => ev.messages.find((m) => m.type === "bot-posts" && m.posts?.some((p: any) => p.jobId === cliJobId && p.status === "ok")),
+        "cli job completion",
+        10000,
+      );
+      ev.messages.length = 0;
+      expect((await cli(["schedule", "delete", cliJobId])).code).toBe(0);
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && !m.schedules?.some((j: any) => j.id === cliJobId)),
+        "schedules broadcast after cli delete",
+      );
+      expect((await req("DELETE", `/channels/${ops.id}?dir=${encodeURIComponent(schedProj)}`)).status).toBe(204);
+    } finally {
+      ev.ws.close();
+    }
+  }, 30000);
+});

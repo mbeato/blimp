@@ -25,7 +25,7 @@ import {
   startCoordinators,
   wakeCoordinator,
 } from "./coordinator";
-import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishChannelsNow, publishSessionsNow } from "./events";
+import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishBotPostsNow, publishChannelsNow, publishSchedulesNow, publishSessionsNow } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDirAsync, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
 import { conversations, projectFolderName, readPastMessages, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
 import { appendPrompt, harnessOf, installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
@@ -55,6 +55,21 @@ import { startReports } from "./reports";
 import { sessionPorts } from "./ports";
 import { cleanText } from "./prompt";
 import { checkCommand, sendResult, startRun } from "./runs";
+import {
+  createSchedule,
+  deleteBotPost,
+  deleteChannelSchedules,
+  deleteSchedule,
+  getSchedule,
+  type JobAction,
+  listBotPosts,
+  listSchedules,
+  markBotPostsSeen,
+  moveChannelBotPosts,
+  updateSchedule,
+  validateAction,
+} from "./schedules";
+import { getScheduler, startScheduler, stopScheduler } from "./scheduler";
 import { markSeen, startSeen } from "./seen";
 import { currentWhiteboard, setSiblingsOn, siblingsOn, siblingsTick, startSiblings } from "./siblings";
 import { clearPingsCache, dismissPing, isValidPingId, pingsOn, pingsTick, setPingsOn, startPings } from "./pings";
@@ -237,6 +252,24 @@ function errorResponse(e: any): Response {
 }
 
 const isDir = (p: string) => statSync(p).isDirectory();
+const CHANNEL_ID_RE = /^ch_[0-9a-f]{8}$/;
+const PROMPT_BUILT_IN_KINDS = new Set(["claude", "claude-glm", "codex", "antigravity"]);
+
+function parseChannelFilter(channelId: string | null): string | undefined {
+  if (channelId === null) return undefined;
+  if (channelId !== GENERAL_CHANNEL_ID && !CHANNEL_ID_RE.test(channelId)) {
+    throw new HttpError(400, "invalid channelId");
+  }
+  return channelId;
+}
+
+function validatePromptHarnessKind(action: JobAction): void {
+  if (action.kind !== "prompt") return;
+  const custom = readKindsFile().kinds;
+  if (!PROMPT_BUILT_IN_KINDS.has(action.harnessKind) && !custom.some((k) => k.id === action.harnessKind)) {
+    throw new HttpError(400, `unsupported prompt kind: ${action.harnessKind}`);
+  }
+}
 
 async function bodyPath(req: Request): Promise<string> {
   const { path } = (await req.json()) as Record<string, unknown>;
@@ -832,11 +865,150 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     const ws = realDir(guard(dir));
     const id = decodeURIComponent(chRoute[1]);
     deleteChannel(ws, id);
+    const removedJobs = deleteChannelSchedules(ws, id);
+    const movedPosts = moveChannelBotPosts(ws, id);
     try {
       await killChannelCoordinator(ws, id);
     } catch {}
     publishChannelsNow(server);
     publishSessionsNow(server);
+    if (removedJobs > 0) publishSchedulesNow(server);
+    if (movedPosts > 0) publishBotPostsNow(server);
+    return new Response(null, { status: 204 });
+  }
+  // Scheduled jobs and bot posts (schedules.ts, scheduler.ts).
+  if (path === "/schedules" && get) {
+    const dir = q.get("dir");
+    const ws = dir === null ? undefined : realDir(guard(dir));
+    const channelId = parseChannelFilter(q.get("channelId"));
+    const schedules = listSchedules({
+      ...(ws !== undefined ? { workspace: ws } : {}),
+      ...(channelId !== undefined ? { channelId } : {}),
+    });
+    const visible = new Set(schedules.map((j) => j.id));
+    const runningIds = getScheduler()
+      .runningIds()
+      .filter((id) => visible.has(id));
+    return Response.json({ schedules, runningIds });
+  }
+  if (path === "/schedules" && req.method === "POST") {
+    const { dir, channelId, name, enabled, schedule, action } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    if (!isDir(ws)) throw new HttpError(400, `not a folder: ${dir}`);
+    const targetChannel = channelId === undefined ? GENERAL_CHANNEL_ID : channelId;
+    if (typeof targetChannel !== "string" || !targetChannel) throw new HttpError(400, "invalid channelId");
+    if (!hasChannel(readChannels(), ws, targetChannel)) throw new HttpError(400, "no such channel");
+    const validatedAction = validateAction(action);
+    validatePromptHarnessKind(validatedAction);
+    const job = createSchedule({
+      workspace: ws,
+      channelId: targetChannel,
+      name,
+      enabled,
+      schedule,
+      action: validatedAction,
+    });
+    publishSchedulesNow(server);
+    return Response.json(job, { status: 201 });
+  }
+  const schedRun = path.match(/^\/schedules\/([^/]+)\/run$/);
+  if (schedRun && req.method === "POST") {
+    const post = await getScheduler().runNow(decodeURIComponent(schedRun[1]));
+    return Response.json({ post }, { status: 202 });
+  }
+  const schedRoute = path.match(/^\/schedules\/([^/]+)$/);
+  if (schedRoute && req.method === "PATCH") {
+    const id = decodeURIComponent(schedRoute[1]);
+    const body = await jsonObject(req);
+    const existing = getSchedule(id);
+    if (!existing) throw new HttpError(404, "no such schedule");
+    if (body.channelId !== undefined) {
+      if (typeof body.channelId !== "string" || !body.channelId) throw new HttpError(400, "invalid channelId");
+      if (!hasChannel(readChannels(), existing.workspace, body.channelId)) throw new HttpError(400, "no such channel");
+    }
+    let validatedAction: JobAction | undefined;
+    if (body.action !== undefined) {
+      validatedAction = validateAction(body.action);
+      validatePromptHarnessKind(validatedAction);
+    }
+    const job = updateSchedule(id, {
+      ...(body.name !== undefined ? { name: body.name } : {}),
+      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+      ...(body.channelId !== undefined ? { channelId: body.channelId } : {}),
+      ...(body.schedule !== undefined ? { schedule: body.schedule } : {}),
+      ...(validatedAction !== undefined ? { action: validatedAction } : {}),
+    });
+    publishSchedulesNow(server);
+    return Response.json(job);
+  }
+  if (schedRoute && req.method === "DELETE") {
+    deleteSchedule(decodeURIComponent(schedRoute[1]));
+    publishSchedulesNow(server);
+    return new Response(null, { status: 204 });
+  }
+  if (path === "/bot-posts" && get) {
+    const dir = q.get("dir");
+    const ws = dir === null ? undefined : realDir(guard(dir));
+    const channelId = parseChannelFilter(q.get("channelId"));
+    const rawLimit = q.get("limit");
+    let limit: number | undefined;
+    if (rawLimit !== null) {
+      if (!rawLimit.trim()) throw new HttpError(400, "limit must be a whole number from 1 to 500");
+      const n = Number(rawLimit);
+      if (!Number.isInteger(n) || n < 1 || n > 500) {
+        throw new HttpError(400, "limit must be a whole number from 1 to 500");
+      }
+      limit = n;
+    }
+    return Response.json({
+      posts: listBotPosts({
+        ...(ws !== undefined ? { workspace: ws } : {}),
+        ...(channelId !== undefined ? { channelId } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      }),
+    });
+  }
+  if (path === "/bot-posts/seen" && req.method === "POST") {
+    const { dir, channelId, ids } = await jsonObject(req);
+    if (dir === undefined && ids === undefined) {
+      throw new HttpError(400, "dir or ids is required");
+    }
+    let ws: string | undefined;
+    if (dir !== undefined) {
+      if (typeof dir !== "string") throw new HttpError(400, "dir must be a string");
+      ws = realDir(guard(dir));
+    }
+    let ch: string | undefined;
+    if (channelId !== undefined) {
+      if (typeof channelId !== "string") throw new HttpError(400, "invalid channelId");
+      ch = parseChannelFilter(channelId);
+    }
+    let idList: string[] | undefined;
+    if (ids !== undefined) {
+      if (
+        !Array.isArray(ids) ||
+        !ids.length ||
+        ids.length > 500 ||
+        !ids.every((id) => typeof id === "string" && id.trim().length > 0)
+      ) {
+        throw new HttpError(400, "ids must be a non-empty list of post ids");
+      }
+      idList = ids as string[];
+    }
+    const count = markBotPostsSeen({
+      ...(ws !== undefined ? { workspace: ws } : {}),
+      ...(ch !== undefined ? { channelId: ch } : {}),
+      ...(idList !== undefined ? { ids: idList } : {}),
+    });
+    if (count > 0) publishBotPostsNow(server);
+    return Response.json({ count });
+  }
+  const botPostRoute = path.match(/^\/bot-posts\/([^/]+)$/);
+  if (botPostRoute && req.method === "DELETE") {
+    const id = decodeURIComponent(botPostRoute[1]);
+    if (!deleteBotPost(id)) throw new HttpError(404, "no such bot post");
+    publishBotPostsNow(server);
     return new Response(null, { status: 204 });
   }
   if (path === "/threads/channel" && req.method === "PUT") {
@@ -1085,6 +1257,16 @@ export function serve(): Server {
   startReports(); // the assistant's job updates (reports.ts): nothing while it's off or has no jobs
   startMessages(); // texting (messages/texter.ts): nothing while it's off, unless {"messages": {"on": true}}
   startCoordinators(); // channel coordinator auto-sleep + snapshot updates (coordinator.ts)
+  startScheduler((changed) => {
+    if (changed.schedules) publishSchedulesNow(server);
+    if (changed.botPosts) publishBotPostsNow(server);
+  });
+  const origStop = server.stop.bind(server);
+  server.stop = ((...args: Parameters<typeof server.stop>) => {
+    stopScheduler();
+    getScheduler().setOnChange(undefined);
+    return origStop(...args);
+  }) as typeof server.stop;
   // Phone notifications, and the widgets' pings: nothing runs until there's a push key and a phone that asked, or a
   // widget push token (push/watch.ts).
   startPush();

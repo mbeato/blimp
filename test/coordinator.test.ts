@@ -139,13 +139,24 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
       "Bash(/opt/blimpd overview*)",
       "Bash(blimpd read:*)",
       "Bash(/opt/blimpd read:*)",
+      "Bash(blimpd schedule list*)",
+      "Bash(/opt/blimpd schedule list*)",
       `Read(/${ws}/**)`,
       `Grep(/${ws}/**)`,
       `Glob(/${ws}/**)`,
     ]);
     expect(s.permissions.allow).not.toContain("Grep");
     expect(s.permissions.allow).not.toContain("Glob");
-    for (const sub of ["start:*", "send:*", "answer:*"]) {
+    for (const sub of [
+      "start:*",
+      "send:*",
+      "answer:*",
+      "schedule add*",
+      "schedule run*",
+      "schedule pause*",
+      "schedule resume*",
+      "schedule delete*",
+    ]) {
       expect(s.permissions.ask).toContain(`Bash(blimpd ${sub})`);
       expect(s.permissions.ask).toContain(`Bash(/opt/blimpd ${sub})`);
     }
@@ -179,6 +190,11 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     expect(md).toContain("--dir");
     expect(md).toContain("--channel");
     expect(md).toContain("ch_1234abcd");
+    expect(md).toContain("schedule list --dir");
+    expect(md).toContain("schedule add");
+    expect(md).toContain("pause");
+    expect(md).toContain("resume");
+    expect(md).toContain("delete");
     expect(statSync(cDir).mode & 0o777).toBe(0o700);
     expect(statSync(join(cDir, "blimp.md")).mode & 0o777).toBe(0o600);
     expect(statSync(join(cDir, ".claude", "settings.json")).mode & 0o777).toBe(0o600);
