@@ -632,6 +632,8 @@
   display: flex;
   flex-direction: column;
   background: var(--workspace);
+  --pad-l: 20px;
+  --pad-r: 20px;
 }
 
 .ch-topbar {

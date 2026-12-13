@@ -69,6 +69,56 @@ const EMPTY_JOBS = new Map<string, Job>();
 const markOf = (s: Session): Mark =>
   s.state === "waiting" ? "waiting" : s.unread ? "unread" : s.state === "working" ? "working" : "idle";
 
+export type CoordinatorSendPlan =
+  | { kind: "direct" }
+  | { kind: "queue"; coordName: string }
+  | { kind: "wake"; resetEndedSocket: boolean };
+
+/** Selects coordinator messages to display without wiping asleep history on brief unreadable/connecting frames. */
+export function visibleCoordinatorMessages(
+  activeCoordName: string | null,
+  chatState: Pick<ChatState, "phase" | "messages">,
+  asleepMessages: ChatMessage[],
+): ChatMessage[] {
+  if (!activeCoordName) return asleepMessages;
+  if (chatState.phase === "live" || chatState.messages.length > 0) {
+    return chatState.messages;
+  }
+  return asleepMessages;
+}
+
+/** Resolves effective coordinator model across optimistic updates, persisted channels state, live session, and asleep fallback. */
+export function resolveEffectiveCoordinatorModel(opts: {
+  optimistic?: { hasValue: boolean; model: string | null };
+  persistedModel?: string;
+  sessionModel?: string;
+  asleepModel?: string;
+}): string | undefined {
+  if (opts.optimistic?.hasValue) return opts.optimistic.model ?? undefined;
+  return opts.persistedModel ?? opts.sessionModel ?? opts.asleepModel;
+}
+
+/** Plans whether a coordinator message sends directly on a live socket, queues for a connecting socket, or wakes. */
+export function planCoordinatorSend(opts: {
+  activeCoordName: string | null;
+  clientPhase?: ChatState["phase"];
+  hasPendingForChannel: boolean;
+  chatSliceEnded: boolean;
+}): CoordinatorSendPlan {
+  if (opts.activeCoordName && opts.clientPhase === "live" && !opts.hasPendingForChannel) {
+    return { kind: "direct" };
+  }
+  if (
+    opts.activeCoordName &&
+    (opts.clientPhase === "connecting" ||
+      opts.clientPhase === "reconnecting" ||
+      (opts.clientPhase === "live" && opts.hasPendingForChannel))
+  ) {
+    return { kind: "queue", coordName: opts.activeCoordName };
+  }
+  return { kind: "wake", resetEndedSocket: opts.chatSliceEnded };
+}
+
 /** Human status label for the channel coordinator top-bar pill. */
 export function coordinatorStatusLabel(
   coordSession: Pick<Session, "state"> | null | undefined,
@@ -220,6 +270,10 @@ export function ChannelView(props: {
   const wakeReqRef = useRef(0);
   const dispatchedPendingRef = useRef(new Set<string>());
   const prevActiveCoordRef = useRef<{ key: string; name: string | null }>({ key: fetchKey, name: null });
+  const pendingCoordSendsRef = useRef(pendingCoordSends);
+  pendingCoordSendsRef.current = pendingCoordSends;
+  const chatSliceRef = useRef(chatSlice);
+  chatSliceRef.current = chatSlice;
 
   const openThreadRef = useRef(props.onOpenThread);
   openThreadRef.current = props.onOpenThread;
@@ -262,10 +316,15 @@ export function ChannelView(props: {
     () => coordinatorModelFor(props.link.channels, props.dir, props.channel.id),
     [props.link.channels, props.dir, props.channel.id],
   );
-  const effectiveCoordModel =
-    optimisticModelSlice && optimisticModelSlice.key === fetchKey
-      ? (optimisticModelSlice.model ?? undefined)
-      : (persistedCoordModel ?? coordSession?.model ?? asleepModel);
+  const effectiveCoordModel = resolveEffectiveCoordinatorModel({
+    optimistic:
+      optimisticModelSlice && optimisticModelSlice.key === fetchKey
+        ? { hasValue: true, model: optimisticModelSlice.model }
+        : undefined,
+    persistedModel: persistedCoordModel,
+    sessionModel: coordSession?.model,
+    asleepModel,
+  });
 
   const coordNameRef = useRef(activeCoordName ?? "");
   coordNameRef.current = activeCoordName ?? "";
@@ -325,35 +384,34 @@ export function ChannelView(props: {
     }
   }, [fetchKey, activeCoordName, chatSlice]);
 
-  // Handle socket ending (e.g. auto-sleep close 4000) cleanly without getting stuck waking.
-  useEffect(() => {
-    if (chatSlice.key !== fetchKey || chatSlice.state.phase !== "ended") return;
-    if (chatSlice.state.messages.length > 0) {
-      setAsleepSlice((existing) => ({
-        key: fetchKey,
-        messages: chatSlice.state.messages,
-        model: existing?.key === fetchKey ? existing.model : undefined,
-      }));
-    }
-    setWokenCoord((prev) => (prev?.key === fetchKey ? null : prev));
-    setWakingKey((prev) => (prev === fetchKey ? null : prev));
-    const dropped = pendingCoordSends.some((p) => p.key === fetchKey);
-    if (dropped) {
-      setPendingCoordSends((prev) => prev.filter((p) => p.key !== fetchKey));
-      onNoticeRef.current("Coordinator ended before receiving your message.");
-    }
-  }, [fetchKey, chatSlice, pendingCoordSends]);
-
   // Live ChatClient socket when coordinator is awake and this tab is front-most.
   useEffect(() => {
     if (!front || !activeCoordName) return;
     const reqKey = fetchKey;
     const targetName = activeCoordName;
+    let prevPhase: ChatState["phase"] = initial.phase;
     const c = new ChatClient(
       () => (fetchKeyRef.current === reqKey ? linkRef.current.api?.chatUrl(targetName) ?? null : null),
       (next) => {
         if (!mountedRef.current || fetchKeyRef.current !== reqKey) return;
+        const enteredEnded = prevPhase !== "ended" && next.phase === "ended";
+        prevPhase = next.phase;
         setChatSlice({ key: reqKey, state: next });
+        if (enteredEnded) {
+          if (next.messages.length > 0) {
+            setAsleepSlice((existing) => ({
+              key: reqKey,
+              messages: next.messages,
+              model: existing?.key === reqKey ? existing.model : undefined,
+            }));
+          }
+          setWokenCoord((prev) => (prev?.key === reqKey ? null : prev));
+          setWakingKey((prev) => (prev === reqKey ? null : prev));
+          if (pendingCoordSendsRef.current.some((p) => p.key === reqKey)) {
+            setPendingCoordSends((prev) => prev.filter((p) => p.key !== reqKey));
+            onNoticeRef.current("Coordinator ended before receiving your message.");
+          }
+        }
       },
     );
     clientRef.current = c;
@@ -460,13 +518,10 @@ export function ChannelView(props: {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [ctx]);
 
-  const coordMessages: ChatMessage[] = useMemo(() => {
-    if (!activeCoordName) return asleepMessages;
-    if (chatState.phase === "live" || chatState.phase === "unreadable" || chatState.messages.length > 0) {
-      return chatState.messages;
-    }
-    return asleepMessages;
-  }, [activeCoordName, chatState.phase, chatState.messages, asleepMessages]);
+  const coordMessages: ChatMessage[] = useMemo(
+    () => visibleCoordinatorMessages(activeCoordName, chatState, asleepMessages),
+    [activeCoordName, chatState.phase, chatState.messages, asleepMessages],
+  );
 
   const coordWorking = coordSession?.state === "working";
   const coordPrompt = coordSession ? chatPrompt(coordSession) : undefined;
@@ -648,13 +703,6 @@ export function ChannelView(props: {
       throw new Error("Not connected to server.");
     }
 
-    if (coordSession && clientRef.current && clientRef.current.state.phase === "live") {
-      clientRef.current.clearNotice();
-      clientRef.current.send(text, files);
-      stickRef.current = true;
-      return;
-    }
-
     const reqKey = fetchKey;
     const reqLinkId = props.link.id;
     const reqChannelId = props.channel.id;
@@ -662,14 +710,24 @@ export function ChannelView(props: {
     const reqId = ++wakeReqRef.current;
     const isStale = () => !mountedRef.current || fetchKeyRef.current !== reqKey || wakeReqRef.current !== reqId;
 
-    if (
-      coordSession &&
-      clientRef.current &&
-      (clientRef.current.state.phase === "connecting" || clientRef.current.state.phase === "reconnecting")
-    ) {
+    const plan = planCoordinatorSend({
+      activeCoordName,
+      clientPhase: clientRef.current?.state.phase,
+      hasPendingForChannel: pendingCoordSendsRef.current.some((p) => p.key === reqKey),
+      chatSliceEnded: chatSliceRef.current.key === reqKey && chatSliceRef.current.state.phase === "ended",
+    });
+
+    if (plan.kind === "direct") {
+      clientRef.current!.clearNotice();
+      clientRef.current!.send(text, files);
+      stickRef.current = true;
+      return;
+    }
+
+    if (plan.kind === "queue") {
       setPendingCoordSends((prev) => [
         ...prev,
-        { id: crypto.randomUUID(), key: reqKey, coordName: coordSession.name, text, files },
+        { id: crypto.randomUUID(), key: reqKey, coordName: plan.coordName, text, files },
       ]);
       stickRef.current = true;
       return;
@@ -680,7 +738,8 @@ export function ChannelView(props: {
       const res = await api.wakeCoordinator(reqChannelId, reqDir);
       if (isStale()) return;
       setWokenCoord({ key: reqKey, name: res.name });
-      if (chatSlice.key === reqKey && chatSlice.state.phase === "ended") {
+      if (chatSliceRef.current.key === reqKey && chatSliceRef.current.state.phase === "ended") {
+        setChatSlice({ key: reqKey, state: initial });
         setSocketSeq((n) => n + 1);
       }
       setPendingCoordSends((prev) => [
@@ -714,6 +773,7 @@ export function ChannelView(props: {
       const res = await api.setCoordinatorModel(reqChannelId, reqDir, model);
       if (!mountedRef.current || fetchKeyRef.current !== reqKey) return;
       setOptimisticModelSlice({ key: reqKey, model: res.model ?? null });
+      setAsleepSlice((prev) => (prev && prev.key === reqKey ? { ...prev, model: res.model } : prev));
     } catch (e) {
       if (!mountedRef.current || fetchKeyRef.current !== reqKey) return;
       if (e instanceof ApiError && e.status === 404) {

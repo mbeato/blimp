@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Api, type Channel, type Conversation, type Session } from "../lib/api";
 import { buildChannelTimeline, type ChannelThreadItem } from "../lib/channels";
+import type { ChatMessage } from "../lib/chat";
 import type { Row } from "../lib/chatrows";
 import type { ServerLink } from "../lib/connection";
 import {
@@ -10,7 +11,10 @@ import {
   coordinatorStatusLabel,
   filterTimelineEntries,
   matchesChannelSearch,
+  planCoordinatorSend,
+  resolveEffectiveCoordinatorModel,
   threadPreviewText,
+  visibleCoordinatorMessages,
 } from "./ChannelView";
 
 const mkSession = (overrides: Partial<Session>): Session => ({
@@ -521,5 +525,100 @@ describe("filterTimelineEntries", () => {
     expect(filterTimelineEntries(entries, "compacted").map((e) => e.key)).toEqual(["row:c1"]);
     expect(filterTimelineEntries(entries, "sqlite-wal").map((e) => e.key)).toEqual(["live:repo-1"]);
     expect(filterTimelineEntries(entries, "nonexistent")).toEqual([]);
+  });
+});
+
+describe("coordinator state helpers", () => {
+  test("visibleCoordinatorMessages preserves asleepMessages across brief unreadable/connecting frames on wake", () => {
+    const asleep: ChatMessage[] = [{ id: "m1", at: 100, role: "assistant", text: "Prior summary" }];
+    const live: ChatMessage[] = [
+      ...asleep,
+      { id: "m2", at: 200, role: "user", text: "Follow up" },
+    ];
+
+    expect(visibleCoordinatorMessages(null, { phase: "connecting", messages: [] }, asleep)).toEqual(asleep);
+    expect(visibleCoordinatorMessages("coord-123-general", { phase: "connecting", messages: [] }, asleep)).toEqual(asleep);
+    expect(visibleCoordinatorMessages("coord-123-general", { phase: "unreadable", messages: [] }, asleep)).toEqual(asleep);
+    expect(visibleCoordinatorMessages("coord-123-general", { phase: "unreadable", messages: live }, asleep)).toEqual(live);
+    expect(visibleCoordinatorMessages("coord-123-general", { phase: "live", messages: [] }, asleep)).toEqual([]);
+    expect(visibleCoordinatorMessages("coord-123-general", { phase: "live", messages: live }, asleep)).toEqual(live);
+  });
+
+  test("resolveEffectiveCoordinatorModel clears back to undefined when reset to default null", () => {
+    expect(
+      resolveEffectiveCoordinatorModel({
+        optimistic: { hasValue: true, model: null },
+        persistedModel: "opus",
+        asleepModel: "opus",
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveEffectiveCoordinatorModel({
+        optimistic: undefined,
+        persistedModel: undefined,
+        sessionModel: undefined,
+        asleepModel: undefined,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveEffectiveCoordinatorModel({
+        optimistic: { hasValue: true, model: "sonnet" },
+        persistedModel: "opus",
+      }),
+    ).toBe("sonnet");
+    expect(
+      resolveEffectiveCoordinatorModel({
+        persistedModel: undefined,
+        sessionModel: undefined,
+        asleepModel: "haiku",
+      }),
+    ).toBe("haiku");
+  });
+
+  test("planCoordinatorSend queues rapid second messages using activeCoordName and resets ended sockets on wake", () => {
+    expect(
+      planCoordinatorSend({
+        activeCoordName: "coord-123-general",
+        clientPhase: "live",
+        hasPendingForChannel: false,
+        chatSliceEnded: false,
+      }),
+    ).toEqual({ kind: "direct" });
+
+    expect(
+      planCoordinatorSend({
+        activeCoordName: "coord-123-general",
+        clientPhase: "connecting",
+        hasPendingForChannel: true,
+        chatSliceEnded: false,
+      }),
+    ).toEqual({ kind: "queue", coordName: "coord-123-general" });
+
+    expect(
+      planCoordinatorSend({
+        activeCoordName: "coord-123-general",
+        clientPhase: "live",
+        hasPendingForChannel: true,
+        chatSliceEnded: false,
+      }),
+    ).toEqual({ kind: "queue", coordName: "coord-123-general" });
+
+    expect(
+      planCoordinatorSend({
+        activeCoordName: "coord-123-general",
+        clientPhase: "ended",
+        hasPendingForChannel: false,
+        chatSliceEnded: true,
+      }),
+    ).toEqual({ kind: "wake", resetEndedSocket: true });
+
+    expect(
+      planCoordinatorSend({
+        activeCoordName: null,
+        clientPhase: undefined,
+        hasPendingForChannel: false,
+        chatSliceEnded: false,
+      }),
+    ).toEqual({ kind: "wake", resetEndedSocket: false });
   });
 });
