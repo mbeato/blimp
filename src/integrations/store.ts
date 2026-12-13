@@ -92,7 +92,7 @@ export function checkIntegrationId(id: unknown): string {
   return id;
 }
 
-function validateUrl(raw: unknown): string {
+export function validateUrl(raw: unknown): string {
   if (typeof raw !== "string" || /[\0\r\n]/.test(raw)) {
     throw new HttpError(400, "url must be a valid https:// or localhost http:// URL");
   }
