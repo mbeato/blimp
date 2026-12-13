@@ -2,9 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Api, type Channel, type Conversation, type Session } from "../lib/api";
-import type { ChannelThreadItem } from "../lib/channels";
+import { buildChannelTimeline, type ChannelThreadItem } from "../lib/channels";
+import type { Row } from "../lib/chatrows";
 import type { ServerLink } from "../lib/connection";
-import { ChannelView, matchesChannelSearch, threadPreviewText } from "./ChannelView";
+import {
+  ChannelView,
+  coordinatorStatusLabel,
+  filterTimelineEntries,
+  matchesChannelSearch,
+  threadPreviewText,
+} from "./ChannelView";
 
 const mkSession = (overrides: Partial<Session>): Session => ({
   name: "repo-1",
@@ -30,7 +37,7 @@ const mkConv = (overrides: Partial<Conversation>): Conversation => ({
   ...overrides,
 });
 
-const mkLink = (): ServerLink =>
+const mkLink = (overrides: Partial<ServerLink> = {}): ServerLink =>
   ({
     id: 1,
     key: "lab",
@@ -46,6 +53,7 @@ const mkLink = (): ServerLink =>
     channels: { workspaces: {}, bindings: {} },
     conn: null,
     api: new Api({ id: "lab", base: "http://127.0.0.1:1", token: "t", home: "/home/max" }),
+    ...overrides,
   }) as unknown as ServerLink;
 
 const general: Channel = { id: "general", name: "general", createdAt: 0 };
@@ -194,8 +202,195 @@ describe("ChannelView rendering", () => {
     expect(html).toContain(">Opus<");
     expect(html).toContain('aria-label="Archive Migrate schema"');
 
-    // Composer
-    expect(html).toContain('placeholder="Message #bugs or type @model to pick…"');
+    // Composer & coordinator status
+    expect(html).toContain("ch-coord-pill asleep");
+    expect(html).toContain(">Asleep<");
+    expect(html).toContain("Coordinator:");
+    expect(html).toContain('placeholder="Message #bugs or @model to start a thread · ^ to reference…"');
+
+    // Older server without channels support falls back cleanly to Slice 1 composer
+    const legacyHtml = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({ channels: null }),
+        dir: "/w/repo",
+        channel: bugs,
+        channels: [general, bugs],
+        items: [liveItem],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(legacyHtml).not.toContain("ch-coord-pill");
+    expect(legacyHtml).not.toContain("Coordinator:");
+    expect(legacyHtml).toContain('placeholder="Message #bugs or type @model to pick…"');
+  });
+
+  test("renders live waiting coordinator status pill, inline PromptCard, and thread cards together", () => {
+    const now = Date.now();
+    const coordWaiting = mkSession({
+      name: "coord-123456789abc-ch_bugs",
+      dir: "/home/max/.blimp/coordinators/123456789abc/ch_bugs",
+      title: "#bugs coordinator",
+      state: "waiting",
+      coordinator: { workspace: "/w/repo", channelId: "ch_bugs" },
+      prompt: {
+        kind: "permission",
+        at: now,
+        answerable: true,
+        tool: "Bash",
+        summary: "Run migration check",
+        input: "bun test",
+        options: ["Yes", "No"],
+      },
+    });
+    const archivedItem: ChannelThreadItem = {
+      kind: "archived",
+      key: "archived:11111111-1111-1111-1111-111111111111",
+      channelId: "ch_bugs",
+      pinned: false,
+      createdAt: now - 86_400_000,
+      updatedAt: now - 86_400_000,
+      title: "Fix flaky CI",
+      conversation: mkConv({
+        createdAt: now - 86_400_000,
+        updatedAt: now - 86_400_000,
+        openingPrompt: "Investigate test flake",
+      }),
+    };
+    const liveItem: ChannelThreadItem = {
+      kind: "live",
+      key: "live:repo-1",
+      channelId: "ch_bugs",
+      pinned: false,
+      createdAt: now - 10_000,
+      updatedAt: now,
+      title: "Refactor auth",
+      session: mkSession({ name: "repo-1", title: "Refactor auth", state: "done" }),
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({
+          sessions: [coordWaiting, liveItem.session],
+          channels: {
+            workspaces: { "/w/repo": { channels: [bugs] } },
+            bindings: {},
+            coordinators: {
+              [coordWaiting.name]: { workspace: "/w/repo", channelId: "ch_bugs", model: "opus", updatedAt: now },
+            },
+          },
+        }),
+        dir: "/w/repo",
+        channel: bugs,
+        channels: [general, bugs],
+        items: [archivedItem, liveItem],
+        workspaceThreads: [archivedItem, liveItem],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+
+    expect(html).toContain("ch-coord-pill waiting");
+    expect(html).toContain(">Needs you<");
+    expect(html).toContain("prompt-card permission");
+    expect(html).toContain("Bash");
+    expect(html).toContain("Run migration check");
+    expect(html).toContain(">Yes<");
+    expect(html).toContain(">No<");
+    expect(html).toContain("Fix flaky CI");
+    expect(html).toContain("Refactor auth");
+    expect(html).toContain("Coordinator:");
+    expect(html).toContain(">Opus<");
+  });
+
+  test("returns Ready pill when coordinator session is idle", () => {
+    const now = Date.now();
+    const coordReady = mkSession({
+      name: "coord-123456789abc-general",
+      dir: "/home/max/.blimp/coordinators/123456789abc/general",
+      state: "done",
+      coordinator: { workspace: "/w/repo", channelId: "general" },
+    });
+    const threadItem: ChannelThreadItem = {
+      kind: "live",
+      key: "live:repo-1",
+      channelId: "general",
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      title: "Fix tests",
+      session: mkSession({ name: "repo-1", title: "Fix tests", state: "done" }),
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({ sessions: [coordReady, threadItem.session] }),
+        dir: "/w/repo",
+        channel: general,
+        channels: [general],
+        items: [threadItem],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+
+    expect(html).toContain("ch-coord-pill ready");
+    expect(html).toContain(">Ready<");
+    expect(html).not.toContain("ch-coord-pill waiting");
+    expect(html).not.toContain("prompt-card");
+    expect(html).toContain("Fix tests");
+  });
+
+  test("renders working coordinator activity and Stop button without showing empty threads placeholder", () => {
+    const coordWorking = mkSession({
+      name: "coord-123456789abc-general",
+      dir: "/home/max/.blimp/coordinators/123456789abc/general",
+      state: "working",
+      coordinator: { workspace: "/w/repo", channelId: "general" },
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({ sessions: [coordWorking] }),
+        dir: "/w/repo",
+        channel: general,
+        channels: [general],
+        items: [],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+
+    expect(html).toContain("ch-coord-pill working");
+    expect(html).toContain(">Working<");
+    expect(html).not.toContain("ch-coord-pill waiting");
+    expect(html).toContain("Working…");
+    expect(html).toContain("ch-composer-stop");
+    expect(html).not.toContain("No threads in #general yet");
   });
 
   test("renders loading skeleton when loadingConvs and empty, and friendly empty state once loaded", () => {
@@ -236,5 +431,95 @@ describe("ChannelView rendering", () => {
       }),
     );
     expect(emptyHtml).toContain("No threads in #general yet. Type a message or @model below to start one.");
+  });
+});
+
+describe("coordinatorStatusLabel", () => {
+  test("returns Waking…, Needs you, Working, Ready, and Asleep cleanly", () => {
+    expect(coordinatorStatusLabel(undefined, true)).toBe("Waking…");
+    expect(coordinatorStatusLabel(mkSession({ state: "done" }), true)).toBe("Waking…");
+    expect(coordinatorStatusLabel(mkSession({ state: "waiting" }), false)).toBe("Needs you");
+    expect(coordinatorStatusLabel(mkSession({ state: "working" }), false)).toBe("Working");
+    expect(coordinatorStatusLabel(mkSession({ state: "done" }), false)).toBe("Ready");
+    expect(coordinatorStatusLabel(mkSession({ state: "unknown" }), false)).toBe("Ready");
+    expect(coordinatorStatusLabel(undefined, false)).toBe("Asleep");
+    expect(coordinatorStatusLabel(null, false)).toBe("Asleep");
+  });
+});
+
+describe("filterTimelineEntries", () => {
+  const userRow: Row = { kind: "message", m: { id: "u1", at: 100, role: "user", text: "Check OAuth callback" } };
+  const assistantRow: Row = {
+    kind: "message",
+    m: { id: "a1", at: 200, role: "assistant", text: "Inspected src/auth.ts and tests pass." },
+  };
+  const stepsRow: Row = {
+    kind: "steps",
+    id: "t1",
+    tools: [
+      { id: "t1", at: 150, role: "tool", name: "Read", summary: "Read src/routes.ts", input: "src/routes.ts", output: "ok" },
+      { id: "t2", at: 160, role: "tool", name: "Bash", summary: "Ran bun test", input: "bun test", output: "pass" },
+    ],
+  };
+  const agentRow: Row = {
+    kind: "agent",
+    m: {
+      id: "ag1",
+      at: 250,
+      role: "tool",
+      name: "Agent",
+      summary: "Agent: Audit billing webhooks",
+      input: "audit",
+      agent: { id: "j1", role: "Explorer" },
+    },
+  };
+  const shellRow: Row = { kind: "message", m: { id: "sh1", at: 260, role: "shell", input: "git status", output: "clean tree" } };
+  const visualRow: Row = {
+    kind: "message",
+    m: { id: "v1", at: 270, role: "visual", title: "Architecture Diagram", visual: "vis-1", summary: "Diagram" },
+  };
+  const fileRow: Row = {
+    kind: "message",
+    m: { id: "f1", at: 280, role: "file", file: "/w/repo/screenshot.png", name: "screenshot.png", summary: "Uploaded" },
+  };
+  const noticeRow: Row = {
+    kind: "message",
+    m: { id: "n1", at: 290, role: "notice", kind: "peer", text: "Message from worker", body: "Finished index rebuild" },
+  };
+  const compactedRow: Row = { kind: "message", m: { id: "c1", at: 300, role: "compacted" } };
+  const threadItem: ChannelThreadItem = {
+    kind: "live",
+    key: "live:repo-1",
+    channelId: "general",
+    pinned: false,
+    createdAt: 180,
+    updatedAt: 220,
+    title: "Migrate sqlite schema",
+    session: mkSession({ name: "repo-1", title: "Migrate sqlite schema", work: { branch: "feat/sqlite-wal" } }),
+  };
+
+  const entries = buildChannelTimeline(
+    [userRow, stepsRow, assistantRow, agentRow, shellRow, visualRow, fileRow, noticeRow, compactedRow],
+    [threadItem],
+  );
+
+  test("returns all entries when query is blank", () => {
+    expect(filterTimelineEntries(entries, "")).toEqual(entries);
+    expect(filterTimelineEntries(entries, "   ")).toEqual(entries);
+  });
+
+  test("filters both thread cards and coordinator chat rows case-insensitively", () => {
+    expect(filterTimelineEntries(entries, "oauth").map((e) => e.key)).toEqual(["row:u1"]);
+    expect(filterTimelineEntries(entries, "SRC/AUTH.TS").map((e) => e.key)).toEqual(["row:a1"]);
+    expect(filterTimelineEntries(entries, "routes.ts").map((e) => e.key)).toEqual(["row:t1"]);
+    expect(filterTimelineEntries(entries, "BUN TEST").map((e) => e.key)).toEqual(["row:t1"]);
+    expect(filterTimelineEntries(entries, "billing").map((e) => e.key)).toEqual(["row:ag1"]);
+    expect(filterTimelineEntries(entries, "clean tree").map((e) => e.key)).toEqual(["row:sh1"]);
+    expect(filterTimelineEntries(entries, "architecture").map((e) => e.key)).toEqual(["row:v1"]);
+    expect(filterTimelineEntries(entries, "screenshot").map((e) => e.key)).toEqual(["row:f1"]);
+    expect(filterTimelineEntries(entries, "index rebuild").map((e) => e.key)).toEqual(["row:n1"]);
+    expect(filterTimelineEntries(entries, "compacted").map((e) => e.key)).toEqual(["row:c1"]);
+    expect(filterTimelineEntries(entries, "sqlite-wal").map((e) => e.key)).toEqual(["live:repo-1"]);
+    expect(filterTimelineEntries(entries, "nonexistent")).toEqual([]);
   });
 });

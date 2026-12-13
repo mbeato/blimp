@@ -649,10 +649,64 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   font-size: 14px;
   font-weight: 600;
   color: var(--fg);
+}
+
+.ch-coord-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  margin-left: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--pill-neutral-bg);
+  color: var(--fg-dim);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ch-coord-pill.asleep {
+  color: var(--fg-faint);
+}
+
+.ch-coord-pill.working {
+  color: var(--fg);
+  border-color: var(--line-strong);
+}
+
+.ch-coord-pill.waiting {
+  color: var(--waiting);
+  border-color: var(--waiting-glow);
+}
+
+.ch-coord-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--fg-dim);
+}
+
+.ch-coord-pill.asleep .ch-coord-dot {
+  background: transparent;
+  border: 1.5px solid var(--fg-faint);
+  opacity: 0.7;
+}
+
+.ch-coord-pill .state-working {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ch-coord-pill .ask {
+  font-size: 11.5px;
 }
 
 .ch-topbar-actions {
@@ -720,9 +774,69 @@
   padding: 16px 20px 20px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
   user-select: text;
   -webkit-user-select: text;
+  container: chat / inline-size;
+  --fg-faint: var(--chat-faint);
+  --rail: 20px;
+  --col: 1fr;
+  --margin: 152px;
+  --gap: 12px;
+  --pad-l: 20px;
+  --pad-r: 20px;
+}
+
+.ch-feed-inner {
+  flex: 1 0 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ch-feed .plus {
+  color: var(--add-fg);
+}
+
+.ch-feed .minus {
+  color: var(--del-fg);
+}
+
+.ch-coord-entry,
+.ch-coord-tail {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  line-height: 1.55;
+}
+
+.ch-coord-tail {
+  margin-top: 4px;
+}
+
+.ch-coord-waking {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.ch-coord-notice {
+  flex: none;
+  padding: 4px 20px 0;
+}
+
+.ch-coord-jobs {
+  flex: none;
+  padding: 0 20px;
+}
+
+@container chat (max-width: 480px) {
+  .ch-feed {
+    --rail: 16px;
+  }
 }
 
 .ch-feed-empty {
