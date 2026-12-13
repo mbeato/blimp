@@ -5,7 +5,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Api, type BrowserTab, type ChannelsState, type Conn, type Port, type Session, type Visual } from "./api";
+import { Api, type BotPost, type BrowserTab, type ChannelsState, type Conn, type Port, type ScheduledJob, type Session, type Visual } from "./api";
 import { EventsSocket } from "./events";
 
 // name: what the app calls it (Manage servers); never part of the key.
@@ -166,6 +166,9 @@ export class ServerLink {
   // does, and Settings then shows no switch for it).
   assistantOn: boolean | null = null;
   channels: ChannelsState | null = null;
+  schedules: ScheduledJob[] | null = null;
+  runningScheduleIds: string[] = [];
+  botPosts: BotPost[] | null = null;
   conn: Conn | null = null;
   api: Api | null = null;
   private events: EventsSocket | null = null;
@@ -237,6 +240,15 @@ export class ServerLink {
         },
         onChannels: (state) => {
           this.channels = state;
+          this.onChange(this);
+        },
+        onSchedules: (snap) => {
+          this.schedules = snap.schedules;
+          this.runningScheduleIds = snap.runningIds;
+          this.onChange(this);
+        },
+        onBotPosts: (posts) => {
+          this.botPosts = posts;
           this.onChange(this);
         },
         onFs: (paths) => this.fsListeners.forEach((f) => f(paths)),

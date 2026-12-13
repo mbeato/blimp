@@ -1,9 +1,53 @@
-import type { Channel, ChannelsState, Conversation, Harness, Kind, Session, SwitchModelGroup } from "./api";
+import type {
+  BotPost,
+  Channel,
+  ChannelsState,
+  Conversation,
+  Harness,
+  JobSchedule,
+  Kind,
+  ScheduledJob,
+  Session,
+  SwitchModelGroup,
+} from "./api";
 import type { Row } from "./chatrows";
 import { lastActivity, sessionTitle } from "./sessions";
 
 export const GENERAL_CHANNEL_ID = "general";
 export const GENERAL_CHANNEL: Channel = { id: GENERAL_CHANNEL_ID, name: "general", createdAt: 0 };
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/** Normalizes a workspace path by resolving `.`/`..`, collapsing repeated slashes, and stripping trailing slashes. */
+export function normalizeDir(raw: string | null | undefined): string {
+  if (!raw) return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("/")) {
+    const parts: string[] = [];
+    for (const seg of trimmed.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") parts.pop();
+      else parts.push(seg);
+    }
+    return "/" + parts.join("/");
+  }
+  return trimmed.replace(/\/+/g, "/").replace(/\/+$/, "");
+}
+
+/** Compares two workspace directory paths after normalization (and macOS `/private/var` / `/private/tmp` aliases). */
+export function sameDir(a: string | null | undefined, b: string | null | undefined): boolean {
+  const na = normalizeDir(a);
+  const nb = normalizeDir(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const stripPrivate = (p: string) =>
+    p === "/private/tmp" || p.startsWith("/private/tmp/") || p === "/private/var" || p.startsWith("/private/var/")
+      ? p.slice("/private".length)
+      : p;
+  return stripPrivate(na) === stripPrivate(nb);
+}
 
 export type ChannelThreadItem =
   | {
@@ -32,6 +76,7 @@ export type ChannelBadges = {
   unread: boolean;
   activeCount: number;
   pinnedCount: number;
+  botAlert?: boolean;
 };
 
 export type ModelMention = {
@@ -194,15 +239,80 @@ export function buildChannelThreads(
   return items.sort((a, b) => a.createdAt - b.createdAt || a.updatedAt - b.updatedAt || a.key.localeCompare(b.key));
 }
 
+/** Bot posts belonging to `(workspaceDir, channelId)`, sorted chronologically ascending by `startedAt`. */
+export function botPostsForChannel(
+  posts: BotPost[] | null | undefined,
+  workspaceDir: string,
+  channelId: string,
+): BotPost[] {
+  if (!posts?.length) return [];
+  return posts
+    .filter((p) => sameDir(p.workspace, workspaceDir) && p.channelId === channelId)
+    .sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
+}
+
+/** Scheduled jobs belonging to `(workspaceDir, channelId)`. */
+export function schedulesForChannel(
+  schedules: ScheduledJob[] | null | undefined,
+  workspaceDir: string,
+  channelId: string,
+): ScheduledJob[] {
+  if (!schedules?.length) return [];
+  return schedules.filter((j) => sameDir(j.workspace, workspaceDir) && j.channelId === channelId);
+}
+
+/** Formats a concise human-readable summary of a `JobSchedule`. */
+export function formatScheduleSummary(schedule: JobSchedule, now = Date.now()): string {
+  switch (schedule.kind) {
+    case "every": {
+      const m = schedule.minutes;
+      if (m >= 1440 && m % 1440 === 0) return `Every ${m / 1440}d`;
+      if (m >= 60 && m % 60 === 0) return `Every ${m / 60}h`;
+      return `Every ${m}m`;
+    }
+    case "cron": {
+      const expr = schedule.expr.trim().replace(/\s+/g, " ");
+      const parts = expr.split(" ");
+      if (parts.length === 5) {
+        const [minField, hourField, dom, mon, dow] = parts;
+        const min = /^\d+$/.test(minField) ? Number(minField) : undefined;
+        const hour = /^\d+$/.test(hourField) ? Number(hourField) : undefined;
+        if (dom === "*" && mon === "*" && min !== undefined && min >= 0 && min <= 59) {
+          if (hour !== undefined && hour >= 0 && hour <= 23) {
+            const hm = `${pad2(hour)}:${pad2(min)}`;
+            if (dow === "*") return `Daily ${hm}`;
+            if (dow === "1-5") return `Weekdays ${hm}`;
+          }
+          if (hourField === "*" && dow === "*") return `Hourly :${pad2(min)}`;
+        }
+      }
+      return `Cron: ${expr}`;
+    }
+    case "at": {
+      const d = new Date(schedule.at);
+      const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+      return d.toDateString() === new Date(now).toDateString() ? `Once ${hm}` : `Once ${MONTHS[d.getMonth()]} ${d.getDate()} ${hm}`;
+    }
+  }
+}
+
 export type ChannelTimelineEntry =
   | { kind: "thread"; key: string; at: number; item: ChannelThreadItem }
-  | { kind: "row"; key: string; at: number; row: Row };
+  | { kind: "row"; key: string; at: number; row: Row }
+  | { kind: "bot"; key: string; at: number; post: BotPost };
 
 const timelineRowAt = (r: Row): number => (r.kind === "steps" ? (r.tools.find((t) => t.at > 0)?.at ?? 0) : r.m.at);
 const timelineRowKey = (r: Row): string => `row:${r.kind === "steps" ? r.id : r.m.id}`;
 
-/** Merges coordinator chat rows and channel thread cards chronologically ascending by `at`, preserving relative order on ties. */
-export function buildChannelTimeline(coordRows: Row[], threads: ChannelThreadItem[]): ChannelTimelineEntry[] {
+/** Merges coordinator chat rows, channel thread cards, and bot posts chronologically ascending by `at`, suppressing unpinned archived threads owned by bot posts. */
+export function buildChannelTimeline(
+  coordRows: Row[],
+  threads: ChannelThreadItem[],
+  botPosts: BotPost[] = [],
+): ChannelTimelineEntry[] {
+  const botOwnedSessionIds = new Set(
+    botPosts.map((p) => p.threadSessionId).filter((id): id is string => Boolean(id)),
+  );
   const entries: { entry: ChannelTimelineEntry; order: number }[] = [];
   let order = 0;
   let lastRowAt = 0;
@@ -216,8 +326,17 @@ export function buildChannelTimeline(coordRows: Row[], threads: ChannelThreadIte
     });
   }
   for (const item of threads) {
+    if (item.kind === "archived" && !item.pinned && botOwnedSessionIds.has(item.conversation.sessionId)) {
+      continue;
+    }
     entries.push({
       entry: { kind: "thread", key: item.key, at: item.createdAt, item },
+      order: order++,
+    });
+  }
+  for (const post of botPosts) {
+    entries.push({
+      entry: { kind: "bot", key: `bot:${post.id}`, at: post.startedAt, post },
       order: order++,
     });
   }
@@ -225,13 +344,14 @@ export function buildChannelTimeline(coordRows: Row[], threads: ChannelThreadIte
   return entries.map((e) => e.entry);
 }
 
-/** Rollup status badges for one channel across live/archived threads and the channel's coordinator. */
+/** Rollup status badges for one channel across live/archived threads, the channel's coordinator, and unread bot alerts. */
 export function channelBadges(
   channelId: string,
   sessions: Session[],
   conversations: Conversation[],
   state: ChannelsState | null,
   workspaceDir: string,
+  botPosts?: BotPost[] | null,
 ): ChannelBadges {
   const items = buildChannelThreads(channelId, sessions, conversations, state, workspaceDir);
   let waiting = false;
@@ -253,7 +373,16 @@ export function channelBadges(
     if (coord.state === "waiting") waiting = true;
     if (coord.unread) unread = true;
   }
-  return { waiting, unread, activeCount, pinnedCount };
+  let botAlert = false;
+  if (botPosts?.length) {
+    for (const p of botPostsForChannel(botPosts, workspaceDir, channelId)) {
+      if (p.unread && (p.status === "attention" || p.status === "error")) {
+        unread = true;
+        botAlert = true;
+      }
+    }
+  }
+  return { waiting, unread, activeCount, pinnedCount, ...(botAlert ? { botAlert: true } : {}) };
 }
 
 function harnessForKindId(id: string): Harness {

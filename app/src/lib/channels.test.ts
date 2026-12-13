@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { ChannelsState, Conversation, Kind, Session, SwitchModelGroup } from "./api";
+import type { BotPost, ChannelsState, Conversation, Kind, ScheduledJob, Session, SwitchModelGroup } from "./api";
 import type { Row } from "./chatrows";
 import {
   GENERAL_CHANNEL,
   GENERAL_CHANNEL_ID,
+  botPostsForChannel,
   buildChannelThreads,
   buildChannelTimeline,
   buildModelMentions,
@@ -13,7 +14,10 @@ import {
   convPinned,
   coordinatorModelFor,
   findChannelCoordinator,
+  formatScheduleSummary,
   parseChannelMention,
+  sameDir,
+  schedulesForChannel,
   sessionChannelId,
   sessionPinned,
   workspaceSessions,
@@ -574,5 +578,207 @@ describe("buildModelMentions and parseChannelMention", () => {
       matched: false,
       prompt: "plain prompt with @opus in middle",
     });
+  });
+});
+
+const mkBotPost = (overrides: Partial<BotPost> = {}): BotPost => ({
+  id: "post_11111111",
+  workspace: "/w/repo",
+  channelId: "general",
+  jobId: "job_11111111",
+  jobName: "Nightly check",
+  actionKind: "shell",
+  status: "ok",
+  startedAt: 1_000,
+  endedAt: 1_500,
+  summary: "All tests passed",
+  ...overrides,
+});
+
+const mkSchedule = (overrides: Partial<ScheduledJob> = {}): ScheduledJob => ({
+  id: "job_11111111",
+  workspace: "/w/repo",
+  channelId: "general",
+  name: "Nightly check",
+  enabled: true,
+  schedule: { kind: "every", minutes: 30 },
+  action: { kind: "shell", command: "bun test" },
+  createdAt: 100,
+  updatedAt: 100,
+  ...overrides,
+});
+
+describe("sameDir, botPostsForChannel, and schedulesForChannel", () => {
+  test("sameDir normalizes trailing slashes, extra slashes, dots, and macOS /private prefixes", () => {
+    expect(sameDir("/w/repo/", "/w/repo")).toBe(true);
+    expect(sameDir("/w//repo/./", "/w/other/../repo")).toBe(true);
+    expect(sameDir("/private/tmp/repo/", "/tmp/repo")).toBe(true);
+    expect(sameDir("/private/var/folders/x", "/var/folders/x/")).toBe(true);
+    expect(sameDir("/w/repo", "/w/other")).toBe(false);
+    expect(sameDir("", "/w/repo")).toBe(false);
+  });
+
+  test("botPostsForChannel filters by workspace + channelId and sorts ascending by startedAt", () => {
+    expect(botPostsForChannel(null, "/w/repo", "general")).toEqual([]);
+    expect(botPostsForChannel(undefined, "/w/repo", "general")).toEqual([]);
+
+    const pLate = mkBotPost({ id: "post_late", startedAt: 300, workspace: "/w/repo/", channelId: "general" });
+    const pEarly = mkBotPost({ id: "post_early", startedAt: 100, workspace: "/w/repo", channelId: "general" });
+    const pOtherCh = mkBotPost({ id: "post_ch", startedAt: 200, workspace: "/w/repo", channelId: "ch_bugs" });
+    const pOtherWs = mkBotPost({ id: "post_ws", startedAt: 50, workspace: "/w/other", channelId: "general" });
+
+    expect(botPostsForChannel([pLate, pOtherCh, pEarly, pOtherWs], "/w/repo", "general").map((p) => p.id)).toEqual([
+      "post_early",
+      "post_late",
+    ]);
+  });
+
+  test("schedulesForChannel filters by normalized workspace and channelId", () => {
+    expect(schedulesForChannel(null, "/w/repo", "general")).toEqual([]);
+    const j1 = mkSchedule({ id: "job_1", workspace: "/w/repo/", channelId: "ch_bugs" });
+    const j2 = mkSchedule({ id: "job_2", workspace: "/w/repo", channelId: "general" });
+    const j3 = mkSchedule({ id: "job_3", workspace: "/w/other", channelId: "ch_bugs" });
+    expect(schedulesForChannel([j1, j2, j3], "/w/repo", "ch_bugs").map((j) => j.id)).toEqual(["job_1"]);
+  });
+});
+
+describe("buildChannelTimeline with bot posts", () => {
+  test("interleaves bot posts chronologically and suppresses unpinned archived bot-owned threads while keeping live and pinned threads", () => {
+    const r1: Row = { kind: "message", m: { id: "u1", at: 100, role: "user", text: "status?" } };
+    const r2: Row = { kind: "message", m: { id: "a1", at: 400, role: "assistant", text: "checked" } };
+
+    const botUnpinned = mkBotPost({
+      id: "post_ai_1",
+      actionKind: "prompt",
+      status: "ok",
+      startedAt: 200,
+      threadSessionId: "sess-bot-unpinned",
+    });
+    const botPinned = mkBotPost({
+      id: "post_ai_2",
+      actionKind: "prompt",
+      status: "attention",
+      unread: true,
+      startedAt: 250,
+      threadSessionId: "sess-bot-pinned",
+    });
+    const botLive = mkBotPost({
+      id: "post_ai_3",
+      actionKind: "prompt",
+      status: "ok",
+      startedAt: 350,
+      threadSessionId: "sess-bot-live",
+    });
+
+    const tSuppressed: ChannelThreadItem = {
+      kind: "archived",
+      key: "archived:sess-bot-unpinned",
+      channelId: "general",
+      pinned: false,
+      createdAt: 210,
+      updatedAt: 220,
+      title: "Bot unpinned thread",
+      conversation: mkConv({ sessionId: "sess-bot-unpinned", createdAt: 210, updatedAt: 220 }),
+    };
+    const tPinned: ChannelThreadItem = {
+      kind: "archived",
+      key: "archived:sess-bot-pinned",
+      channelId: "general",
+      pinned: true,
+      createdAt: 260,
+      updatedAt: 270,
+      title: "Bot pinned thread",
+      conversation: mkConv({ sessionId: "sess-bot-pinned", pinned: true, createdAt: 260, updatedAt: 270 }),
+    };
+    const tLive: ChannelThreadItem = {
+      kind: "live",
+      key: "live:bot-live",
+      channelId: "general",
+      pinned: false,
+      createdAt: 360,
+      updatedAt: 370,
+      title: "Bot live thread",
+      session: mkSession({ name: "bot-live", sessionId: "sess-bot-live", created: 0.36, updatedAt: 370 }),
+    };
+    const tRegular: ChannelThreadItem = {
+      kind: "archived",
+      key: "archived:sess-regular",
+      channelId: "general",
+      pinned: false,
+      createdAt: 300,
+      updatedAt: 310,
+      title: "Regular thread",
+      conversation: mkConv({ sessionId: "sess-regular", createdAt: 300, updatedAt: 310 }),
+    };
+
+    const timeline = buildChannelTimeline(
+      [r1, r2],
+      [tSuppressed, tPinned, tLive, tRegular],
+      [botUnpinned, botPinned, botLive],
+    );
+    expect(timeline.map((e) => [e.kind, e.at, e.key])).toEqual([
+      ["row", 100, "row:u1"],
+      ["bot", 200, "bot:post_ai_1"],
+      ["bot", 250, "bot:post_ai_2"],
+      ["thread", 260, "archived:sess-bot-pinned"],
+      ["thread", 300, "archived:sess-regular"],
+      ["bot", 350, "bot:post_ai_3"],
+      ["thread", 360, "live:bot-live"],
+      ["row", 400, "row:a1"],
+    ]);
+  });
+});
+
+describe("channelBadges quiet-when-green bot post rollup", () => {
+  test("ok, running, and seen error/attention bot posts stay quiet; unread attention/error sets unread and botAlert", () => {
+    const okPost = mkBotPost({ id: "post_ok", status: "ok", unread: true as unknown as undefined });
+    const runningPost = mkBotPost({ id: "post_run", status: "running", unread: true as unknown as undefined });
+    const seenError = mkBotPost({ id: "post_seen", status: "error", seenAt: 500 });
+    const otherChErr = mkBotPost({ id: "post_other", channelId: "ch_other", status: "error", unread: true });
+
+    const quiet = channelBadges("general", [], [], null, "/w/repo", [okPost, runningPost, seenError, otherChErr]);
+    expect(quiet.unread).toBe(false);
+    expect(Boolean(quiet.botAlert)).toBe(false);
+
+    const attnPost = mkBotPost({ id: "post_attn", status: "attention", unread: true, workspace: "/w/repo/" });
+    const withAttn = channelBadges("general", [], [], null, "/w/repo", [okPost, attnPost]);
+    expect(withAttn).toEqual({
+      waiting: false,
+      unread: true,
+      activeCount: 0,
+      pinnedCount: 0,
+      botAlert: true,
+    });
+
+    const errPost = mkBotPost({ id: "post_err", status: "error", unread: true });
+    const withErr = channelBadges("general", [], [], null, "/w/repo", [errPost]);
+    expect(withErr).toEqual({
+      waiting: false,
+      unread: true,
+      activeCount: 0,
+      pinnedCount: 0,
+      botAlert: true,
+    });
+  });
+});
+
+describe("formatScheduleSummary", () => {
+  const now = new Date(2026, 11, 13, 10, 0).getTime();
+
+  test("formats every, cron, and at schedules cleanly", () => {
+    expect(formatScheduleSummary({ kind: "every", minutes: 30 }, now)).toBe("Every 30m");
+    expect(formatScheduleSummary({ kind: "every", minutes: 90 }, now)).toBe("Every 90m");
+    expect(formatScheduleSummary({ kind: "every", minutes: 120 }, now)).toBe("Every 2h");
+    expect(formatScheduleSummary({ kind: "every", minutes: 1440 }, now)).toBe("Every 1d");
+
+    expect(formatScheduleSummary({ kind: "cron", expr: "0 9 * * *" }, now)).toBe("Daily 09:00");
+    expect(formatScheduleSummary({ kind: "cron", expr: "30 9 * * 1-5" }, now)).toBe("Weekdays 09:30");
+    expect(formatScheduleSummary({ kind: "cron", expr: "15 * * * *" }, now)).toBe("Hourly :15");
+    expect(formatScheduleSummary({ kind: "cron", expr: "0  */2  *  *  1" }, now)).toBe("Cron: 0 */2 * * 1");
+
+    const sameDay = new Date(2026, 11, 13, 17, 5).getTime();
+    const otherDay = new Date(2026, 11, 15, 9, 0).getTime();
+    expect(formatScheduleSummary({ kind: "at", at: sameDay }, now)).toBe("Once 17:05");
+    expect(formatScheduleSummary({ kind: "at", at: otherDay }, now)).toBe("Once Dec 15 09:00");
   });
 });

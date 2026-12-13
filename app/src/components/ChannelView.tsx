@@ -184,7 +184,11 @@ export function filterTimelineEntries(entries: ChannelTimelineEntry[], rawQuery:
   const q = rawQuery.trim().toLowerCase();
   if (!q) return entries;
   return entries.filter((entry) =>
-    entry.kind === "thread" ? matchesChannelSearch(entry.item, q) : matchesTimelineRow(entry.row, q),
+    entry.kind === "thread"
+      ? matchesChannelSearch(entry.item, q)
+      : entry.kind === "row"
+        ? matchesTimelineRow(entry.row, q)
+        : false,
   );
 }
 
@@ -1034,6 +1038,8 @@ export function ChannelView(props: {
                     </Fragment>
                   );
                 }
+
+                if (entry.kind !== "thread") return null;
 
                 const item = entry.item;
                 const stamp = item.createdAt > 0 ? item.createdAt : item.updatedAt;

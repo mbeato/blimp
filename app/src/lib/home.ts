@@ -2,8 +2,8 @@
 // you, Finished and not read, Working, Stopped by a limit, and the rest as "other". Which heading, and the words, are
 // the inbox's rules (lib/inbox.ts), but for a turn that stopped on a usage limit: it waits for the reset, not for you.
 
-import type { ChannelsState, Session } from "./api";
-import { channelsForWorkspace, GENERAL_CHANNEL_ID } from "./channels";
+import type { BotPost, ChannelsState, Session } from "./api";
+import { channelsForWorkspace, GENERAL_CHANNEL_ID, normalizeDir, sameDir } from "./channels";
 import { baseName } from "./files";
 import { newestFirst, oldestFirst, sessionLine, unreadDone, waitingLine, type InboxLine } from "./inbox";
 import { sessionTitle } from "./sessions";
@@ -17,7 +17,42 @@ export type HomeServer = {
   status: string;
   sessions: Session[] | null;
   channels?: ChannelsState | null;
+  botPosts?: BotPost[] | null;
 };
+
+function workspaceChannelLabel(
+  workspace: string,
+  channelId: string,
+  channels?: ChannelsState | null,
+  homeDir?: string,
+): { channelName: string; workspaceName: string; where: string } {
+  let channelName = channelId === GENERAL_CHANNEL_ID ? "general" : channelId;
+  if (channelId !== GENERAL_CHANNEL_ID && channels?.workspaces) {
+    const direct = channelsForWorkspace(channels, workspace).find((c) => c.id === channelId)?.name;
+    if (direct) {
+      channelName = direct;
+    } else {
+      for (const [ws, entry] of Object.entries(channels.workspaces)) {
+        if (!sameDir(ws, workspace)) continue;
+        const found = entry?.channels?.find((c) => c.id === channelId)?.name;
+        if (found) {
+          channelName = found;
+          break;
+        }
+      }
+    }
+  }
+  const normWs = normalizeDir(workspace) || workspace;
+  const workspaceName =
+    homeDir && sameDir(workspace, homeDir)
+      ? "~"
+      : baseName(normWs) || normWs;
+  return {
+    channelName,
+    workspaceName,
+    where: `${workspaceName} · #${channelName}`,
+  };
+}
 
 /** Formats a channel coordinator's workspace + `#channel` label and clean title for Home rows and notifications. */
 export function coordinatorLabel(
@@ -25,25 +60,52 @@ export function coordinatorLabel(
   channels?: ChannelsState | null,
   homeDir?: string,
 ): { channelName: string; workspaceName: string; where: string; title: string } {
-  const channelName =
-    channelsForWorkspace(channels ?? null, coordinator.workspace).find((c) => c.id === coordinator.channelId)?.name ??
-    (coordinator.channelId === GENERAL_CHANNEL_ID ? "general" : coordinator.channelId);
-  const workspaceName =
-    homeDir && coordinator.workspace === homeDir
-      ? "~"
-      : baseName(coordinator.workspace) || coordinator.workspace;
+  const { channelName, workspaceName, where } = workspaceChannelLabel(
+    coordinator.workspace,
+    coordinator.channelId,
+    channels,
+    homeDir,
+  );
   return {
     channelName,
     workspaceName,
-    where: `${workspaceName} · #${channelName}`,
+    where,
     title: `#${channelName} coordinator`,
+  };
+}
+
+/** Formats a scheduled-job bot post's workspace + `#channel` label and title for Home alerts and notifications. */
+export function botPostLabel(
+  post: BotPost,
+  channels?: ChannelsState | null,
+  homeDir?: string,
+): { channelName: string; workspaceName: string; where: string; title: string } {
+  const { channelName, workspaceName, where } = workspaceChannelLabel(
+    post.workspace,
+    post.channelId,
+    channels,
+    homeDir,
+  );
+  return {
+    channelName,
+    workspaceName,
+    where,
+    title: post.jobName || "Scheduled job",
   };
 }
 
 // id: "<server key>/<session name>", so two servers' sessions never clash. where: "blimp · eng-4012", with the server's
 // name after it when there is more than one server.
 export type HomeLine = InboxLine & { server: string; name: string; session: Session; where: string };
-export type Home = { needs: HomeLine[]; done: HomeLine[]; working: HomeLine[]; limited: HomeLine[]; other: HomeLine[] };
+export type HomeBotAlert = { id: string; server: string; post: BotPost; title: string; line: string; where: string; at: number };
+export type Home = {
+  needs: HomeLine[];
+  done: HomeLine[];
+  working: HomeLine[];
+  limited: HomeLine[];
+  other: HomeLine[];
+  alerts: HomeBotAlert[];
+};
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -63,7 +125,7 @@ export function limitWords({ until }: { until?: number }, now: number): string {
 
 // Only connected servers count: an offline server's last list may be long out of date (as the Dock badge reasons).
 export function home(servers: HomeServer[], now: number): Home {
-  const out: Home = { needs: [], done: [], working: [], limited: [], other: [] };
+  const out: Home = { needs: [], done: [], working: [], limited: [], other: [], alerts: [] };
   const named = servers.length > 1;
   for (const srv of servers) {
     if (srv.status !== "connected") continue;
@@ -86,6 +148,19 @@ export function home(servers: HomeServer[], now: number): Home {
       else if (s.state === "working") out.working.push(line(sessionLine(s)));
       else out.other.push(line(sessionLine(s)));
     }
+    for (const p of srv.botPosts ?? []) {
+      if (!p.unread || (p.status !== "attention" && p.status !== "error")) continue;
+      const label = botPostLabel(p, srv.channels, srv.home);
+      out.alerts.push({
+        id: `${srv.key}/bot/${p.id}`,
+        server: srv.key,
+        post: p,
+        title: label.title,
+        line: p.summary,
+        where: label.where + (named ? ` · ${srv.name}` : ""),
+        at: p.endedAt ?? p.startedAt,
+      });
+    }
   }
   oldestFirst(out.needs);
   newestFirst(out.done);
@@ -93,5 +168,6 @@ export function home(servers: HomeServer[], now: number): Home {
   // soonest reset first, those with no time last (stable: ties keep the list's order)
   out.limited.sort((a, b) => (a.session.limit?.until ?? Infinity) - (b.session.limit?.until ?? Infinity));
   newestFirst(out.other);
+  out.alerts.sort((a, b) => b.at - a.at || b.post.startedAt - a.post.startedAt || a.id.localeCompare(b.id));
   return out;
 }

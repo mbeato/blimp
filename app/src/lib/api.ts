@@ -223,6 +223,64 @@ export type ChannelsState = {
   coordinators?: Record<string, CoordinatorMeta>;
 };
 
+export type JobSchedule =
+  | { kind: "every"; minutes: number }
+  | { kind: "cron"; expr: string }
+  | { kind: "at"; at: number };
+
+export type JobAction =
+  | { kind: "shell"; command: string }
+  | {
+      kind: "prompt";
+      prompt: string;
+      harnessKind: string;
+      model?: string;
+      effort?: string;
+      mode: "fresh" | "reuse";
+      permission: "readonly" | "worker";
+    };
+
+export type JobStatus = "running" | "ok" | "attention" | "error";
+
+export type ScheduledJob = {
+  id: string;
+  workspace: string;
+  channelId: string;
+  name: string;
+  enabled: boolean;
+  schedule: JobSchedule;
+  action: JobAction;
+  threadSessionId?: string;
+  threadHarness?: Harness;
+  createdAt: number;
+  updatedAt: number;
+  lastRunAt?: number;
+  lastStatus?: JobStatus;
+  nextRunAt?: number;
+};
+
+export type BotPost = {
+  id: string;
+  workspace: string;
+  channelId: string;
+  jobId: string;
+  jobName: string;
+  actionKind: "shell" | "prompt";
+  status: JobStatus;
+  startedAt: number;
+  endedAt?: number;
+  summary: string;
+  command?: string;
+  output?: string;
+  exitCode?: number;
+  threadSessionId?: string;
+  threadHarness?: Harness;
+  unread?: true;
+  seenAt?: number;
+};
+
+export type SchedulesSnapshot = { schedules: ScheduledJob[]; runningIds: string[] };
+
 export type Conversation = {
   sessionId: string;
   title: string;
@@ -512,6 +570,54 @@ export class Api {
       }),
       headers: { "Content-Type": "application/json" },
     });
+  }
+
+  schedules(dir?: string, channelId?: string): Promise<SchedulesSnapshot> {
+    return this.json<SchedulesSnapshot>("/schedules", { query: { dir, channelId } });
+  }
+
+  createSchedule(body: {
+    dir: string;
+    channelId: string;
+    name: string;
+    enabled?: boolean;
+    schedule: JobSchedule;
+    action: JobAction;
+  }): Promise<ScheduledJob> {
+    return this.post<ScheduledJob>("/schedules", body);
+  }
+
+  updateSchedule(
+    id: string,
+    patch: { name?: string; enabled?: boolean; channelId?: string; schedule?: JobSchedule; action?: JobAction },
+  ): Promise<ScheduledJob> {
+    return this.json<ScheduledJob>(`/schedules/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  async deleteSchedule(id: string): Promise<void> {
+    await this.req(`/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  runSchedule(id: string): Promise<{ post: BotPost }> {
+    return this.json<{ post: BotPost }>(`/schedules/${encodeURIComponent(id)}/run`, { method: "POST" });
+  }
+
+  botPosts(opts?: { dir?: string; channelId?: string; limit?: number }): Promise<{ posts: BotPost[] }> {
+    return this.json<{ posts: BotPost[] }>("/bot-posts", {
+      query: opts ? { dir: opts.dir, channelId: opts.channelId, limit: opts.limit } : undefined,
+    });
+  }
+
+  markBotPostsSeen(body: { dir?: string; channelId?: string; ids?: string[] }): Promise<{ count: number }> {
+    return this.post<{ count: number }>("/bot-posts/seen", body);
+  }
+
+  async deleteBotPost(id: string): Promise<void> {
+    await this.req(`/bot-posts/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 
   async setMarker(key: string, marker: Marker) {

@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
-import type { Session } from "./api";
+import type { BotPost, Session } from "./api";
 import {
+  BotPostWatcher,
   dispatchDesktopNotification,
   dispatchNotificationAction,
   registerNotificationClick,
   toMarkSeen,
   WaitWatcher,
+  type BotPostFocus,
   type Focus,
 } from "./waiting";
 
@@ -240,4 +242,131 @@ test("browser notification onclick focuses window, invokes onClick, and guards m
   created[0].onclick?.call(created[0] as unknown as Notification, new Event("click"));
   expect(focused).toBe(1);
   expect(picked).toBe(1);
+});
+
+const mkBotPost = (overrides: Partial<BotPost> = {}): BotPost => ({
+  id: "post_11111111",
+  workspace: "/home/u/repo",
+  channelId: "general",
+  jobId: "job_11111111",
+  jobName: "Nightly tests",
+  actionKind: "shell",
+  status: "ok",
+  startedAt: 1000,
+  endedAt: 2000,
+  summary: "All good",
+  ...overrides,
+});
+
+test("BotPostWatcher seeds first non-null snapshot without notifying, skips null, and notifies on new attention/error posts", () => {
+  const calls: { title: string; body: string; id: { session: string; wait: string }; onClick?: () => void }[] = [];
+  const picked: [string, string, string][] = [];
+  let focus: BotPostFocus = { focused: false, viewingChannels: [] };
+  const watcher = new BotPostWatcher(
+    (title, body, id, onClick) => calls.push({ title, body, id, onClick }),
+    () => focus,
+    (srv, ws, ch) => picked.push([srv, ws, ch]),
+  );
+
+  const channels = {
+    workspaces: {
+      "/home/u/repo": { channels: [{ id: "ch_bugs", name: "bugs", createdAt: 1 }] },
+    },
+    bindings: {},
+  };
+
+  // Before first bot-posts frame (null): must not seed empty state!
+  watcher.update("srv", "/home/u", null, undefined, channels);
+  // First real snapshot already has an unread error from before launch -> seeded silently.
+  const oldErr = mkBotPost({ id: "post_old", status: "error", unread: true, summary: "Old failure" });
+  const running = mkBotPost({ id: "post_run", status: "running", channelId: "ch_bugs", jobName: "Audit", summary: "Running" });
+  watcher.update("srv", "/home/u", [oldErr, running], undefined, channels);
+  expect(calls).toEqual([]);
+
+  // Ok post never notifies; running -> attention notifies once and wires onPickChannel
+  const okPost = mkBotPost({ id: "post_ok", status: "ok", summary: "Clean" });
+  const attnNow = mkBotPost({
+    id: "post_run",
+    status: "attention",
+    unread: true,
+    channelId: "ch_bugs",
+    jobName: "Audit",
+    summary: "Found 2 stale flags",
+    endedAt: 3500,
+  });
+  watcher.update("srv", "/home/u", [oldErr, okPost, attnNow], undefined, channels);
+  watcher.update("srv", "/home/u", [oldErr, okPost, attnNow], undefined, channels);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].title).toBe("Audit needs a look");
+  expect(calls[0].body).toBe("repo · #bugs — Found 2 stale flags");
+  expect(calls[0].id).toEqual({ session: "srv/bot/post_run", wait: "srv/bot/post_run/3500" });
+
+  calls[0].onClick?.();
+  expect(picked).toEqual([["srv", "/home/u/repo", "ch_bugs"]]);
+
+  // New failed post with multi-server name
+  const newErr = mkBotPost({
+    id: "post_new_err",
+    status: "error",
+    unread: true,
+    jobName: "Build",
+    summary: "exit 1",
+    endedAt: 5000,
+  });
+  watcher.update("srv", "/home/u", [oldErr, okPost, attnNow, newErr], "Lab", channels);
+  expect(calls).toHaveLength(2);
+  expect(calls[1].title).toBe("Build failed");
+  expect(calls[1].body).toBe("Lab · repo · #general — exit 1");
+
+  // Seen error post (no unread) does not notify
+  const seenErr = mkBotPost({ id: "post_seen_err", status: "error", summary: "Already read" });
+  watcher.update("srv", "/home/u", [oldErr, okPost, attnNow, newErr, seenErr], "Lab", channels);
+  expect(calls).toHaveLength(2);
+});
+
+test("BotPostWatcher suppresses notifications when focused on the post's channel via sameDir normalization", () => {
+  const calls: string[] = [];
+  let focus: BotPostFocus = { focused: true, viewingChannels: ["srv//tmp/repo/#ch_bugs"] };
+  const watcher = new BotPostWatcher(
+    (title) => calls.push(title),
+    () => focus,
+  );
+  watcher.update("srv", "/home/u", []);
+
+  // Post arrives on canonical /private/tmp/repo matching viewingChannels /tmp/repo/ while focused
+  const suppressed = mkBotPost({
+    id: "post_sup",
+    workspace: "/private/tmp/repo",
+    channelId: "ch_bugs",
+    status: "error",
+    unread: true,
+    jobName: "Suppressed job",
+  });
+  watcher.update("srv", "/home/u", [suppressed]);
+  expect(calls).toEqual([]);
+
+  // Different channel while focused -> notifies
+  const otherCh = mkBotPost({
+    id: "post_other_ch",
+    workspace: "/private/tmp/repo",
+    channelId: "general",
+    status: "error",
+    unread: true,
+    jobName: "Other channel job",
+  });
+  watcher.update("srv", "/home/u", [suppressed, otherCh]);
+  expect(calls).toEqual(["Other channel job failed"]);
+
+  // Window unfocused while on ch_bugs -> notifies for new failure
+  focus = { focused: false, viewingChannels: ["srv//tmp/repo/#ch_bugs"] };
+  const unfocused = mkBotPost({
+    id: "post_unfocused",
+    workspace: "/private/tmp/repo",
+    channelId: "ch_bugs",
+    status: "attention",
+    unread: true,
+    jobName: "Unfocused job",
+  });
+  watcher.update("srv", "/home/u", [suppressed, otherCh, unfocused]);
+  expect(calls).toEqual(["Other channel job failed", "Unfocused job needs a look"]);
 });

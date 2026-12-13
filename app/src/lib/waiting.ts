@@ -1,8 +1,9 @@
 // Mac notifications and the Dock badge for sessions that start waiting for you.
 
 import { inTauri } from "./connection";
-import type { ChannelsState, Session } from "./api";
-import { coordinatorLabel } from "./home";
+import type { BotPost, ChannelsState, Session } from "./api";
+import { sameDir } from "./channels";
+import { botPostLabel, coordinatorLabel } from "./home";
 import { claimNotice } from "./place";
 import { tildify } from "./sessions";
 
@@ -42,6 +43,71 @@ export class WaitWatcher {
       const body = name ? `${name} · ${where}` : where;
       const onClick = this.onPick ? () => this.onPick!(server, s.name) : undefined;
       this.notify(title, body, { session, wait: `${session}/${s.stateSince ?? s.updatedAt ?? Date.now()}` }, onClick);
+    }
+  }
+}
+
+export type BotPostFocus = { focused: boolean; viewingChannels: string[] };
+
+function isViewingChannel(focus: BotPostFocus, server: string, workspace: string, channelId: string): boolean {
+  if (!focus.focused) return false;
+  for (const entry of focus.viewingChannels) {
+    const hash = entry.lastIndexOf("#");
+    if (hash <= 0) continue;
+    if (entry.slice(hash + 1) !== channelId) continue;
+    const prefix = entry.slice(0, hash);
+    if (!prefix.startsWith(server)) continue;
+    const rest = prefix.slice(server.length);
+    if (!rest.startsWith("/")) continue;
+    const dirPart = workspace.startsWith("/") ? rest : rest.slice(1);
+    if (sameDir(dirPart, workspace)) return true;
+  }
+  return false;
+}
+
+/**
+ * Watches scheduled-job bot posts per server and fires clickable notifications ONLY for newly arrived
+ * (or transitioned-from-running) unread `attention` / `error` posts, keeping green `ok` posts silent.
+ */
+export class BotPostWatcher {
+  private seen = new Map<string, Set<string>>();
+
+  constructor(
+    private notify: NotifyFn,
+    private focus: () => BotPostFocus,
+    private onPickChannel?: (server: string, workspace: string, channelId: string) => void,
+  ) {}
+
+  update(
+    server: string,
+    home: string,
+    posts: BotPost[] | null | undefined,
+    name?: string,
+    channels?: ChannelsState | null,
+  ) {
+    if (!posts) return;
+    const prev = this.seen.get(server);
+    const next = new Set(posts.map((p) => `${p.id}:${p.status}`));
+    this.seen.set(server, next);
+    if (!prev) return;
+    const f = this.focus();
+    for (const p of posts) {
+      const key = `${p.id}:${p.status}`;
+      if (prev.has(key)) continue;
+      if (!p.unread || (p.status !== "attention" && p.status !== "error")) continue;
+      if (isViewingChannel(f, server, p.workspace, p.channelId)) continue;
+      const label = botPostLabel(p, channels, home);
+      const where = name ? `${name} · ${label.where}` : label.where;
+      const summary = p.summary.trim();
+      const title = p.status === "error" ? `${label.title} failed` : `${label.title} needs a look`;
+      const body = summary ? `${where} — ${summary}` : where;
+      const onClick = this.onPickChannel ? () => this.onPickChannel!(server, p.workspace, p.channelId) : undefined;
+      this.notify(
+        title,
+        body,
+        { session: `${server}/bot/${p.id}`, wait: `${server}/bot/${p.id}/${p.endedAt ?? p.startedAt}` },
+        onClick,
+      );
     }
   }
 }
