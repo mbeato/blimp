@@ -119,6 +119,17 @@ export function planCoordinatorSend(opts: {
   return { kind: "wake", resetEndedSocket: opts.chatSliceEnded };
 }
 
+/** Checks whether an async channel operation was invalidated by unmount or channel/workspace/link switch. */
+export function isChannelContextStale(opts: {
+  mounted: boolean;
+  currentKey: string;
+  requestKey: string;
+  currentGen: number;
+  requestGen: number;
+}): boolean {
+  return !opts.mounted || opts.currentKey !== opts.requestKey || opts.currentGen !== opts.requestGen;
+}
+
 /** Human status label for the channel coordinator top-bar pill. */
 export function coordinatorStatusLabel(
   coordSession: Pick<Session, "state"> | null | undefined,
@@ -267,7 +278,8 @@ export function ChannelView(props: {
 
   const clientRef = useRef<ChatClient | null>(null);
   const asleepFetchReqRef = useRef(0);
-  const wakeReqRef = useRef(0);
+  const channelContextGenRef = useRef(0);
+  const inFlightWakesRef = useRef(0);
   const dispatchedPendingRef = useRef(new Set<string>());
   const prevActiveCoordRef = useRef<{ key: string; name: string | null }>({ key: fetchKey, name: null });
   const pendingCoordSendsRef = useRef(pendingCoordSends);
@@ -333,6 +345,7 @@ export function ChannelView(props: {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      channelContextGenRef.current += 1;
     };
   }, []);
 
@@ -346,7 +359,8 @@ export function ChannelView(props: {
   // Invalidate in-flight fetches/wakes and reset live coordinator state on channel, workspace, or link change.
   useEffect(() => {
     asleepFetchReqRef.current += 1;
-    wakeReqRef.current += 1;
+    channelContextGenRef.current += 1;
+    inFlightWakesRef.current = 0;
     setWakingKey(null);
     setWokenCoord(null);
     setPendingCoordSends([]);
@@ -707,8 +721,6 @@ export function ChannelView(props: {
     const reqLinkId = props.link.id;
     const reqChannelId = props.channel.id;
     const reqDir = props.dir;
-    const reqId = ++wakeReqRef.current;
-    const isStale = () => !mountedRef.current || fetchKeyRef.current !== reqKey || wakeReqRef.current !== reqId;
 
     const plan = planCoordinatorSend({
       activeCoordName,
@@ -733,10 +745,33 @@ export function ChannelView(props: {
       return;
     }
 
+    // Track channel-context generation (incremented only on channel/workspace/link switch or unmount)
+    // so rapid consecutive sends in the same channel never invalidate each other's in-flight wake.
+    const reqGen = channelContextGenRef.current;
+    const isStale = () =>
+      isChannelContextStale({
+        mounted: mountedRef.current,
+        currentKey: fetchKeyRef.current,
+        requestKey: reqKey,
+        currentGen: channelContextGenRef.current,
+        requestGen: reqGen,
+      });
+
+    let wakeFinished = false;
+    const finishWake = () => {
+      if (wakeFinished) return;
+      wakeFinished = true;
+      if (!isStale()) {
+        inFlightWakesRef.current = Math.max(0, inFlightWakesRef.current - 1);
+      }
+    };
+
+    inFlightWakesRef.current += 1;
     setWakingKey(reqKey);
     try {
       const res = await api.wakeCoordinator(reqChannelId, reqDir);
       if (isStale()) return;
+      finishWake();
       setWokenCoord({ key: reqKey, name: res.name });
       if (chatSliceRef.current.key === reqKey && chatSliceRef.current.state.phase === "ended") {
         setChatSlice({ key: reqKey, state: initial });
@@ -749,12 +784,17 @@ export function ChannelView(props: {
       stickRef.current = true;
     } catch (e) {
       if (isStale()) return;
-      setWakingKey((prev) => (prev === reqKey ? null : prev));
+      finishWake();
+      if (inFlightWakesRef.current === 0 && !pendingCoordSendsRef.current.some((p) => p.key === reqKey)) {
+        setWakingKey((prev) => (prev === reqKey ? null : prev));
+      }
       if (e instanceof ApiError && e.status === 404) {
         setUnsupportedLinkId(reqLinkId);
         throw new Error("Channel coordinators aren't supported on this server. Send again to start a thread.");
       }
       throw e;
+    } finally {
+      finishWake();
     }
   };
 
@@ -766,16 +806,25 @@ export function ChannelView(props: {
       throw new Error(msg);
     }
     const reqKey = fetchKey;
+    const reqGen = channelContextGenRef.current;
     const reqLinkId = props.link.id;
     const reqChannelId = props.channel.id;
     const reqDir = props.dir;
+    const isStale = () =>
+      isChannelContextStale({
+        mounted: mountedRef.current,
+        currentKey: fetchKeyRef.current,
+        requestKey: reqKey,
+        currentGen: channelContextGenRef.current,
+        requestGen: reqGen,
+      });
     try {
       const res = await api.setCoordinatorModel(reqChannelId, reqDir, model);
-      if (!mountedRef.current || fetchKeyRef.current !== reqKey) return;
+      if (isStale()) return;
       setOptimisticModelSlice({ key: reqKey, model: res.model ?? null });
       setAsleepSlice((prev) => (prev && prev.key === reqKey ? { ...prev, model: res.model } : prev));
     } catch (e) {
-      if (!mountedRef.current || fetchKeyRef.current !== reqKey) return;
+      if (isStale()) return;
       if (e instanceof ApiError && e.status === 404) {
         setUnsupportedLinkId(reqLinkId);
         return;

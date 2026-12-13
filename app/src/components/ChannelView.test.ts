@@ -10,6 +10,7 @@ import {
   ChannelView,
   coordinatorStatusLabel,
   filterTimelineEntries,
+  isChannelContextStale,
   matchesChannelSearch,
   planCoordinatorSend,
   resolveEffectiveCoordinatorModel,
@@ -620,5 +621,50 @@ describe("coordinator state helpers", () => {
         chatSliceEnded: false,
       }),
     ).toEqual({ kind: "wake", resetEndedSocket: false });
+  });
+
+  test("isChannelContextStale preserves concurrent wakes in same channel and invalidates switches or unmount", () => {
+    const reqKey = "1\n/w/repo\nch_bugs";
+    const reqGen = 3;
+
+    // Concurrent send in the same channel leaves key and generation unchanged: neither wake invalidates the other.
+    expect(
+      isChannelContextStale({
+        mounted: true,
+        currentKey: reqKey,
+        requestKey: reqKey,
+        currentGen: reqGen,
+        requestGen: reqGen,
+      }),
+    ).toBe(false);
+
+    // Switching channels, switching away & back (incremented gen), or unmounting invalidates the stale wake.
+    expect(
+      isChannelContextStale({
+        mounted: true,
+        currentKey: "1\n/w/repo\ngeneral",
+        requestKey: reqKey,
+        currentGen: reqGen + 1,
+        requestGen: reqGen,
+      }),
+    ).toBe(true);
+    expect(
+      isChannelContextStale({
+        mounted: true,
+        currentKey: reqKey,
+        requestKey: reqKey,
+        currentGen: reqGen + 2,
+        requestGen: reqGen,
+      }),
+    ).toBe(true);
+    expect(
+      isChannelContextStale({
+        mounted: false,
+        currentKey: reqKey,
+        requestKey: reqKey,
+        currentGen: reqGen,
+        requestGen: reqGen,
+      }),
+    ).toBe(true);
   });
 });
