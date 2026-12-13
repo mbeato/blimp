@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { GENERAL_CHANNEL_ID } from "./channels";
 import { HttpError } from "./files";
 import { type Harness } from "./kinds";
+import { isValidModelId } from "./models";
 import { blimpDir, realDir } from "./sessions";
 
 export type JobSchedule =
@@ -95,6 +96,9 @@ const JOB_ID_RE = /^job_[0-9a-f]{8}$/;
 const POST_ID_RE = /^post_[0-9a-f]{8}$/;
 const CHANNEL_ID_RE = /^ch_[0-9a-f]{8}$/;
 const HARNESS_KIND_RE = /^[A-Za-z0-9_-]{1,40}$/;
+const EFFORT_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/;
+const MULTILINE_CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const VALID_STATUSES = new Set<JobStatus>(["running", "ok", "attention", "error"]);
 const VALID_HARNESSES = new Set<Harness>(["claude", "glm", "codex", "antigravity", "shell", "run", "custom"]);
@@ -129,9 +133,23 @@ function validateChannelId(channelId: unknown): string {
 
 function validateJobName(raw: unknown): string {
   if (typeof raw !== "string") throw new HttpError(400, "schedule name must be text");
+  if (CONTROL_CHARS_RE.test(raw)) throw new HttpError(400, "schedule name contains invalid control characters");
   const name = raw.trim();
   if (!name || name.length > 80) throw new HttpError(400, "schedule name must be 1 to 80 characters");
   return name;
+}
+
+function normalizeBodyText(raw: unknown, maxLen: number, label: string): string {
+  if (typeof raw !== "string") throw new HttpError(400, `${label} must be text`);
+  const normalized = raw.replace(/\r\n?/g, "\n");
+  if (MULTILINE_CONTROL_CHARS_RE.test(normalized)) {
+    throw new HttpError(400, `${label} contains invalid control characters`);
+  }
+  const trimmed = normalized.trim();
+  if (!trimmed || trimmed.length > maxLen) {
+    throw new HttpError(400, `${label} must be 1 to ${maxLen} characters`);
+  }
+  return trimmed;
 }
 
 // --- Cron engine ---
@@ -248,11 +266,23 @@ export function nextCronRun(expr: string, afterMs: number): number {
     const month = d.getMonth() + 1;
     if (!spec.months.has(month)) {
       const nextMonth = nextInSet(spec.months, month);
-      const target =
-        nextMonth !== undefined
-          ? new Date(year, nextMonth - 1, 1, 0, 0, 0, 0).getTime()
-          : new Date(year + 1, minInSet(spec.months) - 1, 1, 0, 0, 0, 0).getTime();
-      t = target > t ? target : t + 60_000;
+      const targetYear = nextMonth !== undefined ? year : year + 1;
+      const targetMonth = nextMonth !== undefined ? nextMonth : minInSet(spec.months);
+      let target = new Date(targetYear, targetMonth - 1, 1, 0, 0, 0, 0).getTime();
+      if (target > t) {
+        // Rewind across rare midnight non-whole-hour spring-forward gaps so the earliest minute of targetMonth is never skipped.
+        while (target - 60_000 > t) {
+          const prev = new Date(target - 60_000);
+          if (prev.getFullYear() === targetYear && prev.getMonth() + 1 === targetMonth) {
+            target -= 60_000;
+          } else {
+            break;
+          }
+        }
+        t = target;
+      } else {
+        t += 60_000;
+      }
       continue;
     }
 
@@ -260,7 +290,7 @@ export function nextCronRun(expr: string, afterMs: number): number {
     const dow = d.getDay();
     if (!dayMatches(spec, day, dow)) {
       const target = new Date(year, month - 1, day + 1, 0, 0, 0, 0).getTime();
-      t = target > t ? target : t + 60_000;
+      t = target > t && new Date(target).getTimezoneOffset() === d.getTimezoneOffset() ? target : t + 60_000;
       continue;
     }
 
@@ -271,7 +301,7 @@ export function nextCronRun(expr: string, afterMs: number): number {
         nextHour !== undefined
           ? new Date(year, month - 1, day, nextHour, 0, 0, 0).getTime()
           : new Date(year, month - 1, day + 1, 0, 0, 0, 0).getTime();
-      t = target > t ? target : t + 60_000;
+      t = target > t && new Date(target).getTimezoneOffset() === d.getTimezoneOffset() ? target : t + 60_000;
       continue;
     }
 
@@ -284,6 +314,7 @@ export function nextCronRun(expr: string, afterMs: number): number {
         const c = new Date(candidate);
         if (
           candidate > t &&
+          c.getTimezoneOffset() === d.getTimezoneOffset() &&
           c.getFullYear() === year &&
           c.getMonth() + 1 === month &&
           c.getDate() === day &&
@@ -295,11 +326,15 @@ export function nextCronRun(expr: string, afterMs: number): number {
           t += 60_000;
         }
       } else {
-        // Advance to end of the current clock hour so repeated fall-back hours are never skipped.
+        // Only jump to the next hour when offset is unchanged; otherwise step through non-whole-hour/fall-back transitions safely.
         const candidate = t + (60 - minute) * 60_000;
         const c = new Date(candidate);
-        const ch = c.getHours();
-        if (candidate > t && c.getMinutes() === 0 && (ch === hour || ch === (hour + 1) % 24)) {
+        if (
+          candidate > t &&
+          c.getTimezoneOffset() === d.getTimezoneOffset() &&
+          c.getMinutes() === 0 &&
+          c.getHours() === (hour + 1) % 24
+        ) {
           t = candidate;
         } else {
           t += 60_000;
@@ -342,6 +377,7 @@ export function validateSchedule(raw: unknown): JobSchedule {
   if (obj.kind === "cron") {
     if (typeof obj.expr !== "string") throw new HttpError(400, "cron expr must be text");
     parseCron(obj.expr);
+    nextCronRun(obj.expr, Date.now());
     return { kind: "cron", expr: obj.expr.trim().replace(/\s+/g, " ") };
   }
   if (obj.kind === "at") {
@@ -360,19 +396,11 @@ export function validateAction(raw: unknown): JobAction {
   }
   const obj = raw as Record<string, unknown>;
   if (obj.kind === "shell") {
-    if (typeof obj.command !== "string") throw new HttpError(400, "shell command must be text");
-    const command = obj.command.trim();
-    if (!command || command.length > 4000) {
-      throw new HttpError(400, "shell command must be 1 to 4000 characters");
-    }
+    const command = normalizeBodyText(obj.command, 4000, "shell command");
     return { kind: "shell", command };
   }
   if (obj.kind === "prompt") {
-    if (typeof obj.prompt !== "string") throw new HttpError(400, "prompt must be text");
-    const prompt = obj.prompt.trim();
-    if (!prompt || prompt.length > 16000) {
-      throw new HttpError(400, "prompt must be 1 to 16000 characters");
-    }
+    const prompt = normalizeBodyText(obj.prompt, 16000, "prompt");
     if (typeof obj.harnessKind !== "string") throw new HttpError(400, "harnessKind is required");
     const harnessKind = obj.harnessKind.trim();
     if (!harnessKind || FORBIDDEN_KEYS.has(harnessKind) || !HARNESS_KIND_RE.test(harnessKind)) {
@@ -381,14 +409,22 @@ export function validateAction(raw: unknown): JobAction {
     let model: string | undefined;
     if (obj.model !== undefined && obj.model !== null) {
       if (typeof obj.model !== "string") throw new HttpError(400, "model must be text");
+      if (CONTROL_CHARS_RE.test(obj.model)) throw new HttpError(400, "model contains invalid control characters");
       const trimmed = obj.model.trim();
-      if (trimmed) model = trimmed;
+      if (trimmed) {
+        if (!isValidModelId(trimmed)) throw new HttpError(400, "invalid model");
+        model = trimmed;
+      }
     }
     let effort: string | undefined;
     if (obj.effort !== undefined && obj.effort !== null) {
       if (typeof obj.effort !== "string") throw new HttpError(400, "effort must be text");
+      if (CONTROL_CHARS_RE.test(obj.effort)) throw new HttpError(400, "effort contains invalid control characters");
       const trimmed = obj.effort.trim();
-      if (trimmed) effort = trimmed;
+      if (trimmed) {
+        if (trimmed.startsWith("-") || !EFFORT_RE.test(trimmed)) throw new HttpError(400, "invalid effort");
+        effort = trimmed;
+      }
     }
     const mode = obj.mode === undefined ? "fresh" : obj.mode;
     if (mode !== "fresh" && mode !== "reuse") {
@@ -425,22 +461,22 @@ function sanitizeStoredJob(raw: unknown): ScheduledJob | undefined {
   ) {
     return undefined;
   }
-  if (typeof j.name !== "string") return undefined;
-  const name = j.name.trim();
-  if (!name || name.length > 80) return undefined;
   if (typeof j.enabled !== "boolean") return undefined;
   if (typeof j.createdAt !== "number" || !Number.isFinite(j.createdAt)) return undefined;
   if (typeof j.updatedAt !== "number" || !Number.isFinite(j.updatedAt)) return undefined;
 
+  let name: string;
   let schedule: JobSchedule;
   let action: JobAction;
   try {
+    name = validateJobName(j.name);
     schedule = validateSchedule(j.schedule);
     action = validateAction(j.action);
   } catch {
     return undefined;
   }
 
+  const canKeepThread = action.kind === "prompt" && action.mode === "reuse";
   return {
     id: j.id,
     workspace,
@@ -449,10 +485,14 @@ function sanitizeStoredJob(raw: unknown): ScheduledJob | undefined {
     enabled: j.enabled,
     schedule,
     action,
-    ...(typeof j.threadSessionId === "string" && j.threadSessionId.trim() && !FORBIDDEN_KEYS.has(j.threadSessionId)
+    ...(canKeepThread &&
+    typeof j.threadSessionId === "string" &&
+    j.threadSessionId.trim() &&
+    !CONTROL_CHARS_RE.test(j.threadSessionId) &&
+    !FORBIDDEN_KEYS.has(j.threadSessionId)
       ? { threadSessionId: j.threadSessionId }
       : {}),
-    ...(typeof j.threadHarness === "string" && VALID_HARNESSES.has(j.threadHarness as Harness)
+    ...(canKeepThread && typeof j.threadHarness === "string" && VALID_HARNESSES.has(j.threadHarness as Harness)
       ? { threadHarness: j.threadHarness as Harness }
       : {}),
     createdAt: j.createdAt,
@@ -585,13 +625,11 @@ export function updateSchedule(
   if (patch.schedule !== undefined) next.schedule = validateSchedule(patch.schedule);
   if (patch.action !== undefined) {
     next.action = validateAction(patch.action);
-    const toShell = cur.action.kind === "prompt" && next.action.kind === "shell";
-    const toFresh =
-      cur.action.kind === "prompt" &&
-      cur.action.mode === "reuse" &&
-      next.action.kind === "prompt" &&
-      next.action.mode === "fresh";
-    if (toShell || toFresh) {
+    if (
+      next.action.kind === "shell" ||
+      next.action.mode === "fresh" ||
+      (cur.action.kind === "prompt" && cur.action.harnessKind !== next.action.harnessKind)
+    ) {
       delete next.threadSessionId;
       delete next.threadHarness;
     }
@@ -603,6 +641,7 @@ export function updateSchedule(
     } else if (
       typeof patch.threadSessionId !== "string" ||
       !patch.threadSessionId.trim() ||
+      CONTROL_CHARS_RE.test(patch.threadSessionId) ||
       FORBIDDEN_KEYS.has(patch.threadSessionId)
     ) {
       throw new HttpError(400, "invalid threadSessionId");
@@ -618,6 +657,10 @@ export function updateSchedule(
     } else {
       next.threadHarness = patch.threadHarness;
     }
+  }
+  if (next.action.kind !== "prompt" || next.action.mode !== "reuse") {
+    delete next.threadSessionId;
+    delete next.threadHarness;
   }
   if (patch.lastRunAt !== undefined) {
     if (typeof patch.lastRunAt !== "number" || !Number.isFinite(patch.lastRunAt)) {

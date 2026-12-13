@@ -284,6 +284,30 @@ describe("cron parser and matcher", () => {
         }
       }
     });
+
+    // Pacific/Chatham non-whole-hour (45-min) DST transitions:
+    // Spring-forward: 2024-09-29 02:44 (+12:45) -> 03:45 (+13:45)
+    // Fall-back:      2024-04-07 03:44 (+13:45) -> 02:45 (+12:45)
+    withTz("Pacific/Chatham", () => {
+      const chathamSpring = Date.parse("2024-09-28T12:15:00Z"); // 01:00 (+12:45)
+      // 03:45 (+13:45) exists on 2024-09-29 even though 03:00..03:44 was skipped; must NOT jump to 04:00
+      expect(nextCronRun("45 3 * * *", chathamSpring)).toBe(Date.parse("2024-09-28T14:00:00Z"));
+
+      const chathamFall = Date.parse("2024-04-06T11:15:00Z"); // 01:00 (+13:45)
+      // 02:50 (+12:45) -> 0 3 * * * must hit 03:00 (+12:45), never jump backward to 03:00 (+13:45)
+      expect(nextCronRun("0 3 * * *", Date.parse("2024-04-06T14:05:00Z"))).toBe(Date.parse("2024-04-06T14:15:00Z"));
+
+      for (const expr of ["45 3 * * *", "0 3 * * *", "30 2 * * *", "50 2 * * *", "0 4 * * *", "*/15 * * * *"]) {
+        for (let offsetMin = 0; offsetMin < 5 * 60; offsetMin += 11) {
+          expect(nextCronRun(expr, chathamSpring + offsetMin * 60_000)).toBe(
+            bruteForceNextCron(expr, chathamSpring + offsetMin * 60_000),
+          );
+          expect(nextCronRun(expr, chathamFall + offsetMin * 60_000)).toBe(
+            bruteForceNextCron(expr, chathamFall + offsetMin * 60_000),
+          );
+        }
+      }
+    });
   });
 
   test("computeNextRun handles every, cron, and at (future vs past)", () => {
@@ -321,6 +345,8 @@ describe("validateSchedule and validateAction", () => {
       { kind: "every", minutes: 43201 },
       { kind: "every", minutes: "10" },
       { kind: "cron", expr: "bad cron" },
+      { kind: "cron", expr: "0 0 31 2 *" },
+      { kind: "cron", expr: "0 0 31 4,6,9,11 *" },
       { kind: "at", at: 0 },
       { kind: "at", at: -100 },
       { kind: "at", at: 100.5 },
@@ -335,6 +361,10 @@ describe("validateSchedule and validateAction", () => {
       kind: "shell",
       command: "git status",
     });
+    expect(validateAction({ kind: "shell", command: "echo a\r\n\techo b\r" })).toEqual({
+      kind: "shell",
+      command: "echo a\n\techo b",
+    });
     expect(validateAction({ kind: "shell", command: "x".repeat(4000) })).toEqual({
       kind: "shell",
       command: "x".repeat(4000),
@@ -343,12 +373,12 @@ describe("validateSchedule and validateAction", () => {
     expect(
       validateAction({
         kind: "prompt",
-        prompt: "  check CI  ",
+        prompt: "  line 1\r\n\tline 2\r  ",
         harnessKind: "claude",
       }),
     ).toEqual({
       kind: "prompt",
-      prompt: "check CI",
+      prompt: "line 1\n\tline 2",
       harnessKind: "claude",
       mode: "fresh",
       permission: "readonly",
@@ -359,8 +389,8 @@ describe("validateSchedule and validateAction", () => {
         kind: "prompt",
         prompt: "review PRs",
         harnessKind: "codex",
-        model: "  gpt-5  ",
-        effort: " high ",
+        model: "  claude-sonnet-4-5[1m]  ",
+        effort: " xhigh ",
         mode: "reuse",
         permission: "worker",
       }),
@@ -368,8 +398,8 @@ describe("validateSchedule and validateAction", () => {
       kind: "prompt",
       prompt: "review PRs",
       harnessKind: "codex",
-      model: "gpt-5",
-      effort: "high",
+      model: "claude-sonnet-4-5[1m]",
+      effort: "xhigh",
       mode: "reuse",
       permission: "worker",
     });
@@ -395,9 +425,17 @@ describe("validateSchedule and validateAction", () => {
       null,
       { kind: "unknown" },
       { kind: "shell", command: "" },
-      { kind: "shell", command: "   " },
+      { kind: "shell", command: "   \r\n\t  " },
+      { kind: "shell", command: "echo\x00hi" },
+      { kind: "shell", command: "echo\x07hi" },
+      { kind: "shell", command: "echo\x7fhi" },
+      { kind: "shell", command: "echo\x9fhi" },
       { kind: "shell", command: "x".repeat(4001) },
       { kind: "prompt", prompt: "", harnessKind: "claude" },
+      { kind: "prompt", prompt: "\r\n\t ", harnessKind: "claude" },
+      { kind: "prompt", prompt: "hi\x00there", harnessKind: "claude" },
+      { kind: "prompt", prompt: "hi\x1b[31m", harnessKind: "claude" },
+      { kind: "prompt", prompt: "hi\x7f", harnessKind: "claude" },
       { kind: "prompt", prompt: "x".repeat(16001), harnessKind: "claude" },
       { kind: "prompt", prompt: "hi", harnessKind: "" },
       { kind: "prompt", prompt: "hi", harnessKind: "../evil" },
@@ -407,7 +445,20 @@ describe("validateSchedule and validateAction", () => {
       { kind: "prompt", prompt: "hi", harnessKind: "claude", mode: "append" },
       { kind: "prompt", prompt: "hi", harnessKind: "claude", permission: "root" },
       { kind: "prompt", prompt: "hi", harnessKind: "claude", model: 123 },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", model: "-opus" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", model: "--help" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", model: "opus 4" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", model: "opus\x00" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", model: "opus\n" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", model: "opus;id" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", model: "a".repeat(61) },
       { kind: "prompt", prompt: "hi", harnessKind: "claude", effort: false },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", effort: "-high" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", effort: "high low" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", effort: "high\x00" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", effort: "high\n" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", effort: "high;id" },
+      { kind: "prompt", prompt: "hi", harnessKind: "claude", effort: "a".repeat(33) },
     ]) {
       expectHttpStatus(() => validateAction(bad), 400);
     }
@@ -499,17 +550,45 @@ describe("schedules CRUD and persistence", () => {
     );
     expect(explicitNext.nextRunAt).toBe(9_999_999);
 
+    // Switching harnessKind on a reuse job clears threadSessionId & threadHarness
+    const switchedHarness = updateSchedule(
+      job2.id,
+      { action: { kind: "prompt", prompt: "triage issues", harnessKind: "codex", mode: "reuse" } },
+      { file, now: 4_250_000 },
+    );
+    expect(switchedHarness.threadSessionId).toBeUndefined();
+    expect(switchedHarness.threadHarness).toBeUndefined();
+
+    // Explicit null clears threadSessionId & threadHarness on a reuse job
+    updateSchedule(job2.id, { threadSessionId: "sess-abc", threadHarness: "codex" }, { file, now: 4_260_000 });
+    const nulledThread = updateSchedule(
+      job2.id,
+      { threadSessionId: null, threadHarness: null },
+      { file, now: 4_270_000 },
+    );
+    expect(nulledThread.threadSessionId).toBeUndefined();
+    expect(nulledThread.threadHarness).toBeUndefined();
+
     // Changing mode from reuse -> fresh clears threadSessionId & threadHarness
+    updateSchedule(job2.id, { threadSessionId: "sess-reuse", threadHarness: "codex" }, { file, now: 4_280_000 });
     const switchedFresh = updateSchedule(
       job2.id,
-      { action: { kind: "prompt", prompt: "triage issues", harnessKind: "claude", mode: "fresh" } },
+      { action: { kind: "prompt", prompt: "triage issues", harnessKind: "codex", mode: "fresh" } },
       { file, now: 4_300_000 },
     );
     expect(switchedFresh.threadSessionId).toBeUndefined();
     expect(switchedFresh.threadHarness).toBeUndefined();
 
-    // Changing action from prompt -> shell clears threadSessionId & threadHarness too
-    updateSchedule(job2.id, { threadSessionId: "sess-xyz", threadHarness: "claude" }, { file, now: 4_350_000 });
+    // Non-reuse action cannot keep stale threadSessionId / threadHarness; changing prompt -> shell clears them too
+    updateSchedule(
+      job2.id,
+      {
+        action: { kind: "prompt", prompt: "triage issues", harnessKind: "claude", mode: "reuse" },
+        threadSessionId: "sess-xyz",
+        threadHarness: "claude",
+      },
+      { file, now: 4_350_000 },
+    );
     const switchedShell = updateSchedule(
       job2.id,
       { action: { kind: "shell", command: "ls" } },
@@ -518,31 +597,54 @@ describe("schedules CRUD and persistence", () => {
     expect(switchedShell.threadSessionId).toBeUndefined();
     expect(switchedShell.threadHarness).toBeUndefined();
 
+    // Moving a schedule across channels via updateSchedule
+    const movedJob = updateSchedule(job2.id, { channelId: "ch_99887766" }, { file, now: 4_450_000 });
+    expect(movedJob.channelId).toBe("ch_99887766");
+    expect(listSchedules({ workspace: ws1, channelId: "ch_99887766" }, file).map((j) => j.id)).toEqual([job2.id]);
+    expect(listSchedules({ workspace: ws1, channelId: "ch_11223344" }, file)).toEqual([]);
+
     // Disabling clears nextRunAt
     const disabled2 = updateSchedule(job2.id, { enabled: false }, { file, now: 4_500_000 });
     expect(disabled2.enabled).toBe(false);
     expect(disabled2.nextRunAt).toBeUndefined();
 
-    // Explicit null clears nextRunAt, threadSessionId, threadHarness; lastRunAt/lastStatus update cleanly
+    // Explicit null clears nextRunAt; non-reuse (shell) action drops threadSessionId/threadHarness; lastRunAt/lastStatus update cleanly
     const withRun = updateSchedule(
       job3.id,
-      { lastRunAt: 5_000_000, lastStatus: "ok", nextRunAt: null, threadSessionId: "s-keep", threadHarness: "codex" },
+      { lastRunAt: 5_000_000, lastStatus: "ok", nextRunAt: null, threadSessionId: "s-stale", threadHarness: "codex" },
       { file, now: 5_000_001 },
     );
     expect(withRun.lastRunAt).toBe(5_000_000);
     expect(withRun.lastStatus).toBe("ok");
     expect(withRun.nextRunAt).toBeUndefined();
-    expect(withRun.threadSessionId).toBe("s-keep");
-    expect(withRun.threadHarness).toBe("codex");
+    expect(withRun.threadSessionId).toBeUndefined();
+    expect(withRun.threadHarness).toBeUndefined();
 
     const cleared = updateSchedule(
       job3.id,
-      { enabled: true, threadSessionId: null, threadHarness: null },
+      { enabled: true },
       { file, now: 5_000_002 }, // job3 is "at" 5_000_000 (now in the past), so nextRunAt stays undefined
     );
-    expect(cleared.threadSessionId).toBeUndefined();
-    expect(cleared.threadHarness).toBeUndefined();
     expect(cleared.nextRunAt).toBeUndefined();
+
+    // Invalid updateSchedule patches throw 400
+    for (const badPatch of [
+      { name: "" },
+      { name: "bad\x00name" },
+      { name: "bad\nname" },
+      { channelId: "invalid-ch" },
+      { enabled: "yes" },
+      { schedule: { kind: "cron", expr: "0 0 31 2 *" } },
+      { action: { kind: "shell", command: "echo\x00" } },
+      { threadSessionId: "" },
+      { threadSessionId: "bad\nsess" },
+      { threadHarness: "invalid" },
+      { lastRunAt: Number.NaN },
+      { lastStatus: "bogus" as never },
+      { nextRunAt: Number.POSITIVE_INFINITY },
+    ]) {
+      expectHttpStatus(() => updateSchedule(job2.id, badPatch, { file }), 400);
+    }
 
     // Delete
     const removed = deleteSchedule(job1.id, file);
@@ -652,63 +754,33 @@ describe("schedules CRUD and persistence", () => {
     );
     expect(other.workspace).toBe(ws2);
 
-    // Invalid name, channelId, workspace
-    expectHttpStatus(
-      () =>
-        createSchedule(
-          {
-            workspace: ws2,
-            channelId: GENERAL_CHANNEL_ID,
-            name: "",
-            schedule: { kind: "every", minutes: 10 },
-            action: { kind: "shell", command: "true" },
-          },
-          { file },
-        ),
-      400,
-    );
-    expectHttpStatus(
-      () =>
-        createSchedule(
-          {
-            workspace: ws2,
-            channelId: GENERAL_CHANNEL_ID,
-            name: "a".repeat(81),
-            schedule: { kind: "every", minutes: 10 },
-            action: { kind: "shell", command: "true" },
-          },
-          { file },
-        ),
-      400,
-    );
-    expectHttpStatus(
-      () =>
-        createSchedule(
-          {
-            workspace: ws2,
-            channelId: "bad-channel",
-            name: "ok",
-            schedule: { kind: "every", minutes: 10 },
-            action: { kind: "shell", command: "true" },
-          },
-          { file },
-        ),
-      400,
-    );
-    expectHttpStatus(
-      () =>
-        createSchedule(
-          {
-            workspace: "__proto__",
-            channelId: GENERAL_CHANNEL_ID,
-            name: "ok",
-            schedule: { kind: "every", minutes: 10 },
-            action: { kind: "shell", command: "true" },
-          },
-          { file },
-        ),
-      400,
-    );
+    // Invalid name (including control chars), channelId, workspace, and impossible disabled cron
+    for (const badInput of [
+      { name: "" },
+      { name: "bad\x00name" },
+      { name: "bad\nname" },
+      { name: "bad\tname" },
+      { name: "a".repeat(81) },
+      { channelId: "bad-channel" },
+      { workspace: "__proto__" },
+      { enabled: false, schedule: { kind: "cron", expr: "0 0 31 2 *" } },
+    ]) {
+      expectHttpStatus(
+        () =>
+          createSchedule(
+            {
+              workspace: ws2,
+              channelId: GENERAL_CHANNEL_ID,
+              name: "ok",
+              schedule: { kind: "every", minutes: 10 },
+              action: { kind: "shell", command: "true" },
+              ...badInput,
+            },
+            { file },
+          ),
+        400,
+      );
+    }
   });
 
   test("readSchedules recovers cleanly from missing, corrupt, and malformed files", () => {
@@ -739,6 +811,39 @@ describe("schedules CRUD and persistence", () => {
             updatedAt: 1,
           },
           {
+            id: "job_11112222",
+            workspace: "/tmp/bad-ctrl",
+            channelId: "general",
+            name: "bad\x00name",
+            enabled: true,
+            schedule: { kind: "every", minutes: 5 },
+            action: { kind: "shell", command: "true" },
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          {
+            id: "job_33334444",
+            workspace: "/tmp/bad-model",
+            channelId: "general",
+            name: "bad-model",
+            enabled: true,
+            schedule: { kind: "every", minutes: 5 },
+            action: { kind: "prompt", prompt: "hi", harnessKind: "claude", model: "-opus" },
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          {
+            id: "job_55556666",
+            workspace: "/tmp/bad-cron",
+            channelId: "general",
+            name: "bad-cron",
+            enabled: false,
+            schedule: { kind: "cron", expr: "0 0 31 2 *" },
+            action: { kind: "shell", command: "true" },
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          {
             id: "job_abcdef01",
             workspace: "/tmp/valid",
             channelId: "general",
@@ -746,6 +851,8 @@ describe("schedules CRUD and persistence", () => {
             enabled: true,
             schedule: { kind: "every", minutes: 5 },
             action: { kind: "shell", command: "echo hi" },
+            threadSessionId: "stale-should-be-dropped",
+            threadHarness: "claude",
             createdAt: 10,
             updatedAt: 10,
             nextRunAt: 300010,
@@ -757,6 +864,8 @@ describe("schedules CRUD and persistence", () => {
     const store = readSchedules(file);
     expect(store.jobs).toHaveLength(1);
     expect(store.jobs[0]?.id).toBe("job_abcdef01");
+    expect(store.jobs[0]?.threadSessionId).toBeUndefined();
+    expect(store.jobs[0]?.threadHarness).toBeUndefined();
   });
 });
 
