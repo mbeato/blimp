@@ -46,6 +46,13 @@ struct DrawerView: View {
     let onTab: (BrowserTab) -> Void
     let onNewTab: () -> Void
     let onCloseTab: (BrowserTab) -> Void
+    var channels: [Channel]? = nil
+    var selectedChannelId: String = Channels.generalId
+    var channelBadges: [String: ChannelBadges] = [:]
+    var onSelectChannel: (String) -> Void = { _ in }
+    var onCreateChannel: @MainActor (String) async throws -> Void = { _ in }
+    var onRenameChannel: @MainActor (Channel, String) async throws -> Void = { _, _ in }
+    var onDeleteChannel: @MainActor (Channel) async throws -> Void = { _ in }
     @Environment(Store.self) private var store
     /// Earlier folds away (folded at first), as on the Mac; kept on this phone.
     @AppStorage("drawerEarlierOpen") private var earlierOpen = false
@@ -55,6 +62,14 @@ struct DrawerView: View {
     @State private var sideways: Bool?
     /// The strip's order, read as the drawer comes out (Strip.held), so an icon never moves under a finger.
     @State private var order: [String] = []
+    @State private var showCreateChannel = false
+    @State private var newChannelName = ""
+    @State private var renamingChannel: Channel?
+    @State private var renameChannelName = ""
+    @State private var deletingChannel: Channel?
+    @State private var channelBusy = false
+    @State private var channelErrorTitle = "Channel error"
+    @State private var channelErrorMessage: String?
 
     var body: some View {
         GeometryReader { geo in
@@ -82,6 +97,47 @@ struct DrawerView: View {
             .allowsHitTesting(open)
             .animation(.snappy, value: open)
             .animation(.snappy, value: still)
+            .onChange(of: dir) { _, _ in
+                showCreateChannel = false
+                newChannelName = ""
+                renamingChannel = nil
+                renameChannelName = ""
+                deletingChannel = nil
+            }
+            .alert("New channel", isPresented: $showCreateChannel) {
+                TextField("channel-name", text: $newChannelName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Create") { submitCreateChannel() }
+                    .disabled(channelBusy || newChannelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", role: .cancel) { newChannelName = "" }
+            } message: {
+                Text("Create a channel in \(dir.map(Drawer.name(of:)) ?? "this workspace").")
+            }
+            .alert(
+                "Rename #\(renamingChannel?.name ?? "")",
+                isPresented: Binding(get: { renamingChannel != nil }, set: { if !$0 { renamingChannel = nil } }),
+                presenting: renamingChannel
+            ) { channel in
+                TextField("channel-name", text: $renameChannelName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Save") { submitRenameChannel(channel) }
+                    .disabled(channelBusy || renameChannelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", role: .cancel) { renamingChannel = nil }
+            }
+            .alert(
+                "Delete #\(deletingChannel?.name ?? "")?",
+                isPresented: Binding(get: { deletingChannel != nil }, set: { if !$0 { deletingChannel = nil } }),
+                presenting: deletingChannel
+            ) { channel in
+                Button("Delete", role: .destructive) { submitDeleteChannel(channel) }
+                    .disabled(channelBusy)
+                Button("Cancel", role: .cancel) { deletingChannel = nil }
+            } message: { channel in
+                Text("Threads and bot posts in #\(channel.name) will move to #general, and scheduled jobs in this channel will be deleted.")
+            }
+            .plainAlert(channelErrorTitle, message: $channelErrorMessage)
         }
     }
 
@@ -112,6 +168,8 @@ struct DrawerView: View {
                 header.padding(.horizontal).padding(.top, 12).padding(.bottom, 8)
                 if dir == nil {
                     empty
+                } else if let channels {
+                    channelsList(channels)
                 } else {
                     newSession.padding(.horizontal).padding(.bottom, 8)
                     list
@@ -134,13 +192,7 @@ struct DrawerView: View {
                 Section("Active") { ForEach(active) { rowButton($0) } }
             }
             Section("Browser") {
-                ForEach(tabs) { tabRow($0) }
-                Button(action: onNewTab) {
-                    Label("New Tab", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .foregroundStyle(.secondary)
-                .listRowBackground(Color.clear)
-                .accessibilityIdentifier("drawerNewTab")
+                browserRows
             }
             if !past.isEmpty {
                 Section {
@@ -164,6 +216,179 @@ struct DrawerView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+    }
+
+    @ViewBuilder private var browserRows: some View {
+        ForEach(tabs) { tabRow($0) }
+        Button(action: onNewTab) {
+            Label("New Tab", systemImage: "plus").frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .foregroundStyle(.secondary)
+        .listRowBackground(Color.clear)
+        .accessibilityIdentifier("drawerNewTab")
+    }
+
+    private func channelsList(_ channels: [Channel]) -> some View {
+        List {
+            Section("Channels") {
+                ForEach(channels) { ch in
+                    channelRow(ch)
+                }
+                Button {
+                    newChannelName = ""
+                    showCreateChannel = true
+                } label: {
+                    Label("New channel", systemImage: "plus")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .foregroundStyle(.secondary)
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+                .disabled(channelBusy)
+                .accessibilityIdentifier("drawerNewChannel")
+            }
+            Section("Browser") {
+                browserRows
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    private func channelRow(_ ch: Channel) -> some View {
+        let isSelected = ch.id == selectedChannelId
+        let isCustom = ch.id != Channels.generalId
+        let badges = channelBadges[ch.id] ?? ChannelBadges()
+        return Button {
+            onSelectChannel(ch.id)
+            open = false
+        } label: {
+            HStack(spacing: 8) {
+                Text("#")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                Text(ch.name)
+                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if badges.waiting {
+                    Image(systemName: "questionmark")
+                        .font(.caption.weight(.heavy))
+                        .foregroundStyle(Brand.waiting)
+                        .accessibilityLabel("Asking you something")
+                }
+                if badges.unread || badges.botAlert {
+                    Circle()
+                        .fill(.blue)
+                        .frame(width: 8, height: 8)
+                        .accessibilityLabel(badges.botAlert ? "Scheduled job needs attention" : "Unread replies")
+                }
+                if badges.activeCount > 0 {
+                    Text("\(badges.activeCount)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.quaternary, in: Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(.primary)
+        .listRowSeparator(.hidden)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(isSelected ? Brand.selection : Color.clear)
+                .padding(.horizontal, 8)
+        )
+        .accessibilityLabel(Self.channelLabel(ch, badges: badges))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("channel-" + ch.id)
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            if isCustom {
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    deletingChannel = ch
+                }
+                Button("Rename", systemImage: "pencil") {
+                    renameChannelName = ch.name
+                    renamingChannel = ch
+                }
+                .tint(.blue)
+            }
+        }
+        .contextMenu {
+            if isCustom {
+                Button("Rename", systemImage: "pencil") {
+                    renameChannelName = ch.name
+                    renamingChannel = ch
+                }
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    deletingChannel = ch
+                }
+            }
+        }
+    }
+
+    private static func channelLabel(_ ch: Channel, badges: ChannelBadges) -> String {
+        var parts = ["#\(ch.name)"]
+        if badges.waiting { parts.append("asking you something") }
+        if badges.botAlert { parts.append("scheduled job needs attention") }
+        else if badges.unread { parts.append("unread replies") }
+        if badges.activeCount > 0 { parts.append("\(badges.activeCount) active") }
+        return parts.joined(separator: ", ")
+    }
+
+    private func submitCreateChannel() {
+        let trimmed = newChannelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !channelBusy else { return }
+        channelBusy = true
+        Task {
+            defer { channelBusy = false }
+            do {
+                try await onCreateChannel(trimmed)
+                newChannelName = ""
+                open = false
+            } catch {
+                channelErrorTitle = "Couldn't create channel"
+                channelErrorMessage = Store.words(for: error)
+            }
+        }
+    }
+
+    private func submitRenameChannel(_ channel: Channel) {
+        let trimmed = renameChannelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != channel.name, !channelBusy else {
+            renamingChannel = nil
+            return
+        }
+        channelBusy = true
+        Task {
+            defer { channelBusy = false }
+            do {
+                try await onRenameChannel(channel, trimmed)
+                renamingChannel = nil
+            } catch {
+                channelErrorTitle = "Couldn't rename channel"
+                channelErrorMessage = Store.words(for: error)
+            }
+        }
+    }
+
+    private func submitDeleteChannel(_ channel: Channel) {
+        guard !channelBusy else { return }
+        channelBusy = true
+        Task {
+            defer { channelBusy = false }
+            do {
+                try await onDeleteChannel(channel)
+                deletingChannel = nil
+            } catch {
+                channelErrorTitle = "Couldn't delete channel"
+                channelErrorMessage = Store.words(for: error)
+            }
+        }
     }
 
     /// The projects in a column down the drawer's left side, two letters each with their mark, the one shown lit; the
@@ -225,17 +450,18 @@ struct DrawerView: View {
     }
 
     private func stripIcon(_ p: ProjectChoice) -> some View {
-        Button { onProject(p.dir) } label: {
+        let isSelected = dir.map { Channels.sameDir(p.dir, $0) } ?? false
+        return Button { onProject(p.dir) } label: {
             Text(Strip.letters(p.name))
                 .font(.subheadline.weight(.semibold))
                 .frame(width: 40, height: 40)
-                .foregroundStyle(p.dir == dir ? Brand.workspace : Color.secondary)
-                .background(p.dir == dir ? Color.primary : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(isSelected ? Brand.workspace : Color.secondary)
+                .background(isSelected ? Color.primary : Color.clear, in: RoundedRectangle(cornerRadius: 12))
                 .overlay(alignment: .topTrailing) { MarkView(mark: p.mark).offset(x: 4, y: -4) }
         }
         .foregroundStyle(.primary)
         .accessibilityLabel(Self.label(p))
-        .accessibilityAddTraits(p.dir == dir ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityIdentifier("strip-" + p.name)
         .contextMenu {
             Button("Hide \(p.name)", systemImage: "eye.slash") { onHide(p.dir) }
