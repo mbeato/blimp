@@ -358,7 +358,7 @@ export function resolveCoordinatorModel(model?: string): { id: string | null; la
   const norm = trimmed.toLowerCase();
   const exact = COORDINATOR_MODELS.find((m) => m.id === norm);
   if (exact) return { id: exact.id, label: exact.label, activeId: exact.id };
-  return { id: trimmed, label: chatModelName(trimmed), activeId: null };
+  return { id: trimmed, label: chatModelName(trimmed), activeId: trimmed };
 }
 
 /** Filters and ranks workspace threads for `^session` autocomplete: excludes coordinators, puts active first. */
@@ -705,10 +705,15 @@ export function ChannelComposer(props: {
     () => (rawToken ? filterLeadingMentions(mentions, rawToken.query) : []),
     [rawToken?.query, mentions],
   );
-  const mentionOpen = rawToken !== null && dismissedToken !== tokenText && (mentionItems.length > 0 || (loadingCatalog && mentions.length === 0));
+  const mentionOpen =
+    !modelMenuOpen &&
+    rawToken !== null &&
+    dismissedToken !== tokenText &&
+    (mentionItems.length > 0 || (loadingCatalog && mentions.length === 0));
   const activeMentionIndex = mentionItems.length > 0 ? Math.min(mentionIndex, mentionItems.length - 1) : 0;
 
-  const sessionOpen = !mentionOpen && rawSessionMention !== null && dismissedSessionAt !== rawSessionMention.start;
+  const sessionOpen =
+    !modelMenuOpen && !mentionOpen && rawSessionMention !== null && dismissedSessionAt !== rawSessionMention.start;
   const sessionItems = useMemo(
     () => (sessionOpen && rawSessionMention ? buildSessionRefItems(rawSessionMention.query, props.workspaceThreads ?? []) : []),
     [sessionOpen, rawSessionMention?.query, props.workspaceThreads],
@@ -833,11 +838,13 @@ export function ChannelComposer(props: {
     const curNorm = props.coordinatorModel?.trim().toLowerCase() || null;
     if (curNorm === model) return;
     const reqContext = contextKey;
-    void Promise.resolve(props.onCoordinatorModelChange?.(model)).catch((e) => {
-      if (mountedRef.current && contextKeyRef.current === reqContext) {
-        setError({ message: errorText(e), showModels: false });
-      }
-    });
+    void Promise.resolve()
+      .then(() => props.onCoordinatorModelChange?.(model))
+      .catch((e) => {
+        if (mountedRef.current && contextKeyRef.current === reqContext) {
+          setError({ message: errorText(e), showModels: false });
+        }
+      });
   };
 
   const clearDraftAfterSubmit = (reqContext: string) => {

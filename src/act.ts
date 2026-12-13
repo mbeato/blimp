@@ -48,7 +48,7 @@ export async function runStart(argv: string[]): Promise<number> {
       continue;
     }
     const value = words.shift();
-    if (value === undefined || value.startsWith("-")) return fail(usage);
+    if (!value || value.startsWith("-")) return fail(usage);
     picked[key] = value;
   }
   const text = words.join(" ");

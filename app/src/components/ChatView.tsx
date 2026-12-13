@@ -360,6 +360,7 @@ export function ChatView(props: {
       });
     return () => {
       cancelled = true;
+      setLoadingFiles(false);
     };
   }, [props.visible, linkConnected, props.link.api, session.name, cmdKey, cmdState?.key]);
   const cmdInfo = cmdState && cmdState.session === session.name ? cmdState.info : null;
@@ -510,13 +511,14 @@ export function ChatView(props: {
 
   // "@" (files) and "^" (sessions) mention menus in the message box; project files are lazily fetched for "@".
   const rawMention = mentionAt(text, caretPos);
-  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const mentionDismissKey = rawMention ? `${rawMention.trigger}:${rawMention.start}` : null;
+  const [dismissedAt, setDismissedAt] = useState<string | null>(null);
   useEffect(() => {
-    if (dismissedAt !== null && (!rawMention || rawMention.start !== dismissedAt)) {
+    if (dismissedAt !== null && mentionDismissKey !== dismissedAt) {
       setDismissedAt(null);
     }
-  }, [rawMention?.start, dismissedAt]);
-  const mention = rawMention && dismissedAt !== rawMention.start ? rawMention : null;
+  }, [mentionDismissKey, dismissedAt]);
+  const mention = rawMention && dismissedAt !== mentionDismissKey ? rawMention : null;
   const mentionOpen = mention !== null;
   const wantFiles = mention?.trigger === "@";
   const [projectFiles, setProjectFiles] = useState<{ dir: string; files: string[] } | null>(null);
@@ -544,6 +546,7 @@ export function ChatView(props: {
       });
     return () => {
       cancelled = true;
+      setLoadingFiles(false);
     };
   }, [wantFiles, session.dir, props.link.api, projectFiles?.dir]);
   const mentionSessions = useMemo(() => props.sessions.filter((s) => !s.coordinator), [props.sessions]);
@@ -957,7 +960,7 @@ export function ChatView(props: {
                     if (mention && !e.nativeEvent.isComposing) {
                       if (e.key === "Escape") {
                         e.preventDefault();
-                        setDismissedAt(mention.start);
+                        setDismissedAt(`${mention.trigger}:${mention.start}`);
                         return;
                       }
                       if (mentionItems.length > 0) {

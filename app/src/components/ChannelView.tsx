@@ -119,6 +119,11 @@ export function planCoordinatorSend(opts: {
   return { kind: "wake", resetEndedSocket: opts.chatSliceEnded };
 }
 
+/** True when a 404 indicates missing coordinator routes on an older blimpd rather than a missing/deleted channel. */
+export function isCoordinatorRouteMissing(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 404 && err.message !== "no such channel";
+}
+
 /** Checks whether an async channel operation was invalidated by unmount or channel/workspace/link switch. */
 export function isChannelContextStale(opts: {
   mounted: boolean;
@@ -304,7 +309,14 @@ export function ChannelView(props: {
   const lastScrollRef = useRef({ top: 0, height: 0, view: 0 });
   const prevChannelKeyRef = useRef<string | null>(null);
 
-  const coordinatorUnsupported = unsupportedLinkId === props.link.id;
+  const hasCoordinatorCatalog = props.link.channels?.coordinators !== undefined;
+  useEffect(() => {
+    if (hasCoordinatorCatalog && unsupportedLinkId === props.link.id) {
+      setUnsupportedLinkId(null);
+    }
+  }, [hasCoordinatorCatalog, unsupportedLinkId, props.link.id]);
+
+  const coordinatorUnsupported = unsupportedLinkId === props.link.id && !hasCoordinatorCatalog;
   const coordinatorEnabled = props.link.channels !== null && !coordinatorUnsupported;
   const waking = wakingKey === fetchKey;
   const asleepLoading = asleepLoadingKey === fetchKey;
@@ -477,7 +489,7 @@ export function ChannelView(props: {
           return;
         }
         setAsleepLoadingKey((prev) => (prev === reqKey ? null : prev));
-        if (e instanceof ApiError && e.status === 404) {
+        if (isCoordinatorRouteMissing(e)) {
           setUnsupportedLinkId(reqLinkId);
         }
       },
@@ -788,7 +800,7 @@ export function ChannelView(props: {
       if (inFlightWakesRef.current === 0 && !pendingCoordSendsRef.current.some((p) => p.key === reqKey)) {
         setWakingKey((prev) => (prev === reqKey ? null : prev));
       }
-      if (e instanceof ApiError && e.status === 404) {
+      if (isCoordinatorRouteMissing(e)) {
         setUnsupportedLinkId(reqLinkId);
         throw new Error("Channel coordinators aren't supported on this server. Send again to start a thread.");
       }
@@ -825,7 +837,7 @@ export function ChannelView(props: {
       setAsleepSlice((prev) => (prev && prev.key === reqKey ? { ...prev, model: res.model } : prev));
     } catch (e) {
       if (isStale()) return;
-      if (e instanceof ApiError && e.status === 404) {
+      if (isCoordinatorRouteMissing(e)) {
         setUnsupportedLinkId(reqLinkId);
         return;
       }

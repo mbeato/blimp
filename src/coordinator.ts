@@ -7,6 +7,7 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { hasConversation, SECRET_FILES, SEND_TOOLS } from "./assistant";
 import { selfCommand } from "./browser/mcp";
@@ -86,16 +87,26 @@ export function coordinatorDir(workspace: string, channelId: string, dir?: strin
 
 export const channelSnapshotsFile = (dir?: string): string => join(dir ?? blimpDir(), "channel-snapshots.json");
 
-export function coordinatorSettings(cmd: string, workspace: string) {
+export function coordinatorSettings(cmd: string, workspace: string, bDir = blimpDir(), home = homedir()) {
   const ws = realDir(workspace);
   const both = (rule: string) => [...new Set([`Bash(blimpd ${rule})`, `Bash(${cmd} ${rule})`])];
-  const readWs = ws === "/" ? "Read(//**)" : `Read(/${ws}/**)`;
-  const coordsRoot = realDir(coordinatorsRoot());
-  const denyCoords = coordsRoot === "/" ? "Read(//**)" : `Read(/${coordsRoot}/**)`;
+  const scope = (tool: string, dir: string) => (dir === "/" ? `${tool}(//**)` : `${tool}(/${dir}/**)`);
+  const homes = [...new Set([home, realDir(home)])];
+  const expandHomeRules = (rules: string[]) =>
+    rules.flatMap((r) => {
+      const m = r.match(/^Read\(~\/(.*)\)$/);
+      if (!m) return [r];
+      const rel = m[1];
+      return ["Read", "Grep", "Glob"].flatMap((tool) => [
+        `${tool}(~/${rel})`,
+        ...homes.map((h) => (h === "/" ? `${tool}(//${rel})` : `${tool}(/${h}/${rel})`)),
+      ]);
+    });
+  const coordsRoot = realDir(coordinatorsRoot(bDir));
   return {
     permissions: {
       defaultMode: "default" as const,
-      allow: [...both("overview*"), ...both("read:*"), readWs, "Grep", "Glob"],
+      allow: [...both("overview*"), ...both("read:*"), scope("Read", ws), scope("Grep", ws), scope("Glob", ws)],
       ask: [
         ...both("start:*"),
         ...both("send:*"),
@@ -105,7 +116,14 @@ export function coordinatorSettings(cmd: string, workspace: string) {
         "NotebookEdit",
         ...SEND_TOOLS,
       ],
-      deny: [...new Set([...SECRET_FILES, "Read(~/.blimp/coordinators/**)", denyCoords])],
+      deny: [
+        ...new Set([
+          ...expandHomeRules([...SECRET_FILES, "Read(~/.blimp/coordinators/**)"]),
+          scope("Read", coordsRoot),
+          scope("Grep", coordsRoot),
+          scope("Glob", coordsRoot),
+        ]),
+      ],
     },
   };
 }
@@ -172,6 +190,7 @@ export function writeCoordinatorFiles(
   channelId: string,
   channelName: string,
   self: string[],
+  bDir = blimpDir(),
 ): void {
   const claudeSubdir = join(coordDir, ".claude");
   mkdirSync(claudeSubdir, { recursive: true, mode: 0o700 });
@@ -181,7 +200,7 @@ export function writeCoordinatorFiles(
   writeAtomic(join(coordDir, "blimp.md"), coordinatorBlimpMd(cmd, workspace, channelId, channelName));
   writeAtomic(
     join(claudeSubdir, "settings.json"),
-    JSON.stringify(coordinatorSettings(cmd, workspace), null, 2) + "\n",
+    JSON.stringify(coordinatorSettings(cmd, workspace, bDir), null, 2) + "\n",
   );
   if (!existsSync(join(coordDir, "CLAUDE.md"))) {
     writeAtomic(join(coordDir, "CLAUDE.md"), COORDINATOR_CLAUDE_MD);
@@ -258,7 +277,7 @@ export async function wakeCoordinator(
 
     mkdirSync(coordinatorsRoot(bDir), { recursive: true, mode: 0o700 });
     chmodSync(coordinatorsRoot(bDir), 0o700);
-    writeCoordinatorFiles(dir, ws, channelId, channelName, self);
+    writeCoordinatorFiles(dir, ws, channelId, channelName, self, bDir);
 
     if (await isRunning(name)) {
       return { name, woke: false, ...(model && { model }) };

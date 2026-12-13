@@ -18,6 +18,7 @@ import {
   leadingMentionToken,
   readStoredDefaultModel,
   resolveChannelSubmitRoute,
+  resolveCoordinatorModel,
   resolveDefaultModel,
   resolveSubmitCatalog,
   uploadComposerAttachments,
@@ -521,6 +522,18 @@ describe("ChannelComposer coordinator SSR and fallback parity", () => {
       { id: "sonnet", label: "Sonnet" },
       { id: "haiku", label: "Haiku" },
     ]);
+  });
+
+  test("resolveCoordinatorModel preserves non-preset model string as activeId instead of falling back to Claude", () => {
+    expect(resolveCoordinatorModel(undefined)).toEqual({ id: null, label: "Claude", activeId: null });
+    expect(resolveCoordinatorModel("   ")).toEqual({ id: null, label: "Claude", activeId: null });
+    expect(resolveCoordinatorModel("opus")).toEqual({ id: "opus", label: "Opus", activeId: "opus" });
+    expect(resolveCoordinatorModel("FABLE")).toEqual({ id: "fable", label: "Fable", activeId: "fable" });
+
+    const custom = resolveCoordinatorModel("claude-opus-4-7");
+    expect(custom.id).toBe("claude-opus-4-7");
+    expect(custom.activeId).toBe("claude-opus-4-7");
+    expect(COORDINATOR_MODELS.some((m) => m.id === custom.activeId)).toBe(false);
   });
 
   test("renders coordinator model chip, coordinator placeholder, and Stop button when coordinatorEnabled and coordinatorWorking", () => {

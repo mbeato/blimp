@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { SECRET_FILES, SEND_TOOLS } from "../src/assistant";
 import {
@@ -128,7 +128,8 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
   test("writes blimp.md, settings.json with exact allow/ask/deny rules, and CLAUDE.md only once", () => {
     const root = makeTemp();
     const ws = join(root, "repo");
-    const cDir = join(root, "blimp", "coordinators", workspaceHash(ws), "ch_1234abcd");
+    const bDir = join(root, "blimp");
+    const cDir = join(bDir, "coordinators", workspaceHash(ws), "ch_1234abcd");
     mkdirSync(ws, { recursive: true });
 
     const s = coordinatorSettings("/opt/blimpd", ws);
@@ -139,9 +140,11 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
       "Bash(blimpd read:*)",
       "Bash(/opt/blimpd read:*)",
       `Read(/${ws}/**)`,
-      "Grep",
-      "Glob",
+      `Grep(/${ws}/**)`,
+      `Glob(/${ws}/**)`,
     ]);
+    expect(s.permissions.allow).not.toContain("Grep");
+    expect(s.permissions.allow).not.toContain("Glob");
     for (const sub of ["start:*", "send:*", "answer:*"]) {
       expect(s.permissions.ask).toContain(`Bash(blimpd ${sub})`);
       expect(s.permissions.ask).toContain(`Bash(/opt/blimpd ${sub})`);
@@ -149,8 +152,21 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     for (const tool of ["Edit", "Write", "NotebookEdit", ...SEND_TOOLS]) {
       expect(s.permissions.ask).toContain(tool);
     }
-    const denyCoords = `Read(/${realDir(coordinatorsRoot())}/**)`;
-    expect(s.permissions.deny).toEqual([...new Set([...SECRET_FILES, "Read(~/.blimp/coordinators/**)", denyCoords])]);
+    const homes = [...new Set([homedir(), realDir(homedir())])];
+    const coordsRoot = realDir(coordinatorsRoot());
+    for (const rule of SECRET_FILES) {
+      const rel = rule.match(/^Read\(~\/(.*)\)$/)![1];
+      for (const tool of ["Read", "Grep", "Glob"]) {
+        expect(s.permissions.deny).toContain(`${tool}(~/${rel})`);
+        for (const h of homes) {
+          expect(s.permissions.deny).toContain(h === "/" ? `${tool}(//${rel})` : `${tool}(/${h}/${rel})`);
+        }
+      }
+    }
+    for (const tool of ["Read", "Grep", "Glob"]) {
+      expect(s.permissions.deny).toContain(`${tool}(~/.blimp/coordinators/**)`);
+      expect(s.permissions.deny).toContain(`${tool}(/${coordsRoot}/**)`);
+    }
     expect(s.permissions.allow.filter((r) => s.permissions.ask.includes(r))).toEqual([]);
     expect(s.permissions.deny.filter((r) => s.permissions.allow.includes(r) || s.permissions.ask.includes(r))).toEqual([]);
 
@@ -164,8 +180,8 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     expect(md).toContain("--channel");
     expect(md).toContain("ch_1234abcd");
     expect(statSync(cDir).mode & 0o777).toBe(0o700);
-    expect(statSync(join(cDir, "blimp.md")).mode & 0o777).toBe(0o600);
-    expect(statSync(join(cDir, ".claude", "settings.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(cDir, "blimp.md")).mode & 0o600).toBe(0o600);
+    expect(statSync(join(cDir, ".claude", "settings.json")).mode & 0o600).toBe(0o600);
     expect(JSON.parse(readFileSync(join(cDir, ".claude", "settings.json"), "utf8"))).toEqual(s);
     expect(readFileSync(join(cDir, "CLAUDE.md"), "utf8")).toStartWith("@blimp.md\n");
 
@@ -177,6 +193,49 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     expect(readFileSync(join(cDir, "blimp.md"), "utf8")).toContain("#api");
     expect(readFileSync(join(cDir, "blimp.md"), "utf8")).toContain("/usr/bin/bun /src/main.ts");
     expect(readdirSync(cDir).some((n) => n.includes(".tmp"))).toBe(false);
+  });
+
+  test("expands SECRET_FILES across symlinked home + Read/Grep/Glob and scopes custom blimpDir coordinatorsRoot", () => {
+    const root = makeTemp();
+    const realHome = join(root, "Users", "alice");
+    const linkHome = join(root, "home-link");
+    const customBlimp = join(root, "custom-blimp");
+    mkdirSync(realHome, { recursive: true });
+    symlinkSync(realHome, linkHome);
+
+    // Opening $HOME itself as a workspace still keeps secrets and coordinators denied across Read/Grep/Glob
+    const s = coordinatorSettings("/opt/blimpd", linkHome, customBlimp, linkHome);
+    expect(s.permissions.allow).toContain(`Read(/${realHome}/**)`);
+    expect(s.permissions.allow).toContain(`Grep(/${realHome}/**)`);
+    expect(s.permissions.allow).toContain(`Glob(/${realHome}/**)`);
+    expect(s.permissions.allow).not.toContain("Grep");
+    expect(s.permissions.allow).not.toContain("Glob");
+
+    for (const rule of SECRET_FILES) {
+      const rel = rule.match(/^Read\(~\/(.*)\)$/)![1];
+      for (const tool of ["Read", "Grep", "Glob"]) {
+        expect(s.permissions.deny).toContain(`${tool}(~/${rel})`);
+        expect(s.permissions.deny).toContain(`${tool}(/${linkHome}/${rel})`);
+        expect(s.permissions.deny).toContain(`${tool}(/${realHome}/${rel})`);
+      }
+    }
+
+    const customCoords = realDir(coordinatorsRoot(customBlimp));
+    for (const tool of ["Read", "Grep", "Glob"]) {
+      expect(s.permissions.deny).toContain(`${tool}(/${customCoords}/**)`);
+    }
+
+    // Deduplicates when home === realDir(home)
+    const plain = coordinatorSettings("/opt/blimpd", realHome, customBlimp, realHome);
+    expect(plain.permissions.deny.filter((r) => r === `Grep(/${realHome}/.ssh/**)`)).toHaveLength(1);
+
+    // writeCoordinatorFiles forwards custom bDir into settings.json
+    const cDir = coordinatorDir(realHome, "ch_1234abcd", customBlimp);
+    writeCoordinatorFiles(cDir, realHome, "ch_1234abcd", "home", ["/opt/blimpd"], customBlimp);
+    const disk = JSON.parse(readFileSync(join(cDir, ".claude", "settings.json"), "utf8"));
+    expect(disk.permissions.deny).toContain(`Read(/${customCoords}/**)`);
+    expect(disk.permissions.deny).toContain(`Grep(/${customCoords}/**)`);
+    expect(disk.permissions.deny).toContain(`Glob(/${customCoords}/**)`);
   });
 });
 
@@ -228,6 +287,12 @@ describe("wakeCoordinator, setCoordinatorModel, and killChannelCoordinator", () 
     expect(starts[0].opts.exact).toBe(true);
     expect(starts[0].opts.kind).toBe("claude");
     expect(starts[0].opts.run.args).toEqual(["claude", "--mcp-config", "/m.json", "--permission-mode", "default"]);
+
+    const wakeSettings = JSON.parse(readFileSync(join(expectedDir, ".claude", "settings.json"), "utf8"));
+    const wakeCoords = realDir(coordinatorsRoot(blimp));
+    expect(wakeSettings.permissions.deny).toContain(`Read(/${wakeCoords}/**)`);
+    expect(wakeSettings.permissions.deny).toContain(`Grep(/${wakeCoords}/**)`);
+    expect(wakeSettings.permissions.deny).toContain(`Glob(/${wakeCoords}/**)`);
 
     const store = readChannels(chFile);
     expect(store.coordinators?.[expectedName]).toEqual({

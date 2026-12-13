@@ -227,7 +227,7 @@ export async function runOverview(argv: string[] = []): Promise<number> {
     const flag = rest.shift()!;
     if (!OVERVIEW_FLAGS.includes(flag)) return fail(usage);
     const value = rest.shift();
-    if (value === undefined || value.startsWith("-")) return fail(usage);
+    if (!value || value.startsWith("-")) return fail(usage);
     if (flag === "--dir") {
       if (dir !== undefined) return fail(usage);
       dir = realDir(resolve(value));
@@ -259,8 +259,8 @@ export async function runOverview(argv: string[] = []): Promise<number> {
         skip: realDir(assistantDir()),
         home: realDir(homedir()),
         now: Date.now(),
-        ...(dir && { dir }),
-        ...(channel && { channel }),
+        ...(dir !== undefined && { dir }),
+        ...(channel !== undefined && { channel }),
       }),
     );
     return 0;

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Api, type Channel, type Conversation, type Session } from "../lib/api";
+import { Api, ApiError, type Channel, type Conversation, type Session } from "../lib/api";
 import { buildChannelTimeline, type ChannelThreadItem } from "../lib/channels";
 import type { ChatMessage } from "../lib/chat";
 import type { Row } from "../lib/chatrows";
@@ -11,6 +11,7 @@ import {
   coordinatorStatusLabel,
   filterTimelineEntries,
   isChannelContextStale,
+  isCoordinatorRouteMissing,
   matchesChannelSearch,
   planCoordinatorSend,
   resolveEffectiveCoordinatorModel,
@@ -706,5 +707,13 @@ describe("coordinator state helpers", () => {
 
     expect(html).toContain("This prompt can&#x27;t be answered from channel chat.");
     expect(html).not.toContain("Open terminal");
+  });
+
+  test("isCoordinatorRouteMissing distinguishes older blimpd 404 from no-such-channel 404 and 500s", () => {
+    expect(isCoordinatorRouteMissing(new ApiError(404, "not found"))).toBe(true);
+    expect(isCoordinatorRouteMissing(new ApiError(404, "404 Not Found"))).toBe(true);
+    expect(isCoordinatorRouteMissing(new ApiError(404, "no such channel"))).toBe(false);
+    expect(isCoordinatorRouteMissing(new ApiError(500, "not found"))).toBe(false);
+    expect(isCoordinatorRouteMissing(new Error("not found"))).toBe(false);
   });
 });

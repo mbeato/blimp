@@ -349,6 +349,50 @@ describe("buildChannelTimeline", () => {
       ["thread", 300, "live:s2"],
     ]);
   });
+
+  test("carries running lastRowAt across coordRows with at === 0 instead of sorting to epoch 0", () => {
+    const r0: Row = { kind: "message", m: { id: "c0", at: 0, role: "compacted" } };
+    const r1: Row = { kind: "message", m: { id: "u1", at: 200, role: "user", text: "status?" } };
+    const rZero: Row = { kind: "message", m: { id: "c1", at: 0, role: "compacted" } };
+    const rStepsZero: Row = {
+      kind: "steps",
+      id: "s0",
+      tools: [{ id: "s0", at: 0, role: "tool", name: "Read", summary: "Read a.ts", input: "a.ts", output: "ok" }],
+    };
+    const r2: Row = { kind: "message", m: { id: "a1", at: 300, role: "assistant", text: "Done." } };
+
+    const tEarly: ChannelThreadItem = {
+      kind: "archived",
+      key: "archived:c-early",
+      channelId: "general",
+      pinned: false,
+      createdAt: 150,
+      updatedAt: 160,
+      title: "Earlier thread",
+      conversation: mkConv({ sessionId: "c-early", createdAt: 150, updatedAt: 160 }),
+    };
+    const tAfter: ChannelThreadItem = {
+      kind: "archived",
+      key: "archived:c-after",
+      channelId: "general",
+      pinned: false,
+      createdAt: 250,
+      updatedAt: 260,
+      title: "Middle thread",
+      conversation: mkConv({ sessionId: "c-after", createdAt: 250, updatedAt: 260 }),
+    };
+
+    const timeline = buildChannelTimeline([r0, r1, rZero, rStepsZero, r2], [tEarly, tAfter]);
+    expect(timeline.map((e) => [e.kind, e.at, e.key])).toEqual([
+      ["row", 0, "row:c0"],
+      ["thread", 150, "archived:c-early"],
+      ["row", 200, "row:u1"],
+      ["row", 200, "row:c1"],
+      ["row", 200, "row:s0"],
+      ["thread", 250, "archived:c-after"],
+      ["row", 300, "row:a1"],
+    ]);
+  });
 });
 
 describe("buildModelMentions and parseChannelMention", () => {

@@ -198,16 +198,20 @@ export type ChannelTimelineEntry =
   | { kind: "thread"; key: string; at: number; item: ChannelThreadItem }
   | { kind: "row"; key: string; at: number; row: Row };
 
-const timelineRowAt = (r: Row): number => (r.kind === "steps" ? (r.tools[0]?.at ?? 0) : r.m.at);
+const timelineRowAt = (r: Row): number => (r.kind === "steps" ? (r.tools.find((t) => t.at > 0)?.at ?? 0) : r.m.at);
 const timelineRowKey = (r: Row): string => `row:${r.kind === "steps" ? r.id : r.m.id}`;
 
 /** Merges coordinator chat rows and channel thread cards chronologically ascending by `at`, preserving relative order on ties. */
 export function buildChannelTimeline(coordRows: Row[], threads: ChannelThreadItem[]): ChannelTimelineEntry[] {
   const entries: { entry: ChannelTimelineEntry; order: number }[] = [];
   let order = 0;
+  let lastRowAt = 0;
   for (const row of coordRows) {
+    const rawAt = timelineRowAt(row);
+    const at = rawAt > 0 ? rawAt : lastRowAt;
+    if (at > 0) lastRowAt = at;
     entries.push({
-      entry: { kind: "row", key: timelineRowKey(row), at: timelineRowAt(row), row },
+      entry: { kind: "row", key: timelineRowKey(row), at, row },
       order: order++,
     });
   }

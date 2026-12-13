@@ -5,6 +5,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runStart } from "../src/act";
 import type { ChatMessage } from "../src/chat";
 import { ago, asks, messagesText, overviewText, type OverviewInput, type Past, readTargetMessages, resolveReadTarget, runOverview, speakerForHarness } from "../src/overview";
 import { promptFromHook } from "../src/prompt";
@@ -313,10 +314,35 @@ describe("dir, channel, and coordinator filtering", () => {
     const errs: string[] = [];
     const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => errs.push(args.map(String).join(" ")));
     try {
-      for (const argv of [["--unknown"], ["--dir"], ["--channel"], ["--dir", "/u/a", "--dir", "/u/b"], ["--channel", "--dir", "/u/a"]]) {
+      for (const argv of [
+        ["--unknown"],
+        ["--dir"],
+        ["--dir", ""],
+        ["--channel"],
+        ["--channel", ""],
+        ["--dir", "/u/a", "--dir", "/u/b"],
+        ["--channel", "--dir", "/u/a"],
+      ]) {
         errs.length = 0;
         expect(await runOverview(argv)).toBe(1);
         expect(errs[0]).toBe("blimpd overview: usage: blimpd overview [--dir <folder>] [--channel <channelId>]");
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("runStart rejects empty string flag values", async () => {
+    const errs: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => errs.push(args.map(String).join(" ")));
+    try {
+      for (const argv of [
+        ["/u/blimp", "--channel", "", "hello"],
+        ["/u/blimp", "--kind", "", "hello"],
+      ]) {
+        errs.length = 0;
+        expect(await runStart(argv)).toBe(1);
+        expect(errs[0]).toStartWith("blimpd start: usage:");
       }
     } finally {
       spy.mockRestore();
