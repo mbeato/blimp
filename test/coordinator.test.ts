@@ -180,8 +180,8 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     expect(md).toContain("--channel");
     expect(md).toContain("ch_1234abcd");
     expect(statSync(cDir).mode & 0o777).toBe(0o700);
-    expect(statSync(join(cDir, "blimp.md")).mode & 0o600).toBe(0o600);
-    expect(statSync(join(cDir, ".claude", "settings.json")).mode & 0o600).toBe(0o600);
+    expect(statSync(join(cDir, "blimp.md")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(cDir, ".claude", "settings.json")).mode & 0o777).toBe(0o600);
     expect(JSON.parse(readFileSync(join(cDir, ".claude", "settings.json"), "utf8"))).toEqual(s);
     expect(readFileSync(join(cDir, "CLAUDE.md"), "utf8")).toStartWith("@blimp.md\n");
 

@@ -360,7 +360,7 @@ export function ChatView(props: {
       });
     return () => {
       cancelled = true;
-      setLoadingFiles(false);
+      setLoadingCmds(false);
     };
   }, [props.visible, linkConnected, props.link.api, session.name, cmdKey, cmdState?.key]);
   const cmdInfo = cmdState && cmdState.session === session.name ? cmdState.info : null;
