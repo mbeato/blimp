@@ -17,6 +17,14 @@ import { bindThreadChannel, createChannel, deleteChannel, GENERAL_CHANNEL_ID, ha
 import { type ChatData, chatData, chatMessage, closeChat, openChat } from "./chatsocket";
 import { codexSummary } from "./codex";
 import { sessionCommands } from "./commands";
+import {
+  coordinatorName,
+  killChannelCoordinator,
+  readCoordinatorMessages,
+  setCoordinatorModel,
+  startCoordinators,
+  wakeCoordinator,
+} from "./coordinator";
 import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishChannelsNow, publishSessionsNow } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDirAsync, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
 import { conversations, projectFolderName, readPastMessages, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
@@ -730,9 +738,13 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     const store = readChannels();
     if (dir === null) return Response.json(store);
     const ws = realDir(guard(dir));
+    const scopedCoords = store.coordinators
+      ? Object.fromEntries(Object.entries(store.coordinators).filter(([, m]) => realDir(m.workspace) === ws))
+      : undefined;
     return Response.json({
       workspaces: Object.hasOwn(store.workspaces, ws) ? { [ws]: store.workspaces[ws] } : {},
       bindings: Object.fromEntries(Object.entries(store.bindings).filter(([, b]) => b.workspace === ws)),
+      ...(scopedCoords && Object.keys(scopedCoords).length ? { coordinators: scopedCoords } : {}),
     });
   }
   if (path === "/channels" && req.method === "POST") {
@@ -752,6 +764,59 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     publishChannelsNow(server);
     return Response.json({ channels });
   }
+  const coordMsgs = path.match(/^\/channels\/([^/]+)\/coordinator\/messages$/);
+  if (coordMsgs && get) {
+    const channelId = decodeURIComponent(coordMsgs[1]);
+    const dir = q.get("dir");
+    if (!dir) throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    const store = readChannels();
+    if (!hasChannel(store, ws, channelId)) throw new HttpError(404, "no such channel");
+    const rawLimit = q.get("limit");
+    let limit: number | undefined;
+    if (rawLimit !== null) {
+      const n = Number(rawLimit);
+      if (!Number.isInteger(n) || n < 1 || n > 1000) throw new HttpError(400, "limit must be a whole number from 1 to 1000");
+      limit = n;
+    }
+    const name = coordinatorName(ws, channelId);
+    const model = store.coordinators && Object.hasOwn(store.coordinators, name) ? store.coordinators[name]?.model : undefined;
+    const [running, messages] = await Promise.all([
+      sessionExists(name),
+      readCoordinatorMessages(ws, channelId, limit !== undefined ? { limit } : {}),
+    ]);
+    return Response.json({ name, running, ...(model && { model }), messages });
+  }
+  const coordWake = path.match(/^\/channels\/([^/]+)\/coordinator\/wake$/);
+  if (coordWake && req.method === "POST") {
+    const channelId = decodeURIComponent(coordWake[1]);
+    const { dir } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    if (!isDir(ws)) throw new HttpError(400, `not a folder: ${dir}`);
+    const store = readChannels();
+    if (!hasChannel(store, ws, channelId)) throw new HttpError(404, "no such channel");
+    const name = coordinatorName(ws, channelId);
+    const hadMeta = !!(store.coordinators && Object.hasOwn(store.coordinators, name));
+    const res = await wakeCoordinator(ws, channelId);
+    if (res.woke || !hadMeta) publishChannelsNow(server);
+    if (res.woke) publishSessionsNow(server);
+    return Response.json(res);
+  }
+  const coordModel = path.match(/^\/channels\/([^/]+)\/coordinator\/model$/);
+  if (coordModel && req.method === "PUT") {
+    const channelId = decodeURIComponent(coordModel[1]);
+    const { dir, model } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    if (!hasChannel(readChannels(), ws, channelId)) throw new HttpError(404, "no such channel");
+    const name = coordinatorName(ws, channelId);
+    const wasRunning = await sessionExists(name);
+    const res = await setCoordinatorModel(ws, channelId, model as string | null | undefined);
+    publishChannelsNow(server);
+    if (wasRunning && !(await sessionExists(name))) publishSessionsNow(server);
+    return Response.json(res);
+  }
   const chRoute = path.match(/^\/channels\/([^/]+)$/);
   if (chRoute && req.method === "PATCH") {
     const { dir, name } = await jsonObject(req);
@@ -765,7 +830,11 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     const dir = q.get("dir");
     if (!dir) throw new HttpError(400, "dir is required");
     const ws = realDir(guard(dir));
-    deleteChannel(ws, decodeURIComponent(chRoute[1]));
+    const id = decodeURIComponent(chRoute[1]);
+    deleteChannel(ws, id);
+    try {
+      await killChannelCoordinator(ws, id);
+    } catch {}
     publishChannelsNow(server);
     publishSessionsNow(server);
     return new Response(null, { status: 204 });
@@ -1015,6 +1084,7 @@ export function serve(): Server {
   }, 1000);
   startReports(); // the assistant's job updates (reports.ts): nothing while it's off or has no jobs
   startMessages(); // texting (messages/texter.ts): nothing while it's off, unless {"messages": {"on": true}}
+  startCoordinators(); // channel coordinator auto-sleep + snapshot updates (coordinator.ts)
   // Phone notifications, and the widgets' pings: nothing runs until there's a push key and a phone that asked, or a
   // widget push token (push/watch.ts).
   startPush();

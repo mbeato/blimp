@@ -44,8 +44,8 @@ export const browserMessage = () => JSON.stringify({ type: "browser", tabs: brow
 // The apps' Assistant switch: on connect, and from serve()'s 1 s check when it changes.
 export const assistantMessage = () => JSON.stringify({ type: "assistant", on: assistantOn() });
 export const channelsMessage = () => {
-  const { workspaces, bindings } = readChannels();
-  return JSON.stringify({ type: "channels", workspaces, bindings });
+  const { workspaces, bindings, coordinators } = readChannels();
+  return JSON.stringify({ type: "channels", workspaces, bindings, coordinators: coordinators ?? {} });
 };
 const portsMessage = async (zmx: string) => JSON.stringify({ type: "ports", ports: await sessionPorts(parseZmxList(zmx)) });
 

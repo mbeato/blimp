@@ -325,3 +325,32 @@ test("resumedAntigravityKind matches custom Antigravity kind by --model and fall
   expect(resumedAntigravityKind(noneId, custom, agyDir)).toBe("antigravity");
   expect(resumedAntigravityKind("40000000-0000-0000-0000-000000000000", custom, agyDir)).toBe("antigravity");
 });
+
+test("recentFolders excludes any folder under coordinatorsRoot()", () => {
+  const c = join(root, "claude-coords");
+  const blimp = join(root, "blimp-home");
+  const coordFolder = join(blimp, "coordinators", "abc123def456", "general");
+  const coordChild = join(coordFolder, "sub");
+  const sibling = join(blimp, "coordinators-other");
+  for (const d of [coordChild, sibling]) mkdirSync(d, { recursive: true });
+  const writeT = (dir: string, id: string, mtimeSec: number) => {
+    const folder = join(c, "projects", projectFolderName(dir));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, `${id}.jsonl`), line({ type: "user", cwd: dir, message: { content: "hi" } }));
+    utimesSync(join(folder, `${id}.jsonl`), mtimeSec, mtimeSec);
+  };
+  writeT(coordFolder, "c1", 5000);
+  writeT(coordChild, "c2", 6000);
+  writeT(sibling, "c3", 4000);
+
+  const prevSock = process.env.BLIMPD_SOCKET;
+  process.env.BLIMPD_SOCKET = join(blimp, "blimpd.sock");
+  try {
+    expect(recentFolders(c, [], new Set(), [{ dir: coordFolder, at: 7_000_000 }], noAgy)).toEqual([
+      { dir: sibling, lastUsed: 4_000_000 },
+    ]);
+  } finally {
+    if (prevSock === undefined) delete process.env.BLIMPD_SOCKET;
+    else process.env.BLIMPD_SOCKET = prevSock;
+  }
+});

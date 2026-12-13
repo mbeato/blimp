@@ -9,10 +9,11 @@ import { basename, join } from "node:path";
 import pkg from "../package.json";
 import { promptFromHook } from "../src/prompt";
 import { findChrome } from "../src/browser/chrome";
+import { coordinatorDir, coordinatorName } from "../src/coordinator";
 import { projectFolderName } from "../src/folders";
 import { addOpened } from "../src/opened";
 import { readPhoneToken } from "../src/server";
-import { parseZmxList, zmxPath } from "../src/sessions";
+import { parseZmxList, realDir, zmxPath } from "../src/sessions";
 import { visualKey } from "../src/visuals/store";
 import { widgetKey } from "../src/widget";
 
@@ -1413,7 +1414,7 @@ describe("starting sessions", () => {
     await until(() => flat(s.text).includes("-- look at the logs]"), "the first message in Claude's arguments");
     s.ws.close();
     expect(((await (await api("/sessions")).json()) as any[]).find((x) => x.name === name).job).toMatchObject({ reason: "the logs" });
-    const usage = "blimpd start: usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     expect(await cli(["start", dir])).toMatchObject({ code: 1, err: usage });
     expect((await cli(["start", join(tmp, "elsewhere"), "hi"])).code).toBe(1);
   }, 15000);
@@ -1437,7 +1438,7 @@ describe("starting sessions", () => {
       s.ws.close();
     }
     // A missing value, a value that looks like a flag, or a flag twice is a usage error, and nothing starts.
-    const usage = "blimpd start: usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     const before = zmxNames().length;
     for (const args of [["--model", "--effort", "high", "hi"], ["--model"], ["--model", "opus", "--model", "haiku", "hi"], ["--model", "-x", "hi"]])
       expect(await cli(["start", dir, ...args])).toMatchObject({ code: 1, err: usage });
@@ -1469,7 +1470,7 @@ describe("starting sessions", () => {
       expect(!!((await (await api("/sessions")).json()) as any[]).find((x) => x.name === name).worker).toBe(args[0] !== "explain" && args.includes("--worker"));
     }
     // A flag twice, --worktree without a name or with one that looks like a flag: a usage error, and nothing starts.
-    const usage = "blimpd start: usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     const before = zmxNames().length;
     for (const args of [["--worker", "--worker", "hi"], ["--worktree", "a", "--worktree", "b", "hi"], ["--worktree"], ["--worktree", "--worker", "hi"], ["--worker"]])
       expect(await cli(["start", repo, ...args])).toMatchObject({ code: 1, err: usage });
@@ -4097,5 +4098,185 @@ describe("channels", () => {
     const cxAttach2 = await socket(`/sessions/${cxExplicitName}/attach`);
     await until(() => flat(cxAttach2.text).includes(`resume ${codexId2}`), "explicit codex resume args");
     cxAttach2.ws.close();
+  }, 30000);
+
+  test("coordinator HTTP API (messages, wake, model), /events broadcasts, DELETE cleanup, and CLI --dir/--channel flags", async () => {
+    const coordProj = join(homeDir, "coord-proj");
+    const coordOther = join(homeDir, "coord-other");
+    mkdirSync(coordProj, { recursive: true });
+    mkdirSync(coordOther, { recursive: true });
+
+    const rCh = await req("POST", "/channels", { dir: coordProj, name: "ops" });
+    expect(rCh.status).toBe(201);
+    const ops = (await rCh.json()) as { id: string; name: string };
+    const rOtherCh = await req("POST", "/channels", { dir: coordOther, name: "side" });
+    expect(rOtherCh.status).toBe(201);
+    const side = (await rOtherCh.json()) as { id: string; name: string };
+
+    const opsCoordName = coordinatorName(coordProj, ops.id);
+    const genCoordName = coordinatorName(coordProj, "general");
+    const opsCoordDir = coordinatorDir(coordProj, ops.id, tmp);
+
+    // 401 without token
+    expect((await req("GET", `/channels/${ops.id}/coordinator/messages?dir=${encodeURIComponent(coordProj)}`, undefined, false)).status).toBe(401);
+    expect((await req("POST", `/channels/${ops.id}/coordinator/wake`, { dir: coordProj }, false)).status).toBe(401);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "opus" }, false)).status).toBe(401);
+
+    // 403 outside home
+    expect((await req("GET", `/channels/${ops.id}/coordinator/messages?dir=${encodeURIComponent(tmp)}`)).status).toBe(403);
+    expect((await req("POST", `/channels/${ops.id}/coordinator/wake`, { dir: tmp })).status).toBe(403);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: tmp, model: "opus" })).status).toBe(403);
+
+    // 400 validation & 404 unknown channel
+    expect((await req("GET", `/channels/${ops.id}/coordinator/messages`)).status).toBe(400);
+    expect((await req("POST", `/channels/${ops.id}/coordinator/wake`, {})).status).toBe(400);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, {})).status).toBe(400);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "--bad" })).status).toBe(400);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "bad model!" })).status).toBe(400);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: 123 })).status).toBe(400);
+    expect((await req("GET", `/channels/ch_00000000/coordinator/messages?dir=${encodeURIComponent(coordProj)}`)).status).toBe(404);
+    expect((await req("POST", "/channels/ch_00000000/coordinator/wake", { dir: coordProj })).status).toBe(404);
+    expect((await req("PUT", "/channels/ch_00000000/coordinator/model", { dir: coordProj, model: "opus" })).status).toBe(404);
+
+    // Asleep coordinator with no transcript returns { name, running: false, messages: [] } without spawning
+    const beforeCount = zmxNames().length;
+    const asleepRes = await req("GET", `/channels/general/coordinator/messages?dir=${encodeURIComponent(coordProj)}`);
+    expect(asleepRes.status).toBe(200);
+    expect(await asleepRes.json()).toEqual({ name: genCoordName, running: false, messages: [] });
+    expect(zmxNames().length).toBe(beforeCount);
+
+    // With a transcript on disk, GET /messages reads it while asleep
+    const claudeDir = join(tmp, "claude");
+    const coordProjClaudeDir = join(claudeDir, "projects", projectFolderName(realDir(opsCoordDir)));
+    mkdirSync(coordProjClaudeDir, { recursive: true });
+    writeFileSync(
+      join(coordProjClaudeDir, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl"),
+      [
+        JSON.stringify({ type: "user", uuid: "cu1", timestamp: "2026-12-13T10:00:00.000Z", message: { role: "user", content: "status?" } }),
+        JSON.stringify({ type: "assistant", uuid: "ca1", timestamp: "2026-12-13T10:00:05.000Z", message: { role: "assistant", content: [{ type: "text", text: "All quiet." }] } }),
+      ].join("\n") + "\n",
+    );
+
+    const ev = await socket("/events");
+    try {
+      const initEv = await until(() => ev.messages.find((m) => m.type === "channels"), "initial channels event with coordinators");
+      expect(initEv).toHaveProperty("coordinators");
+
+      // PUT /model persists model, broadcasts channels with coordinators, and clears on "" / null
+      ev.messages.length = 0;
+      const setModelRes = await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "opus" });
+      expect(setModelRes.status).toBe(200);
+      expect(await setModelRes.json()).toEqual({ model: "opus" });
+      const evModel = await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.coordinators?.[opsCoordName]?.model === "opus"),
+        "channels broadcast with coordinator model",
+      );
+      expect(evModel.coordinators[opsCoordName]).toMatchObject({ workspace: coordProj, channelId: ops.id, model: "opus" });
+
+      const readWithModel = await req("GET", `/channels/${ops.id}/coordinator/messages?dir=${encodeURIComponent(coordProj)}`);
+      expect(readWithModel.status).toBe(200);
+      const readBody = (await readWithModel.json()) as { name: string; running: boolean; model?: string; messages: any[] };
+      expect(readBody.name).toBe(opsCoordName);
+      expect(readBody.running).toBe(false);
+      expect(readBody.model).toBe("opus");
+      expect(readBody.messages.map((m) => [m.role, m.text])).toEqual([
+        ["user", "status?"],
+        ["assistant", "All quiet."],
+      ]);
+
+      // Clear with "" then set again and clear with null
+      const clearEmpty = await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "" });
+      expect(clearEmpty.status).toBe(200);
+      expect(await clearEmpty.json()).toEqual({});
+      await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.coordinators?.[opsCoordName] && m.coordinators[opsCoordName].model === undefined),
+        "channels broadcast after clearing model",
+      );
+
+      expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "sonnet" })).status).toBe(200);
+      expect(await (await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: null })).json()).toEqual({});
+      expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "opus" })).status).toBe(200);
+
+      // POST /wake starts coordinator, refreshes snapshot, broadcasts channels + sessions, second wake returns woke: false
+      ev.messages.length = 0;
+      const wakeRes = await req("POST", `/channels/${ops.id}/coordinator/wake`, { dir: coordProj });
+      expect(wakeRes.status).toBe(200);
+      expect(await wakeRes.json()).toEqual({ name: opsCoordName, woke: true, model: "opus" });
+      made.push(opsCoordName);
+
+      await until(
+        () => ev.messages.find((m) => m.type === "sessions" && m.sessions?.some((s: any) => s.name === opsCoordName)),
+        "sessions broadcast after coordinator wake",
+      );
+      expect(existsSync(join(tmp, "channel-snapshots.json"))).toBe(true);
+
+      const secondWake = await req("POST", `/channels/${ops.id}/coordinator/wake`, { dir: coordProj });
+      expect(secondWake.status).toBe(200);
+      expect(await secondWake.json()).toEqual({ name: opsCoordName, woke: false, model: "opus" });
+
+      const awakeMsgs = await (await req("GET", `/channels/${ops.id}/coordinator/messages?dir=${encodeURIComponent(coordProj)}`)).json();
+      expect(awakeMsgs.running).toBe(true);
+
+      // Model change stops an idle (state === "done") coordinator and publishes sessions update
+      mkdirSync(join(tmp, "status"), { recursive: true });
+      const statusFile = join(tmp, "status", `${opsCoordName}.json`);
+      writeFileSync(statusFile, JSON.stringify({ state: "done", at: Date.now() }));
+      await until(async () => {
+        const list = (await (await api("/sessions")).json()) as any[];
+        return list.find((s) => s.name === opsCoordName)?.state === "done";
+      }, "coordinator state=done");
+
+      ev.messages.length = 0;
+      expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "haiku" })).status).toBe(200);
+      await until(
+        () => ev.messages.find((m) => m.type === "sessions" && !m.sessions?.some((s: any) => s.name === opsCoordName)),
+        "sessions broadcast after idle coordinator stopped for model change",
+      );
+      rmSync(statusFile, { force: true });
+
+      // Wake again before testing CLI + DELETE cleanup
+      const wakeAgain = await req("POST", `/channels/${ops.id}/coordinator/wake`, { dir: coordProj });
+      expect(wakeAgain.status).toBe(200);
+      expect(await wakeAgain.json()).toEqual({ name: opsCoordName, woke: true, model: "haiku" });
+
+      // CLI: blimpd start <dir> --channel <id> ... places session in that channel
+      const startedOps = await cli(["start", coordProj, "--channel", ops.id, "ops-task"]);
+      expect(startedOps.code).toBe(0);
+      const opsThreadName = startedOps.out.match(/^started (\S+) in /)![1];
+      made.push(opsThreadName);
+
+      const startedOther = await cli(["start", coordOther, "--channel", side.id, "other-task"]);
+      expect(startedOther.code).toBe(0);
+      const otherThreadName = startedOther.out.match(/^started (\S+) in /)![1];
+      made.push(otherThreadName);
+
+      expect((await cli(["start", coordProj, "--channel", "ch_00000000", "nope"])).code).toBe(1);
+      expect((await cli(["start", coordProj, "--channel"])).code).toBe(1);
+
+      // CLI: blimpd overview --dir --channel filters cleanly and never lists coordinator sessions
+      const ovScoped = await cli(["overview", "--dir", coordProj, "--channel", ops.id]);
+      expect(ovScoped.code).toBe(0);
+      expect(ovScoped.out).toContain(opsThreadName);
+      expect(ovScoped.out).not.toContain(otherThreadName);
+      expect(ovScoped.out).not.toContain(opsCoordName);
+
+      // DELETE /channels/:id kills running coordinator and deletes coordinators[coordName]
+      ev.messages.length = 0;
+      expect((await req("DELETE", `/channels/${ops.id}?dir=${encodeURIComponent(coordProj)}`)).status).toBe(204);
+      expect(zmxNames()).not.toContain(opsCoordName);
+      const afterDeleteAll = (await (await req("GET", "/channels")).json()) as any;
+      expect(afterDeleteAll.coordinators?.[opsCoordName]).toBeUndefined();
+      await until(
+        () => ev.messages.find((m) => m.type === "channels" && !m.coordinators?.[opsCoordName]),
+        "channels broadcast after coordinator channel delete",
+      );
+      await until(
+        () => ev.messages.find((m) => m.type === "sessions" && !m.sessions?.some((s: any) => s.name === opsCoordName)),
+        "sessions broadcast after coordinator channel delete",
+      );
+    } finally {
+      ev.ws.close();
+      zmx("kill", opsCoordName, "--force");
+    }
   }, 30000);
 });

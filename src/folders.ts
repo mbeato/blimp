@@ -12,6 +12,7 @@ import { channelsFile, readChannels, resolveBinding } from "./channels";
 import { type ChatMessage, cut, newScan, readLast } from "./chat";
 import { codexConversations, codexDir, codexTranscriptPath } from "./codex";
 import { newCodexScan } from "./codexchat";
+import { coordinatorsRoot } from "./coordinator";
 import { type Custom, customKindModel, type Harness, harnessOf, isAntigravityKind, type Pill, pillFor, readKindsFile } from "./kinds";
 import { type Marker, type Markers, readMarkers, shownMarker } from "./markers";
 import { shownNames } from "./names";
@@ -118,7 +119,10 @@ export function recentFolders(
   hidden = new Set<string>(),
   opened: Opened[] = [],
   agyDir = antigravityDir(),
+  skip: string[] = [coordinatorsRoot()],
 ): { dir: string; lastUsed: number }[] {
+  const skipRoots = [...new Set(skip.flatMap((s) => [s, realDir(s)]))];
+  const isSkipped = (d: string) => skipRoots.some((s) => under(d, s) || under(realDir(d), s));
   const projects = join(dir, "projects");
   let folders: string[];
   try {
@@ -138,7 +142,7 @@ export function recentFolders(
     const newest = start(all[0].file);
     // A worktree Claude made counts as the folder it's in: an ended worker isn't a project of its own.
     const cwd = newest?.cwd && (worktreeOwner(newest.cwd) ?? newest.cwd);
-    if (!cwd || hidden.has(cwd) || !existsSync(cwd) || temp.some((t) => under(cwd, t))) continue;
+    if (!cwd || hidden.has(cwd) || !existsSync(cwd) || temp.some((t) => under(cwd, t)) || isSkipped(cwd)) continue;
     // The newest conversation a person started. A folder where only scripts ran Claude (a benchmark's
     // claude -p in a folder per run) isn't a project, and a script's run doesn't move a project up.
     const mine = newest.scripted ? all.slice(1).find((t) => start(t.file)?.scripted === false) : all[0];
@@ -146,10 +150,11 @@ export function recentFolders(
     seen.set(cwd, Math.max(seen.get(cwd) ?? 0, mine.mtime));
   }
   for (const f of antigravityRecentFolders(agyDir, temp, hidden)) {
+    if (isSkipped(f.dir)) continue;
     seen.set(f.dir, Math.max(seen.get(f.dir) ?? 0, f.lastUsed));
   }
   for (const o of opened) {
-    if (hidden.has(o.dir) || !existsSync(o.dir)) continue;
+    if (hidden.has(o.dir) || !existsSync(o.dir) || isSkipped(o.dir)) continue;
     seen.set(o.dir, Math.max(seen.get(o.dir) ?? 0, o.at));
   }
   return [...seen]

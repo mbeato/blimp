@@ -30,16 +30,16 @@ export async function recordJob(command: string, session: string, reason: string
   }
 }
 
-// blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message…> [--job <reason>]:
+// blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message…> [--job <reason>]:
 // a new agent session there (default claude, or claude-glm, codex, antigravity…), or a worker (worker.ts)
 // with --worker. Only the words right after the folder are read as flags, so the message can say --model.
-const FLAGS = ["--kind", "--worker", "--worktree", "--model", "--effort"];
+const FLAGS = ["--channel", "--kind", "--worker", "--worktree", "--model", "--effort"];
 export async function runStart(argv: string[]): Promise<number> {
   const fail = (m: string) => (console.error(`blimpd start: ${m}`), 1);
-  const usage = "usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+  const usage = "usage: blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
   const { args, job } = takeJob(argv);
   const [folder, ...words] = args;
-  const picked: { kind?: string; worker?: true; worktree?: string; model?: string; effort?: string } = {};
+  const picked: { channel?: string; kind?: string; worker?: true; worktree?: string; model?: string; effort?: string } = {};
   while (FLAGS.includes(words[0])) {
     const key = words.shift()!.slice(2) as keyof typeof picked;
     if (picked[key] !== undefined) return fail(usage);
@@ -54,8 +54,12 @@ export async function runStart(argv: string[]): Promise<number> {
   const text = words.join(" ");
   if (!folder || !text.trim()) return fail(usage);
   const dir = resolve(folder);
+  const { channel, ...rest } = picked;
   try {
-    const r = await callBlimpd("/sessions", { method: "POST", body: JSON.stringify({ dir, prompt: text, ...picked }) });
+    const r = await callBlimpd("/sessions", {
+      method: "POST",
+      body: JSON.stringify({ dir, prompt: text, ...rest, ...(channel !== undefined && { channelId: channel }) }),
+    });
     if (!r.ok) return fail(await errorOf(r));
     const { name } = (await r.json()) as { name: string };
     console.log(`started ${name} in ${dir}`);

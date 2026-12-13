@@ -17,11 +17,11 @@
 //   blimpd send <session> <message>  type a message into another session's Claude (send.ts)
 //   blimpd assistant on|off|status  the assistant: one Claude session blimpd keeps running (assistant.ts)
 //   blimpd messages on|off|status|revoke  texting the assistant through a relay on a Mac (messages/cli.ts)
-//   blimpd overview            every project's sessions and unread past conversations, for the assistant (overview.ts)
+//   blimpd overview [--dir <folder>] [--channel <channelId>]  every project's sessions and unread past conversations, for the assistant (overview.ts)
 //   blimpd siblings [session] [--json]  active sibling sessions in the same git repo and any file/branch overlaps (siblings.ts)
 //   blimpd eval-siblings fixtures [--live-llm] [--json] | report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json]  evaluate sibling noise filters, relevance pings, and live telemetry (eval-siblings.ts)
 //   blimpd read <session or conversation id> [--last N]  its latest messages (overview.ts)
-//   blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message>  a new agent session there with that first message, a worker with --worker (act.ts, worker.ts)
+//   blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message>  a new agent session there with that first message, a worker with --worker (act.ts, worker.ts)
 //   blimpd handoff <session> [--kind <k>] [--model <m>] [--effort <e>]  have <session> write a handoff and continue in a new (optionally cross-model) session (act.ts, handoff.ts)
 //   blimpd answer <session> <n>      pick option n of what a session asks (act.ts)
 //   blimpd accounts            the saved Claude logins: which is in use, which is out (accounts/cli.ts)
@@ -130,7 +130,7 @@ if (cmd === "sessions") {
 } else if (cmd === "messages") {
   process.exit(runMessages(args));
 } else if (cmd === "overview") {
-  process.exit(await runOverview());
+  process.exit(await runOverview(args));
 } else if (cmd === "siblings") {
   process.exit(await runSiblings(args, pingsOn() ? readPings().pings : []));
 } else if (cmd === "eval-siblings") {
@@ -165,6 +165,6 @@ if (cmd === "sessions") {
 } else if (cmd === "--version" || cmd === "version") {
   console.log(pkg.version);
 } else {
-  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | siblings [session] [--json] | eval-siblings fixtures [--live-llm] [--json] | eval-siblings report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json] | read <session or conversation id> [--last N] | start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
+  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview [--dir <folder>] [--channel <channelId>] | siblings [session] [--json] | eval-siblings fixtures [--live-llm] [--json] | eval-siblings report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json] | read <session or conversation id> [--last N] | start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
   process.exit(cmd ? 1 : 0);
 }
