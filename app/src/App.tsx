@@ -151,10 +151,13 @@ export function parseCoordinatorChannelId(name: string): string | null {
 /** Resolves a `select-session` event payload from another window to either a channel-only or thread-open action. */
 export function resolveSelectSessionAction(
   link: Pick<ServerLink, "home" | "channels" | "sessions"> | undefined,
-  p: { server: string; dir?: string; session?: string },
+  p: { server: string; dir?: string; session?: string; channelId?: string },
 ):
   | { kind: "channel"; server: string; wsDir: string; channelId: string }
   | { kind: "session"; server: string; dir: string | null; session?: string; channelId?: string } {
+  if (!p.session && p.channelId) {
+    return { kind: "channel", server: p.server, wsDir: p.dir ?? "", channelId: p.channelId };
+  }
   const target = link && p.session ? resolveSessionOpenTarget(link, p.session) : null;
   if (target) {
     if (target.openChannelOnly) {
@@ -607,13 +610,15 @@ export function App() {
   // ⌘K in another window picked a session in a folder this window has a tab for.
   const openRef = useRef(open);
   openRef.current = open;
-  const pickChannelRef = useRef((_server: string, _wsDir: string, _channelId: string) => {});
+  const pickChannelRef = useRef((_server: string, _wsDir: string, _channelId: string, _opts?: { localOnly?: boolean }) => {});
   useEffect(() => {
     let off = () => {};
     void onSelectSession((p) => {
       if (!p.server) return;
       const action = resolveSelectSessionAction(links.get(p.server), { ...p, server: p.server });
-      if (action.kind === "channel") return pickChannelRef.current(action.server, action.wsDir, action.channelId);
+      if (action.kind === "channel") {
+        return pickChannelRef.current(action.server, action.wsDir, action.channelId, { localOnly: true });
+      }
       openRef.current(action.server, action.dir, action.session, action.channelId);
     }).then((f) => (off = f));
     return () => off();
@@ -708,16 +713,26 @@ export function App() {
       if (!here && (await focusProject({ server: l.key, dir: target.wsDir, session: name }))) return;
     }
     if (target.openChannelOnly) {
-      pickChannel(l.key, target.wsDir, target.channelId ?? GENERAL_CHANNEL_ID);
+      void pickChannel(l.key, target.wsDir, target.channelId ?? GENERAL_CHANNEL_ID, { localOnly: true });
       return;
     }
     open(l.key, target.dir, name, target.channelId);
   };
   pickSessionRef.current = (l, name) => void pickSession(l, name);
 
-  const pickChannel = (server: string, wsDir: string, channelId: string) => {
+  const pickChannel = async (
+    server: string,
+    wsDir: string,
+    channelId: string,
+    opts?: { localOnly?: boolean },
+  ) => {
     setDialog(null);
     const dir = tabDir(server, wsDir);
+    if (!opts?.localOnly && dir && layout) {
+      const here = layout.tabs.some((t) => t.server === server && sameDir(t.dir, dir));
+      if (!here && (await focusProject({ server, dir, channelId }))) return;
+    }
+    if (!mountedRef.current) return;
     if (dir) void rememberProject(server, dir);
     setLayout((l) => {
       if (!l) return l;
@@ -725,7 +740,7 @@ export function App() {
       return dir ? selectChannel(next, next.active, channelId) : next;
     });
   };
-  pickChannelRef.current = pickChannel;
+  pickChannelRef.current = (server, wsDir, channelId, opts) => void pickChannel(server, wsDir, channelId, opts);
 
   const pickArchived = (l: ServerLink, wsDir: string, channelId: string, sessionId: string, harness: Harness) => {
     setDialog(null);
@@ -1099,7 +1114,7 @@ export function App() {
       onForget={(d) => void forgetProject(homeLink.key, d).then(() => menuSoon(false))}
       onShortcuts={() => setDialog("shortcuts")}
       onPick={(l, n) => void pickSession(l, n)}
-      onPickChannel={(l, ws, ch) => pickChannel(l.key, ws, ch)}
+      onPickChannel={(l, ws, ch) => void pickChannel(l.key, ws, ch)}
     />
   );
   const show = layout.show;
@@ -1399,7 +1414,7 @@ export function App() {
             setDialog(null);
             setLayout((l) => l && selectWorkspaceAt(l, index));
           }}
-          onPickChannel={pickChannel}
+          onPickChannel={(server, wsDir, channelId) => void pickChannel(server, wsDir, channelId)}
           onPickArchived={pickArchived}
           onClose={() => setDialog(null)}
         />

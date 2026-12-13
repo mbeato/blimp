@@ -226,6 +226,31 @@ describe("App shell helpers", () => {
       dir: "/home/max/repo",
       session: "repo-1",
     });
+
+    // Cross-window focusProject payload for a channel (no session) routes directly to channel view
+    expect(
+      resolveSelectSessionAction(emptyLink, {
+        server: "srv",
+        dir: "/home/max/repo",
+        channelId: "ch_bugs",
+      }),
+    ).toEqual({
+      kind: "channel",
+      server: "srv",
+      wsDir: "/home/max/repo",
+      channelId: "ch_bugs",
+    });
+    expect(
+      resolveSelectSessionAction(undefined, {
+        server: "srv",
+        channelId: "general",
+      }),
+    ).toEqual({
+      kind: "channel",
+      server: "srv",
+      wsDir: "",
+      channelId: "general",
+    });
   });
 
   test("viewingChannelsForFrontTab returns channel key only when workspace channel feed is front without activeThread", () => {

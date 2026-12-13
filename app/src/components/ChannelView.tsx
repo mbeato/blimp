@@ -818,11 +818,12 @@ export function ChannelView(props: {
     }
     const api = linkRef.current.api;
     if (!api || typeof api.markBotPostsSeen !== "function") return;
-    const sigKey = `${curFetchKey}\0${unreadBotSig}`;
+    const reqFetchKey = curFetchKey;
+    const reqSig = unreadBotSig;
+    const sigKey = `${reqFetchKey}\0${reqSig}`;
     const reqDir = dirRef.current;
     const reqChannelId = props.channel.id;
-    const reqGen = channelContextGenRef.current;
-    lastMarkedBotSigRef.current = { key: curFetchKey, sig: unreadBotSig, at: Date.now() };
+    lastMarkedBotSigRef.current = { key: reqFetchKey, sig: reqSig, at: Date.now() };
     markBotSeenInFlightRef.current = sigKey;
     void api.markBotPostsSeen({ dir: reqDir, channelId: reqChannelId }).then(
       () => {
@@ -835,15 +836,9 @@ export function ChannelView(props: {
           markBotSeenInFlightRef.current = null;
         }
         if (
-          !isChannelContextStale({
-            mounted: mountedRef.current,
-            currentKey: fetchKeyRef.current,
-            requestKey: curFetchKey,
-            currentGen: channelContextGenRef.current,
-            requestGen: reqGen,
-          }) &&
-          lastMarkedBotSigRef.current?.key === curFetchKey &&
-          lastMarkedBotSigRef.current?.sig === unreadBotSig
+          mountedRef.current &&
+          lastMarkedBotSigRef.current?.key === reqFetchKey &&
+          lastMarkedBotSigRef.current?.sig === reqSig
         ) {
           lastMarkedBotSigRef.current = null;
         }
