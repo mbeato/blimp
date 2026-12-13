@@ -13,6 +13,8 @@
 //   blimpd browser             which Chrome the server browser runs, if any
 //   blimpd browser-mcp         the browser MCP a session runs (browser/mcp.ts)
 //   blimpd visuals-mcp         blimp's own MCP a session runs: the show tool (visuals/mcp.ts)
+//   blimpd integrations [--json]  configured shared MCP integrations, without secrets (integrations/cli.ts)
+//   blimpd integration list|set|enable|disable|test|remove ...  manage shared MCP integrations (integrations/cli.ts)
 //   blimpd integration-mcp <id>  shared MCP bridge for a configured integration (integrations/bridge.ts)
 //   blimpd send <session> <message>  type a message into another session's Claude (send.ts)
 //   blimpd assistant on|off|status  the assistant: one Claude session blimpd keeps running (assistant.ts)
@@ -43,6 +45,7 @@ import { chromeHint, findChrome } from "./browser/chrome";
 import { runBrowserMcp } from "./browser/mcp";
 import { CODEX_HOOKS, codexHooksFile, installHooks, runHook, uninstallHooks } from "./hooks";
 import { runIntegrationMcp } from "./integrations/bridge";
+import { runIntegration, runIntegrations } from "./integrations/cli";
 import { runMessages } from "./messages/cli";
 import { runOverview, runRead } from "./overview";
 import { runPair } from "./pair";
@@ -121,6 +124,10 @@ if (cmd === "sessions") {
   process.exit(await runBrowserMcp());
 } else if (cmd === "visuals-mcp") {
   process.exit(await runVisualsMcp());
+} else if (cmd === "integrations") {
+  process.exit(runIntegrations(args));
+} else if (cmd === "integration") {
+  process.exit(await runIntegration(args));
 } else if (cmd === "integration-mcp") {
   process.exit(await runIntegrationMcp(args[0] ?? ""));
 } else if (cmd === "send") {
@@ -165,6 +172,6 @@ if (cmd === "sessions") {
 } else if (cmd === "--version" || cmd === "version") {
   console.log(pkg.version);
 } else {
-  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | siblings [session] [--json] | eval-siblings fixtures [--live-llm] [--json] | eval-siblings report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json] | read <session or conversation id> [--last N] | start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
+  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integrations [--json] | integration list|set|enable|disable|test|remove ... | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | siblings [session] [--json] | eval-siblings fixtures [--live-llm] [--json] | eval-siblings report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json] | read <session or conversation id> [--last N] | start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
   process.exit(cmd ? 1 : 0);
 }
