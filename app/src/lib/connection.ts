@@ -5,7 +5,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { Api, type BrowserTab, type Conn, type Port, type Session, type Visual } from "./api";
+import { Api, type BrowserTab, type ChannelsState, type Conn, type Port, type Session, type Visual } from "./api";
 import { EventsSocket } from "./events";
 
 // name: what the app calls it (Manage servers); never part of the key.
@@ -165,6 +165,7 @@ export class ServerLink {
   // The assistant's switch, from the events socket's assistant message; null until it says (an older blimpd never
   // does, and Settings then shows no switch for it).
   assistantOn: boolean | null = null;
+  channels: ChannelsState | null = null;
   conn: Conn | null = null;
   api: Api | null = null;
   private events: EventsSocket | null = null;
@@ -232,6 +233,10 @@ export class ServerLink {
         },
         onAssistant: (on) => {
           this.assistantOn = on;
+          this.onChange(this);
+        },
+        onChannels: (state) => {
+          this.channels = state;
           this.onChange(this);
         },
         onFs: (paths) => this.fsListeners.forEach((f) => f(paths)),
