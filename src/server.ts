@@ -266,7 +266,10 @@ function parseChannelFilter(channelId: string | null): string | undefined {
 function validatePromptHarnessKind(action: JobAction): void {
   if (action.kind !== "prompt") return;
   const custom = readKindsFile().kinds;
-  if (!PROMPT_BUILT_IN_KINDS.has(action.harnessKind) && !custom.some((k) => k.id === action.harnessKind)) {
+  if (
+    !PROMPT_BUILT_IN_KINDS.has(action.harnessKind) &&
+    !custom.some((k) => k.id === action.harnessKind && (isClaudeKind(k.id, custom) || isAntigravityKind(k.id, custom)))
+  ) {
     throw new HttpError(400, `unsupported prompt kind: ${action.harnessKind}`);
   }
 }

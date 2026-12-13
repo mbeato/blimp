@@ -760,6 +760,69 @@ describe("channelBadges quiet-when-green bot post rollup", () => {
       botAlert: true,
     });
   });
+
+  test("suppresses unread flag from unpinned archived conversations owned by green ok bot posts, while keeping pinned or attention/error unread", () => {
+    const ownedSessionId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    const pinnedSessionId = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    const okOwnedPost = mkBotPost({
+      id: "post_ok_owned",
+      actionKind: "prompt",
+      status: "ok",
+      threadSessionId: ownedSessionId,
+    });
+    const archivedUnreadOwned = mkConv({
+      sessionId: ownedSessionId,
+      unread: true,
+    });
+
+    // Unpinned archived conversation owned by a green ok bot post -> channel stays quiet
+    expect(
+      channelBadges("general", [], [archivedUnreadOwned], null, "/w/repo", [okOwnedPost]),
+    ).toEqual({
+      waiting: false,
+      unread: false,
+      activeCount: 0,
+      pinnedCount: 0,
+    });
+
+    // Same archived conversation when pinned -> shows unread badge
+    const statePinned: ChannelsState = {
+      workspaces: {},
+      bindings: {
+        [ownedSessionId]: { workspace: "/w/repo", channelId: "general", pinned: true, updatedAt: 100 },
+      },
+    };
+    expect(
+      channelBadges("general", [], [archivedUnreadOwned], statePinned, "/w/repo", [okOwnedPost]),
+    ).toEqual({
+      waiting: false,
+      unread: true,
+      activeCount: 0,
+      pinnedCount: 1,
+    });
+
+    // Unpinned archived conversation owned by an unread attention/error bot post -> shows unread + botAlert
+    const attnOwnedPost = mkBotPost({
+      id: "post_attn_owned",
+      actionKind: "prompt",
+      status: "attention",
+      unread: true,
+      threadSessionId: pinnedSessionId,
+    });
+    const archivedAttentionOwned = mkConv({
+      sessionId: pinnedSessionId,
+      unread: true,
+    });
+    expect(
+      channelBadges("general", [], [archivedAttentionOwned], null, "/w/repo", [attnOwnedPost]),
+    ).toEqual({
+      waiting: false,
+      unread: true,
+      activeCount: 0,
+      pinnedCount: 0,
+      botAlert: true,
+    });
+  });
 });
 
 describe("formatScheduleSummary", () => {

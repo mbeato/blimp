@@ -39,7 +39,19 @@ import {
   type JobStatus,
   type ScheduledJob,
 } from "./schedules";
-import { blimpDir, claudeDir, listSessionsLite, loginShell, realDir, type Session, zmxListAsync } from "./sessions";
+import {
+  blimpDir,
+  claudeDir,
+  isSafeName,
+  listSessionsLite,
+  loginShell,
+  realDir,
+  transcriptPath,
+  transcriptTitles,
+  type Session,
+  zmxListAsync,
+} from "./sessions";
+import { markSeen, seenFile } from "./seen";
 import { workerSettingsPath, writeWorkerSettings } from "./worker";
 
 export const DEFAULT_SHELL_TIMEOUT_MS = 10 * 60_000;
@@ -52,6 +64,7 @@ export const JOB_STATUS_SUFFIX =
   '\n\n[Blimp scheduled job: end your reply with a final line "STATUS: OK" if everything looks healthy, or "STATUS: ATTENTION" if the user should review this.]';
 
 const JOB_OUTPUT_MARKER = "blimp-job-out:";
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
 // --- Safety settings ---
 
@@ -878,13 +891,15 @@ export type SchedulerDeps = {
   schedulesFile?: string;
   botPostsFile?: string;
   channelsFile?: string;
+  seenFile?: string;
+  claudeDir?: string;
   home?: string;
   blimpDir?: string;
   kindsFile?: string;
   now?: () => number;
   runShell?: (workspace: string, command: string) => Promise<ShellRunResult>;
   runPrompt?: (job: ScheduledJob) => Promise<PromptRunResult>;
-  liveSessions?: () => Promise<Pick<Session, "sessionId" | "name">[]>;
+  liveSessions?: () => Promise<Pick<Session, "sessionId" | "name" | "segmentIds">[]>;
   onChange?: (changed: SchedulerChange) => void;
   log?: (msg: string) => void;
 };
@@ -907,6 +922,17 @@ export class Scheduler {
 
   private getChannelsFile(): string {
     return this.deps.channelsFile ?? channelsFile();
+  }
+
+  private getSeenFile(): string {
+    if (this.deps.seenFile) return this.deps.seenFile;
+    if (this.deps.blimpDir) return join(this.deps.blimpDir, "seen.json");
+    if (this.deps.schedulesFile) return join(dirname(this.deps.schedulesFile), "seen.json");
+    return seenFile();
+  }
+
+  private getClaudeDir(): string {
+    return this.deps.claudeDir ?? claudeDir();
   }
 
   private now(): number {
@@ -1109,6 +1135,8 @@ export class Scheduler {
     const sFile = this.getSchedulesFile();
     const pFile = this.getBotPostsFile();
     const cFile = this.getChannelsFile();
+    const seenPath = this.getSeenFile();
+    const cDir = this.getClaudeDir();
 
     const runShell = this.deps.runShell ?? ((ws: string, cmd: string) => runShellJob(ws, cmd));
     const runPrompt =
@@ -1121,7 +1149,7 @@ export class Scheduler {
         }));
     const getLiveSessions =
       this.deps.liveSessions ??
-      (async () => listSessionsLite(claudeDir(), await zmxListAsync({ maxAgeMs: 400 })));
+      (async () => listSessionsLite(cDir, await zmxListAsync({ maxAgeMs: 400 })));
 
     let finalPost = initial;
     let finalStatus: JobStatus = "error";
@@ -1174,9 +1202,10 @@ export class Scheduler {
       }
 
       // Prompt job: check live session collision for reuse mode before running
-      if (job.action.mode === "reuse" && job.threadSessionId) {
+      const reuseSessionId = job.action.mode === "reuse" ? job.threadSessionId : undefined;
+      if (reuseSessionId) {
         const live = await getLiveSessions().catch(() => []);
-        if (live.some((s) => s.sessionId === job.threadSessionId)) {
+        if (live.some((s) => s.sessionId === reuseSessionId || !!s.segmentIds?.includes(reuseSessionId))) {
           const endNow = this.now();
           finalStatus = "attention";
           const harness =
@@ -1187,7 +1216,7 @@ export class Scheduler {
             endedAt: endNow,
             summary: "Skipped: thread is currently open live",
             unread: true as const,
-            threadSessionId: job.threadSessionId,
+            threadSessionId: reuseSessionId,
             threadHarness: harness,
           };
           finalPost = updateBotPost(initial.id, patch, pFile) ?? { ...initial, ...patch };
@@ -1224,6 +1253,16 @@ export class Scheduler {
           }
         } catch (e) {
           this.log(`scheduler: failed to bind thread ${res.sessionId}: ${(e as Error).message}`);
+        }
+      }
+
+      if (res.sessionId && !FORBIDDEN_KEYS.has(res.sessionId)) {
+        try {
+          const tFile = isSafeName(res.sessionId) ? transcriptPath(cDir, res.sessionId) : undefined;
+          const repliedAt = tFile ? transcriptTitles(tFile)?.replied : undefined;
+          markSeen(res.sessionId, Math.max(repliedAt ?? 0, endNow), seenPath);
+        } catch (e) {
+          this.log(`scheduler: failed to mark session ${res.sessionId} seen: ${(e as Error).message}`);
         }
       }
 

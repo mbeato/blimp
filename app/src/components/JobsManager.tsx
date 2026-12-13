@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   EffortLevel,
+  Harness,
   JobAction,
   JobSchedule,
   Kind,
@@ -80,6 +81,7 @@ const MULTILINE_CONTROL_CHARS_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
 const MODEL_ID_RE = /^[A-Za-z0-9._\[\]-]{1,60}$/;
 const EXCLUDED_JOB_KINDS = new Set(["shell", "run", "codex-login", "kinds.json"]);
 const BUILTIN_HARNESS_KINDS = new Set(["claude", "claude-glm", "codex", "antigravity"]);
+const SUPPORTED_CUSTOM_PROMPT_HARNESSES = new Set<Harness>(["claude", "glm", "antigravity"]);
 const CUSTOM_MODEL_VALUE = "__custom__";
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -343,6 +345,9 @@ export function buildJobHarnessOptions(
 
   for (const k of kinds) {
     if (!k.id || EXCLUDED_JOB_KINDS.has(k.id) || seen.has(k.id)) continue;
+    if (!BUILTIN_HARNESS_KINDS.has(k.id) && k.harness !== undefined && !SUPPORTED_CUSTOM_PROMPT_HARNESSES.has(k.harness)) {
+      continue;
+    }
     seen.add(k.id);
     out.push({
       id: k.id,
@@ -691,6 +696,7 @@ export function ChannelJobsPopover(props: ChannelJobsPopoverProps) {
   };
 
   const handleToggle = (job: ScheduledJob) => {
+    if (!job.enabled && job.schedule.kind === "at" && job.schedule.at <= now) return;
     setConfirmDeleteId(null);
     return runAction(job.id, setTogglingIds, () => props.onToggleEnabled(job, !job.enabled));
   };
@@ -775,6 +781,7 @@ export function ChannelJobsPopover(props: ChannelJobsPopoverProps) {
                 : job.action.command;
             const scheduleText = formatScheduleSummary(job.schedule, now);
             const nextText = formatNextRun(job.nextRunAt, job.enabled, isRunning, now);
+            const isExpiredOneShot = !job.enabled && job.schedule.kind === "at" && job.schedule.at <= now;
 
             return (
               <div key={job.id} className={`ch-job-row${job.enabled ? "" : " paused"}`}>
@@ -806,7 +813,8 @@ export function ChannelJobsPopover(props: ChannelJobsPopoverProps) {
                   <button
                     type="button"
                     className="ch-pop-action"
-                    disabled={isToggling || isDeleting}
+                    disabled={isToggling || isDeleting || isExpiredOneShot}
+                    title={isExpiredOneShot ? "Edit schedule time to run again" : undefined}
                     aria-label={`${job.enabled ? "Pause" : "Resume"} ${job.name}`}
                     onClick={() => void handleToggle(job)}
                   >

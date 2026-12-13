@@ -354,6 +354,10 @@ export function channelBadges(
   botPosts?: BotPost[] | null,
 ): ChannelBadges {
   const items = buildChannelThreads(channelId, sessions, conversations, state, workspaceDir);
+  const channelBotPosts = botPostsForChannel(botPosts, workspaceDir, channelId);
+  const botOwnedSessionIds = new Set(
+    channelBotPosts.map((p) => p.threadSessionId).filter((id): id is string => Boolean(id)),
+  );
   let waiting = false;
   let unread = false;
   let activeCount = 0;
@@ -364,7 +368,7 @@ export function channelBadges(
       activeCount++;
       if (item.session.state === "waiting") waiting = true;
       if (item.session.unread) unread = true;
-    } else if (item.conversation.unread) {
+    } else if (item.conversation.unread && (item.pinned || !botOwnedSessionIds.has(item.conversation.sessionId))) {
       unread = true;
     }
   }
@@ -374,12 +378,10 @@ export function channelBadges(
     if (coord.unread) unread = true;
   }
   let botAlert = false;
-  if (botPosts?.length) {
-    for (const p of botPostsForChannel(botPosts, workspaceDir, channelId)) {
-      if (p.unread && (p.status === "attention" || p.status === "error")) {
-        unread = true;
-        botAlert = true;
-      }
+  for (const p of channelBotPosts) {
+    if (p.unread && (p.status === "attention" || p.status === "error")) {
+      unread = true;
+      botAlert = true;
     }
   }
   return { waiting, unread, activeCount, pinnedCount, ...(botAlert ? { botAlert: true } : {}) };

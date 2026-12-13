@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { SECRET_FILES, SEND_TOOLS } from "../src/assistant";
 import { createChannel, GENERAL_CHANNEL_ID, readChannels, resolveBinding } from "../src/channels";
 import { HttpError } from "../src/files";
+import { projectFolderName } from "../src/folders";
 import {
   appendBotPost,
   createSchedule,
@@ -15,6 +16,7 @@ import {
   type ScheduledJob,
   updateSchedule,
 } from "../src/schedules";
+import { isUnread, readSeen, startSeen } from "../src/seen";
 import { realDir } from "../src/sessions";
 import {
   JOB_STATUS_SUFFIX,
@@ -1355,6 +1357,146 @@ describe("Scheduler orchestrator", () => {
     expect(post4.summary).toBe("Skipped: thread is currently open live");
     expect(post4.threadSessionId).toBe(session2);
     expect(post4.threadHarness).toBe("codex");
+  });
+
+  test("reuse collision check matches prior segmentIds after in-chat model switch", async () => {
+    const dir = makeTemp();
+    const ws = join(dir, "repo");
+    mkdirSync(ws, { recursive: true });
+    const sFile = join(dir, "schedules.json");
+    const pFile = join(dir, "bot-posts.json");
+    const cFile = join(dir, "channels.json");
+
+    const priorSessionId = "11111111-2222-3333-4444-555555555555";
+    const switchedSessionId = "66666666-7777-8888-9999-aaaaaaaaaaaa";
+    const job = createSchedule(
+      {
+        workspace: ws,
+        channelId: GENERAL_CHANNEL_ID,
+        name: "Switched reuse job",
+        schedule: { kind: "every", minutes: 30 },
+        action: {
+          kind: "prompt",
+          prompt: "Check repo",
+          harnessKind: "claude",
+          mode: "reuse",
+          permission: "readonly",
+        },
+      },
+      { file: sFile, now: 1_700_000_000_000 },
+    );
+    updateSchedule(job.id, { threadSessionId: priorSessionId, threadHarness: "claude" }, { file: sFile, now: 1_700_000_001_000 });
+
+    let promptCalls = 0;
+    const scheduler = new Scheduler({
+      schedulesFile: sFile,
+      botPostsFile: pFile,
+      channelsFile: cFile,
+      now: () => 1_700_000_010_000,
+      liveSessions: async () => [{ name: "repo-switched", sessionId: switchedSessionId, segmentIds: [priorSessionId] }],
+      runPrompt: async () => {
+        promptCalls++;
+        return { exitCode: 0, timedOut: false, harness: "claude", text: "STATUS: OK", isError: false };
+      },
+    });
+
+    const post = await scheduler.runJobToCompletion(job.id);
+    expect(promptCalls).toBe(0);
+    expect(post.status).toBe("attention");
+    expect(post.unread).toBe(true);
+    expect(post.summary).toBe("Skipped: thread is currently open live");
+    expect(post.threadSessionId).toBe(priorSessionId);
+  });
+
+  test("marks completed prompt sessionId seen in seen.json so green runs do not leave stuck unread dots", async () => {
+    const dir = makeTemp();
+    const ws = join(dir, "repo");
+    const cDir = join(dir, "claude");
+    mkdirSync(ws, { recursive: true });
+    const sFile = join(dir, "schedules.json");
+    const pFile = join(dir, "bot-posts.json");
+    const cFile = join(dir, "channels.json");
+    const seenPath = join(dir, "seen.json");
+
+    const tStart = 1_700_000_000_000;
+    startSeen(seenPath, tStart);
+    const endNow = tStart + 5_000;
+    const repliedAt = tStart + 6_500;
+    const sessionId = "77777777-8888-9999-aaaa-bbbbbbbbbbbb";
+    const transcriptDir = join(cDir, "projects", projectFolderName(ws));
+    mkdirSync(transcriptDir, { recursive: true });
+    writeFileSync(
+      join(transcriptDir, `${sessionId}.jsonl`),
+      JSON.stringify({
+        type: "assistant",
+        timestamp: new Date(repliedAt).toISOString(),
+        message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text: "All clean" }] },
+      }) + "\n",
+    );
+
+    const job = createSchedule(
+      {
+        workspace: ws,
+        channelId: GENERAL_CHANNEL_ID,
+        name: "Green Claude check",
+        schedule: { kind: "every", minutes: 60 },
+        action: {
+          kind: "prompt",
+          prompt: "Check health",
+          harnessKind: "claude",
+          mode: "fresh",
+          permission: "readonly",
+        },
+      },
+      { file: sFile, now: tStart },
+    );
+
+    const noTranscriptSessionId = "88888888-9999-aaaa-bbbb-cccccccccccc";
+    const noTranscriptJob = createSchedule(
+      {
+        workspace: ws,
+        channelId: GENERAL_CHANNEL_ID,
+        name: "Green no-transcript check",
+        schedule: { kind: "every", minutes: 60 },
+        action: {
+          kind: "prompt",
+          prompt: "Check health",
+          harnessKind: "claude",
+          mode: "fresh",
+          permission: "readonly",
+        },
+      },
+      { file: sFile, now: tStart },
+    );
+
+    const scheduler = new Scheduler({
+      schedulesFile: sFile,
+      botPostsFile: pFile,
+      channelsFile: cFile,
+      seenFile: seenPath,
+      claudeDir: cDir,
+      now: () => endNow,
+      runPrompt: async (j) => ({
+        exitCode: 0,
+        timedOut: false,
+        sessionId: j.id === job.id ? sessionId : noTranscriptSessionId,
+        harness: "claude",
+        text: "All healthy\nSTATUS: OK",
+        isError: false,
+      }),
+    });
+
+    const post = await scheduler.runJobToCompletion(job.id);
+    expect(post.status).toBe("ok");
+    expect(post.unread).toBeUndefined();
+    const seen = readSeen(seenPath);
+    expect(isUnread(seen, sessionId, endNow)).toBe(false);
+    expect(isUnread(seen, sessionId, repliedAt)).toBe(false);
+
+    // Without a transcript file on disk, endNow still marks the session seen
+    const post2 = await scheduler.runJobToCompletion(noTranscriptJob.id);
+    expect(post2.status).toBe("ok");
+    expect(isUnread(readSeen(seenPath), noTranscriptSessionId, endNow)).toBe(false);
   });
 
   test("handles thrown runner error and mid-run job deletion gracefully", async () => {

@@ -574,6 +574,9 @@ export function createSchedule(
   while (store.jobs.some((j) => j.id === id)) id = `job_${randomBytes(4).toString("hex")}`;
 
   const nextRunAt = enabled ? computeNextRun(schedule, now) : undefined;
+  if (enabled && schedule.kind === "at" && schedule.at <= now) {
+    throw new HttpError(400, "one-shot schedule time must be in the future");
+  }
   const job: ScheduledJob = {
     id,
     workspace,
@@ -673,6 +676,10 @@ export function updateSchedule(
       throw new HttpError(400, "invalid lastStatus");
     }
     next.lastStatus = patch.lastStatus;
+  }
+
+  if ((patch.schedule !== undefined || patch.enabled !== undefined) && next.enabled && next.schedule.kind === "at" && next.schedule.at <= now) {
+    throw new HttpError(400, "one-shot schedule time must be in the future");
   }
 
   if (patch.nextRunAt !== undefined) {

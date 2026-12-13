@@ -2100,7 +2100,7 @@ describe("kinds and keys", () => {
   const kApi = (path: string, init: RequestInit = {}) =>
     fetch(`http://blimpd${path}`, { ...init, unix: kSock, headers: { Authorization: `Bearer ${kToken}`, ...(init.headers as any) } } as any);
   const post = (body: object) => kApi("/sessions", { method: "POST", body: JSON.stringify(body) });
-  const kinds = async () => (await (await kApi("/kinds")).json()) as { id: string; label: string; available: boolean; note?: string }[];
+  const kinds = async () => (await (await kApi("/kinds")).json()) as { id: string; label: string; available: boolean; harness?: string; note?: string }[];
   const dir = join(kHome, tag);
   const blimpdLog = join(kTmp, "blimpd.log");
   const kPath = `${fakeBin}:${pathWithout(env.PATH, kTmp, "agy")}`;
@@ -2288,12 +2288,12 @@ describe("kinds and keys", () => {
     );
     const list = await kinds();
     expect(list.map((k) => k.id)).toEqual(["claude", "claude-glm", "codex", "review", "shell"]);
-    expect(list.find((k) => k.id === "review")).toEqual({ id: "review", label: "Codex review", available: true });
+    expect(list.find((k) => k.id === "review")).toEqual({ id: "review", label: "Codex review", available: true, harness: "custom" });
     writeFileSync(
       file,
       JSON.stringify({ kinds: [...JSON.parse(readFileSync(file, "utf8")).kinds, { id: "gone", label: "Gone", command: ["not-installed-anywhere"] }], glm: { model: "GLM-9", fast: "GLM-9-Air" } }),
     );
-    expect((await kinds()).find((k) => k.id === "gone")).toEqual({ id: "gone", label: "Gone", available: false, note: "not-installed-anywhere isn't installed" });
+    expect((await kinds()).find((k) => k.id === "gone")).toEqual({ id: "gone", label: "Gone", available: false, harness: "custom", note: "not-installed-anywhere isn't installed" });
     expect((await post({ dir, kind: "gone" })).status).toBe(400);
     const r = await startKind("review", "k-review", "custom=hi");
     expect(r.text).toContain("fake-codex size=");
@@ -2360,7 +2360,7 @@ describe("kinds and keys", () => {
     expect(await refused({ kind: "my-glm", resume: conv })).toEqual([400, "only Claude Code, Antigravity or Codex can resume a conversation"]);
     // Saying which built-in kind it runs changes what it's allowed and how it's listed, not how it starts.
     writeFileSync(file, JSON.stringify({ kinds: [{ ...mine, kind: "claude-glm" }] }));
-    expect((await kinds()).find((k) => k.id === "my-glm")).toEqual({ id: "my-glm", label: "My GLM", available: true });
+    expect((await kinds()).find((k) => k.id === "my-glm")).toEqual({ id: "my-glm", label: "My GLM", available: true, harness: "glm" });
     const r = await startKind("my-glm", "k-mine", "fake-claude size=", { resume: conv, prompt: "hi" });
     expect(r.text).toContain(`args:[--flag --resume ${conv} -- hi]`);
     expect(r.text).not.toContain("mcp-config"); // its command brings what Claude Code needs, as before
@@ -4353,15 +4353,22 @@ describe("schedules", () => {
       expect((await req("POST", "/bot-posts/seen", badSeen)).status).toBe(400);
     }
 
-    // Built-in non-shell kinds and custom kind in kinds.json are accepted on POST/PATCH /schedules
+    // Built-in non-shell kinds and Claude/Antigravity custom kinds in kinds.json are accepted on POST/PATCH /schedules;
+    // unsupported custom kinds (e.g. plain aider script) are rejected with 400
     const kindsPath = join(tmp, "kinds.json");
     writeFileSync(
       kindsPath,
-      JSON.stringify({ kinds: [{ id: "custom-claude", label: "Custom Claude", command: ["claude-alt"], kind: "claude" }] }),
+      JSON.stringify({
+        kinds: [
+          { id: "custom-claude", label: "Custom Claude", command: ["claude-alt"], kind: "claude" },
+          { id: "custom-agy", label: "Custom AGY", command: ["agy"] },
+          { id: "aider", label: "Aider", command: ["aider"] },
+        ],
+      }),
     );
     const createdPromptIds: string[] = [];
     try {
-      for (const harnessKind of ["claude", "claude-glm", "codex", "antigravity", "custom-claude"]) {
+      for (const harnessKind of ["claude", "claude-glm", "codex", "antigravity", "custom-claude", "custom-agy"]) {
         const pr = await req("POST", "/schedules", {
           dir: schedProj,
           name: `Prompt ${harnessKind}`,
@@ -4372,6 +4379,24 @@ describe("schedules", () => {
         expect(pr.status).toBe(201);
         createdPromptIds.push(((await pr.json()) as { id: string }).id);
       }
+      // Unsupported custom kind is rejected on POST and PATCH with 400
+      expect(
+        (
+          await req("POST", "/schedules", {
+            dir: schedProj,
+            name: "Unsupported custom prompt",
+            schedule: { kind: "every", minutes: 60 },
+            action: { kind: "prompt", prompt: "Inspect status", harnessKind: "aider", mode: "fresh", permission: "readonly" },
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await req("PATCH", `/schedules/${createdPromptIds[0]}`, {
+            action: { kind: "prompt", prompt: "Inspect", harnessKind: "aider", mode: "fresh", permission: "readonly" },
+          })
+        ).status,
+      ).toBe(400);
       // PATCH rejects invalid harnessKind and unknown/cross-workspace channelId
       expect(
         (

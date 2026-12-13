@@ -620,12 +620,12 @@ describe("schedules CRUD and persistence", () => {
     expect(withRun.threadSessionId).toBeUndefined();
     expect(withRun.threadHarness).toBeUndefined();
 
-    const cleared = updateSchedule(
-      job3.id,
-      { enabled: true },
-      { file, now: 5_000_002 }, // job3 is "at" 5_000_000 (now in the past), so nextRunAt stays undefined
+    // Enabling an expired one-shot schedule throws 400
+    expectHttpStatus(
+      () => updateSchedule(job3.id, { enabled: true }, { file, now: 5_000_002 }),
+      400,
+      "one-shot schedule time must be in the future",
     );
-    expect(cleared.nextRunAt).toBeUndefined();
 
     // Invalid updateSchedule patches throw 400
     for (const badPatch of [
@@ -866,6 +866,76 @@ describe("schedules CRUD and persistence", () => {
     expect(store.jobs[0]?.id).toBe("job_abcdef01");
     expect(store.jobs[0]?.threadSessionId).toBeUndefined();
     expect(store.jobs[0]?.threadHarness).toBeUndefined();
+  });
+
+  test("rejects enabling expired one-shot schedules while allowing paused creation and edits", () => {
+    const dir = makeDir();
+    const file = join(dir, "schedules.json");
+    const ws = join(dir, "repo");
+    mkdirSync(ws, { recursive: true });
+    const now = 5_000_000;
+
+    // Creating an enabled one-shot at or before `now` is rejected
+    for (const pastAt of [now, now - 60_000]) {
+      expectHttpStatus(
+        () =>
+          createSchedule(
+            {
+              workspace: ws,
+              channelId: GENERAL_CHANNEL_ID,
+              name: "Expired once",
+              schedule: { kind: "at", at: pastAt },
+              action: { kind: "shell", command: "true" },
+            },
+            { file, now },
+          ),
+        400,
+        "one-shot schedule time must be in the future",
+      );
+    }
+
+    // Creating a PAUSED one-shot with a past `at` is allowed
+    const pausedOnce = createSchedule(
+      {
+        workspace: ws,
+        channelId: GENERAL_CHANNEL_ID,
+        name: "Paused past once",
+        enabled: false,
+        schedule: { kind: "at", at: now - 60_000 },
+        action: { kind: "shell", command: "true" },
+      },
+      { file, now },
+    );
+    expect(pausedOnce.enabled).toBe(false);
+    expect(pausedOnce.nextRunAt).toBeUndefined();
+
+    // Editing a paused expired one-shot without enabling it is allowed
+    const renamed = updateSchedule(pausedOnce.id, { name: "Still paused" }, { file, now: now + 1000 });
+    expect(renamed.name).toBe("Still paused");
+    expect(renamed.enabled).toBe(false);
+
+    // Trying to enable it without moving `at` into the future is rejected
+    expectHttpStatus(
+      () => updateSchedule(pausedOnce.id, { enabled: true }, { file, now: now + 2000 }),
+      400,
+      "one-shot schedule time must be in the future",
+    );
+
+    // Moving `at` into the future while enabling succeeds
+    const rearmed = updateSchedule(
+      pausedOnce.id,
+      { enabled: true, schedule: { kind: "at", at: now + 60_000 } },
+      { file, now: now + 2000 },
+    );
+    expect(rearmed.enabled).toBe(true);
+    expect(rearmed.nextRunAt).toBe(now + 60_000);
+
+    // Updating an enabled job's schedule to a past one-shot timestamp is rejected
+    expectHttpStatus(
+      () => updateSchedule(pausedOnce.id, { schedule: { kind: "at", at: now + 1000 } }, { file, now: now + 2000 }),
+      400,
+      "one-shot schedule time must be in the future",
+    );
   });
 });
 

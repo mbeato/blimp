@@ -14,7 +14,7 @@ export type BrowserTab = { id: string; folder: string; url: string; title: strin
 
 // A way to start a session (GET /kinds): claude, claude-glm, codex, shell, or one from the
 // server's ~/.blimp/kinds.json. note: why it can't start, or Codex's sign-in.
-export type Kind = { id: string; label: string; available: boolean; note?: string };
+export type Kind = { id: string; label: string; available: boolean; harness?: Harness; note?: string };
 
 export type Harness = "claude" | "glm" | "codex" | "antigravity" | "shell" | "run" | "custom";
 export type Pill = { harness: Harness; text: string };

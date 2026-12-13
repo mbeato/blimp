@@ -213,6 +213,29 @@ describe("AI harness/model catalog and payload safety helpers", () => {
     const modelOpts = buildJobModelOptions("claude", SAMPLE_MODELS, "claude", "claude-opus-4-6");
     expect(modelOpts.map((m) => m.model)).toEqual(["opus", "sonnet", "claude-opus-4-6"]);
     expect(modelOpts.find((m) => m.model === "claude-opus-4-6")?.preserved).toBe(true);
+
+    // Unsupported custom prompt kinds (harness: "custom") are excluded unless preserved when editing an existing job
+    const kindsWithCustom: Kind[] = [
+      { id: "claude", label: "Claude Code", available: true },
+      { id: "my-claude", label: "My Claude", available: true, harness: "claude" },
+      { id: "my-glm", label: "My GLM", available: true, harness: "glm" },
+      { id: "my-agy", label: "My AGY", available: true, harness: "antigravity" },
+      { id: "aider", label: "Aider", available: true, harness: "custom" },
+    ];
+    const filteredIds = buildJobHarnessOptions(kindsWithCustom, SAMPLE_MODELS).map((o) => o.id);
+    expect(filteredIds).toContain("claude");
+    expect(filteredIds).toContain("my-claude");
+    expect(filteredIds).toContain("my-glm");
+    expect(filteredIds).toContain("my-agy");
+    expect(filteredIds).not.toContain("aider");
+
+    const preservedAider = buildJobHarnessOptions(kindsWithCustom, SAMPLE_MODELS, "aider");
+    expect(preservedAider.find((o) => o.id === "aider")).toEqual({
+      id: "aider",
+      label: "aider (not in catalog)",
+      available: true,
+      preserved: true,
+    });
   });
 
   test("guards against sending incompatible model IDs when kind changes", () => {
@@ -643,6 +666,46 @@ describe("ChannelJobsPopover SSR", () => {
     expect(html).toContain(">Resume<");
     expect(html).toContain(">Edit<");
     expect(html).toContain(">Delete<");
+  });
+
+  test("disables Resume with tooltip for completed expired one-shot jobs while keeping future paused one-shots resumable", () => {
+    const expiredOnce = mkJob({
+      id: "job_expired_once",
+      name: "Expired one-shot",
+      enabled: false,
+      schedule: { kind: "at", at: NOW - 60_000 },
+      nextRunAt: undefined,
+    });
+    const futurePausedOnce = mkJob({
+      id: "job_future_once",
+      name: "Future one-shot",
+      enabled: false,
+      schedule: { kind: "at", at: NOW + 3_600_000 },
+      nextRunAt: undefined,
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(ChannelJobsPopover, {
+        channelName: "ops",
+        jobs: [expiredOnce, futurePausedOnce],
+        runningIds: [],
+        now: NOW,
+        onRunNow: () => {},
+        onToggleEnabled: () => {},
+        onEdit: () => {},
+        onDelete: () => {},
+        onNew: () => {},
+        onClose: () => {},
+      }),
+    );
+
+    expect(html).toMatch(
+      /<button[^>]*disabled=""[^>]*title="Edit schedule time to run again"[^>]*aria-label="Resume Expired one-shot"[^>]*>Resume<\/button>/,
+    );
+    expect(html).toMatch(
+      /<button[^>]*aria-label="Resume Future one-shot"[^>]*>Resume<\/button>/,
+    );
+    expect(html).not.toMatch(/disabled=""[^>]*aria-label="Resume Future one-shot"/);
   });
 });
 

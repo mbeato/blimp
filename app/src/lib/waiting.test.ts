@@ -370,3 +370,35 @@ test("BotPostWatcher suppresses notifications when focused on the post's channel
   watcher.update("srv", "/home/u", [suppressed, otherCh, unfocused]);
   expect(calls).toEqual(["Other channel job failed", "Unfocused job needs a look"]);
 });
+
+test("BotPostWatcher suppresses notifications when viewing a channel whose workspace path contains #", () => {
+  const calls: string[] = [];
+  const focus: BotPostFocus = { focused: true, viewingChannels: ["srv//tmp/c#/repo/#ch_bugs"] };
+  const watcher = new BotPostWatcher(
+    (title) => calls.push(title),
+    () => focus,
+  );
+  watcher.update("srv", "/home/u", []);
+
+  const suppressed = mkBotPost({
+    id: "post_hash_sup",
+    workspace: "/tmp/c#/repo",
+    channelId: "ch_bugs",
+    status: "error",
+    unread: true,
+    jobName: "C# build",
+  });
+  watcher.update("srv", "/home/u", [suppressed]);
+  expect(calls).toEqual([]);
+
+  const otherCh = mkBotPost({
+    id: "post_hash_other",
+    workspace: "/tmp/c#/repo",
+    channelId: "general",
+    status: "attention",
+    unread: true,
+    jobName: "C# lint",
+  });
+  watcher.update("srv", "/home/u", [suppressed, otherCh]);
+  expect(calls).toEqual(["C# lint needs a look"]);
+});

@@ -20,7 +20,7 @@ import { blimpDir, loginShell } from "./sessions";
 import { workerArgs } from "./worker";
 
 // What GET /kinds lists. note: why one can't start, or a status (Codex signed in or not).
-export type Kind = { id: string; label: string; available: boolean; note?: string };
+export type Kind = { id: string; label: string; available: boolean; harness?: Harness; note?: string };
 
 // How start() runs a kind in the login shell: `$SHELL -l -i -c <script> <args…>` (no script: the
 // shell itself). Arguments go to the script as "$@", never pasted into it.
@@ -173,7 +173,13 @@ export function listKinds(have: Set<string>, home = homedir(), file = kindsFile(
       note: !have.has("codex") ? missing("codex") : existsSync(codexAuthFile(home)) ? "signed in" : "not signed in",
     },
     ...(have.has("agy") ? [{ id: "antigravity", label: "Antigravity", available: true }] : []),
-    ...custom.kinds.map((k) => ({ id: k.id, label: k.label, available: have.has(k.command[0]), ...(!have.has(k.command[0]) && { note: missing(k.command[0]) }) })),
+    ...custom.kinds.map((k) => ({
+      id: k.id,
+      label: k.label,
+      available: have.has(k.command[0]),
+      harness: harnessOf(k.id, custom.kinds),
+      ...(!have.has(k.command[0]) && { note: missing(k.command[0]) }),
+    })),
   ];
   // A bad kinds.json shows where its kinds would be, greyed, saying what's wrong.
   if (custom.note) kinds.push({ id: "kinds.json", label: "Your kinds", available: false, note: custom.note });
