@@ -2169,7 +2169,7 @@ describe("kinds and keys", () => {
     expect((await post({ dir, kind: "nope" })).status).toBe(400);
     expect((await post({ dir, kind: 3 })).status).toBe(400);
     expect((await post({ dir, kind: "codex", shell: true })).status).toBe(400);
-    expect((await post({ dir, kind: "codex", resume: "0123abcd-0123-0123-0123-0123456789ab" })).status).toBe(400);
+    expect((await post({ dir, kind: "codex-login", resume: "0123abcd-0123-0123-0123-0123456789ab" })).status).toBe(400);
     expect((await post({ dir, kind: "shell", resume: "0123abcd-0123-0123-0123-0123456789ab" })).status).toBe(400);
   });
 
@@ -2347,7 +2347,7 @@ describe("kinds and keys", () => {
     // A plain custom kind isn't an agent harness to blimpd: no first message and no resume.
     writeFileSync(file, JSON.stringify({ kinds: [mine] }));
     expect(await refused({ kind: "my-glm", prompt: "hi" })).toEqual([400, "only an agent session takes a first message"]);
-    expect(await refused({ kind: "my-glm", resume: conv })).toEqual([400, "only Claude Code or Antigravity can resume a conversation"]);
+    expect(await refused({ kind: "my-glm", resume: conv })).toEqual([400, "only Claude Code, Antigravity or Codex can resume a conversation"]);
     // Saying which built-in kind it runs changes what it's allowed and how it's listed, not how it starts.
     writeFileSync(file, JSON.stringify({ kinds: [{ ...mine, kind: "claude-glm" }] }));
     expect((await kinds()).find((k) => k.id === "my-glm")).toEqual({ id: "my-glm", label: "My GLM", available: true });
@@ -3660,7 +3660,7 @@ describe("antigravity", () => {
     expect((await post({ dir: projDir, kind: "shell", prompt: "hi" })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "antigravity", effort: "ultra" })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "antigravity", resume: agyConv2, model: "gemini-4-neon-high" })).status).toBe(400);
-    expect((await post({ dir: projDir, kind: "codex", resume: agyConv2 })).status).toBe(400);
+    expect((await post({ dir: projDir, kind: "codex-login", resume: agyConv2 })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "shell", resume: agyConv2 })).status).toBe(400);
 
     // Built-in antigravity with --model, --effort, and --prompt-interactive
@@ -3805,5 +3805,288 @@ describe("antigravity", () => {
     );
     expect((await post({ dir: projDir, kind: "claude-custom", effort: "high" })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "claude-custom", model: "opus" })).status).toBe(400);
+  }, 30000);
+});
+
+describe("channels", () => {
+  const projectDir = join(homeDir, "channels-proj");
+  const otherDir = join(homeDir, "channels-other");
+  const fileInProject = join(projectDir, "README.md");
+  const codexHome = join(tmp, "codex");
+  const agyHome = join(tmp, "antigravity");
+
+  const req = (method: string, path: string, body?: unknown, auth = true) =>
+    api(
+      path,
+      {
+        method,
+        ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body), headers: { "Content-Type": "application/json" } } : {}),
+      },
+      auth,
+    );
+
+  test("HTTP CRUD, reorder, thread bindings/pins, guardrails, and live /events broadcasts", async () => {
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(otherDir, { recursive: true });
+    writeFileSync(fileInProject, "# proj\n");
+
+    // 401 without token
+    expect((await req("GET", "/channels", undefined, false)).status).toBe(401);
+    expect((await req("POST", "/channels", { dir: projectDir, name: "bugs" }, false)).status).toBe(401);
+    expect((await req("PATCH", "/channels/ch_00000000", { dir: projectDir, name: "bugs" }, false)).status).toBe(401);
+    expect((await req("PUT", "/channels/order", { dir: projectDir, order: [] }, false)).status).toBe(401);
+    expect((await req("DELETE", `/channels/ch_00000000?dir=${encodeURIComponent(projectDir)}`, undefined, false)).status).toBe(401);
+    expect((await req("PUT", "/threads/channel", { dir: projectDir, key: "name:s1", channelId: "general" }, false)).status).toBe(401);
+    expect((await req("PUT", "/threads/pin", { dir: projectDir, key: "name:s1", pinned: true }, false)).status).toBe(401);
+
+    // 403 outside home
+    expect((await req("GET", `/channels?dir=${encodeURIComponent(tmp)}`)).status).toBe(403);
+    expect((await req("POST", "/channels", { dir: tmp, name: "bugs" })).status).toBe(403);
+    expect((await req("PATCH", "/channels/ch_00000000", { dir: tmp, name: "bugs" })).status).toBe(403);
+    expect((await req("PUT", "/channels/order", { dir: tmp, order: [] })).status).toBe(403);
+    expect((await req("DELETE", `/channels/ch_00000000?dir=${encodeURIComponent(tmp)}`)).status).toBe(403);
+    expect((await req("PUT", "/threads/channel", { dir: tmp, key: "name:s1", channelId: "general" })).status).toBe(403);
+    expect((await req("PUT", "/threads/pin", { dir: tmp, key: "name:s1", pinned: true })).status).toBe(403);
+
+    // 400 validation & 404 missing
+    expect((await req("POST", "/channels", "not json")).status).toBe(400);
+    expect((await req("POST", "/channels", "null")).status).toBe(400);
+    expect((await req("POST", "/channels", "[]")).status).toBe(400);
+    expect((await req("POST", "/channels", { name: "bugs" })).status).toBe(400);
+    expect((await req("POST", "/channels", { dir: fileInProject, name: "bugs" })).status).toBe(400);
+    expect((await req("POST", "/channels", { dir: projectDir, name: "general" })).status).toBe(400);
+    expect((await req("POST", "/channels", { dir: projectDir, name: "   " })).status).toBe(400);
+    expect((await req("POST", "/channels", { dir: projectDir, name: 123 })).status).toBe(400);
+    expect((await req("PATCH", "/channels/general", { dir: projectDir, name: "main" })).status).toBe(400);
+    expect((await req("PATCH", "/channels/ch_00000000", { dir: projectDir, name: "valid" })).status).toBe(404);
+    expect((await req("PUT", "/channels/order", { dir: projectDir, order: [123] })).status).toBe(400);
+    expect((await req("DELETE", `/channels/general?dir=${encodeURIComponent(projectDir)}`)).status).toBe(400);
+    expect((await req("DELETE", "/channels/ch_00000000")).status).toBe(400);
+    expect((await req("DELETE", `/channels/ch_00000000?dir=${encodeURIComponent(projectDir)}`)).status).toBe(404);
+    expect((await req("PUT", "/threads/channel", { dir: projectDir, key: "bad-key", channelId: "general" })).status).toBe(400);
+    expect((await req("PUT", "/threads/channel", { dir: projectDir, key: "name:s1", channelId: "ch_00000000" })).status).toBe(404);
+    expect((await req("PUT", "/threads/pin", { dir: projectDir, key: "name:s1", pinned: "yes" })).status).toBe(400);
+    expect((await req("PUT", "/threads/pin", { dir: projectDir, key: "name:s1", pinned: true, channelId: "ch_00000000" })).status).toBe(404);
+
+    // Connect /events and verify initial channels message
+    const ev = await socket("/events");
+    try {
+      const initMsg = await until(() => ev.messages.find((m) => m.type === "channels"), "initial channels event");
+      expect(initMsg).toMatchObject({ type: "channels", workspaces: {}, bindings: {} });
+
+      // Create #bugs and observe broadcast
+      ev.messages.length = 0;
+      const r1 = await req("POST", "/channels", { dir: projectDir, name: "  Bugs!  " });
+      expect(r1.status).toBe(201);
+      const bugs = (await r1.json()) as { id: string; name: string; createdAt: number };
+      expect(bugs.id).toMatch(/^ch_[0-9a-f]{8}$/);
+      expect(bugs.name).toBe("bugs");
+      const afterCreate = await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.workspaces?.[projectDir]?.channels?.some((c: any) => c.id === bugs.id)),
+        "channels broadcast after create",
+      );
+      expect(afterCreate.workspaces[projectDir]?.channels).toEqual([bugs]);
+
+      // Duplicate create -> 409
+      expect((await req("POST", "/channels", { dir: projectDir, name: "bugs" })).status).toBe(409);
+
+      // Create second channel #ops
+      const r2 = await req("POST", "/channels", { dir: projectDir, name: "ops" });
+      expect(r2.status).toBe(201);
+      const ops = (await r2.json()) as { id: string; name: string; createdAt: number };
+
+      // Rename #bugs -> #triage keeping immutable id; duplicate rename -> 409
+      const renamed = await req("PATCH", `/channels/${bugs.id}`, { dir: projectDir, name: "triage" });
+      expect(renamed.status).toBe(200);
+      expect(await renamed.json()).toMatchObject({ id: bugs.id, name: "triage" });
+      expect((await req("PATCH", `/channels/${bugs.id}`, { dir: projectDir, name: "ops" })).status).toBe(409);
+
+      // Reorder keeps #general first
+      const reordered = await req("PUT", "/channels/order", { dir: projectDir, order: [ops.id] });
+      expect(reordered.status).toBe(200);
+      expect(((await reordered.json()) as { channels: { id: string; name: string }[] }).channels.map((c) => [c.id, c.name])).toEqual([
+        ["general", "general"],
+        [ops.id, "ops"],
+        [bugs.id, "triage"],
+      ]);
+
+      // Create a channel in another workspace to test GET /channels?dir= scoping
+      const otherCh = (await (await req("POST", "/channels", { dir: otherDir, name: "infra" })).json()) as { id: string };
+
+      // Move and pin a thread in #triage
+      const convId = "66666666-6666-6666-6666-666666666666";
+      const moved = await req("PUT", "/threads/channel", { dir: projectDir, key: convId, channelId: bugs.id });
+      expect(moved.status).toBe(200);
+      expect(await moved.json()).toMatchObject({ workspace: projectDir, channelId: bugs.id });
+
+      ev.messages.length = 0;
+      const pinned = await req("PUT", "/threads/pin", { dir: projectDir, key: convId, pinned: true });
+      expect(pinned.status).toBe(200);
+      const pinnedBody = (await pinned.json()) as { workspace: string; channelId: string; pinned?: boolean; pinnedAt?: number };
+      expect(pinnedBody).toMatchObject({ workspace: projectDir, channelId: bugs.id, pinned: true });
+      expect(typeof pinnedBody.pinnedAt).toBe("number");
+
+      const afterPin = await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.bindings?.[convId]?.pinned === true),
+        "channels broadcast after pin",
+      );
+      expect(afterPin.bindings[convId]).toMatchObject({ workspace: projectDir, channelId: bugs.id, pinned: true });
+
+      // GET /channels?dir= filters to requested workspace; GET /channels returns all
+      const scoped = (await (await req("GET", `/channels?dir=${encodeURIComponent(projectDir)}`)).json()) as any;
+      expect(Object.keys(scoped.workspaces)).toEqual([projectDir]);
+      expect(scoped.bindings[convId]).toMatchObject({ channelId: bugs.id, pinned: true });
+
+      const all = (await (await req("GET", "/channels")).json()) as any;
+      expect(all.workspaces[otherDir]?.channels.map((c: any) => c.id)).toEqual([otherCh.id]);
+      expect(all.workspaces[projectDir]).toBeDefined();
+
+      // Delete #triage -> 204, broadcasts channels, moves binding back to #general preserving pinned + pinnedAt
+      ev.messages.length = 0;
+      expect((await req("DELETE", `/channels/${bugs.id}?dir=${encodeURIComponent(projectDir)}`)).status).toBe(204);
+      const afterDel = await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.bindings?.[convId]?.channelId === "general"),
+        "channels broadcast after delete",
+      );
+      expect(afterDel.bindings[convId]).toMatchObject({
+        workspace: projectDir,
+        channelId: "general",
+        pinned: true,
+        pinnedAt: pinnedBody.pinnedAt,
+      });
+
+      const afterDelGet = (await (await req("GET", `/channels?dir=${encodeURIComponent(projectDir)}`)).json()) as any;
+      expect(afterDelGet.bindings[convId]).toMatchObject({ channelId: "general", pinned: true, pinnedAt: pinnedBody.pinnedAt });
+    } finally {
+      ev.ws.close();
+    }
+  });
+
+  test("POST /sessions channelId validation/binding, multi-harness GET /conversations/:id/messages, and Codex resume", async () => {
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(otherDir, { recursive: true });
+
+    const rChan = await req("POST", "/channels", { dir: projectDir, name: "backend" });
+    expect(rChan.status).toBe(201);
+    const backend = (await rChan.json()) as { id: string };
+    const rOtherChan = await req("POST", "/channels", { dir: otherDir, name: "other-only" });
+    expect(rOtherChan.status).toBe(201);
+    const otherChan = (await rOtherChan.json()) as { id: string };
+
+    // Invalid / unknown / cross-workspace channelId fails fast with 400 without spawning a zmx session
+    const beforeCount = zmxNames().length;
+    for (const badChan of ["ch_deadbeef", "", 123, otherChan.id]) {
+      const res = await req("POST", "/sessions", { dir: projectDir, kind: "shell", channelId: badChan });
+      expect(res.status).toBe(400);
+    }
+    expect(zmxNames().length).toBe(beforeCount);
+
+    // Valid channelId binds name:<started> immediately and broadcasts on /events
+    const ev = await socket("/events");
+    try {
+      await until(() => ev.messages.find((m) => m.type === "channels"), "initial channels event");
+      ev.messages.length = 0;
+      const startedRes = await req("POST", "/sessions", { dir: projectDir, name: "ch-live", kind: "shell", channelId: backend.id });
+      expect(startedRes.status).toBe(201);
+      const { name: startedName } = (await startedRes.json()) as { name: string };
+      made.push(startedName);
+
+      const chEvent = await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.bindings?.[`name:${startedName}`]?.channelId === backend.id),
+        "channels broadcast on POST /sessions",
+      );
+      expect(chEvent.bindings[`name:${startedName}`]).toMatchObject({ workspace: projectDir, channelId: backend.id });
+
+      const sessions = (await (await api("/sessions")).json()) as any[];
+      expect(sessions.find((s) => s.name === startedName)).toMatchObject({ channelId: backend.id });
+
+      // Pinning and deleting the live session's channel broadcasts updated sessions as well
+      ev.messages.length = 0;
+      expect((await req("PUT", "/threads/pin", { dir: projectDir, key: `name:${startedName}`, pinned: true })).status).toBe(200);
+      await until(
+        () => ev.messages.find((m) => m.type === "sessions" && m.sessions?.find((s: any) => s.name === startedName)?.pinned === true),
+        "sessions broadcast after pin",
+      );
+
+      ev.messages.length = 0;
+      expect((await req("DELETE", `/channels/${backend.id}?dir=${encodeURIComponent(projectDir)}`)).status).toBe(204);
+      await until(
+        () =>
+          ev.messages.find(
+            (m) =>
+              m.type === "sessions" &&
+              m.sessions?.find((s: any) => s.name === startedName)?.channelId === "general" &&
+              m.sessions?.find((s: any) => s.name === startedName)?.pinned === true,
+          ),
+        "sessions broadcast after channel delete",
+      );
+    } finally {
+      ev.ws.close();
+    }
+
+    // Multi-harness GET /conversations/:id/messages (Codex + Antigravity) without spawning sessions
+    const codexId = "77777777-7777-4777-8777-777777777777";
+    const codexRolloutDir = join(codexHome, "sessions", "2026", "12", "13");
+    mkdirSync(codexRolloutDir, { recursive: true });
+    const codexRollout = join(codexRolloutDir, `rollout-2026-12-13-${codexId}.jsonl`);
+    writeFileSync(
+      codexRollout,
+      [
+        JSON.stringify({ timestamp: "2026-12-13T02:00:00.000Z", type: "event_msg", payload: { type: "item_completed", item: { type: "UserMessage", id: "cu1", content: [{ type: "input_text", text: "Check Codex past thread" }] } } }),
+        JSON.stringify({ timestamp: "2026-12-13T02:00:05.000Z", type: "response_item", payload: { type: "message", id: "ca1", role: "assistant", content: [{ type: "output_text", text: "Codex past reply" }] } }),
+      ].join("\n") + "\n",
+    );
+    mkdirSync(codexHome, { recursive: true });
+    const cxDb = new Database(join(codexHome, "state_5.sqlite"));
+    cxDb.run("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, cwd TEXT, title TEXT, model TEXT, rollout_path TEXT, updated_at_ms INTEGER)");
+    cxDb.run("INSERT OR REPLACE INTO threads VALUES (?, ?, ?, ?, ?, ?)", [codexId, projectDir, "Codex past", "gpt-6.2-astra", codexRollout, 1765591205000]);
+    cxDb.close();
+
+    const agyId = "88888888-8888-4888-8888-888888888888";
+    const agyLogs = join(agyHome, "brain", agyId, ".system_generated", "logs");
+    mkdirSync(agyLogs, { recursive: true });
+    writeFileSync(
+      join(agyLogs, "transcript.jsonl"),
+      [
+        JSON.stringify({ step_index: 1, type: "USER_INPUT", created_at: "2026-12-13T02:01:00Z", content: "<USER_REQUEST>\nCheck Agy past thread\n</USER_REQUEST>" }),
+        JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", created_at: "2026-12-13T02:01:05Z", content: "Agy past reply" }),
+      ].join("\n") + "\n",
+    );
+
+    const beforePastCount = zmxNames().length;
+    const cxPast = await api(`/conversations/${codexId}/messages?dir=${encodeURIComponent(projectDir)}`);
+    expect(cxPast.status).toBe(200);
+    expect(((await cxPast.json()) as any[]).map((m) => [m.role, m.text])).toEqual([
+      ["user", "Check Codex past thread"],
+      ["assistant", "Codex past reply"],
+    ]);
+
+    const agyPast = await api(`/conversations/${agyId}/messages?dir=${encodeURIComponent(projectDir)}`);
+    expect(agyPast.status).toBe(200);
+    expect(((await agyPast.json()) as any[]).map((m) => [m.role, m.text])).toEqual([
+      ["user", "Check Agy past thread"],
+      ["assistant", "Agy past reply"],
+    ]);
+    expect(zmxNames().length).toBe(beforePastCount);
+
+    // POST /sessions supports auto-detected Codex resume (kind omitted) and explicit kind: "codex"
+    const resAuto = await req("POST", "/sessions", { dir: projectDir, name: "cx-auto", resume: codexId });
+    expect(resAuto.status).toBe(201);
+    const { name: cxAutoName } = (await resAuto.json()) as { name: string };
+    made.push(cxAutoName);
+    const cxAttach = await socket(`/sessions/${cxAutoName}/attach`);
+    await until(() => flat(cxAttach.text).includes(`resume ${codexId}`), "codex resume args");
+    cxAttach.ws.close();
+    const afterResumeSessions = (await (await api("/sessions")).json()) as any[];
+    expect(afterResumeSessions.find((s) => s.name === cxAutoName)).toMatchObject({ kind: "codex" });
+
+    const codexId2 = "99999999-9999-4999-8999-999999999999";
+    const resExplicit = await req("POST", "/sessions", { dir: projectDir, name: "cx-explicit", kind: "codex", resume: codexId2 });
+    expect(resExplicit.status).toBe(201);
+    const { name: cxExplicitName } = (await resExplicit.json()) as { name: string };
+    made.push(cxExplicitName);
+    const cxAttach2 = await socket(`/sessions/${cxExplicitName}/attach`);
+    await until(() => flat(cxAttach2.text).includes(`resume ${codexId2}`), "explicit codex resume args");
+    cxAttach2.ws.close();
   }, 30000);
 });

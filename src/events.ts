@@ -8,6 +8,7 @@ import { type FSWatcher, statSync, watch } from "node:fs";
 import type { Server, ServerWebSocket } from "bun";
 import { assistantOn } from "./assistant";
 import { browserTabs } from "./browser/service";
+import { readChannels } from "./channels";
 import { shownDigests } from "./digests";
 import { feedMessage } from "./feed/store";
 import { guard } from "./files";
@@ -42,6 +43,10 @@ const sessionsMessage = (zmx: string) => {
 export const browserMessage = () => JSON.stringify({ type: "browser", tabs: browserTabs() });
 // The apps' Assistant switch: on connect, and from serve()'s 1 s check when it changes.
 export const assistantMessage = () => JSON.stringify({ type: "assistant", on: assistantOn() });
+export const channelsMessage = () => {
+  const { workspaces, bindings } = readChannels();
+  return JSON.stringify({ type: "channels", workspaces, bindings });
+};
 const portsMessage = async (zmx: string) => JSON.stringify({ type: "ports", ports: await sessionPorts(parseZmxList(zmx)) });
 
 async function tick(server: Server, fresh = false) {
@@ -76,6 +81,11 @@ export function publishSessionsNow(server: Server): void {
   void tick(server, true);
 }
 
+export function publishChannelsNow(server: Server): void {
+  if (listeners <= 0) return;
+  server.publish("sessions", channelsMessage());
+}
+
 export async function openEvents(ws: ServerWebSocket<EventsData>, server: Server) {
   ws.subscribe("sessions");
   listeners++;
@@ -89,6 +99,7 @@ export async function openEvents(ws: ServerWebSocket<EventsData>, server: Server
   ws.send(browserMessage());
   ws.send(feedMessage());
   ws.send(assistantMessage());
+  ws.send(channelsMessage());
 }
 
 const MAX_WATCHES = 2000;
