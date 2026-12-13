@@ -1,12 +1,16 @@
 import { describe, expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   parseCoordinatorChannelId,
   resolveSelectSessionAction,
   resolveSessionOpenTarget,
   tabClaimed,
+  viewingChannelsForFrontTab,
   viewingForFrontTab,
 } from "./App";
-import type { ChannelsState, Session } from "./lib/api";
+import { HomeList } from "./components/HomeList";
+import type { BotPost, ChannelsState, Session } from "./lib/api";
 import type { ServerLink } from "./lib/connection";
 import { homeTab, type Tab } from "./lib/tabs";
 
@@ -222,5 +226,132 @@ describe("App shell helpers", () => {
       dir: "/home/max/repo",
       session: "repo-1",
     });
+  });
+
+  test("viewingChannelsForFrontTab returns channel key only when workspace channel feed is front without activeThread", () => {
+    expect(viewingChannelsForFrontTab(null, "/home/max")).toEqual([]);
+    expect(viewingChannelsForFrontTab(homeTab("srv"), "/home/max")).toEqual([]);
+
+    const wsHome: Tab = { server: "srv", dir: "/home/max", panes: [], focus: 0, groups: [], channelId: "general" };
+    expect(viewingChannelsForFrontTab(wsHome, "/home/max")).toEqual([]);
+
+    const wsBugs: Tab = {
+      server: "srv",
+      dir: "/w/repo/",
+      panes: [],
+      focus: 0,
+      groups: [],
+      channelId: "ch_bugs",
+    };
+    expect(viewingChannelsForFrontTab(wsBugs, "/home/max")).toEqual(["srv//w/repo#ch_bugs"]);
+    expect(viewingChannelsForFrontTab({ ...wsBugs, channelId: undefined }, "/home/max")).toEqual([
+      "srv//w/repo#general",
+    ]);
+
+    expect(
+      viewingChannelsForFrontTab({ ...wsBugs, activeThread: { kind: "live", name: "repo-1" } }, "/home/max"),
+    ).toEqual([]);
+    expect(
+      viewingChannelsForFrontTab(
+        { ...wsBugs, activeThread: { kind: "archived", sessionId: "uuid-1", harness: "claude" } },
+        "/home/max",
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("HomeList scheduled job alerts", () => {
+  const mkHomeLink = (overrides: Partial<ServerLink> = {}): ServerLink =>
+    ({
+      id: 1,
+      key: "srv",
+      name: "Lab",
+      home: "/home/max",
+      status: "connected",
+      error: "",
+      sessions: [],
+      ports: [],
+      portsKnown: true,
+      browserTabs: [],
+      assistantOn: null,
+      channels: {
+        workspaces: {
+          "/home/max/repo": { channels: [{ id: "ch_bugs", name: "bugs", createdAt: 1 }] },
+        },
+        bindings: {},
+      },
+      conn: null,
+      api: null,
+      ...overrides,
+    }) as unknown as ServerLink;
+
+  const mkPost = (overrides: Partial<BotPost> = {}): BotPost => ({
+    id: "post_11111111",
+    workspace: "/home/max/repo",
+    channelId: "ch_bugs",
+    jobId: "job_11111111",
+    jobName: "Nightly tests",
+    actionKind: "shell",
+    status: "ok",
+    startedAt: 1000,
+    endedAt: 2000,
+    summary: "All tests pass",
+    ...overrides,
+  });
+
+  test("renders Scheduled job alerts for unread attention/error posts even with zero active sessions, and stays quiet on ok", () => {
+    const errPost = mkPost({
+      id: "post_err",
+      status: "error",
+      unread: true,
+      jobName: "Suite check",
+      summary: "Exit 1 in tests",
+      endedAt: 5000,
+    });
+    const attnPost = mkPost({
+      id: "post_attn",
+      status: "attention",
+      unread: true,
+      channelId: "general",
+      jobName: "Dependency audit",
+      summary: "2 advisories found",
+      endedAt: 4000,
+    });
+    const okPost = mkPost({
+      id: "post_ok",
+      status: "ok",
+      unread: true as unknown as undefined,
+      jobName: "Quiet lint",
+      summary: "Clean",
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(HomeList, {
+        links: [mkHomeLink({ botPosts: [errPost, attnPost, okPost] })],
+        shown: true,
+        onPick: () => {},
+        onPickChannel: () => {},
+      }),
+    );
+
+    expect(html).toContain("Scheduled job alerts");
+    expect(html).toContain(">BOT<");
+    expect(html).toContain("Suite check");
+    expect(html).toContain("repo · #bugs");
+    expect(html).toContain("Exit 1 in tests");
+    expect(html).toContain("Dependency audit");
+    expect(html).toContain("repo · #general");
+    expect(html).toContain("2 advisories found");
+    expect(html).not.toContain("Quiet lint");
+
+    const quietHtml = renderToStaticMarkup(
+      createElement(HomeList, {
+        links: [mkHomeLink({ botPosts: [okPost] })],
+        shown: true,
+        onPick: () => {},
+        onPickChannel: () => {},
+      }),
+    );
+    expect(quietHtml).toBe("");
   });
 });

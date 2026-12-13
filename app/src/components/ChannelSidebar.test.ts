@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Api, type ChannelsState, type Conversation, type Session } from "../lib/api";
+import { Api, type BotPost, type ChannelsState, type Conversation, type Session } from "../lib/api";
 import type { ServerLink } from "../lib/connection";
 import { ChannelSidebar } from "./ChannelSidebar";
 
@@ -193,4 +193,78 @@ test("ChannelSidebar home mode renders ServerSwitcher, AssistantGroup, and cross
   expect(html).toContain("1 working");
   expect(html).toContain("Approve migration");
   expect(html).toContain("Index notes");
+});
+
+const mkBotPost = (overrides: Partial<BotPost> = {}): BotPost => ({
+  id: "post_11111111",
+  workspace: "/w/repo",
+  channelId: "general",
+  jobId: "job_11111111",
+  jobName: "Nightly check",
+  actionKind: "shell",
+  status: "ok",
+  startedAt: 1000,
+  endedAt: 2000,
+  summary: "All tests pass",
+  ...overrides,
+});
+
+test("ChannelSidebar lights up unread dot for unread error/attention bot posts and stays quiet on ok/running/seen/offline", () => {
+  const channels: ChannelsState = {
+    workspaces: {
+      "/w/repo": {
+        channels: [
+          { id: "ch_err", name: "alerts", createdAt: 1 },
+          { id: "ch_attn", name: "audit", createdAt: 2 },
+          { id: "ch_ok", name: "quiet", createdAt: 3 },
+        ],
+      },
+    },
+    bindings: {},
+  };
+
+  const botPosts: BotPost[] = [
+    mkBotPost({ id: "p1", channelId: "ch_err", status: "error", unread: true, workspace: "/w/repo/" }),
+    mkBotPost({ id: "p2", channelId: "ch_attn", status: "attention", unread: true }),
+    mkBotPost({ id: "p3", channelId: "ch_ok", status: "ok", unread: true as unknown as undefined }),
+    mkBotPost({ id: "p4", channelId: "ch_ok", status: "running", unread: true as unknown as undefined }),
+    mkBotPost({ id: "p5", channelId: "general", status: "error", seenAt: 3000 }),
+  ];
+
+  const html = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      mode: "workspace",
+      link: mkLink({ channels, botPosts }),
+      dir: "/w/repo",
+      multiServer: false,
+      activeChannelId: "general",
+      conversations: [],
+      onSelectChannel: () => {},
+      onNotice: () => {},
+    }),
+  );
+
+  // ch_err and ch_attn must have unread class and unread-dot, without waiting '?'
+  expect(html).toMatch(/data-channel-id="ch_err"[^>]*class="ch-row unread"/);
+  expect(html).toMatch(/data-channel-id="ch_attn"[^>]*class="ch-row unread"/);
+  expect(html).not.toContain('class="ask"');
+
+  // ch_ok and general (seen) stay completely quiet
+  expect(html).not.toMatch(/data-channel-id="ch_ok"[^>]*unread/);
+  expect(html).not.toMatch(/data-channel-id="general"[^>]*unread/);
+
+  // Offline link ignores stale cached botPosts
+  const offlineHtml = renderToStaticMarkup(
+    createElement(ChannelSidebar, {
+      mode: "workspace",
+      link: mkLink({ status: "offline", channels, botPosts }),
+      dir: "/w/repo",
+      multiServer: false,
+      activeChannelId: "general",
+      conversations: [],
+      onSelectChannel: () => {},
+      onNotice: () => {},
+    }),
+  );
+  expect(offlineHtml).not.toContain("unread-dot");
 });

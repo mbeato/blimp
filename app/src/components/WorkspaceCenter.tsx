@@ -4,6 +4,7 @@ import {
   channelsForWorkspace,
   convChannelId,
   convPinned,
+  sameDir,
   sessionChannelId,
   sessionPinned,
   workspaceSessions,
@@ -725,7 +726,21 @@ export function WorkspaceCenter(props: {
       />
     );
   } else if (activeThread.kind === "archived") {
-    const conv = props.conversations.find((c) => c.sessionId === activeThread.sessionId);
+    const botFallbackPost = !props.conversations.some((c) => c.sessionId === activeThread.sessionId)
+      ? link.botPosts?.find((p) => p.threadSessionId === activeThread.sessionId && sameDir(p.workspace, dir))
+      : undefined;
+    const conv =
+      props.conversations.find((c) => c.sessionId === activeThread.sessionId) ??
+      (botFallbackPost
+        ? ({
+            sessionId: activeThread.sessionId,
+            title: botFallbackPost.jobName || "Scheduled job",
+            updatedAt: botFallbackPost.endedAt ?? botFallbackPost.startedAt,
+            createdAt: botFallbackPost.startedAt,
+            harness: botFallbackPost.threadHarness ?? activeThread.harness,
+            channelId: botFallbackPost.channelId,
+          } satisfies Conversation)
+        : undefined);
     if (conv) {
       const convChannel = channels.find((c) => c.id === convChannelId(conv, link.channels, dir)) ?? channel;
       const pinned = convPinned(conv, link.channels, dir);

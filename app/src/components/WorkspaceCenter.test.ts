@@ -404,4 +404,51 @@ describe("WorkspaceCenter center swap and PaneActions", () => {
       "ch_bugs:live:repo-1",
     ]);
   });
+
+  test("renders ArchivedThreadView from botPost fallback even before conversations list refreshes", () => {
+    const actions: { current: PaneActions } = { current: noActions };
+    const html = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink({
+          botPosts: [
+            {
+              id: "post_bot_1",
+              workspace: "/w/repo",
+              channelId: "ch_bugs",
+              jobId: "job_1",
+              jobName: "Nightly security audit",
+              actionKind: "prompt",
+              status: "attention",
+              startedAt: 1000,
+              endedAt: 2000,
+              summary: "Found 1 issue",
+              threadSessionId: "bot-sess-99",
+              threadHarness: "codex",
+              unread: true,
+            },
+          ],
+        }),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        activeThread: { kind: "archived", sessionId: "bot-sess-99", harness: "codex" },
+        front: true,
+        conversations: [],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: () => {},
+        onBackToChannel: () => {},
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+
+    expect(html).toContain("Nightly security audit");
+    expect(html).toContain(">Archived<");
+    expect(html).not.toContain("Thread not found.");
+  });
 });

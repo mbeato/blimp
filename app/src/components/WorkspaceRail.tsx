@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import blimpInk from "../assets/blimp-ink.svg";
 import blimpSilver from "../assets/blimp-silver.svg";
-import { workspaceSessions } from "../lib/channels";
+import { sameDir, workspaceSessions } from "../lib/channels";
 import type { LinkStatus, ServerLink } from "../lib/connection";
 import { baseName } from "../lib/files";
 import { home } from "../lib/home";
@@ -44,7 +44,16 @@ export function WorkspaceRail(props: {
   const tilesRef = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
 
-  const needsCount = home(props.linkList, Date.now()).needs.length;
+  const homeSummary = home(props.linkList, Date.now());
+  const sessionNeedsCount = homeSummary.needs.length;
+  const alertCount = homeSummary.alerts.length;
+  const needsCount = sessionNeedsCount + alertCount;
+  const homeDetail =
+    sessionNeedsCount > 0 && alertCount > 0
+      ? `${sessionNeedsCount} waiting for you, ${alertCount} scheduled job ${alertCount === 1 ? "alert" : "alerts"}`
+      : alertCount > 0
+        ? `${alertCount} scheduled job ${alertCount === 1 ? "alert" : "alerts"}`
+        : `${sessionNeedsCount} waiting for you`;
   const workspaces = props.tabs.slice(1);
   const multiServer = props.linkList.length > 1;
 
@@ -84,8 +93,8 @@ export function WorkspaceRail(props: {
       <button
         type="button"
         className={"ws-tile ws-home" + (props.active === 0 ? " active" : "")}
-        title={needsCount > 0 ? `Home (⌘1) · ${needsCount} waiting for you` : "Home (⌘1)"}
-        aria-label={needsCount > 0 ? `Home, ${needsCount} waiting for you` : "Home"}
+        title={needsCount > 0 ? `Home (⌘1) · ${homeDetail}` : "Home (⌘1)"}
+        aria-label={needsCount > 0 ? `Home, ${homeDetail}` : "Home"}
         aria-current={props.active === 0 ? "page" : undefined}
         onClick={() => props.onSelect(0)}
       >
@@ -109,16 +118,28 @@ export function WorkspaceRail(props: {
           const name = baseName(dir) || dir;
           const monogram = workspaceMonogram(dir);
           const live = l?.status === "connected" && l.sessions ? l.sessions : [];
+          const liveBotPosts = l?.status === "connected" && l.botPosts ? l.botPosts : [];
           const sessions = workspaceSessions(live, dir);
           const coordinators = live.filter((s) => s.coordinator?.workspace === dir);
           const tileSessions = [...sessions, ...coordinators];
           const waiting = tileSessions.some((s) => s.state === "waiting");
-          const unread = !waiting && tileSessions.some((s) => s.unread);
+          const hasUnreadBotAlert = liveBotPosts.some(
+            (p) => sameDir(p.workspace, dir) && !!p.unread && (p.status === "attention" || p.status === "error"),
+          );
+          const unread = !waiting && (tileSessions.some((s) => s.unread) || hasUnreadBotAlert);
           const offline = l?.status !== "connected";
           const where = l ? tildify(dir, l.home) : dir;
           const shortcut = tabIndex <= 8 ? ` (⌘${tabIndex + 1})` : "";
           const serverLabel = multiServer ? ` · ${l?.name ?? t.server}` : "";
-          const stateSuffix = waiting ? " · Waiting for you" : unread ? " · Unread" : offline ? " · Offline" : "";
+          const stateSuffix = waiting
+            ? " · Waiting for you"
+            : unread
+              ? hasUnreadBotAlert
+                ? " · Scheduled job alert"
+                : " · Unread"
+              : offline
+                ? " · Offline"
+                : "";
           const title = `${name}${shortcut}\n${where}${serverLabel}${stateSuffix}`;
           const isActive = props.active === tabIndex;
 
@@ -129,7 +150,7 @@ export function WorkspaceRail(props: {
               data-ws-tile=""
               className={"ws-tile" + (isActive ? " active" : "") + (offline ? " offline" : "")}
               title={title}
-              aria-label={`${name}${multiServer ? ` on ${l?.name ?? t.server}` : ""}${waiting ? ", waiting for you" : unread ? ", unread" : ""}`}
+              aria-label={`${name}${multiServer ? ` on ${l?.name ?? t.server}` : ""}${waiting ? ", waiting for you" : unread ? (hasUnreadBotAlert ? ", scheduled job alert" : ", unread") : ""}`}
               aria-current={isActive ? "page" : undefined}
               onClick={() => props.onSelect(tabIndex)}
               onPointerDown={(e) => {

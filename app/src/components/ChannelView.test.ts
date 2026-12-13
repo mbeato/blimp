@@ -1,21 +1,24 @@
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Api, ApiError, type Channel, type Conversation, type Session } from "../lib/api";
+import { Api, ApiError, type BotPost, type Channel, type Conversation, type ScheduledJob, type Session } from "../lib/api";
 import { buildChannelTimeline, type ChannelThreadItem } from "../lib/channels";
 import type { ChatMessage } from "../lib/chat";
 import type { Row } from "../lib/chatrows";
 import type { ServerLink } from "../lib/connection";
 import {
   ChannelView,
+  canMarkBotPostsSeen,
   coordinatorStatusLabel,
   filterTimelineEntries,
   isChannelContextStale,
   isCoordinatorRouteMissing,
   matchesChannelSearch,
   planCoordinatorSend,
+  resolveBotThreadRef,
   resolveEffectiveCoordinatorModel,
   threadPreviewText,
+  unreadBotPostSignature,
   visibleCoordinatorMessages,
 } from "./ChannelView";
 
@@ -715,5 +718,337 @@ describe("coordinator state helpers", () => {
     expect(isCoordinatorRouteMissing(new ApiError(404, "no such channel"))).toBe(false);
     expect(isCoordinatorRouteMissing(new ApiError(500, "not found"))).toBe(false);
     expect(isCoordinatorRouteMissing(new Error("not found"))).toBe(false);
+  });
+});
+
+const mkSchedule = (overrides: Partial<ScheduledJob> = {}): ScheduledJob => ({
+  id: "job_11111111",
+  workspace: "/w/repo",
+  channelId: "ch_bugs",
+  name: "Nightly check",
+  enabled: true,
+  schedule: { kind: "every", minutes: 30 },
+  action: { kind: "shell", command: "bun test" },
+  createdAt: 100,
+  updatedAt: 100,
+  ...overrides,
+});
+
+const mkBotPost = (overrides: Partial<BotPost> = {}): BotPost => ({
+  id: "post_11111111",
+  workspace: "/w/repo",
+  channelId: "ch_bugs",
+  jobId: "job_11111111",
+  jobName: "Nightly check",
+  actionKind: "shell",
+  status: "ok",
+  startedAt: 1_000,
+  endedAt: 13_500,
+  summary: "All tests passed",
+  ...overrides,
+});
+
+describe("ChannelView scheduled jobs & bot posts", () => {
+  test("renders top-bar Jobs button with enabled count and connected running dot when supported, hidden when null", () => {
+    const enabledJob = mkSchedule({ id: "job_1", enabled: true });
+    const enabledRunning = mkSchedule({ id: "job_2", enabled: true });
+    const pausedJob = mkSchedule({ id: "job_3", enabled: false });
+    const otherChannelJob = mkSchedule({ id: "job_other", channelId: "general", enabled: true });
+
+    const supportedHtml = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({
+          schedules: [enabledJob, enabledRunning, pausedJob, otherChannelJob],
+          runningScheduleIds: ["job_2"],
+          botPosts: [],
+        }),
+        dir: "/w/repo",
+        channel: bugs,
+        channels: [general, bugs],
+        items: [],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+
+    expect(supportedHtml).toContain("Jobs");
+    expect(supportedHtml).toContain('aria-label="Job running"');
+    expect(supportedHtml).toContain('title="Scheduled jobs in #bugs"');
+    expect(supportedHtml).toContain('class="ch-badge-count">2<');
+
+    // Offline link must never show stale running spinner/dot
+    const offlineHtml = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({
+          status: "offline",
+          schedules: [enabledJob, enabledRunning],
+          runningScheduleIds: ["job_2"],
+          botPosts: [],
+        }),
+        dir: "/w/repo",
+        channel: bugs,
+        channels: [general, bugs],
+        items: [],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(offlineHtml).toContain("Jobs");
+    expect(offlineHtml).not.toContain("ch-job-dot running");
+    expect(offlineHtml).not.toContain('aria-label="Job running"');
+
+    // Legacy server (schedules === null) hides Jobs button cleanly
+    const legacyHtml = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({ schedules: null, botPosts: null }),
+        dir: "/w/repo",
+        channel: bugs,
+        channels: [general, bugs],
+        items: [],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(legacyHtml).not.toContain('title="Scheduled jobs in #bugs"');
+    expect(legacyHtml).not.toContain(">Jobs<");
+  });
+
+  test("renders interleaved bot cards (ok, attention, error, running), shell output toggle, AI View thread, and strict quiet-when-green", () => {
+    const now = Date.now();
+    const okPost = mkBotPost({
+      id: "post_ok",
+      jobName: "Green lint",
+      actionKind: "shell",
+      status: "ok",
+      unread: true as unknown as undefined, // malformed unread on ok must stay quiet!
+      startedAt: now - 40_000,
+      endedAt: now - 28_000,
+      summary: "0 lint warnings",
+      command: "bun run lint",
+      output: "All files clean",
+      exitCode: 0,
+    });
+    const attnPost = mkBotPost({
+      id: "post_attn",
+      jobName: "Security review",
+      actionKind: "prompt",
+      status: "attention",
+      unread: true,
+      startedAt: now - 30_000,
+      endedAt: now - 10_000,
+      summary: "Found 2 outdated tokens",
+      threadSessionId: "sess-sec-1",
+      threadHarness: "codex",
+    });
+    const errPost = mkBotPost({
+      id: "post_err",
+      jobName: "Suite check",
+      actionKind: "shell",
+      status: "error",
+      unread: true,
+      startedAt: now - 20_000,
+      endedAt: now - 15_000,
+      summary: "Exit 1 in unit suite",
+      command: "bun test",
+      output: "1 failed",
+      exitCode: 1,
+    });
+    const runningPost = mkBotPost({
+      id: "post_run",
+      jobName: "Deploy verify",
+      actionKind: "prompt",
+      status: "running",
+      startedAt: now - 5_000,
+      endedAt: undefined,
+      summary: "Checking staging health…",
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({
+          schedules: [],
+          botPosts: [okPost, attnPost, errPost, runningPost],
+        }),
+        dir: "/w/repo",
+        channel: bugs,
+        channels: [general, bugs],
+        items: [],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+
+    expect(html).toContain("ch-bot-card status-ok");
+    expect(html).not.toContain("ch-bot-card status-ok unread");
+    expect(html).toContain("ch-bot-badge");
+    expect(html).toContain(">BOT<");
+    expect(html).toContain("Green lint");
+    expect(html).toContain(">OK<");
+    expect(html).toContain("0 lint warnings");
+    expect(html).toContain("12s");
+    expect(html).toContain("Show output");
+
+    expect(html).toContain("ch-bot-card status-attention unread");
+    expect(html).toContain("Security review");
+    expect(html).toContain(">Needs look<");
+    expect(html).toContain("Found 2 outdated tokens");
+    expect(html).toContain("View thread");
+
+    expect(html).toContain("ch-bot-card status-error unread");
+    expect(html).toContain("Suite check");
+    expect(html).toContain(">Failed<");
+    expect(html).toContain("Exit 1 in unit suite");
+
+    expect(html).toContain("ch-bot-card status-running");
+    expect(html).toContain(">Running<");
+    expect(html).toContain("state-working");
+    expect(html).toContain('aria-label="Dismiss Green lint"');
+    expect(html).not.toContain("No threads in #bugs yet");
+
+    // Quiet-when-green isolation: a channel with only an ok post (even with malformed unread) renders zero unread-dot
+    const onlyOkHtml = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({ schedules: [], botPosts: [okPost] }),
+        dir: "/w/repo",
+        channel: bugs,
+        channels: [general, bugs],
+        items: [],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(onlyOkHtml).not.toContain("unread-dot");
+    expect(onlyOkHtml).not.toContain("status-attention");
+
+    // Offline link gates running spinner on bot card
+    const offlineRunningHtml = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({ status: "offline", schedules: [], botPosts: [runningPost] }),
+        dir: "/w/repo",
+        channel: bugs,
+        channels: [general, bugs],
+        items: [],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(offlineRunningHtml).not.toContain("state-working");
+  });
+
+  test("filterTimelineEntries matches bot post jobName, summary, command, output, and status", () => {
+    const shellPost = mkBotPost({
+      id: "post_sh",
+      jobName: "Nightly test suite",
+      summary: "All specs clean",
+      command: "bun test src",
+      output: "42 pass 0 fail",
+      status: "ok",
+    });
+    const aiPost = mkBotPost({
+      id: "post_ai",
+      actionKind: "prompt",
+      jobName: "PR audit",
+      summary: "Needs manual verification",
+      status: "attention",
+      startedAt: 2_000,
+    });
+    const entries = buildChannelTimeline([], [], [shellPost, aiPost]);
+
+    expect(filterTimelineEntries(entries, "nightly").map((e) => e.key)).toEqual(["bot:post_sh"]);
+    expect(filterTimelineEntries(entries, "SPECS CLEAN").map((e) => e.key)).toEqual(["bot:post_sh"]);
+    expect(filterTimelineEntries(entries, "bun test src").map((e) => e.key)).toEqual(["bot:post_sh"]);
+    expect(filterTimelineEntries(entries, "42 pass").map((e) => e.key)).toEqual(["bot:post_sh"]);
+    expect(filterTimelineEntries(entries, "attention").map((e) => e.key)).toEqual(["bot:post_ai"]);
+    expect(filterTimelineEntries(entries, "nonexistent")).toEqual([]);
+  });
+
+  test("resolveBotThreadRef prefers live session matching threadSessionId, falling back to archived", () => {
+    const post = mkBotPost({ actionKind: "prompt", threadSessionId: "sess-123", threadHarness: "codex" });
+    const liveMatch = mkSession({ name: "repo-live-1", sessionId: "sess-123" });
+    const segmentMatch = mkSession({ name: "repo-live-seg", sessionId: "sess-456", segmentIds: ["sess-123"] });
+
+    expect(resolveBotThreadRef(post, [liveMatch])).toEqual({ kind: "live", name: "repo-live-1" });
+    expect(resolveBotThreadRef(post, [segmentMatch])).toEqual({ kind: "live", name: "repo-live-seg" });
+    expect(resolveBotThreadRef(post, [])).toEqual({
+      kind: "archived",
+      sessionId: "sess-123",
+      harness: "codex",
+    });
+    expect(resolveBotThreadRef(mkBotPost({ actionKind: "prompt", threadSessionId: "sess-123" }), null)).toEqual({
+      kind: "archived",
+      sessionId: "sess-123",
+      harness: "claude",
+    });
+    expect(resolveBotThreadRef(mkBotPost({ threadSessionId: undefined }), [])).toBeNull();
+  });
+
+  test("unreadBotPostSignature and canMarkBotPostsSeen rate-limit per unread signature and focus/front state", () => {
+    const posts = [
+      mkBotPost({ id: "post_b", status: "error", unread: true }),
+      mkBotPost({ id: "post_ok", status: "ok" }),
+      mkBotPost({ id: "post_a", status: "attention", unread: true }),
+    ];
+    const sig = unreadBotPostSignature(posts);
+    expect(sig).toBe("post_a,post_b");
+    expect(unreadBotPostSignature([mkBotPost({ id: "post_ok", status: "ok" })])).toBe("");
+
+    const base = {
+      front: true,
+      connected: true,
+      focused: true,
+      fetchKey: "1\n/w/repo\nch_bugs",
+      sig,
+      inFlightKey: null,
+      lastSent: null,
+      now: 10_000,
+    };
+    expect(canMarkBotPostsSeen(base)).toBe(true);
+    expect(canMarkBotPostsSeen({ ...base, front: false })).toBe(false);
+    expect(canMarkBotPostsSeen({ ...base, connected: false })).toBe(false);
+    expect(canMarkBotPostsSeen({ ...base, focused: false })).toBe(false);
+    expect(canMarkBotPostsSeen({ ...base, sig: "" })).toBe(false);
+    expect(canMarkBotPostsSeen({ ...base, inFlightKey: "1\n/w/repo\nch_bugs\0post_a,post_b" })).toBe(false);
+
+    // Rate-limited within 3s for same key+sig, allowed after 3s or when sig changes
+    const prev = { key: "1\n/w/repo\nch_bugs", sig, at: 9_000 };
+    expect(canMarkBotPostsSeen({ ...base, lastSent: prev, now: 10_000 })).toBe(false);
+    expect(canMarkBotPostsSeen({ ...base, lastSent: prev, now: 12_500 })).toBe(true);
+    expect(canMarkBotPostsSeen({ ...base, sig: "post_a,post_b,post_c", lastSent: prev, now: 10_000 })).toBe(true);
   });
 });

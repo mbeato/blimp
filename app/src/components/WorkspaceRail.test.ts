@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Session } from "../lib/api";
+import type { BotPost, Session } from "../lib/api";
 import type { ServerLink } from "../lib/connection";
 import { homeTab, type Tab } from "../lib/tabs";
 import { WorkspaceRail, workspaceMonogram } from "./WorkspaceRail";
@@ -198,4 +198,80 @@ test("WorkspaceRail renders waiting and unread dots for channel coordinators in 
   expect(html).toContain("ws-dot waiting");
   expect(html).toContain('aria-label="repo-unread, unread"');
   expect(html).toContain("ws-dot unread");
+});
+
+const mkBotPost = (overrides: Partial<BotPost> = {}): BotPost => ({
+  id: "post_11111111",
+  workspace: "/home/max/repo-err",
+  channelId: "general",
+  jobId: "job_11111111",
+  jobName: "Nightly check",
+  actionKind: "shell",
+  status: "ok",
+  startedAt: 1000,
+  endedAt: 2000,
+  summary: "Clean",
+  ...overrides,
+});
+
+test("WorkspaceRail counts unread error/attention bot alerts in Home badge and lights workspace dot while staying quiet on ok/offline", () => {
+  const srv = mkLink({
+    key: "srv",
+    name: "Lab",
+    home: "/home/max",
+    status: "connected",
+    botPosts: [
+      mkBotPost({ id: "p_err", workspace: "/home/max/repo-err/", status: "error", unread: true }),
+      mkBotPost({ id: "p_ok", workspace: "/home/max/repo-ok", status: "ok", unread: true as unknown as undefined }),
+      mkBotPost({ id: "p_run", workspace: "/home/max/repo-ok", status: "running", unread: true as unknown as undefined }),
+      mkBotPost({ id: "p_seen", workspace: "/home/max/repo-ok", status: "error", seenAt: 2500 }),
+    ],
+  });
+  const offlineSrv = mkLink({
+    key: "off",
+    name: "Offline",
+    home: "/home/max",
+    status: "offline",
+    botPosts: [mkBotPost({ id: "p_off", workspace: "/home/max/repo-off", status: "error", unread: true })],
+  });
+
+  const links = new Map([
+    [srv.key, srv],
+    [offlineSrv.key, offlineSrv],
+  ]);
+  const tabs: Tab[] = [
+    homeTab("srv"),
+    { server: "srv", dir: "/home/max/repo-err", panes: [], focus: 0, groups: [] },
+    { server: "srv", dir: "/home/max/repo-ok", panes: [], focus: 0, groups: [] },
+    { server: "off", dir: "/home/max/repo-off", panes: [], focus: 0, groups: [] },
+  ];
+
+  const html = renderToStaticMarkup(
+    createElement(WorkspaceRail, {
+      links,
+      linkList: [srv, offlineSrv],
+      tabs,
+      active: 0,
+      connectedCount: 1,
+      onSelect: () => {},
+      onReorder: () => {},
+      onClose: () => {},
+      onAddFolder: () => {},
+      onOpenUsage: () => {},
+      onManageServers: () => {},
+      onOpenSettings: () => {},
+    }),
+  );
+
+  // Home badge counts 1 connected unread error bot alert (ignoring ok/running/seen/offline)
+  expect(html).toContain('class="ws-badge"');
+  expect(html).toContain(">1<");
+  expect(html).toContain("Home (⌘1) · 1 scheduled job alert");
+  // Workspace with unread error bot post gets unread dot (never amber waiting dot)
+  expect(html).toContain("ws-dot unread");
+  expect(html).not.toContain("ws-dot waiting");
+  expect(html).toContain('aria-label="repo-err on Lab, scheduled job alert"');
+  // Quiet workspace with only ok/running/seen bot posts has NO dot
+  expect(html).toContain('aria-label="repo-ok on Lab"');
+  expect(html).toContain('aria-label="repo-off on Offline"');
 });

@@ -15,7 +15,15 @@ import { Workbench, type FileDrop, type Opener, type PageOpener } from "./compon
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { WorkspaceRail } from "./components/WorkspaceRail";
 import type { Conversation, Harness, Session } from "./lib/api";
-import { channelsForWorkspace, findChannelCoordinator, GENERAL_CHANNEL_ID, sessionChannelId, workspaceSessions } from "./lib/channels";
+import {
+  channelsForWorkspace,
+  findChannelCoordinator,
+  GENERAL_CHANNEL_ID,
+  normalizeDir,
+  sameDir,
+  sessionChannelId,
+  workspaceSessions,
+} from "./lib/channels";
 import { commandForKey, inChord, REPO, runner, type Action } from "./lib/commands";
 import { menuSpec, onMenu, setMenu } from "./lib/menu";
 import { errorText, inTauri, loadServers, onServersChanged, saveServers, serverKey, ServerLink, serverName, type Server } from "./lib/connection";
@@ -75,7 +83,7 @@ import {
 } from "./lib/tabs";
 import { changeSettings, getSettings, startSettings, textSize, useSettings } from "./lib/settings";
 import { blimpdBehind, canUpdate, updateLink } from "./lib/updates";
-import { notify, setBadge, toMarkSeen, WaitWatcher } from "./lib/waiting";
+import { BotPostWatcher, notify, setBadge, toMarkSeen, WaitWatcher } from "./lib/waiting";
 import { jobsOpen, JobWatcher, viewingList } from "./lib/jobs";
 import blimpSilver from "./assets/blimp-silver.svg";
 import blimpInk from "./assets/blimp-ink.svg";
@@ -92,6 +100,15 @@ export function viewingForFrontTab(front: Tab | null, sessions?: Session[] | nul
   if (front.activeThread) return [];
   const coord = findChannelCoordinator(sessions ?? [], front.dir, front.channelId ?? GENERAL_CHANNEL_ID);
   return coord ? [`${front.server}/${coord.name}`] : [];
+}
+
+/** Channel keys (`<server>/<dir>#<channelId>`) currently viewed in the front tab without an open thread. */
+export function viewingChannelsForFrontTab(front: Tab | null, homeDir?: string | null): string[] {
+  if (!front || !front.dir || front.activeThread) return [];
+  if (homeDir && sameDir(front.dir, homeDir)) return [];
+  const dir = normalizeDir(front.dir) || front.dir;
+  const channelId = front.channelId ?? GENERAL_CHANNEL_ID;
+  return [`${front.server}/${dir}#${channelId}`];
 }
 
 /** Session keys (`<server>/<name>`) claimed by `t` across Home splits or a workspace's viewed live thread. */
@@ -202,6 +219,7 @@ export function App() {
   const frontRef = useRef<Tab | null>(null);
   const pickSessionRef = useRef((_l: ServerLink, _name: string) => {});
   const viewingRef = useRef<string[]>([]);
+  const viewingChannelsRef = useRef<string[]>([]);
   const watcher = useRef<WaitWatcher | null>(null);
   // Settings > Notifications: the watcher still follows states, it just doesn't announce them.
   watcher.current ??= new WaitWatcher(
@@ -217,6 +235,15 @@ export function App() {
   jobWatcher.current ??= new JobWatcher(
     (title, body, id) => getSettings().notifications && notify(title, body, id),
     (session) => document.hasFocus() && jobsOpen.current === session,
+  );
+  // Scheduled job bot alerts: notify only for unread attention/error posts outside the viewed channel.
+  const botWatcher = useRef<BotPostWatcher | null>(null);
+  botWatcher.current ??= new BotPostWatcher(
+    (title, body, id, onClick) => getSettings().notifications && notify(title, body, id, onClick),
+    () => ({ focused: document.hasFocus(), viewingChannels: viewingChannelsRef.current }),
+    (server, workspace, channelId) => {
+      pickChannelRef.current(server, workspace, channelId);
+    },
   );
   const settings = useSettings();
   // The sessions on screen in this window while it has focus are read, here and on the phone.
@@ -238,11 +265,13 @@ export function App() {
       if (changed && document.hasFocus()) {
         setViewing(viewingList(nextViewing, jobsOpen.current));
       }
+      viewingChannelsRef.current = viewingChannelsForFrontTab(curFront, l.home);
     }
     // With several servers saved, a notification says which one.
     const named = links.size > 1 ? l.name : undefined;
     if (l.status === "connected" && l.sessions) watcher.current!.update(l.key, l.home, l.sessions, named, l.channels);
     if (l.status === "connected" && l.sessions) jobWatcher.current!.update(l.key, l.home, l.sessions, named);
+    if (l.status === "connected" && l.botPosts) botWatcher.current!.update(l.key, l.home, l.botPosts, named, l.channels);
     markSeen(l);
     rerender();
   }).current;
@@ -350,6 +379,9 @@ export function App() {
   const viewing = viewingForFrontTab(front, link?.status === "connected" ? link.sessions : null);
   viewingRef.current = viewing;
   const viewingKey = viewing.join("\n");
+  const viewingChannels = viewingChannelsForFrontTab(front, link?.home);
+  viewingChannelsRef.current = viewingChannels;
+  const viewingChannelsKey = viewingChannels.join("\n");
   useEffect(() => {
     const sync = () => {
       setViewing(document.hasFocus() ? viewingList(viewingRef.current, jobsOpen.current) : []);
@@ -364,7 +396,7 @@ export function App() {
       window.removeEventListener("focus", sync);
       window.removeEventListener("blur", sync);
     };
-  }, [viewingKey]);
+  }, [viewingKey, viewingChannelsKey]);
 
   // Sessions other windows explicitly claim ("<server key>/<name>") and primary unscoped window
   // per project ("<server key>\n<dir>"): each running session appears in at most one open window's
@@ -477,7 +509,14 @@ export function App() {
             .map((s) => `${s.name}:${s.sessionId ?? ""}`)
             .join(",")
         : "";
-    const sig = `${l?.status === "connected" && l.api ? l.id : "off"}\n${liveKey}`;
+    const botThreadKey =
+      l?.status === "connected" && l.botPosts
+        ? l.botPosts
+            .filter((p) => sameDir(p.workspace, t.dir) && p.threadSessionId)
+            .map((p) => `${p.id}:${p.status}:${p.threadSessionId}`)
+            .join(",")
+        : "";
+    const sig = `${l?.status === "connected" && l.api ? l.id : "off"}\n${liveKey}\n${botThreadKey}`;
     return [{ key: projectKey(t.server, t.dir), sig, server: t.server, dir: t.dir, active: idx + 1 === layout?.active }];
   });
   const wsRefreshDep = wsSigEntries.map((e) => `${e.key}\0${e.sig}\0${e.active ? "1" : "0"}`).join("\x01");
@@ -542,7 +581,13 @@ export function App() {
   }, [channelsSig]);
 
   // A folder as a tab's dir: null for the server's home folder (Home).
-  const tabDir = (server: string, dir: string | null | undefined) => (!dir || dir === links.get(server)?.home ? null : dir);
+  const tabDir = (server: string, dir: string | null | undefined) => {
+    if (!dir) return null;
+    const srvHome = links.get(server)?.home;
+    if (srvHome && sameDir(dir, srvHome)) return null;
+    const existing = layout?.tabs.slice(1).find((t) => t.server === server && sameDir(t.dir, dir));
+    return existing?.dir ?? (normalizeDir(dir) || dir);
+  };
 
   const open = (server: string, dir: string | null, session?: string, channelId?: string) => {
     setDialog(null);
@@ -1054,6 +1099,7 @@ export function App() {
       onForget={(d) => void forgetProject(homeLink.key, d).then(() => menuSoon(false))}
       onShortcuts={() => setDialog("shortcuts")}
       onPick={(l, n) => void pickSession(l, n)}
+      onPickChannel={(l, ws, ch) => pickChannel(l.key, ws, ch)}
     />
   );
   const show = layout.show;

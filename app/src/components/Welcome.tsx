@@ -25,6 +25,7 @@ export function Welcome(props: {
   onForget: (dir: string) => void;
   onShortcuts: () => void;
   onPick: (link: ServerLink, name: string) => void;
+  onPickChannel?: (link: ServerLink, workspace: string, channelId: string) => void;
 }) {
   const { link } = props;
   const hint = link.status === "offline" ? connectHint(link.error, link.server) : "";
@@ -73,7 +74,7 @@ export function Welcome(props: {
           </div>
         )}
 
-        <HomeList links={props.links} shown={props.shown} onPick={props.onPick} />
+        <HomeList links={props.links} shown={props.shown} onPick={props.onPick} onPickChannel={props.onPickChannel} />
 
         <h2>Start</h2>
         <div className="welcome-actions">

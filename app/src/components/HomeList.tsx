@@ -29,7 +29,12 @@ type Sent = { failed?: string };
 // Home's list (lib/home.ts): every running session on every connected server under its heading, and the rest folded
 // under "N other" (the choice is kept on this computer). A click on a row opens its session, as ⌘K does; a waiting
 // session's row answers what fits in a row (lib/answer.ts). Nothing running anywhere: nothing shown.
-export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (link: ServerLink, name: string) => void }) {
+export function HomeList(props: {
+  links: ServerLink[];
+  shown: boolean;
+  onPick: (link: ServerLink, name: string) => void;
+  onPickChannel?: (link: ServerLink, workspace: string, channelId: string) => void;
+}) {
   const [, tick] = useState(0);
   const [sent, setSent] = useState<Record<string, Sent>>({});
   const [confirm, setConfirm] = useState("");
@@ -83,7 +88,7 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
       return !o;
     });
 
-  if (GROUPS.every(([k]) => !list[k].length) && !list.other.length) return null;
+  if (GROUPS.every(([k]) => !list[k].length) && !list.other.length && !list.alerts.length) return null;
 
   const linkOf = (l: HomeLine) => props.links.find((x) => x.key === l.server);
   const open = (l: HomeLine) => {
@@ -195,8 +200,50 @@ export function HomeList(props: { links: ServerLink[]; shown: boolean; onPick: (
     );
   };
 
+  const openAlert = (a: (typeof list.alerts)[number]) => {
+    const link = props.links.find((x) => x.key === a.server);
+    if (link) props.onPickChannel?.(link, a.post.workspace, a.post.channelId);
+  };
+
   return (
     <section className="home-list" aria-label="Sessions">
+      {list.alerts.length > 0 && (
+        <div className="home-group home-alerts" role="group" aria-label="Scheduled job alerts">
+          <h2>
+            Scheduled job alerts <span className="home-count">{list.alerts.length}</span>
+          </h2>
+          {list.alerts.map((a) => {
+            const age = relTime(a.at, now);
+            const isError = a.post.status === "error";
+            return (
+              <div
+                key={a.id}
+                className={`home-row home-alert-row ${isError ? "error" : "attention"}`}
+                onClick={(e) => !(e.target as Element).closest("button") && openAlert(a)}
+              >
+                <button
+                  type="button"
+                  className="home-open"
+                  title={`${a.title}\n${a.where}${a.line ? `\n${a.line}` : ""}`}
+                  onClick={() => openAlert(a)}
+                >
+                  <span className={`ch-bot-badge home-bot-badge ${isError ? "error" : "attention"}`}>BOT</span>
+                  <span className="home-title">{a.title}</span>
+                  <span className="home-where">{a.where}</span>
+                  {age && <span className="home-age">{age}</span>}
+                </button>
+                {a.line && (
+                  <div className="home-sub">
+                    <span className="home-words" title={a.line}>
+                      {a.line}
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
       {GROUPS.map(([key, label]) =>
         list[key].length ? (
           <div key={key} className={"home-group home-" + key} role="group" aria-label={label}>

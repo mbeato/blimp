@@ -9,17 +9,19 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { ApiError, type Channel, type Job, type Session } from "../lib/api";
+import { ApiError, type BotPost, type Channel, type Job, type ScheduledJob, type Session } from "../lib/api";
 import {
+  botPostsForChannel,
   buildChannelTimeline,
   coordinatorModelFor,
   findChannelCoordinator,
+  schedulesForChannel,
   workspaceSessions,
   type ChannelThreadItem,
   type ChannelTimelineEntry,
 } from "../lib/channels";
 import { ChatClient, initial, type ChatMessage, type ChatState } from "../lib/chat";
-import { dayLabel, sameDay, turnMeta } from "../lib/chatdoc";
+import { dayLabel, formatDuration, sameDay, turnMeta } from "../lib/chatdoc";
 import { activity, didWords, pendingTools, rows, type Row } from "../lib/chatrows";
 import { chatPrompt, isQueued } from "../lib/chatview";
 import { errorText, type ServerLink } from "../lib/connection";
@@ -28,11 +30,12 @@ import { sessionTitle } from "../lib/sessions";
 import type { ThreadRef } from "../lib/tabs";
 import { relTime } from "../lib/time";
 import { branchLine, overlapLabel, overlapTooltip, prWords } from "../lib/work";
-import { ChannelComposer } from "./ChannelComposer";
+import { ChannelComposer, fetchServerCatalog, type CatalogSnapshot } from "./ChannelComposer";
 import { ChatActivity, ChatJobs } from "./ChatActivity";
 import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCards";
 import { Icon } from "./ChatIcons";
 import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
+import { ChannelJobsPopover, JobEditorDialog, type JobEditorPayload } from "./JobsManager";
 import { PromptCard } from "./PromptCard";
 import {
   ActiveThreadsPopover,
@@ -45,7 +48,10 @@ import {
 
 type PopoverState =
   | { kind: "threads"; rect: DOMRect | null }
-  | { kind: "pins"; rect: DOMRect | null };
+  | { kind: "pins"; rect: DOMRect | null }
+  | { kind: "jobs"; rect: DOMRect | null };
+
+type JobEditorState = { kind: "create" } | { kind: "edit"; job: ScheduledJob };
 
 type CardMenuState = {
   item: ChannelThreadItem;
@@ -179,7 +185,11 @@ function matchesTimelineRow(row: Row, q: string): boolean {
   }
 }
 
-/** Filters interleaved coordinator chat rows and channel thread cards by search query. */
+function matchesBotPostSearch(post: BotPost, q: string): boolean {
+  return matchesFields([post.jobName, post.summary, post.command, post.output, post.status], q);
+}
+
+/** Filters interleaved coordinator chat rows, channel thread cards, and bot posts by search query. */
 export function filterTimelineEntries(entries: ChannelTimelineEntry[], rawQuery: string): ChannelTimelineEntry[] {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return entries;
@@ -188,8 +198,72 @@ export function filterTimelineEntries(entries: ChannelTimelineEntry[], rawQuery:
       ? matchesChannelSearch(entry.item, q)
       : entry.kind === "row"
         ? matchesTimelineRow(entry.row, q)
-        : false,
+        : matchesBotPostSearch(entry.post, q),
   );
+}
+
+/** Resolves an AI bot card's `View thread` target to a matching live session or archived thread fallback. */
+export function resolveBotThreadRef(
+  post: Pick<BotPost, "threadSessionId" | "threadHarness">,
+  sessions: Session[] | null | undefined,
+): ThreadRef | null {
+  if (!post.threadSessionId) return null;
+  const targetId = post.threadSessionId;
+  const live = sessions?.find(
+    (s) => !s.assistant && !s.coordinator && (s.sessionId === targetId || s.segmentIds?.includes(targetId)),
+  );
+  if (live) return { kind: "live", name: live.name };
+  return {
+    kind: "archived",
+    sessionId: targetId,
+    harness: post.threadHarness ?? "claude",
+  };
+}
+
+/** Sorted comma-joined signature of unread bot post IDs in a channel. */
+export function unreadBotPostSignature(posts: BotPost[]): string {
+  return posts
+    .filter((p) => p.unread)
+    .map((p) => p.id)
+    .sort()
+    .join(",");
+}
+
+/** Guards auto-marking channel bot posts seen with focus, connection, in-flight, and 3s signature rate-limiting. */
+export function canMarkBotPostsSeen(opts: {
+  front: boolean;
+  connected: boolean;
+  focused: boolean;
+  fetchKey: string;
+  sig: string;
+  inFlightKey: string | null;
+  lastSent: { key: string; sig: string; at: number } | null;
+  now?: number;
+}): boolean {
+  if (!opts.front || !opts.connected || !opts.focused || !opts.sig) return false;
+  if (opts.inFlightKey === `${opts.fetchKey}\0${opts.sig}`) return false;
+  if (
+    opts.lastSent &&
+    opts.lastSent.key === opts.fetchKey &&
+    opts.lastSent.sig === opts.sig &&
+    (opts.now ?? Date.now()) - opts.lastSent.at < 3000
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function botStatusLabel(status: BotPost["status"], connected: boolean): string {
+  switch (status) {
+    case "running":
+      return connected ? "Running" : "Running (offline)";
+    case "ok":
+      return "OK";
+    case "attention":
+      return "Needs look";
+    case "error":
+      return "Failed";
+  }
 }
 
 export function matchesChannelSearch(item: ChannelThreadItem, rawQuery: string): boolean {
@@ -242,6 +316,10 @@ export function ChannelView(props: {
   loadingConvs: boolean;
   front?: boolean;
   workspaceThreads?: ChannelThreadItem[];
+  botPosts?: BotPost[];
+  schedules?: ScheduledJob[];
+  runningScheduleIds?: string[];
+  schedulesSupported?: boolean;
   focusComposerTick?: number;
   onOpenThread: (ref: ThreadRef, initialView?: "chat" | "terminal") => void;
   onStarted: (sessionName: string, initialView: "chat" | "terminal") => void;
@@ -261,6 +339,10 @@ export function ChannelView(props: {
 
   const [query, setQuery] = useState("");
   const [popover, setPopover] = useState<PopoverState | null>(null);
+  const [jobEditor, setJobEditor] = useState<JobEditorState | null>(null);
+  const [expandedBotIds, setExpandedBotIds] = useState<string[]>([]);
+  const [deletingBotPostIds, setDeletingBotPostIds] = useState<string[]>([]);
+  const [catalog, setCatalog] = useState<CatalogSnapshot | null>(null);
   const [ctx, setCtx] = useState<CardMenuState | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -287,6 +369,11 @@ export function ChannelView(props: {
 
   const clientRef = useRef<ChatClient | null>(null);
   const asleepFetchReqRef = useRef(0);
+  const catalogRef = useRef<CatalogSnapshot | null>(null);
+  const catalogReqRef = useRef(0);
+  const catalogInFlightRef = useRef<number | null>(null);
+  const lastMarkedBotSigRef = useRef<{ key: string; sig: string; at: number } | null>(null);
+  const markBotSeenInFlightRef = useRef<string | null>(null);
   const channelContextGenRef = useRef(0);
   const inFlightWakesRef = useRef(0);
   const dispatchedPendingRef = useRef(new Set<string>());
@@ -369,6 +456,7 @@ export function ChannelView(props: {
   useEffect(() => {
     setQuery("");
     setPopover(null);
+    setJobEditor(null);
     setCtx(null);
   }, [channelKey]);
 
@@ -377,12 +465,16 @@ export function ChannelView(props: {
     asleepFetchReqRef.current += 1;
     channelContextGenRef.current += 1;
     inFlightWakesRef.current = 0;
+    markBotSeenInFlightRef.current = null;
     setWakingKey(null);
     setWokenCoord(null);
     setPendingCoordSends([]);
     setAsleepLoadingKey(null);
     setAsleepSlice(null);
     setOptimisticModelSlice(null);
+    setJobEditor(null);
+    setExpandedBotIds([]);
+    setDeletingBotPostIds([]);
     setChatSlice({ key: fetchKey, state: initial });
   }, [fetchKey]);
 
@@ -649,9 +741,130 @@ export function ChannelView(props: {
   }, []);
   const fileUrl = useCallback(() => null, []);
 
+  const rawSchedules = props.schedules !== undefined ? props.schedules : props.link.schedules;
+  const schedulesSupported = props.schedulesSupported ?? Array.isArray(rawSchedules);
+  const channelSchedules = useMemo(
+    () => schedulesForChannel(rawSchedules, props.dir, props.channel.id),
+    [rawSchedules, props.dir, props.channel.id],
+  );
+  const rawRunningIds = props.runningScheduleIds ?? props.link.runningScheduleIds ?? [];
+  const channelScheduleIds = useMemo(() => new Set(channelSchedules.map((j) => j.id)), [channelSchedules]);
+  const channelRunningIds = useMemo(
+    () =>
+      props.link.status === "connected"
+        ? rawRunningIds.filter((id) => channelScheduleIds.has(id))
+        : [],
+    [props.link.status, rawRunningIds, channelScheduleIds],
+  );
+  const rawBotPosts = props.botPosts !== undefined ? props.botPosts : props.link.botPosts;
+  const channelBotPosts = useMemo(
+    () => botPostsForChannel(rawBotPosts, props.dir, props.channel.id),
+    [rawBotPosts, props.dir, props.channel.id],
+  );
+
+  // Load /models and /kinds catalog for JobEditorDialog when jobs UI is opened on a connected server.
+  const ensureCatalog = useCallback(() => {
+    const api = linkRef.current.api;
+    if (linkRef.current.status !== "connected" || !api) return;
+    const targetLinkId = linkRef.current.id;
+    if (catalogRef.current?.linkId === targetLinkId || catalogInFlightRef.current === targetLinkId) return;
+    const reqId = ++catalogReqRef.current;
+    catalogInFlightRef.current = targetLinkId;
+    void fetchServerCatalog(api, targetLinkId, catalogRef.current)
+      .then((next) => {
+        if (!mountedRef.current || catalogReqRef.current !== reqId || linkRef.current.id !== targetLinkId) return;
+        if (next) {
+          catalogRef.current = next;
+          setCatalog(next);
+        }
+      })
+      .finally(() => {
+        if (catalogInFlightRef.current === targetLinkId) {
+          catalogInFlightRef.current = null;
+        }
+      });
+  }, []);
+
+  useEffect(() => {
+    if (connected && schedulesSupported && (popover?.kind === "jobs" || jobEditor !== null)) {
+      ensureCatalog();
+    }
+  }, [connected, schedulesSupported, props.link.id, popover?.kind, jobEditor, ensureCatalog]);
+
+  // Auto-mark unread bot posts seen when viewing the front-most channel with window focus (and on focus return).
+  const unreadBotSig = useMemo(() => unreadBotPostSignature(channelBotPosts), [channelBotPosts]);
+
+  useEffect(() => {
+    if (!unreadBotSig && lastMarkedBotSigRef.current?.key === fetchKey) {
+      lastMarkedBotSigRef.current = null;
+    }
+  }, [unreadBotSig, fetchKey]);
+
+  const tryMarkBotPostsSeen = useCallback(() => {
+    const curFetchKey = fetchKeyRef.current;
+    const focused = typeof document !== "undefined" && document.hasFocus();
+    if (
+      !canMarkBotPostsSeen({
+        front,
+        connected,
+        focused,
+        fetchKey: curFetchKey,
+        sig: unreadBotSig,
+        inFlightKey: markBotSeenInFlightRef.current,
+        lastSent: lastMarkedBotSigRef.current,
+      })
+    ) {
+      return;
+    }
+    const api = linkRef.current.api;
+    if (!api || typeof api.markBotPostsSeen !== "function") return;
+    const sigKey = `${curFetchKey}\0${unreadBotSig}`;
+    const reqDir = dirRef.current;
+    const reqChannelId = props.channel.id;
+    const reqGen = channelContextGenRef.current;
+    lastMarkedBotSigRef.current = { key: curFetchKey, sig: unreadBotSig, at: Date.now() };
+    markBotSeenInFlightRef.current = sigKey;
+    void api.markBotPostsSeen({ dir: reqDir, channelId: reqChannelId }).then(
+      () => {
+        if (markBotSeenInFlightRef.current === sigKey) {
+          markBotSeenInFlightRef.current = null;
+        }
+      },
+      () => {
+        if (markBotSeenInFlightRef.current === sigKey) {
+          markBotSeenInFlightRef.current = null;
+        }
+        if (
+          !isChannelContextStale({
+            mounted: mountedRef.current,
+            currentKey: fetchKeyRef.current,
+            requestKey: curFetchKey,
+            currentGen: channelContextGenRef.current,
+            requestGen: reqGen,
+          }) &&
+          lastMarkedBotSigRef.current?.key === curFetchKey &&
+          lastMarkedBotSigRef.current?.sig === unreadBotSig
+        ) {
+          lastMarkedBotSigRef.current = null;
+        }
+      },
+    );
+  }, [front, connected, fetchKey, unreadBotSig, props.channel.id]);
+
+  useEffect(() => {
+    tryMarkBotPostsSeen();
+  }, [tryMarkBotPostsSeen]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !front) return;
+    const onFocus = () => tryMarkBotPostsSeen();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [front, tryMarkBotPostsSeen]);
+
   const timelineEntries = useMemo(
-    () => buildChannelTimeline(coordRows, props.items),
-    [coordRows, props.items],
+    () => buildChannelTimeline(coordRows, props.items, channelBotPosts),
+    [coordRows, props.items, channelBotPosts],
   );
   const filteredEntries = useMemo(
     () => filterTimelineEntries(timelineEntries, query),
@@ -858,14 +1071,116 @@ export function ChannelView(props: {
     () => props.items.reduce((n, item) => (item.pinned ? n + 1 : n), 0),
     [props.items],
   );
+  const enabledJobCount = useMemo(
+    () => channelSchedules.reduce((n, j) => (j.enabled ? n + 1 : n), 0),
+    [channelSchedules],
+  );
+  const anyChannelJobRunning = props.link.status === "connected" && channelRunningIds.length > 0;
   const otherChannels = useMemo(
     () => props.channels.filter((c) => c.id !== props.channel.id),
     [props.channels, props.channel.id],
   );
 
-  const togglePopover = (kind: "threads" | "pins", el: HTMLElement) => {
+  const togglePopover = (kind: "threads" | "pins" | "jobs", el: HTMLElement) => {
     setCtx(null);
     setPopover((prev) => (prev?.kind === kind ? null : { kind, rect: el.getBoundingClientRect() }));
+  };
+
+  const handleRunJobNow = async (job: ScheduledJob) => {
+    const api = linkRef.current.api;
+    if (!api || linkRef.current.status !== "connected") {
+      throw new Error("Not connected to server.");
+    }
+    await api.runSchedule(job.id);
+  };
+
+  const handleToggleJobEnabled = async (job: ScheduledJob, next: boolean) => {
+    const api = linkRef.current.api;
+    if (!api || linkRef.current.status !== "connected") {
+      throw new Error("Not connected to server.");
+    }
+    await api.updateSchedule(job.id, { enabled: next });
+  };
+
+  const handleDeleteJob = async (job: ScheduledJob) => {
+    const api = linkRef.current.api;
+    if (!api || linkRef.current.status !== "connected") {
+      throw new Error("Not connected to server.");
+    }
+    await api.deleteSchedule(job.id);
+  };
+
+  const handleSaveJob = async (payload: JobEditorPayload) => {
+    const api = linkRef.current.api;
+    if (!api || linkRef.current.status !== "connected") {
+      throw new Error("Not connected to server.");
+    }
+    const reqKey = fetchKey;
+    const reqGen = channelContextGenRef.current;
+    const targetEditor = jobEditor;
+    if (targetEditor?.kind === "edit") {
+      await api.updateSchedule(targetEditor.job.id, {
+        name: payload.name,
+        enabled: payload.enabled,
+        schedule: payload.schedule,
+        action: payload.action,
+      });
+    } else {
+      await api.createSchedule({
+        dir: props.dir,
+        channelId: props.channel.id,
+        name: payload.name,
+        enabled: payload.enabled,
+        schedule: payload.schedule,
+        action: payload.action,
+      });
+    }
+    if (
+      !isChannelContextStale({
+        mounted: mountedRef.current,
+        currentKey: fetchKeyRef.current,
+        requestKey: reqKey,
+        currentGen: channelContextGenRef.current,
+        requestGen: reqGen,
+      })
+    ) {
+      setJobEditor(null);
+    }
+  };
+
+  const handleDeleteBotPost = async (post: BotPost) => {
+    const api = linkRef.current.api;
+    if (!api || linkRef.current.status !== "connected") {
+      onNoticeRef.current("Not connected to server.");
+      return;
+    }
+    if (deletingBotPostIds.includes(post.id)) return;
+    const reqKey = fetchKey;
+    const reqGen = channelContextGenRef.current;
+    const isStale = () =>
+      isChannelContextStale({
+        mounted: mountedRef.current,
+        currentKey: fetchKeyRef.current,
+        requestKey: reqKey,
+        currentGen: channelContextGenRef.current,
+        requestGen: reqGen,
+      });
+    setDeletingBotPostIds((prev) => (prev.includes(post.id) ? prev : [...prev, post.id]));
+    try {
+      await api.deleteBotPost(post.id);
+    } catch (e) {
+      if (isStale()) return;
+      if (e instanceof ApiError && e.status === 404) return;
+      onNoticeRef.current(`Couldn't dismiss ${post.jobName}: ${errorText(e)}`);
+    } finally {
+      if (!isStale()) {
+        setDeletingBotPostIds((prev) => prev.filter((id) => id !== post.id));
+      }
+    }
+  };
+
+  const toggleBotOutput = (postId: string) => {
+    setExpandedBotIds((prev) => (prev.includes(postId) ? prev.filter((id) => id !== postId) : [...prev, postId]));
   };
 
   const closeCtx = (restoreFocus = false) => {
@@ -945,6 +1260,22 @@ export function ChannelView(props: {
             <span>Pins</span>
             <span className="ch-badge-count">{pinnedCount}</span>
           </button>
+
+          {schedulesSupported && (
+            <button
+              type="button"
+              className="ch-topbar-btn"
+              aria-haspopup="dialog"
+              aria-expanded={popover?.kind === "jobs"}
+              title={`Scheduled jobs in #${props.channel.name}`}
+              onClick={(e) => togglePopover("jobs", e.currentTarget)}
+            >
+              <Icon name="clock" />
+              <span>Jobs</span>
+              {anyChannelJobRunning && <span className="ch-job-dot running" aria-label="Job running" />}
+              <span className="ch-badge-count">{enabledJobCount}</span>
+            </button>
+          )}
 
           <input
             type="search"
@@ -1039,7 +1370,111 @@ export function ChannelView(props: {
                   );
                 }
 
-                if (entry.kind !== "thread") return null;
+                if (entry.kind === "bot") {
+                  const post = entry.post;
+                  const stamp = post.startedAt;
+                  const showDay = stamp > 0 && (lastDayAt === 0 || !sameDay(lastDayAt, stamp));
+                  if (stamp > 0) lastDayAt = stamp;
+
+                  const isUnread = !!post.unread && (post.status === "attention" || post.status === "error");
+                  const isLiveConnected = props.link.status === "connected";
+                  const isRunningLive = post.status === "running" && isLiveConnected;
+                  const statusLabel = botStatusLabel(post.status, isLiveConnected);
+                  const durationText =
+                    post.endedAt !== undefined && post.endedAt >= post.startedAt
+                      ? formatDuration(post.endedAt - post.startedAt)
+                      : undefined;
+                  const hasShellOutput = post.actionKind === "shell" && Boolean(post.output || post.command);
+                  const outputOpen = hasShellOutput && expandedBotIds.includes(post.id);
+                  const threadRef = resolveBotThreadRef(post, props.link.sessions);
+                  const isDeleting = deletingBotPostIds.includes(post.id);
+
+                  return (
+                    <Fragment key={entry.key}>
+                      {showDay && <div className="ch-day">{dayLabel(stamp, now)}</div>}
+                      <article
+                        data-bot-post-id={post.id}
+                        className={`ch-bot-card status-${post.status}${isUnread ? " unread" : ""}`}
+                      >
+                        <div className="ch-bot-head">
+                          <span className="ch-bot-badge">BOT</span>
+                          <span className="ch-bot-name" title={post.jobName}>
+                            {post.jobName}
+                          </span>
+                          <span className={`ch-bot-status status-${post.status}`}>
+                            {isRunningLive ? (
+                              <span className="state-working" aria-hidden>
+                                <span className="state-dot" />
+                              </span>
+                            ) : (
+                              <span
+                                className={`ch-bot-dot ${post.status === "running" ? "idle" : post.status}`}
+                                aria-hidden
+                              />
+                            )}
+                            <span>{statusLabel}</span>
+                          </span>
+                          {isUnread && <span className="unread-dot" title="Unread" aria-label="Unread" />}
+                          <span className="ch-bot-time">
+                            {relTime(post.endedAt ?? post.startedAt, now)}
+                            {durationText ? ` · ${durationText}` : ""}
+                          </span>
+                          <button
+                            type="button"
+                            className="ch-bot-dismiss"
+                            title="Dismiss"
+                            aria-label={`Dismiss ${post.jobName}`}
+                            disabled={isDeleting}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleDeleteBotPost(post);
+                            }}
+                          >
+                            ×
+                          </button>
+                        </div>
+
+                        {post.summary && <p className="ch-bot-summary">{post.summary}</p>}
+
+                        {(hasShellOutput || threadRef) && (
+                          <div className="ch-bot-foot">
+                            {hasShellOutput && (
+                              <button
+                                type="button"
+                                className="ch-card-act"
+                                aria-expanded={outputOpen}
+                                onClick={() => toggleBotOutput(post.id)}
+                              >
+                                {outputOpen ? "Hide output" : "Show output"}
+                              </button>
+                            )}
+                            {threadRef && (
+                              <button
+                                type="button"
+                                className="ch-card-act"
+                                onClick={() => props.onOpenThread(threadRef)}
+                              >
+                                View thread
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {outputOpen && (
+                          <pre className="ch-bot-output">
+                            {[
+                              post.command ? `$ ${post.command}` : "",
+                              post.exitCode !== undefined ? `exit ${post.exitCode}` : "",
+                              post.output ?? "",
+                            ]
+                              .filter(Boolean)
+                              .join("\n")}
+                          </pre>
+                        )}
+                      </article>
+                    </Fragment>
+                  );
+                }
 
                 const item = entry.item;
                 const stamp = item.createdAt > 0 ? item.createdAt : item.updatedAt;
@@ -1320,6 +1755,40 @@ export function ChannelView(props: {
           onOpen={(ref) => props.onOpenThread(ref)}
           onUnpin={(item) => props.onPin(item, false)}
           onClose={() => setPopover(null)}
+        />
+      )}
+
+      {popover?.kind === "jobs" && schedulesSupported && (
+        <ChannelJobsPopover
+          channelName={props.channel.name}
+          jobs={channelSchedules}
+          runningIds={channelRunningIds}
+          now={now}
+          anchorRect={popover.rect}
+          onRunNow={handleRunJobNow}
+          onToggleEnabled={handleToggleJobEnabled}
+          onEdit={(job) => {
+            setPopover(null);
+            setJobEditor({ kind: "edit", job });
+          }}
+          onDelete={handleDeleteJob}
+          onNew={() => {
+            setPopover(null);
+            setJobEditor({ kind: "create" });
+          }}
+          onClose={() => setPopover(null)}
+        />
+      )}
+
+      {jobEditor && (
+        <JobEditorDialog
+          key={jobEditor.kind === "edit" ? `edit:${jobEditor.job.id}` : "create"}
+          channelName={props.channel.name}
+          initial={jobEditor.kind === "edit" ? jobEditor.job : undefined}
+          kinds={catalog?.linkId === props.link.id ? catalog.kinds : []}
+          models={catalog?.linkId === props.link.id ? { groups: catalog.groups } : null}
+          onSave={handleSaveJob}
+          onClose={() => setJobEditor(null)}
         />
       )}
 

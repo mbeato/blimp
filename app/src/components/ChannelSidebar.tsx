@@ -273,6 +273,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
     ? props.activeChannelId
     : GENERAL_CHANNEL_ID;
   const liveSessions = props.link.status === "connected" && props.link.sessions ? props.link.sessions : [];
+  const liveBotPosts = props.link.status === "connected" ? props.link.botPosts : null;
 
   const workspaceName = baseName(props.dir) || props.dir;
   const canCreate = props.link.channels !== null && !!props.link.api;
@@ -453,11 +454,11 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
       );
     }
 
-    const badges = channelBadges(ch.id, liveSessions, props.conversations, props.link.channels, props.dir);
+    const badges = channelBadges(ch.id, liveSessions, props.conversations, props.link.channels, props.dir, liveBotPosts);
     const isActive = ch.id === effectiveActiveId;
     const badgeNotes = [
       badges.waiting && "waiting for you",
-      badges.unread && "unread replies",
+      badges.unread && (badges.botAlert ? "scheduled job alert" : "unread replies"),
       badges.activeCount > 0 && `${badges.activeCount} active`,
     ]
       .filter(Boolean)
@@ -522,7 +523,13 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                 ?
               </span>
             )}
-            {badges.unread && <span className="unread-dot" title="Unread replies" aria-label="Unread replies" />}
+            {badges.unread && (
+              <span
+                className="unread-dot"
+                title={badges.botAlert ? "Scheduled job needs attention" : "Unread replies"}
+                aria-label={badges.botAlert ? "Scheduled job needs attention" : "Unread replies"}
+              />
+            )}
             {badges.activeCount > 0 && (
               <span className="ch-badge-count" title={`${badges.activeCount} active`}>
                 {badges.activeCount}

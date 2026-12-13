@@ -748,6 +748,16 @@
   border-color: var(--danger);
 }
 
+.ch-topbar-btn .chat-i {
+  width: 12px;
+  height: 12px;
+}
+
+.ch-topbar-btn .ch-job-dot {
+  width: 6px;
+  height: 6px;
+}
+
 .ch-search {
   width: 170px;
   max-width: 100%;
@@ -2083,6 +2093,230 @@
   font-size: 12px;
 }
 
+/* ---- bot cards in ChannelView & Home alert rows ---- */
+
+.ch-bot-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  text-align: left;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.ch-bot-card.status-running {
+  border-color: var(--line-strong);
+}
+
+.ch-bot-card.status-attention {
+  border-color: var(--waiting-glow);
+}
+
+.ch-bot-card.status-error {
+  border-color: var(--danger);
+}
+
+.ch-bot-card.unread {
+  border-left: 2.5px solid var(--unread);
+}
+
+.ch-bot-card.status-attention.unread {
+  border-left: 2.5px solid var(--waiting);
+}
+
+.ch-bot-card.status-error.unread {
+  border-left: 2.5px solid var(--danger);
+}
+
+.ch-bot-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ch-bot-badge {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--pill-neutral-bg);
+  color: var(--fg-dim);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 15px;
+}
+
+.ch-bot-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.ch-bot-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--pill-neutral-bg);
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.ch-bot-status .state-working {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ch-bot-status.status-ok {
+  background: var(--add-bg);
+  color: var(--add-fg);
+}
+
+.ch-bot-status.status-running {
+  background: var(--cmd-bg);
+  color: var(--cmd-fg);
+}
+
+.ch-bot-status.status-attention {
+  color: var(--waiting);
+  box-shadow: inset 0 0 0 1px var(--waiting-glow);
+}
+
+.ch-bot-status.status-error {
+  background: var(--del-bg);
+  color: var(--danger);
+}
+
+.ch-bot-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.ch-bot-dot.idle {
+  border: 1.5px solid var(--fg-faint);
+  background: transparent;
+}
+
+.ch-bot-dot.ok {
+  background: var(--marker-green);
+}
+
+.ch-bot-dot.attention {
+  background: var(--waiting);
+}
+
+.ch-bot-dot.error {
+  background: var(--danger);
+}
+
+.ch-bot-time {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--fg-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ch-bot-dismiss {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: var(--fg-faint);
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.55;
+  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
+}
+
+.ch-bot-card:hover .ch-bot-dismiss,
+.ch-bot-card:focus-within .ch-bot-dismiss,
+.ch-bot-dismiss:focus-visible {
+  opacity: 1;
+}
+
+.ch-bot-dismiss:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--danger);
+}
+
+.ch-bot-dismiss:disabled {
+  opacity: 0.3;
+}
+
+.ch-bot-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg-dim);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ch-bot-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ch-bot-output {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.home-alert-row.error .home-title {
+  color: var(--danger);
+}
+
+.home-alert-row.attention .home-title {
+  color: var(--waiting);
+}
+
+.ch-bot-badge.home-bot-badge.error {
+  background: var(--del-bg);
+  color: var(--danger);
+}
+
+.ch-bot-badge.home-bot-badge.attention {
+  color: var(--waiting);
+  box-shadow: inset 0 0 0 1px var(--waiting-glow);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .archived-skeleton-line,
   .ch-job-dot.running {
@@ -2090,7 +2324,9 @@
   }
   .ws-tile,
   .ch-card,
-  .ch-card-actions {
+  .ch-card-actions,
+  .ch-bot-card,
+  .ch-bot-dismiss {
     transition: none;
   }
 }
