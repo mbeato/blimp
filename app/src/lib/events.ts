@@ -46,7 +46,15 @@ export class EventsSocket {
         typeof msg.bindings === "object" &&
         !Array.isArray(msg.bindings)
       ) {
-        this.h.onChannels?.({ workspaces: msg.workspaces, bindings: msg.bindings });
+        const coordinators =
+          msg.coordinators && typeof msg.coordinators === "object" && !Array.isArray(msg.coordinators)
+            ? msg.coordinators
+            : undefined;
+        this.h.onChannels?.({
+          workspaces: msg.workspaces,
+          bindings: msg.bindings,
+          ...(coordinators ? { coordinators } : {}),
+        });
       }
       else if (msg.type === "fs" && Array.isArray(msg.paths)) this.h.onFs(msg.paths);
       else if (msg.type === "visual") {

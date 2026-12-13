@@ -1,4 +1,5 @@
 import type { Channel, ChannelsState, Conversation, Harness, Kind, Session, SwitchModelGroup } from "./api";
+import type { Row } from "./chatrows";
 import { lastActivity, sessionTitle } from "./sessions";
 
 export const GENERAL_CHANNEL_ID = "general";
@@ -79,9 +80,23 @@ export function channelsForWorkspace(state: ChannelsState | null, workspaceDir: 
   return [GENERAL_CHANNEL, ...ordered];
 }
 
-/** Live non-assistant sessions belonging to `workspaceDir` (including linked git worktrees via `workspaceDir`). */
+/** Live non-assistant, non-coordinator sessions belonging to `workspaceDir` (including linked git worktrees via `workspaceDir`). */
 export function workspaceSessions(sessions: Session[], workspaceDir: string): Session[] {
-  return sessions.filter((s) => !s.assistant && (s.workspaceDir ?? s.dir) === workspaceDir);
+  return sessions.filter((s) => !s.assistant && !s.coordinator && (s.workspaceDir ?? s.dir) === workspaceDir);
+}
+
+/** Returns the live coordinator session for `(workspaceDir, channelId)`, if running. */
+export function findChannelCoordinator(sessions: Session[], workspaceDir: string, channelId: string): Session | undefined {
+  return sessions.find((s) => s.coordinator?.workspace === workspaceDir && s.coordinator.channelId === channelId);
+}
+
+/** Returns the persisted coordinator model override for `(workspaceDir, channelId)`, if set. */
+export function coordinatorModelFor(state: ChannelsState | null, workspaceDir: string, channelId: string): string | undefined {
+  if (!state?.coordinators) return undefined;
+  for (const meta of Object.values(state.coordinators)) {
+    if (meta && meta.workspace === workspaceDir && meta.channelId === channelId) return meta.model;
+  }
+  return undefined;
 }
 
 function bindingFor(
@@ -179,7 +194,34 @@ export function buildChannelThreads(
   return items.sort((a, b) => a.createdAt - b.createdAt || a.updatedAt - b.updatedAt || a.key.localeCompare(b.key));
 }
 
-/** Rollup status badges for one channel across live and archived threads. */
+export type ChannelTimelineEntry =
+  | { kind: "thread"; key: string; at: number; item: ChannelThreadItem }
+  | { kind: "row"; key: string; at: number; row: Row };
+
+const timelineRowAt = (r: Row): number => (r.kind === "steps" ? (r.tools[0]?.at ?? 0) : r.m.at);
+const timelineRowKey = (r: Row): string => `row:${r.kind === "steps" ? r.id : r.m.id}`;
+
+/** Merges coordinator chat rows and channel thread cards chronologically ascending by `at`, preserving relative order on ties. */
+export function buildChannelTimeline(coordRows: Row[], threads: ChannelThreadItem[]): ChannelTimelineEntry[] {
+  const entries: { entry: ChannelTimelineEntry; order: number }[] = [];
+  let order = 0;
+  for (const row of coordRows) {
+    entries.push({
+      entry: { kind: "row", key: timelineRowKey(row), at: timelineRowAt(row), row },
+      order: order++,
+    });
+  }
+  for (const item of threads) {
+    entries.push({
+      entry: { kind: "thread", key: item.key, at: item.createdAt, item },
+      order: order++,
+    });
+  }
+  entries.sort((a, b) => a.entry.at - b.entry.at || a.order - b.order);
+  return entries.map((e) => e.entry);
+}
+
+/** Rollup status badges for one channel across live/archived threads and the channel's coordinator. */
 export function channelBadges(
   channelId: string,
   sessions: Session[],
@@ -201,6 +243,11 @@ export function channelBadges(
     } else if (item.conversation.unread) {
       unread = true;
     }
+  }
+  const coord = findChannelCoordinator(sessions, workspaceDir, channelId);
+  if (coord) {
+    if (coord.state === "waiting") waiting = true;
+    if (coord.unread) unread = true;
   }
   return { waiting, unread, activeCount, pinnedCount };
 }

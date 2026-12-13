@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { Session } from "../lib/api";
+import type { MentionTrigger } from "../lib/chatrules";
 import { baseName } from "../lib/files";
 import { fuzzyFilter } from "../lib/fuzzy";
 import { sessionTitle } from "../lib/sessions";
@@ -16,29 +17,31 @@ export type MentionItem = {
 };
 
 export function buildMentionItems(
+  trigger: MentionTrigger,
   query: string,
   sessions: Session[],
   currentSessionName: string,
   files: string[],
   markOf: (s: Session) => Mark,
 ): MentionItem[] {
-  const otherSessions = sessions.filter((s) => s.name !== currentSessionName);
-  const matchedSessions = fuzzyFilter(otherSessions, query, (s) => `${sessionTitle(s)} ${s.name}`, 4);
+  if (trigger === "^") {
+    const otherSessions = sessions.filter((s) => !s.coordinator && s.name !== currentSessionName);
+    const matchedSessions = fuzzyFilter(otherSessions, query, (s) => `${sessionTitle(s)} ${s.name}`, 8);
+    return matchedSessions.map((s) => {
+      const title = sessionTitle(s);
+      return {
+        kind: "session",
+        key: `session:${s.name}`,
+        label: title,
+        sub: title !== s.name ? s.name : undefined,
+        insert: `^${s.name}`,
+        mark: markOf(s),
+      };
+    });
+  }
+
   const matchedFiles = fuzzyFilter(files, query, (f) => f, 8);
-
-  const sessionItems: MentionItem[] = matchedSessions.map((s) => {
-    const title = sessionTitle(s);
-    return {
-      kind: "session",
-      key: `session:${s.name}`,
-      label: title,
-      sub: title !== s.name ? s.name : undefined,
-      insert: s.name,
-      mark: markOf(s),
-    };
-  });
-
-  const fileItems: MentionItem[] = matchedFiles.map((f) => {
+  return matchedFiles.map((f) => {
     const slash = f.lastIndexOf("/");
     return {
       kind: "file",
@@ -48,8 +51,6 @@ export function buildMentionItems(
       insert: `@${f}`,
     };
   });
-
-  return [...sessionItems, ...fileItems];
 }
 
 function SessionMark(props: { mark?: Mark }) {
@@ -72,6 +73,7 @@ function SessionMark(props: { mark?: Mark }) {
 }
 
 export function ChatMention(props: {
+  trigger?: MentionTrigger;
   items: MentionItem[];
   active: number;
   loading?: boolean;
@@ -111,9 +113,21 @@ export function ChatMention(props: {
   };
 
   return (
-    <div className="chat-mention" role="listbox" aria-label="Mention">
+    <div
+      className="chat-mention"
+      role="listbox"
+      aria-label={props.trigger === "^" ? "Sessions" : props.trigger === "@" ? "Files" : "Mention"}
+    >
       {props.items.length === 0 ? (
-        <div className="chat-mention-empty">{props.loading ? "Loading files…" : "No matches"}</div>
+        <div className="chat-mention-empty">
+          {props.loading
+            ? "Loading files…"
+            : props.trigger === "^"
+              ? "No matching sessions"
+              : props.trigger === "@"
+                ? "No matching files"
+                : "No matches"}
+        </div>
       ) : (
         <>
           {sessions.length > 0 && (

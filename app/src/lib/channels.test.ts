@@ -1,18 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import type { ChannelsState, Conversation, Kind, Session, SwitchModelGroup } from "./api";
+import type { Row } from "./chatrows";
 import {
   GENERAL_CHANNEL,
   GENERAL_CHANNEL_ID,
   buildChannelThreads,
+  buildChannelTimeline,
   buildModelMentions,
   channelBadges,
   channelsForWorkspace,
   convChannelId,
   convPinned,
+  coordinatorModelFor,
+  findChannelCoordinator,
   parseChannelMention,
   sessionChannelId,
   sessionPinned,
   workspaceSessions,
+  type ChannelThreadItem,
 } from "./channels";
 
 const mkSession = (overrides: Partial<Session>): Session => ({
@@ -62,14 +67,66 @@ describe("channelsForWorkspace", () => {
 });
 
 describe("workspaceSessions", () => {
-  test("groups worktree sessions by workspaceDir, ignores assistant, excludes unrelated folders", () => {
+  test("groups worktree sessions by workspaceDir, ignores assistant and coordinators, excludes unrelated folders", () => {
     const main = mkSession({ name: "main", dir: "/w/repo" });
     const wt = mkSession({ name: "wt1", dir: "/w/repo/.claude/worktrees/wt1", workspaceDir: "/w/repo" });
     const assistant = mkSession({ name: "assistant", dir: "/w/repo", assistant: true });
+    const coord = mkSession({
+      name: "coord-abc123def456-general",
+      dir: "/home/max/.blimp/coordinators/abc123def456/general",
+      coordinator: { workspace: "/w/repo", channelId: "general" },
+    });
     const other = mkSession({ name: "other", dir: "/w/other" });
 
-    expect(workspaceSessions([main, wt, assistant, other], "/w/repo")).toEqual([main, wt]);
+    expect(workspaceSessions([main, wt, assistant, coord, other], "/w/repo")).toEqual([main, wt]);
     expect(workspaceSessions([wt], "/w/repo/.claude/worktrees/wt1")).toEqual([]);
+  });
+});
+
+describe("findChannelCoordinator and coordinatorModelFor", () => {
+  test("finds live coordinator matching (workspaceDir, channelId) and reads persisted model override", () => {
+    const coordGeneral = mkSession({
+      name: "coord-111111111111-general",
+      dir: "/home/max/.blimp/coordinators/111111111111/general",
+      coordinator: { workspace: "/w/repo", channelId: "general" },
+    });
+    const coordBugs = mkSession({
+      name: "coord-111111111111-ch_12345678",
+      dir: "/home/max/.blimp/coordinators/111111111111/ch_12345678",
+      coordinator: { workspace: "/w/repo", channelId: "ch_12345678" },
+    });
+    const coordOtherWs = mkSession({
+      name: "coord-222222222222-general",
+      dir: "/home/max/.blimp/coordinators/222222222222/general",
+      coordinator: { workspace: "/w/other", channelId: "general" },
+    });
+    const regular = mkSession({ name: "repo-1", dir: "/w/repo", channelId: "general" });
+
+    expect(findChannelCoordinator([regular, coordBugs, coordOtherWs, coordGeneral], "/w/repo", "general")).toBe(coordGeneral);
+    expect(findChannelCoordinator([regular, coordBugs, coordOtherWs, coordGeneral], "/w/repo", "ch_missing")).toBeUndefined();
+
+    const state: ChannelsState = {
+      workspaces: {},
+      bindings: {},
+      coordinators: {
+        "coord-111111111111-ch_12345678": {
+          workspace: "/w/repo",
+          channelId: "ch_12345678",
+          model: "claude-opus-5-5",
+          updatedAt: 1000,
+        },
+        "coord-222222222222-general": {
+          workspace: "/w/other",
+          channelId: "general",
+          model: "claude-haiku-4-5",
+          updatedAt: 1000,
+        },
+      },
+    };
+    expect(coordinatorModelFor(state, "/w/repo", "ch_12345678")).toBe("claude-opus-5-5");
+    expect(coordinatorModelFor(state, "/w/repo", "general")).toBeUndefined();
+    expect(coordinatorModelFor(null, "/w/repo", "ch_12345678")).toBeUndefined();
+    expect(coordinatorModelFor({ workspaces: {}, bindings: {} }, "/w/repo", "ch_12345678")).toBeUndefined();
   });
 });
 
@@ -188,6 +245,109 @@ describe("channelBadges", () => {
       activeCount: 1,
       pinnedCount: 1,
     });
+  });
+
+  test("rolls waiting and unread from the channel coordinator without incrementing activeCount or pinnedCount", () => {
+    const state: ChannelsState = {
+      workspaces: { "/w/repo": { channels: [{ id: "ch_12345678", name: "bugs", createdAt: 1 }] } },
+      bindings: {},
+    };
+    const coordBugs = mkSession({
+      name: "coord-111111111111-ch_12345678",
+      dir: "/home/max/.blimp/coordinators/111111111111/ch_12345678",
+      coordinator: { workspace: "/w/repo", channelId: "ch_12345678" },
+      state: "waiting",
+      unread: true,
+      pinned: true,
+    });
+    const coordGeneral = mkSession({
+      name: "coord-111111111111-general",
+      dir: "/home/max/.blimp/coordinators/111111111111/general",
+      coordinator: { workspace: "/w/repo", channelId: "general" },
+      state: "working",
+      unread: false,
+    });
+    const coordOtherWs = mkSession({
+      name: "coord-222222222222-general",
+      dir: "/home/max/.blimp/coordinators/222222222222/general",
+      coordinator: { workspace: "/w/other", channelId: "general" },
+      state: "waiting",
+      unread: true,
+    });
+
+    expect(channelBadges("ch_12345678", [coordBugs, coordGeneral, coordOtherWs], [], state, "/w/repo")).toEqual({
+      waiting: true,
+      unread: true,
+      activeCount: 0,
+      pinnedCount: 0,
+    });
+    expect(channelBadges("general", [coordBugs, coordGeneral, coordOtherWs], [], state, "/w/repo")).toEqual({
+      waiting: false,
+      unread: false,
+      activeCount: 0,
+      pinnedCount: 0,
+    });
+  });
+});
+
+describe("buildChannelTimeline", () => {
+  test("merges coordinator rows and channel threads chronologically while preserving relative order on ties", () => {
+    const r1: Row = { kind: "message", m: { id: "u1", at: 100, role: "user", text: "status?" } };
+    const r2: Row = {
+      kind: "steps",
+      id: "t1",
+      tools: [
+        { id: "t1", at: 200, role: "tool", name: "Read", summary: "Read a.ts", input: "a.ts", output: "ok" },
+        { id: "t2", at: 220, role: "tool", name: "Bash", summary: "Ran ls", input: "ls", output: "ok" },
+      ],
+    };
+    const r3: Row = { kind: "message", m: { id: "a1", at: 300, role: "assistant", text: "All good." } };
+    const r4: Row = {
+      kind: "agent",
+      m: { id: "ag1", at: 300, role: "tool", name: "Agent", summary: "Subagent", input: "x", output: "y" },
+    };
+
+    const tEarly: ChannelThreadItem = {
+      kind: "archived",
+      key: "archived:c1",
+      channelId: "general",
+      pinned: false,
+      createdAt: 150,
+      updatedAt: 500,
+      title: "Earlier thread",
+      conversation: mkConv({ sessionId: "c1", createdAt: 150, updatedAt: 500 }),
+    };
+    const tTie1: ChannelThreadItem = {
+      kind: "live",
+      key: "live:s1",
+      channelId: "general",
+      pinned: false,
+      createdAt: 300,
+      updatedAt: 350,
+      title: "Tie thread 1",
+      session: mkSession({ name: "s1", created: 0.3, updatedAt: 350 }),
+    };
+    const tTie2: ChannelThreadItem = {
+      kind: "live",
+      key: "live:s2",
+      channelId: "general",
+      pinned: false,
+      createdAt: 300,
+      updatedAt: 320,
+      title: "Tie thread 2",
+      session: mkSession({ name: "s2", created: 0.3, updatedAt: 320 }),
+    };
+
+    const timeline = buildChannelTimeline([r1, r2, r3, r4], [tEarly, tTie1, tTie2]);
+    expect(timeline.map((e) => [e.kind, e.at, e.key])).toEqual([
+      ["row", 100, "row:u1"],
+      ["thread", 150, "archived:c1"],
+      ["row", 200, "row:t1"],
+      ["row", 300, "row:a1"],
+      ["row", 300, "row:ag1"],
+      ["thread", 300, "live:s1"],
+      ["thread", 300, "live:s2"],
+    ]);
   });
 });
 

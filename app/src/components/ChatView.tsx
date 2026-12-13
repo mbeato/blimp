@@ -508,7 +508,7 @@ export function ChatView(props: {
     [activeCmdName, cmdInfo],
   );
 
-  // "@" mention menu in the message box: sessions in this folder and project files (lazily fetched).
+  // "@" (files) and "^" (sessions) mention menus in the message box; project files are lazily fetched for "@".
   const rawMention = mentionAt(text, caretPos);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
   useEffect(() => {
@@ -518,13 +518,14 @@ export function ChatView(props: {
   }, [rawMention?.start, dismissedAt]);
   const mention = rawMention && dismissedAt !== rawMention.start ? rawMention : null;
   const mentionOpen = mention !== null;
+  const wantFiles = mention?.trigger === "@";
   const [projectFiles, setProjectFiles] = useState<{ dir: string; files: string[] } | null>(null);
   const [loadingFiles, setLoadingFiles] = useState(false);
   useEffect(() => {
     setProjectFiles(null);
   }, [session.dir, linkConnected]);
   useEffect(() => {
-    if (!mentionOpen || !session.dir || !props.link.api || projectFiles?.dir === session.dir) return;
+    if (!wantFiles || !session.dir || !props.link.api || projectFiles?.dir === session.dir) return;
     let cancelled = false;
     const dir = session.dir;
     setLoadingFiles(true);
@@ -544,18 +545,26 @@ export function ChatView(props: {
     return () => {
       cancelled = true;
     };
-  }, [mentionOpen, session.dir, props.link.api, projectFiles?.dir]);
+  }, [wantFiles, session.dir, props.link.api, projectFiles?.dir]);
+  const mentionSessions = useMemo(() => props.sessions.filter((s) => !s.coordinator), [props.sessions]);
   const mentionItems = useMemo(
     () =>
       mention
-        ? buildMentionItems(mention.query, props.sessions, session.name, projectFiles?.dir === session.dir ? projectFiles.files : [], markOf)
+        ? buildMentionItems(
+            mention.trigger,
+            mention.query,
+            mentionSessions,
+            session.name,
+            projectFiles?.dir === session.dir ? projectFiles.files : [],
+            markOf,
+          )
         : [],
-    [mention?.query, mentionOpen, props.sessions, session.name, projectFiles, session.dir],
+    [mention?.trigger, mention?.query, mentionOpen, mentionSessions, session.name, projectFiles, session.dir],
   );
   const [mentionIndex, setMentionIndex] = useState(0);
   useEffect(() => {
     setMentionIndex(0);
-  }, [mention?.start, mention?.query]);
+  }, [mention?.trigger, mention?.start, mention?.query]);
   const activeMentionIndex = mentionItems.length > 0 ? Math.min(mentionIndex, mentionItems.length - 1) : 0;
   const pickMention = (item: MentionItem) => {
     if (!mention) return;
@@ -866,9 +875,10 @@ export function ChatView(props: {
               )}
               {!slash && mention && (
                 <ChatMention
+                  trigger={mention.trigger}
                   items={mentionItems}
                   active={activeMentionIndex}
-                  loading={loadingFiles}
+                  loading={mention.trigger === "@" && loadingFiles}
                   onHover={setMentionIndex}
                   onPick={pickMention}
                 />
@@ -1038,7 +1048,8 @@ export function ChatView(props: {
                   <span className="chat-hints">
                     {supportsSlash && <span>/ commands</span>}
                     {supportsBang && <span>! shell</span>}
-                    <span>@ mention</span>
+                    <span>@ files</span>
+                    <span>^ sessions</span>
                   </span>
                 )}
                 {session.state === "working" && !asked && (
@@ -1065,7 +1076,8 @@ export function ChatView(props: {
               <div className="chat-hints">
                 <span>Enter to run</span>
                 <span>Esc or Backspace to exit shell mode</span>
-                <span>@ to mention</span>
+                <span>@ files</span>
+                <span>^ sessions</span>
               </div>
             ) : matchedCmd && !slashOpen ? (
               <div className="chat-hints">

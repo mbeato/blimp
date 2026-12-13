@@ -46,6 +46,22 @@ test("no names, no matches", () => {
   expect(findSessionNames("anything", [])).toEqual([]);
 });
 
+test("findSessionNames consumes optional leading ^ while preserving session name and word boundaries", () => {
+  expect(findSessionNames("see ^blimp-1 and blimp-2", ["blimp-1", "blimp-2"])).toEqual([
+    { start: 4, end: 12, name: "blimp-1" },
+    { start: 17, end: 24, name: "blimp-2" },
+  ]);
+  expect(names("^atlas-web and ^atlas", ["atlas", "atlas-web"])).toEqual([
+    ["^atlas-web", "atlas-web"],
+    ["^atlas", "atlas"],
+  ]);
+  expect(names("(^blimp-1), then ^blimp-1.", ["blimp-1"])).toEqual([
+    ["^blimp-1", "blimp-1"],
+    ["^blimp-1", "blimp-1"],
+  ]);
+  expect(names("foo^blimp-1 and ^blimp-1.ts and ^blimp-1-extra", ["blimp-1"])).toEqual([]);
+});
+
 const tool = (name: string, error = false) => ({ id: name, at: 1, role: "tool", name, summary: name, input: "", output: "", ...(error && { error }) }) as Extract<ChatMessage, { role: "tool" }>;
 
 test("a run of steps says what they did, in plain words", () => {

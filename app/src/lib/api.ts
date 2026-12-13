@@ -121,6 +121,7 @@ export type Session = {
   run?: Run; // a run session's command and the Claude session it's for (older blimpd: absent)
   work?: Work; // its checkout, branch and pull requests (older blimpd: absent)
   assistant?: true; // the assistant's own session (blimpd's assistant.ts; older blimpd: absent)
+  coordinator?: { workspace: string; channelId: string }; // on-demand channel coordinator (blimpd's coordinator.ts; older blimpd: absent)
   worker?: true; // started in its own worktree under the worker profile (older blimpd: absent)
   switch?: SwitchView; // in-chat model/tool switch status (blimpd's switcher.ts; older blimpd: absent)
   job?: AssistantJob; // a session the assistant started or messaged: why, and when (older blimpd, or none: absent)
@@ -214,7 +215,13 @@ export type Note = { status: "done" | "progress" | "question"; text: string; at:
 export type Channel = { id: string; name: string; createdAt: number };
 export type WorkspaceChannels = { channels: Channel[]; order?: string[] };
 export type ThreadBinding = { workspace: string; channelId: string; pinned?: true; pinnedAt?: number; updatedAt: number };
-export type ChannelsState = { workspaces: Record<string, WorkspaceChannels>; bindings: Record<string, ThreadBinding> };
+export type CoordinatorMeta = { workspace: string; channelId: string; model?: string; updatedAt: number };
+export type CoordinatorMessages = { name: string; running: boolean; model?: string; messages: ChatMessage[] };
+export type ChannelsState = {
+  workspaces: Record<string, WorkspaceChannels>;
+  bindings: Record<string, ThreadBinding>;
+  coordinators?: Record<string, CoordinatorMeta>;
+};
 
 export type Conversation = {
   sessionId: string;
@@ -462,6 +469,27 @@ export class Api {
 
   async deleteChannel(id: string, dir: string) {
     await this.req(`/channels/${encodeURIComponent(id)}`, { method: "DELETE", query: { dir } });
+  }
+
+  coordinatorMessages(channelId: string, dir: string): Promise<CoordinatorMessages> {
+    return this.json<CoordinatorMessages>(`/channels/${encodeURIComponent(channelId)}/coordinator/messages`, {
+      query: { dir },
+    });
+  }
+
+  wakeCoordinator(channelId: string, dir: string): Promise<{ name: string; woke: boolean; model?: string }> {
+    return this.post<{ name: string; woke: boolean; model?: string }>(
+      `/channels/${encodeURIComponent(channelId)}/coordinator/wake`,
+      { dir },
+    );
+  }
+
+  setCoordinatorModel(channelId: string, dir: string, model: string | null): Promise<{ model?: string }> {
+    return this.json<{ model?: string }>(`/channels/${encodeURIComponent(channelId)}/coordinator/model`, {
+      method: "PUT",
+      body: JSON.stringify({ dir, model }),
+      headers: { "Content-Type": "application/json" },
+    });
   }
 
   moveThread(dir: string, key: string, channelId: string, sessionName?: string) {
