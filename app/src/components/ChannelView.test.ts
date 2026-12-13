@@ -203,7 +203,8 @@ describe("ChannelView rendering", () => {
     expect(html).toContain("Fix flaky CI");
     expect(html).toContain("Investigate test flake in runner");
     expect(html).toContain("4 replies");
-    expect(html).toContain("ch-msg ch-msg-thread clickable unread");
+    expect(html).toContain("ch-msg ch-msg-thread clickable unread archived");
+    expect(html).toContain('class="ch-thread-wrap"');
     expect(html).toContain("ch-thread-bar archived");
     expect(html).toContain(">Archived<");
     expect(html).toContain("View thread ›");
@@ -215,7 +216,8 @@ describe("ChannelView rendering", () => {
     expect(html).toContain("Run migration script?");
     expect(html).toContain("ch-msg ch-msg-thread clickable waiting");
     expect(html).toContain("ch-thread-bar waiting");
-    expect(html).toContain(">Needs you<");
+    expect(html).toContain("ch-state-pill waiting");
+    expect(html).toContain("Needs you");
     expect(html).toContain("feat/channels");
     expect(html).toContain("PR #42 · checks pass");
     expect(html).toContain(">Overlap<");
@@ -507,12 +509,26 @@ describe("ChannelView rendering", () => {
       }),
     );
 
-    expect(html).toContain("On desk · Working");
-    expect(html).toContain("On desk · New reply");
-    expect(html).toContain("On desk · Ready");
-    expect(html).toContain("Open thread ›");
+    expect(html).toContain('class="ch-thread-wrap"');
+    expect(html).toContain("ch-msg ch-msg-thread clickable working");
+    expect(html).toContain('class="ch-thread-bar working"');
+    expect(html).toContain('class="ch-state-pill working"');
+    expect(html).toContain('class="ch-state-dot working"');
+    expect(html).toContain("Working");
+
+    expect(html).toContain("ch-msg ch-msg-thread clickable unread");
     expect(html).toContain('class="ch-thread-bar unread"');
-    expect(html).toContain('class="ch-thread-bar"');
+    expect(html).toContain('class="ch-state-pill unread"');
+    expect(html).toContain('class="ch-state-dot unread"');
+    expect(html).toContain("New reply");
+
+    expect(html).toContain("ch-msg ch-msg-thread clickable live-ready");
+    expect(html).toContain('class="ch-thread-bar live-ready"');
+    expect(html).toContain('class="ch-state-pill ready"');
+    expect(html).toContain('class="ch-state-dot ready"');
+    expect(html).toContain("Active");
+
+    expect(html).toContain("Open thread ›");
     expect(html).toContain('class="ch-topbar-name"');
     expect(html).toContain('class="ch-btn-label"');
     expect(html).not.toContain('class="ch-card');

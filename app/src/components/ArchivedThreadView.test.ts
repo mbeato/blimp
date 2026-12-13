@@ -193,6 +193,8 @@ describe("ThreadHeader", () => {
     );
 
     expect(html).toContain('title="Back to #bugs (⌘[)"');
+    expect(html).toContain('aria-label="Back to #bugs"');
+    expect(html).toContain('class="thread-crumb-back-icon"');
     expect(html).toContain(">bugs<");
     expect(html).toContain("Fix webhook retry");
     expect(html).toContain(">Sonnet<");

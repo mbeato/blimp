@@ -96,12 +96,25 @@ test("ChannelSidebar workspace mode renders channels-only (#general first, custo
     }),
   );
 
-  // Header shows workspace name, server pill, and enabled + button
+  // Header shows workspace name and server pill; Channels section head + bottom row carry New channel affordances
   expect(html).toContain(">repo<");
   expect(html).toContain('class="ch-server-pill"');
   expect(html).toContain(">Lab<");
+  expect(html).toContain('class="ch-section-head"');
   expect(html).toContain('aria-label="New channel"');
+  expect(html).toContain('class="ch-add-row"');
+  expect(html).toContain("<span>New channel</span>");
   expect(html).not.toContain("Update blimpd to create channels");
+  const headHtml = html.slice(html.indexOf('class="ch-head"'), html.indexOf('class="ch-list"'));
+  expect(headHtml).not.toContain('aria-label="New channel"');
+  const listboxStart = html.indexOf('role="listbox"');
+  const listboxEnd = html.indexOf('class="ch-add-row"');
+  expect(listboxStart).toBeGreaterThan(-1);
+  expect(listboxEnd).toBeGreaterThan(listboxStart);
+  const listboxHtml = html.slice(listboxStart, listboxEnd);
+  expect(listboxHtml).not.toContain("ch-section-add");
+  expect(listboxHtml).not.toContain("ch-add-row");
+  expect(html.indexOf("ch-section-add")).toBeLessThan(listboxStart);
 
   // Channel order: #general first, then saved order (#ops before #bugs)
   const generalIdx = html.indexOf('data-channel-id="general"');
@@ -143,6 +156,7 @@ test("ChannelSidebar workspace mode disables + with update tooltip when link.cha
   expect(html).not.toContain("ch-server-pill");
   expect(html).toContain('title="Update blimpd to create channels"');
   expect(html).toMatch(/aria-label="New channel"[^>]*disabled=""/);
+  expect(html).toMatch(/class="ch-add-row"[^>]*disabled=""/);
   expect(html).toContain('data-channel-id="general"');
 });
 

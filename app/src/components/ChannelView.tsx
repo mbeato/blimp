@@ -38,7 +38,6 @@ import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } fr
 import { ChannelJobsPopover, JobEditorDialog, type JobEditorPayload } from "./JobsManager";
 import { PromptCard } from "./PromptCard";
 import {
-  LiveThreadMark,
   PinnedThreadsPopover,
   ThreadPill,
   threadPillOf,
@@ -1624,7 +1623,24 @@ export function ChannelView(props: {
 
                 const isLive = item.kind === "live";
                 const waiting = isLive && item.session.state === "waiting";
+                const working = isLive && !waiting && item.session.state === "working";
                 const unread = isLive ? !!item.session.unread : !!item.conversation.unread;
+                const liveReady = isLive && !waiting && !working && !unread;
+                const barStateClass = waiting
+                  ? " waiting"
+                  : !isLive
+                    ? " archived"
+                    : working
+                      ? " working"
+                      : unread
+                        ? " unread"
+                        : " live-ready";
+                const rowStateClass =
+                  (waiting ? " waiting" : "") +
+                  (working ? " working" : "") +
+                  (unread ? " unread" : "") +
+                  (liveReady ? " live-ready" : "") +
+                  (!isLive ? " archived" : "");
                 const pill = threadPillOf(item);
                 const preview = threadPreviewText(item);
                 const branch = isLive ? (item.session.work?.branch ?? item.session.git?.branch) : undefined;
@@ -1649,7 +1665,7 @@ export function ChannelView(props: {
                       role="button"
                       tabIndex={0}
                       data-thread-key={item.key}
-                      className={"ch-msg ch-msg-thread clickable" + (waiting ? " waiting" : "") + (unread ? " unread" : "")}
+                      className={"ch-msg ch-msg-thread clickable" + rowStateClass}
                       onClick={openCard}
                       onKeyDown={(e) => {
                         if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -1691,97 +1707,99 @@ export function ChannelView(props: {
                           <p className="ch-msg-subtext">{preview}</p>
                         )}
 
-                        <div className={"ch-thread-bar" + (waiting ? " waiting" : !isLive ? " archived" : unread ? " unread" : "")}>
-                          {waiting ? (
-                            <>
-                              <span className="ask" aria-hidden>
-                                ?
-                              </span>
-                              <span className="ch-thread-bar-lead">Needs you</span>
-                              {preview && (
-                                <>
-                                  <span className="ch-thread-bar-sep" aria-hidden>
-                                    ·
+                        <div className="ch-thread-wrap">
+                          <div className={"ch-thread-bar" + barStateClass}>
+                            {waiting ? (
+                              <>
+                                <span className="ch-state-pill waiting">
+                                  <span className="ch-state-ask" aria-hidden>
+                                    ?
                                   </span>
-                                  <span className="ch-thread-bar-detail">{preview}</span>
-                                </>
-                              )}
-                              {branch && (
-                                <span className="ch-chip" title={branchLine(item.session)}>
-                                  {branch}
+                                  Needs you
                                 </span>
-                              )}
-                              {pr && <span className="ch-chip">{pr}</span>}
-                              {ov && (
-                                <span className={"overlap-pill" + (ov === "Conflict" ? " conflict" : "")} title={ovTip}>
-                                  {ov}
-                                </span>
-                              )}
-                              <span className="ch-thread-bar-sep" aria-hidden>
-                                ·
-                              </span>
-                              <span>{relTime(item.updatedAt, now)}</span>
-                              <span className="ch-thread-bar-sep" aria-hidden>
-                                ·
-                              </span>
-                              <span className="ch-thread-bar-cta">View thread ›</span>
-                            </>
-                          ) : isLive ? (
-                            <>
-                              <LiveThreadMark session={item.session} />
-                              <span className="ch-thread-bar-lead">
-                                {item.session.state === "working"
-                                  ? "On desk · Working"
-                                  : unread
-                                    ? "On desk · New reply"
-                                    : "On desk · Ready"}
-                              </span>
-                              {branch && (
-                                <span className="ch-chip" title={branchLine(item.session)}>
-                                  {branch}
-                                </span>
-                              )}
-                              {pr && <span className="ch-chip">{pr}</span>}
-                              {ov && (
-                                <span className={"overlap-pill" + (ov === "Conflict" ? " conflict" : "")} title={ovTip}>
-                                  {ov}
-                                </span>
-                              )}
-                              <span className="ch-thread-bar-sep" aria-hidden>
-                                ·
-                              </span>
-                              <span>{relTime(item.updatedAt, now)}</span>
-                              <span className="ch-thread-bar-sep" aria-hidden>
-                                ·
-                              </span>
-                              <span className="ch-thread-bar-cta">Open thread ›</span>
-                            </>
-                          ) : (
-                            <>
-                              <span className="ch-thread-bar-glyph" aria-hidden>
-                                🧵
-                              </span>
-                              <span className="ch-thread-bar-lead">Archived</span>
-                              {replies !== undefined && replies > 0 && (
-                                <>
-                                  <span className="ch-thread-bar-sep" aria-hidden>
-                                    ·
+                                {preview && <span className="ch-thread-bar-detail">{preview}</span>}
+                                {branch && (
+                                  <span className="ch-chip" title={branchLine(item.session)}>
+                                    {branch}
                                   </span>
-                                  <span>
-                                    {replies} {replies === 1 ? "reply" : "replies"}
+                                )}
+                                {pr && <span className="ch-chip">{pr}</span>}
+                                {ov && (
+                                  <span className={"overlap-pill" + (ov === "Conflict" ? " conflict" : "")} title={ovTip}>
+                                    {ov}
                                   </span>
-                                </>
-                              )}
-                              <span className="ch-thread-bar-sep" aria-hidden>
-                                ·
-                              </span>
-                              <span>{relTime(item.updatedAt, now)}</span>
-                              <span className="ch-thread-bar-sep" aria-hidden>
-                                ·
-                              </span>
-                              <span className="ch-thread-bar-cta">View thread ›</span>
-                            </>
-                          )}
+                                )}
+                                <span className="ch-thread-bar-sep" aria-hidden>
+                                  ·
+                                </span>
+                                <span>{relTime(item.updatedAt, now)}</span>
+                                <span className="ch-thread-bar-sep" aria-hidden>
+                                  ·
+                                </span>
+                                <span className="ch-thread-bar-cta">View thread ›</span>
+                              </>
+                            ) : isLive ? (
+                              <>
+                                <span
+                                  className={
+                                    "ch-state-pill " + (working ? "working" : unread ? "unread" : "ready")
+                                  }
+                                >
+                                  <span
+                                    className={
+                                      "ch-state-dot " + (working ? "working" : unread ? "unread" : "ready")
+                                    }
+                                    aria-hidden
+                                  />
+                                  {working ? "Working" : unread ? "New reply" : "Active"}
+                                </span>
+                                {branch && (
+                                  <span className="ch-chip" title={branchLine(item.session)}>
+                                    {branch}
+                                  </span>
+                                )}
+                                {pr && <span className="ch-chip">{pr}</span>}
+                                {ov && (
+                                  <span className={"overlap-pill" + (ov === "Conflict" ? " conflict" : "")} title={ovTip}>
+                                    {ov}
+                                  </span>
+                                )}
+                                <span className="ch-thread-bar-sep" aria-hidden>
+                                  ·
+                                </span>
+                                <span>{relTime(item.updatedAt, now)}</span>
+                                <span className="ch-thread-bar-sep" aria-hidden>
+                                  ·
+                                </span>
+                                <span className="ch-thread-bar-cta">Open thread ›</span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="ch-thread-bar-glyph" aria-hidden>
+                                  🧵
+                                </span>
+                                <span className="ch-thread-bar-lead">Archived</span>
+                                {replies !== undefined && replies > 0 && (
+                                  <>
+                                    <span className="ch-thread-bar-sep" aria-hidden>
+                                      ·
+                                    </span>
+                                    <span>
+                                      {replies} {replies === 1 ? "reply" : "replies"}
+                                    </span>
+                                  </>
+                                )}
+                                <span className="ch-thread-bar-sep" aria-hidden>
+                                  ·
+                                </span>
+                                <span>{relTime(item.updatedAt, now)}</span>
+                                <span className="ch-thread-bar-sep" aria-hidden>
+                                  ·
+                                </span>
+                                <span className="ch-thread-bar-cta">View thread ›</span>
+                              </>
+                            )}
+                          </div>
                         </div>
                       </div>
 

@@ -277,6 +277,25 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
 
   const workspaceName = baseName(props.dir) || props.dir;
   const canCreate = props.link.channels !== null && !!props.link.api;
+  const newChannelTitle =
+    props.link.channels === null
+      ? "Update blimpd to create channels"
+      : !props.link.api
+        ? "Not connected"
+        : "New channel";
+
+  const openCreate = () => {
+    createReq.current += 1;
+    renameReq.current += 1;
+    createEsc.current = false;
+    renameEsc.current = false;
+    setRenaming(null);
+    setCtx(null);
+    setCreatingBusy(false);
+    setCreateValue("");
+    setCreateError("");
+    setCreating(true);
+  };
 
   const submitCreate = async () => {
     if (creatingBusy) return;
@@ -552,39 +571,27 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
             {props.link.name}
           </span>
         )}
-        <button
-          type="button"
-          className="icon-button small"
-          aria-label="New channel"
-          disabled={!canCreate}
-          title={
-            props.link.channels === null
-              ? "Update blimpd to create channels"
-              : !props.link.api
-                ? "Not connected"
-                : "New channel"
-          }
-          onClick={() => {
-            createReq.current += 1;
-            renameReq.current += 1;
-            createEsc.current = false;
-            renameEsc.current = false;
-            setRenaming(null);
-            setCtx(null);
-            setCreatingBusy(false);
-            setCreateValue("");
-            setCreateError("");
-            setCreating(true);
-          }}
-        >
-          +
-        </button>
       </div>
 
-      <div ref={listRef} className="ch-list" role="listbox" aria-label="Channels" onKeyDown={onListKeyDown}>
-        <div className="ch-section-label">Channels</div>
-        {renderChannelRow(general)}
-        {creating && (
+      <div ref={listRef} className="ch-list">
+        <div className="ch-section-head">
+          <span className="ch-section-label">Channels</span>
+          <button
+            type="button"
+            className="icon-button small ch-section-add"
+            aria-label="New channel"
+            disabled={!canCreate}
+            title={newChannelTitle}
+            onClick={openCreate}
+          >
+            +
+          </button>
+        </div>
+        <div className="ch-list-items" role="listbox" aria-label="Channels" onKeyDown={onListKeyDown}>
+          {renderChannelRow(general)}
+          {customChannels.map((ch) => renderChannelRow(ch))}
+        </div>
+        {creating ? (
           <form
             className="ch-inline-form"
             onSubmit={(e) => {
@@ -639,8 +646,20 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
               </div>
             )}
           </form>
+        ) : (
+          <button
+            type="button"
+            className="ch-add-row"
+            disabled={!canCreate}
+            title={newChannelTitle}
+            onClick={openCreate}
+          >
+            <span className="ch-add-plus" aria-hidden>
+              +
+            </span>
+            <span>New channel</span>
+          </button>
         )}
-        {customChannels.map((ch) => renderChannelRow(ch))}
       </div>
 
       {ctx &&

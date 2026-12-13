@@ -93,6 +93,38 @@ export function conversationPill(c: Pick<Conversation, "pill" | "harness" | "mod
   return null;
 }
 
+/** Top-left back-to-channel pill button rendered in ThreadHeader and thread fallback shells. */
+export function ThreadBackButton(props: { channelName: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className="thread-crumb-back"
+      title={`Back to #${props.channelName} (⌘[)`}
+      aria-label={`Back to #${props.channelName}`}
+      onClick={props.onClick}
+    >
+      <svg
+        className="thread-crumb-back-icon"
+        width="12"
+        height="12"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <path d="M12.5 8H3.5M7 4.5L3.5 8 7 11.5" />
+      </svg>
+      <span className="ch-hash" aria-hidden>
+        #
+      </span>
+      <span className="thread-crumb-channel">{props.channelName}</span>
+    </button>
+  );
+}
+
 export function ThreadHeader(props: {
   channel: Channel;
   channels: Channel[];
@@ -145,17 +177,7 @@ export function ThreadHeader(props: {
   return (
     <header className="thread-head">
       <div className="thread-crumb">
-        <button
-          type="button"
-          className="thread-crumb-back"
-          title={`Back to #${props.channel.name} (⌘[)`}
-          onClick={props.onBack}
-        >
-          <span className="ch-hash" aria-hidden>
-            #
-          </span>
-          <span>{props.channel.name}</span>
-        </button>
+        <ThreadBackButton channelName={props.channel.name} onClick={props.onBack} />
         <span className="thread-crumb-sep" aria-hidden>
           ›
         </span>

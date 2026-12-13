@@ -21,7 +21,7 @@ import type { ThreadRef } from "../lib/tabs";
 import { freePlainUploadName, pastedImages, upload, type Item } from "../lib/transfers";
 import { overlapHarnessLabel } from "../lib/work";
 import { ActiveSessionsDock } from "./ActiveSessionsDock";
-import { ArchivedThreadView, ThreadHeader } from "./ArchivedThreadView";
+import { ArchivedThreadView, ThreadBackButton, ThreadHeader } from "./ArchivedThreadView";
 import { ChannelView } from "./ChannelView";
 import { ChatView, type PendingInitialSend } from "./ChatView";
 import { Dialog } from "./Dialog";
@@ -796,17 +796,7 @@ export function WorkspaceCenter(props: {
         <section className="thread-shell" aria-label="Loading thread">
           <header className="thread-head">
             <div className="thread-crumb">
-              <button
-                type="button"
-                className="thread-crumb-back"
-                title={`Back to #${channel.name} (⌘[)`}
-                onClick={props.onBackToChannel}
-              >
-                <span className="ch-hash" aria-hidden>
-                  #
-                </span>
-                <span>{channel.name}</span>
-              </button>
+              <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
               <span className="thread-crumb-sep" aria-hidden>
                 ›
               </span>
@@ -827,17 +817,7 @@ export function WorkspaceCenter(props: {
         <section className="thread-shell" aria-label="Thread not found">
           <header className="thread-head">
             <div className="thread-crumb">
-              <button
-                type="button"
-                className="thread-crumb-back"
-                title={`Back to #${channel.name} (⌘[)`}
-                onClick={props.onBackToChannel}
-              >
-                <span className="ch-hash" aria-hidden>
-                  #
-                </span>
-                <span>{channel.name}</span>
-              </button>
+              <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
               <span className="thread-crumb-sep" aria-hidden>
                 ›
               </span>
@@ -969,17 +949,7 @@ export function WorkspaceCenter(props: {
       <section className="thread-shell" aria-label={`Starting ${activeThread.name}`}>
         <header className="thread-head">
           <div className="thread-crumb">
-            <button
-              type="button"
-              className="thread-crumb-back"
-              title={`Back to #${channel.name} (⌘[)`}
-              onClick={props.onBackToChannel}
-            >
-              <span className="ch-hash" aria-hidden>
-                #
-              </span>
-              <span>{channel.name}</span>
-            </button>
+            <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
             <span className="thread-crumb-sep" aria-hidden>
               ›
             </span>
