@@ -1723,8 +1723,369 @@
   font-size: 12.5px;
 }
 
+/* ---- scheduled jobs popover & editor dialog ---- */
+
+.ch-pop.ch-jobs-pop {
+  width: 400px;
+}
+
+.ch-jobs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ch-jobs-head-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ch-jobs-new {
+  color: var(--fg);
+}
+
+.ch-jobs-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 2px 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--danger);
+  border-radius: 7px;
+  background: var(--del-bg);
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.ch-jobs-error-msg {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ch-jobs-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.ch-jobs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ch-job-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+
+.ch-job-row.paused {
+  opacity: 0.78;
+}
+
+.ch-job-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ch-job-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.ch-job-dot.idle {
+  border: 1.5px solid var(--fg-faint);
+  background: transparent;
+  opacity: 0.7;
+}
+
+.ch-job-dot.running {
+  background: var(--unread);
+  animation: ch-job-pulse 1.3s ease-in-out infinite;
+}
+
+.ch-job-dot.ok {
+  background: var(--marker-green);
+  opacity: 0.8;
+}
+
+.ch-job-dot.attention {
+  background: var(--waiting);
+  box-shadow: 0 0 6px var(--waiting-glow);
+}
+
+.ch-job-dot.error {
+  background: var(--danger);
+}
+
+@keyframes ch-job-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.1);
+  }
+}
+
+.ch-job-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.ch-job-kind {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--pill-neutral-bg);
+  color: var(--pill-neutral-fg);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.ch-job-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-left: 14px;
+  font-size: 11.5px;
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-job-next.attention {
+  color: var(--waiting);
+}
+
+.ch-job-next.error {
+  color: var(--danger);
+}
+
+.ch-job-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-left: 14px;
+}
+
+.ch-pop-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ch-pop-action:disabled:hover {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--fg-dim);
+}
+
+.ch-pop-action.danger.confirming {
+  color: var(--bg);
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+.dialog.ch-job-dialog {
+  width: 540px;
+  max-height: 85vh;
+}
+
+.ch-job-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.ch-job-editor-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ch-job-editor-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.ch-job-channel {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.ch-job-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ch-job-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-dim);
+}
+
+.ch-job-editor input[type="text"],
+.ch-job-editor input[type="number"],
+.ch-job-editor input[type="time"],
+.ch-job-editor input[type="datetime-local"],
+.ch-job-editor select,
+.ch-job-editor textarea {
+  width: 100%;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--bg-input);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 9px;
+  outline: none;
+}
+
+.ch-job-editor input:focus,
+.ch-job-editor select:focus,
+.ch-job-editor textarea:focus {
+  border-color: var(--focus);
+}
+
+.ch-job-editor textarea {
+  resize: vertical;
+  min-height: 74px;
+  font-family: inherit;
+  line-height: 1.45;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ch-job-mono {
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.ch-job-editor textarea.ch-job-mono {
+  font-family: var(--mono);
+}
+
+.ch-job-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-input);
+  align-self: flex-start;
+}
+
+.ch-job-seg button {
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-dim);
+}
+
+.ch-job-seg button:hover:not(:disabled) {
+  color: var(--fg);
+  background: var(--hover);
+}
+
+.ch-job-seg button[aria-selected="true"] {
+  background: var(--selected);
+  color: var(--fg);
+}
+
+.ch-job-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ch-job-inline input[type="number"] {
+  width: 96px;
+  flex: none;
+}
+
+.ch-job-inline select {
+  width: auto;
+  min-width: 110px;
+}
+
+.ch-job-row-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.ch-job-hint {
+  font-size: 11.5px;
+  color: var(--fg-faint);
+  line-height: 1.35;
+}
+
+.ch-job-preview {
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.ch-job-preview.invalid {
+  color: var(--danger);
+}
+
+.ch-job-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--fg-dim);
+  cursor: pointer;
+}
+
+.ch-job-check input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--fg);
+}
+
+.ch-job-editor .dialog-error {
+  padding: 0;
+  font-size: 12px;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .archived-skeleton-line {
+  .archived-skeleton-line,
+  .ch-job-dot.running {
     animation: none;
   }
   .ws-tile,

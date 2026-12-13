@@ -54,20 +54,22 @@ export function LiveThreadMark({ session }: { session: Session }) {
   );
 }
 
-function popoverStyle(anchorRect?: DOMRect | null): CSSProperties {
+function popoverStyle(anchorRect?: DOMRect | null, maxWidth = 340): CSSProperties {
   if (!anchorRect || typeof window === "undefined") {
     return { top: 48, right: 16 };
   }
-  const width = Math.min(340, Math.max(200, window.innerWidth - 24));
+  const width = Math.min(maxWidth, Math.max(200, window.innerWidth - 24));
   const left = Math.max(8, Math.min(anchorRect.left, window.innerWidth - width - 8));
   const top = Math.max(8, Math.min(anchorRect.bottom + 6, window.innerHeight - 120));
   return { top, left };
 }
 
-function PopoverShell(props: {
+export function PopoverShell(props: {
   label: string;
   anchorRect?: DOMRect | null;
   onClose: () => void;
+  className?: string;
+  width?: number;
   children: ReactNode;
 }) {
   const boxRef: RefObject<HTMLDivElement | null> = useRef(null);
@@ -101,11 +103,11 @@ function PopoverShell(props: {
       />
       <div
         ref={boxRef}
-        className="ch-pop"
+        className={props.className ? `ch-pop ${props.className}` : "ch-pop"}
         role="dialog"
         aria-label={props.label}
         tabIndex={-1}
-        style={popoverStyle(props.anchorRect)}
+        style={popoverStyle(props.anchorRect, props.width)}
         onKeyDown={(e) => {
           if (e.key !== "Escape") return;
           e.preventDefault();
