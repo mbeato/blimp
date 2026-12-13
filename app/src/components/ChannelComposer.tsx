@@ -12,7 +12,7 @@ import { ApiError, type Api, type Harness, type Kind, type SwitchModelGroup } fr
 import { buildModelMentions, parseChannelMention, type ModelMention } from "../lib/channels";
 import { errorText, type ServerLink } from "../lib/connection";
 import { joinPath } from "../lib/files";
-import { freeName, pastedImages, pickFiles, plainName, upload, type Item } from "../lib/transfers";
+import { freePlainUploadName, pastedImages, pickFiles, upload, type Item } from "../lib/transfers";
 import { Icon } from "./ChatIcons";
 import { HarnessLogo } from "./HarnessLogo";
 import { PickerChevron } from "./ModelPicker";
@@ -38,8 +38,86 @@ export type SelectableDefaultModel = DefaultChannelModel & {
 type PendingAttachment = {
   id: string;
   item: Item;
-  uploadedAs?: string;
+  uploadedPath?: string;
 };
+
+/** Refreshes the server model/kind catalog before mention parsing when retrying a model error or loading initially. */
+export async function resolveSubmitCatalog(opts: {
+  rawText: string;
+  linkId: number;
+  needsCatalogRefresh: boolean;
+  currentCatalog: CatalogSnapshot | null;
+  inFlightLinkId: number | null;
+  mentions: ModelMention[];
+  selectedDefault: DefaultChannelModel;
+  storedDefault: DefaultChannelModel | null;
+  loadCatalog: (force: boolean) => Promise<CatalogSnapshot | null>;
+  isStale: () => boolean;
+}): Promise<{ stale: boolean; mentions: ModelMention[]; defaultModel: DefaultChannelModel }> {
+  const hasLeadingAt = opts.rawText.trimStart().startsWith("@");
+  const shouldAwait =
+    opts.needsCatalogRefresh ||
+    (hasLeadingAt && (opts.currentCatalog?.linkId !== opts.linkId || opts.inFlightLinkId === opts.linkId));
+  if (!shouldAwait) {
+    return { stale: false, mentions: opts.mentions, defaultModel: opts.selectedDefault };
+  }
+  const loaded = await opts.loadCatalog(opts.needsCatalogRefresh);
+  if (opts.isStale()) {
+    return { stale: true, mentions: opts.mentions, defaultModel: opts.selectedDefault };
+  }
+  if (!loaded) {
+    return { stale: false, mentions: opts.mentions, defaultModel: opts.selectedDefault };
+  }
+  return {
+    stale: false,
+    mentions: buildModelMentions(loaded.groups, loaded.kinds),
+    defaultModel: resolveDefaultModel(opts.storedDefault, buildDefaultModelOptions(loaded.groups, loaded.kinds)),
+  };
+}
+
+/** Uploads composer attachments to `<home || dir>/.blimp/uploads` with space-free names and returns `@<path>` refs. */
+export async function uploadComposerAttachments(opts: {
+  link: ServerLink;
+  api: Pick<Api, "fsMkdir" | "fsList">;
+  dir: string;
+  attachments: PendingAttachment[];
+  isStale: () => boolean;
+  onUploaded: (id: string, uploadedPath: string) => void;
+  uploadFile?: typeof upload;
+}): Promise<{ stale: boolean; fileRefs: string[]; failedName?: string }> {
+  const fileRefs: string[] = [];
+  if (opts.attachments.length === 0) return { stale: false, fileRefs };
+
+  const uploadBase = opts.link.home || opts.dir;
+  const blimpDir = joinPath(uploadBase, ".blimp");
+  const uploadsDir = joinPath(uploadBase, UPLOADS_SUBDIR);
+  await opts.api.fsMkdir(blimpDir).catch(() => {});
+  if (opts.isStale()) return { stale: true, fileRefs };
+  await opts.api.fsMkdir(uploadsDir).catch(() => {});
+  if (opts.isStale()) return { stale: true, fileRefs };
+  const listed = await opts.api.fsList(uploadsDir).catch(() => ({ entries: [] }));
+  if (opts.isStale()) return { stale: true, fileRefs };
+  const taken = new Set(listed.entries.map((e) => e.name));
+  const doUpload = opts.uploadFile ?? upload;
+
+  for (const att of opts.attachments) {
+    if (opts.isStale()) return { stale: true, fileRefs };
+    if (att.uploadedPath) {
+      fileRefs.push(`@${att.uploadedPath}`);
+      continue;
+    }
+    const as = freePlainUploadName(att.item.name, taken);
+    taken.add(as);
+    const uploadedPath = await doUpload(opts.link, uploadsDir, att.item, "new", as);
+    if (opts.isStale()) return { stale: true, fileRefs };
+    if (!uploadedPath) {
+      return { stale: false, fileRefs, failedName: att.item.name };
+    }
+    opts.onUploaded(att.id, uploadedPath);
+    fileRefs.push(`@${uploadedPath}`);
+  }
+  return { stale: false, fileRefs };
+}
 
 type DraftSnapshot = {
   text: string;
@@ -564,6 +642,7 @@ export function ChannelComposer(props: {
       return;
     }
 
+    const needsCatalogRefresh = !!error?.showModels;
     const reqContext = contextKey;
     const reqDir = props.dir;
     const reqChannelId = props.channelId;
@@ -576,16 +655,21 @@ export function ChannelComposer(props: {
     setError(null);
 
     try {
-      let activeMentions = mentions;
-      let activeDefault = selectedDefault;
-      if (rawText.trimStart().startsWith("@") && catalogRef.current?.linkId !== reqLinkId) {
-        const loaded = await startCatalogLoad(false).promise;
-        if (isStale()) return;
-        if (loaded) {
-          activeMentions = buildModelMentions(loaded.groups, loaded.kinds);
-          activeDefault = resolveDefaultModel(storedDefault, buildDefaultModelOptions(loaded.groups, loaded.kinds));
-        }
-      }
+      const resolved = await resolveSubmitCatalog({
+        rawText,
+        linkId: reqLinkId,
+        needsCatalogRefresh,
+        currentCatalog: catalogRef.current,
+        inFlightLinkId: catalogLoadRef.current?.linkId ?? null,
+        mentions,
+        selectedDefault,
+        storedDefault,
+        loadCatalog: (force) => startCatalogLoad(force).promise,
+        isStale,
+      });
+      if (resolved.stale) return;
+      const activeMentions = resolved.mentions;
+      const activeDefault = resolved.defaultModel;
 
       const parsed = parseChannelMention(rawText, activeMentions);
 
@@ -617,38 +701,24 @@ export function ChannelComposer(props: {
         basePrompt = parsed.prompt;
       }
 
-      const fileRefs: string[] = [];
-      if (currentAttachments.length > 0) {
-        const blimpDir = joinPath(reqDir, ".blimp");
-        const uploadsDir = joinPath(reqDir, UPLOADS_SUBDIR);
-        await api.fsMkdir(blimpDir).catch(() => {});
-        if (isStale()) return;
-        await api.fsMkdir(uploadsDir).catch(() => {});
-        if (isStale()) return;
-        const listed = await api.fsList(uploadsDir).catch(() => ({ entries: [] }));
-        if (isStale()) return;
-        const taken = new Set(listed.entries.map((e) => e.name));
-
-        for (const att of currentAttachments) {
-          if (isStale()) return;
-          if (att.uploadedAs) {
-            fileRefs.push(`@${UPLOADS_SUBDIR}/${att.uploadedAs}`);
-            continue;
-          }
-          const as = freeName(plainName(att.item.name), taken);
-          taken.add(as);
-          const uploadedPath = await upload(props.link, uploadsDir, att.item, "new", as);
-          if (isStale()) return;
-          if (!uploadedPath) {
-            setError({ message: `Couldn't upload ${att.item.name}.`, showModels: false });
-            return;
-          }
-          const nextAtts = attachmentsRef.current.map((p) => (p.id === att.id ? { ...p, uploadedAs: as } : p));
+      const uploaded = await uploadComposerAttachments({
+        link: props.link,
+        api,
+        dir: reqDir,
+        attachments: currentAttachments,
+        isStale,
+        onUploaded: (id, uploadedPath) => {
+          const nextAtts = attachmentsRef.current.map((p) => (p.id === id ? { ...p, uploadedPath } : p));
           attachmentsRef.current = nextAtts;
           setAttachments(nextAtts);
-          fileRefs.push(`@${UPLOADS_SUBDIR}/${as}`);
-        }
+        },
+      });
+      if (uploaded.stale) return;
+      if (uploaded.failedName) {
+        setError({ message: `Couldn't upload ${uploaded.failedName}.`, showModels: false });
+        return;
       }
+      const fileRefs = uploaded.fileRefs;
 
       if (isStale()) return;
       const prefix = fileRefs.join(" ");

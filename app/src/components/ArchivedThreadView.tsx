@@ -11,14 +11,14 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import type { Channel, Conversation, Harness, Pill } from "../lib/api";
+import type { Api, Channel, Conversation, Harness, Pill } from "../lib/api";
 import type { ChatMessage } from "../lib/chat";
 import { chatModelName, dayLabel, sameDay, turnMeta } from "../lib/chatdoc";
 import { rows } from "../lib/chatrows";
 import { errorText, type ServerLink } from "../lib/connection";
 import { joinPath } from "../lib/files";
 import { useSettings } from "../lib/settings";
-import { pastedImages, pickFiles, plainName, upload, type Item } from "../lib/transfers";
+import { freePlainUploadName, pastedImages, pickFiles, upload, type Item } from "../lib/transfers";
 import { overlapHarnessLabel } from "../lib/work";
 import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCards";
 import { Icon } from "./ChatIcons";
@@ -58,16 +58,30 @@ export function isResumableHarness(harness?: Harness): boolean {
   return !harness || harness === "claude" || harness === "glm" || harness === "antigravity" || harness === "codex";
 }
 
-/** Generates a collision-free upload filename strictly matching `[A-Za-z0-9._-]+`. */
-export function freePlainUploadName(rawName: string, taken: Set<string>): string {
-  const safe = plainName(rawName);
-  if (!taken.has(safe)) return safe;
-  const m = safe.match(/^(.+?)(\.tar\.gz|\.[^.]+)?$/);
-  const stem = m?.[1] || safe;
-  const ext = m?.[2] || "";
-  for (let n = 2; ; n++) {
-    const candidate = `${stem}-${n}${ext}`;
-    if (!taken.has(candidate)) return candidate;
+/** Marks an unread archived thread seen once per sessionId after history loads while front-most. */
+export async function markArchivedThreadSeen(opts: {
+  ready: boolean;
+  front: boolean;
+  unread?: boolean;
+  sessionId: string;
+  api: Pick<Api, "seen"> | null | undefined;
+  connected: boolean;
+  seenSent: Set<string>;
+  onSeen: () => void;
+  isMounted?: () => boolean;
+}): Promise<boolean> {
+  if (!opts.ready || !opts.front || !opts.unread || !opts.connected || !opts.api?.seen) return false;
+  if (opts.seenSent.has(opts.sessionId)) return false;
+  opts.seenSent.add(opts.sessionId);
+  try {
+    await opts.api.seen(opts.sessionId);
+    if (!opts.isMounted || opts.isMounted()) {
+      opts.onSeen();
+    }
+    return true;
+  } catch {
+    opts.seenSent.delete(opts.sessionId);
+    return false;
   }
 }
 
@@ -226,11 +240,13 @@ export function ArchivedThreadView(props: {
   channels: Channel[];
   conversation: Conversation;
   pinned: boolean;
+  front: boolean;
   onBack: () => void;
   onResumed: (sessionName: string, pending: PendingInitialSend) => void;
   onPin: (pinned: boolean) => void;
   onMoveChannel: (targetChannelId: string) => void;
   onStartFollowUp: () => void;
+  onSeen: () => void;
   onOpenPath?: (path: string) => void;
   onNotice: (msg: string) => void;
   workbenchControls?: ReactNode;
@@ -278,6 +294,9 @@ export function ArchivedThreadView(props: {
   sessionIdRef.current = props.conversation.sessionId;
   const onOpenPathRef = useRef(props.onOpenPath);
   onOpenPathRef.current = props.onOpenPath;
+  const onSeenRef = useRef(props.onSeen);
+  onSeenRef.current = props.onSeen;
+  const seenSentRef = useRef(new Set<string>());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -363,6 +382,20 @@ export function ArchivedThreadView(props: {
       : props.link.status === "offline"
         ? { key: fetchKey, status: "error", error: "Not connected to server." }
         : { key: fetchKey, status: "loading" };
+
+  useEffect(() => {
+    void markArchivedThreadSeen({
+      ready: effectiveState.status === "ready",
+      front: props.front,
+      unread: props.conversation.unread,
+      sessionId: props.conversation.sessionId,
+      api: props.link.api,
+      connected,
+      seenSent: seenSentRef.current,
+      onSeen: () => onSeenRef.current(),
+      isMounted: () => mountedRef.current,
+    });
+  }, [effectiveState.status, props.front, props.conversation.unread, props.conversation.sessionId, connected, props.link.api]);
 
   const messages = effectiveState.status === "ready" ? effectiveState.messages : [];
   const list = useMemo(() => rows(messages), [messages]);

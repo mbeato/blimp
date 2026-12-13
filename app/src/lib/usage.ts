@@ -165,7 +165,7 @@ export type BarInfo = {
 // Working and waiting count every session on the server: one that waits anywhere matters. The branch and its
 // open pull request: the focused session's, or with none focused, the first in this folder that has a branch.
 export function barInfo(sessions: Session[], folder: string | null, focused: string | undefined): BarInfo {
-  const here = sessions.filter((s) => s.dir === folder);
+  const here = sessions.filter((s) => (s.workspaceDir ?? s.dir) === folder);
   const branchOf = (s: Session) => s.work?.branch ?? s.git?.branch;
   const f = focused === undefined ? undefined : sessions.find((s) => s.name === focused);
   const from = f ?? here.find(branchOf);

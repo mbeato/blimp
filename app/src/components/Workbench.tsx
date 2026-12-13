@@ -739,8 +739,8 @@ export function Workbench(props: {
   // ---- paths, rename, delete, move ----
 
   const copy = (text: string) => void navigator.clipboard.writeText(text).catch(() => {});
-  // The session in the focused split, while the terminal shows.
-  const onScreen = () => (props.showTerm ? props.pane.current.onScreen() : null);
+  // The session in the focused split, while the terminal (or workspace center) shows.
+  const onScreen = () => (props.center || props.showTerm ? props.pane.current.onScreen() : null);
   // Typed into a session as a paste, with no Enter (quoted if a shell would split it), and a space
   // after it for what comes next.
   const sendPath = (name: string, path: string) => void props.pane.current.send(name, shellQuote(path) + " ");
@@ -1284,8 +1284,8 @@ export function Workbench(props: {
   const showTerm = props.showTerm;
   // File tabs, galleries, visuals and browser tabs shown.
   const tabCount = docs.size + galleries.size + visuals.size + shownPages.size;
-  // With the terminal hidden and no file open, the editor area shows how to open one.
-  const showEditor = props.showEditor && (tabCount > 0 || !!props.welcome || !showTerm);
+  // With the terminal hidden in classic mode and no file open, the editor area shows how to open one.
+  const showEditor = props.showEditor && (tabCount > 0 || !!props.welcome || (!props.center && !showTerm));
   const treeOpen = props.showFiles;
   const rightOpen = treeOpen || showEditor;
   const panelWidth = showEditor ? (treeOpen ? editorWidth + treeWidth + 1 : editorWidth) : treeWidth;

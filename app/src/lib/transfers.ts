@@ -45,6 +45,19 @@ export function freeName(name: string, taken: Set<string>): string {
 // a narrow no-break space before "PM"), no quotes or shell characters.
 export const plainName = (name: string) => name.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[-.]+/, "") || "file";
 
+/** Generates a collision-free upload filename strictly matching `[A-Za-z0-9._-]+` using hyphenated suffixes. */
+export function freePlainUploadName(rawName: string, taken: Set<string>): string {
+  const safe = plainName(rawName);
+  if (!taken.has(safe)) return safe;
+  const m = safe.match(/^(.+?)(\.tar\.gz|\.[^.]+)?$/);
+  const stem = m?.[1] || safe;
+  const ext = m?.[2] || "";
+  for (let n = 2; ; n++) {
+    const candidate = `${stem}-${n}${ext}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+}
+
 // Where a file dragged in from Finder is in the page, from Tauri's drag-drop event. Tauri calls
 // that position physical pixels, but on macOS wry 0.57 (src/wkwebview/drag_drop.rs) hands over
 // AppKit's draggingLocation unscaled, in points, which are the page's CSS pixels (divided by the

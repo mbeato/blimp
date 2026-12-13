@@ -72,7 +72,7 @@ export function selectChannel(l: Layout, i: number, channelId: string): Layout {
     tabs: l.tabs.map((t, j) => {
       if (j !== i) return t;
       const { activeThread: _, ...rest } = t;
-      return { ...rest, channelId };
+      return t.dir !== null ? { ...rest, channelId, panes: [], focus: 0 } : { ...rest, channelId };
     }),
   };
 }
@@ -96,7 +96,7 @@ export function backToChannel(l: Layout, i: number): Layout {
     tabs: l.tabs.map((t, j) => {
       if (j !== i || !t.activeThread) return t;
       const { activeThread: _, ...rest } = t;
-      return rest;
+      return t.dir !== null ? { ...rest, panes: [], focus: 0 } : rest;
     }),
   };
 }
@@ -201,13 +201,30 @@ export const setPageOrder = (l: Layout, i: number, pageOrder: string[]): Layout 
 // On the layout, not the terminal pane, so it works before a tab's pane is there (Home, at launch,
 // before the server says where home is).
 export function releaseSession(l: Layout, key: string): Layout {
-  let out = l;
-  l.tabs.forEach((t, i) => {
-    if (!key.startsWith(t.server + "/")) return;
-    const p = forget(t, [key.slice(t.server.length + 1)]);
-    if (p !== t) out = setPanes(out, i, p);
+  let changed = false;
+  const tabs = l.tabs.map((t) => {
+    if (!key.startsWith(t.server + "/")) return t;
+    const name = key.slice(t.server.length + 1);
+    const p = forget(t, [name]);
+    const clearActive = t.activeThread?.kind === "live" && t.activeThread.name === name;
+    if (p === t && !clearActive) return t;
+    changed = true;
+    const next: Tab =
+      p !== t
+        ? {
+            ...t,
+            panes: p.panes,
+            focus: p.focus,
+            groups: p.groups,
+            ...(p.order && { order: p.order }),
+            ...(p.owned !== undefined && { owned: p.owned }),
+          }
+        : t;
+    if (!clearActive) return next;
+    const { activeThread: _, ...rest } = next;
+    return rest;
   });
-  return out;
+  return changed ? { ...l, tabs } : l;
 }
 
 const HARNESSES = new Set<string>(["claude", "glm", "codex", "antigravity", "shell", "run", "custom"]);

@@ -1917,7 +1917,16 @@ describe("files over HTTP", () => {
 
     const list = await (await api(`/fs/list?path=${q(homeDir)}`)).json();
     expect(list.path).toBe(homeDir);
+    expect(list.real).toBe(homeDir);
     expect(list.entries.map((e: any) => e.name)).toContain("a.txt");
+
+    const realDir = join(homeDir, "real-folder");
+    const symDir = join(homeDir, "sym-folder");
+    mkdirSync(realDir);
+    symlinkSync(realDir, symDir);
+    const symList = await (await api(`/fs/list?path=${q(symDir)}`)).json();
+    expect(symList.path).toBe(symDir);
+    expect(symList.real).toBe(realpathSync(realDir));
 
     expect((await api(`/fs/list?path=${q(tmp)}`)).status).toBe(403);
     expect((await api(`/fs/file?path=${q("/etc/passwd")}`)).status).toBe(403);

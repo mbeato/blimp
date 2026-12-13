@@ -7,8 +7,8 @@ import {
   ArchivedThreadView,
   ThreadHeader,
   conversationPill,
-  freePlainUploadName,
   isResumableHarness,
+  markArchivedThreadSeen,
 } from "./ArchivedThreadView";
 
 const general: Channel = { id: "general", name: "general", createdAt: 0 };
@@ -43,7 +43,7 @@ const mkLink = (overrides: Partial<ServerLink> = {}): ServerLink =>
     ...overrides,
   }) as unknown as ServerLink;
 
-describe("isResumableHarness and freePlainUploadName", () => {
+describe("isResumableHarness and markArchivedThreadSeen", () => {
   test("recognizes resumable harnesses and rejects shell/run/custom", () => {
     expect(isResumableHarness("claude")).toBe(true);
     expect(isResumableHarness("glm")).toBe(true);
@@ -56,11 +56,122 @@ describe("isResumableHarness and freePlainUploadName", () => {
     expect(isResumableHarness("custom")).toBe(false);
   });
 
-  test("generates collision-free plain upload filenames without spaces", () => {
-    const taken = new Set(["Screenshot-1.png", "Screenshot-1-2.png", "archive.tar.gz"]);
-    expect(freePlainUploadName("fresh file.png", taken)).toBe("fresh-file.png");
-    expect(freePlainUploadName("Screenshot-1.png", taken)).toBe("Screenshot-1-3.png");
-    expect(freePlainUploadName("archive.tar.gz", taken)).toBe("archive-2.tar.gz");
+  test("marks unread archived thread seen once per sessionId when ready and front, then invokes onSeen", async () => {
+    const seenCalls: string[] = [];
+    let onSeenCount = 0;
+    const seenSent = new Set<string>();
+    const api = {
+      seen: async (id: string) => {
+        seenCalls.push(id);
+      },
+    };
+    const sid = "11111111-1111-1111-1111-111111111111";
+
+    // Skips while not ready, not front, not unread, or offline.
+    expect(
+      await markArchivedThreadSeen({
+        ready: false,
+        front: true,
+        unread: true,
+        sessionId: sid,
+        api,
+        connected: true,
+        seenSent,
+        onSeen: () => onSeenCount++,
+      }),
+    ).toBe(false);
+    expect(
+      await markArchivedThreadSeen({
+        ready: true,
+        front: false,
+        unread: true,
+        sessionId: sid,
+        api,
+        connected: true,
+        seenSent,
+        onSeen: () => onSeenCount++,
+      }),
+    ).toBe(false);
+    expect(
+      await markArchivedThreadSeen({
+        ready: true,
+        front: true,
+        unread: false,
+        sessionId: sid,
+        api,
+        connected: true,
+        seenSent,
+        onSeen: () => onSeenCount++,
+      }),
+    ).toBe(false);
+    expect(seenCalls).toEqual([]);
+    expect(onSeenCount).toBe(0);
+
+    // Fires once when ready, front, and unread; repeated invocation for same sessionId is deduped.
+    expect(
+      await markArchivedThreadSeen({
+        ready: true,
+        front: true,
+        unread: true,
+        sessionId: sid,
+        api,
+        connected: true,
+        seenSent,
+        onSeen: () => onSeenCount++,
+      }),
+    ).toBe(true);
+    expect(
+      await markArchivedThreadSeen({
+        ready: true,
+        front: true,
+        unread: true,
+        sessionId: sid,
+        api,
+        connected: true,
+        seenSent,
+        onSeen: () => onSeenCount++,
+      }),
+    ).toBe(false);
+    expect(seenCalls).toEqual([sid]);
+    expect(onSeenCount).toBe(1);
+
+    // Failed seen call removes sessionId from seenSent so retry is possible.
+    const sid2 = "22222222-2222-2222-2222-222222222222";
+    let failNext = true;
+    const flakyApi = {
+      seen: async (id: string) => {
+        if (failNext) throw new Error("offline");
+        seenCalls.push(id);
+      },
+    };
+    expect(
+      await markArchivedThreadSeen({
+        ready: true,
+        front: true,
+        unread: true,
+        sessionId: sid2,
+        api: flakyApi,
+        connected: true,
+        seenSent,
+        onSeen: () => onSeenCount++,
+      }),
+    ).toBe(false);
+    expect(seenSent.has(sid2)).toBe(false);
+    failNext = false;
+    expect(
+      await markArchivedThreadSeen({
+        ready: true,
+        front: true,
+        unread: true,
+        sessionId: sid2,
+        api: flakyApi,
+        connected: true,
+        seenSent,
+        onSeen: () => onSeenCount++,
+      }),
+    ).toBe(true);
+    expect(seenCalls).toEqual([sid, sid2]);
+    expect(onSeenCount).toBe(2);
   });
 });
 
@@ -122,11 +233,13 @@ describe("ArchivedThreadView SSR", () => {
         channels: [general, bugs],
         conversation: mkConv(),
         pinned: false,
+        front: true,
         onBack: () => {},
         onResumed: () => {},
         onPin: () => {},
         onMoveChannel: () => {},
         onStartFollowUp: () => {},
+        onSeen: () => {},
         onNotice: () => {},
       }),
     );
@@ -148,11 +261,13 @@ describe("ArchivedThreadView SSR", () => {
         channels: [general],
         conversation: mkConv(),
         pinned: false,
+        front: true,
         onBack: () => {},
         onResumed: () => {},
         onPin: () => {},
         onMoveChannel: () => {},
         onStartFollowUp: () => {},
+        onSeen: () => {},
         onNotice: () => {},
       }),
     );
@@ -171,11 +286,13 @@ describe("ArchivedThreadView SSR", () => {
           channels: [general],
           conversation: mkConv({ harness, pill: { harness, text: harness } }),
           pinned: false,
+          front: true,
           onBack: () => {},
           onResumed: () => {},
           onPin: () => {},
           onMoveChannel: () => {},
           onStartFollowUp: () => {},
+          onSeen: () => {},
           onNotice: () => {},
         }),
       );

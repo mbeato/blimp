@@ -233,7 +233,7 @@ export type Conversation = {
   pinned?: true;
 };
 export type DirEntry = { name: string; kind: "file" | "dir"; size: number; mtime: number };
-export type DirListing = { path: string; entries: DirEntry[] };
+export type DirListing = { path: string; real?: string; entries: DirEntry[] };
 export type FileBody = { bytes: Uint8Array<ArrayBuffer>; mtime: number; contentType: string };
 
 // A page a session showed (lib/visuals.ts): its copy's id, its title, and the session, folder and file it came from.

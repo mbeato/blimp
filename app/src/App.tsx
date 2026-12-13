@@ -91,6 +91,15 @@ export function viewingForFrontTab(front: Tab | null): string[] {
   return front.activeThread?.kind === "live" ? [`${front.server}/${front.activeThread.name}`] : [];
 }
 
+/** Session keys (`<server>/<name>`) claimed by `t` across Home splits or a workspace's viewed live thread. */
+export function tabClaimed(t: Tab): string[] {
+  const names =
+    t.dir === null
+      ? [...t.panes, ...t.groups.flat(), ...(t.owned ?? [])]
+      : [...(t.activeThread?.kind === "live" ? [t.activeThread.name] : []), ...(t.owned ?? [])];
+  return [...new Set(names)].map((n) => `${t.server}/${n}`);
+}
+
 /** Resolves where a live session opens (Home for Assistant/home-dir, or parent workspace + channel). */
 export function resolveSessionOpenTarget(
   link: Pick<ServerLink, "home" | "channels" | "sessions">,
@@ -309,7 +318,6 @@ export function App() {
   // Another window took one of this window's sessions, or has one this window filled in on its own.
   const releasing = useRef<Promise<() => void> | null>(null);
   const elsewhere = new Set(Object.entries(ownership.claimed).flatMap(([label, keys]) => (label === myLabel ? [] : keys)));
-  const tabClaimed = (t: Tab) => [...new Set([...t.panes, ...t.groups.flat(), ...(t.owned ?? [])])].map((n) => `${t.server}/${n}`);
   const claimedKey = [...new Set((layout?.tabs ?? []).flatMap(tabClaimed))].join("\n");
   const unscopedKey = [
     ...new Set(
@@ -357,7 +365,15 @@ export function App() {
       const l = links.get(t.server);
       const r = rootOf(t);
       const name = key.startsWith(t.server + "/") ? key.slice(t.server.length + 1) : null;
-      if (l && r && name && (t.panes.includes(name) || t.groups.some((g) => g.includes(name)) || t.owned?.includes(name))) {
+      if (
+        l &&
+        r &&
+        name &&
+        (t.panes.includes(name) ||
+          t.groups.some((g) => g.includes(name)) ||
+          t.owned?.includes(name) ||
+          (t.activeThread?.kind === "live" && t.activeThread.name === name))
+      ) {
         actions.get(wbKey(l, r))?.current.release(name);
       }
     }
@@ -503,12 +519,14 @@ export function App() {
   // Opens a folder in a tab (or brings its tab forward).
   const openProject = async (l: ServerLink, d: string) => {
     setDialog(null);
+    let canonical = d;
     try {
-      await l.api!.fsList(d);
+      const listing = await l.api!.fsList(d);
+      canonical = listing.real ?? d;
     } catch (e) {
       return setNotice(`Couldn't open ${tildify(d, l.home)}: ${errorText(e)}`);
     }
-    open(l.key, tabDir(l.key, d));
+    open(l.key, tabDir(l.key, canonical));
   };
 
   const newWindow = (p: Place = { server: link?.key }) => void openWindow(p);

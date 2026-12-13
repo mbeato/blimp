@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Api, ApiError, type Kind, type SwitchModelGroup } from "../lib/api";
-import { buildModelMentions } from "../lib/channels";
+import { buildModelMentions, parseChannelMention } from "../lib/channels";
 import type { ServerLink } from "../lib/connection";
 import {
   DEFAULT_CHANNEL_MODEL_KEY,
@@ -15,6 +15,8 @@ import {
   leadingMentionToken,
   readStoredDefaultModel,
   resolveDefaultModel,
+  resolveSubmitCatalog,
+  uploadComposerAttachments,
   writeStoredDefaultModel,
   type CatalogSnapshot,
 } from "./ChannelComposer";
@@ -245,5 +247,153 @@ describe("fetchServerCatalog", () => {
       groups: [],
       kinds: [{ id: "claude", label: "Claude Code", available: true }],
     });
+  });
+});
+
+describe("uploadComposerAttachments", () => {
+  test("uploads attachments to link.home/.blimp/uploads using freePlainUploadName and emits @<uploadedPath> refs", async () => {
+    const mkdirs: string[] = [];
+    const listedDirs: string[] = [];
+    const uploads: { dir: string; as: string | undefined }[] = [];
+    const recorded: Record<string, string> = {};
+
+    const link = mkLink({ home: "/home/max" });
+    const api = {
+      fsMkdir: async (path: string) => {
+        mkdirs.push(path);
+        return { path };
+      },
+      fsList: async (path: string) => {
+        listedDirs.push(path);
+        return {
+          path,
+          entries: [{ name: "my-image.png", kind: "file" as const, size: 1, mtime: 1 }],
+        };
+      },
+    };
+
+    const res = await uploadComposerAttachments({
+      link,
+      api,
+      dir: "/w/project-repo",
+      attachments: [
+        { id: "a1", item: { name: "my image.png", file: new File(["1"], "my image.png") } },
+        { id: "a2", item: { name: "already.png" }, uploadedPath: "/home/max/.blimp/uploads/already.png" },
+      ],
+      isStale: () => false,
+      onUploaded: (id, path) => {
+        recorded[id] = path;
+      },
+      uploadFile: async (_link, dir, _item, _mode, as) => {
+        uploads.push({ dir, as });
+        return `${dir}/${as}`;
+      },
+    });
+
+    expect(mkdirs).toEqual(["/home/max/.blimp", "/home/max/.blimp/uploads"]);
+    expect(listedDirs).toEqual(["/home/max/.blimp/uploads"]);
+    expect(uploads).toEqual([{ dir: "/home/max/.blimp/uploads", as: "my-image-2.png" }]);
+    expect(recorded).toEqual({ a1: "/home/max/.blimp/uploads/my-image-2.png" });
+    expect(res).toEqual({
+      stale: false,
+      fileRefs: ["@/home/max/.blimp/uploads/my-image-2.png", "@/home/max/.blimp/uploads/already.png"],
+    });
+    expect(res.fileRefs.every((r) => !/\s/.test(r))).toBe(true);
+  });
+
+  test("falls back to project dir when link.home is empty", async () => {
+    const uploads: { dir: string; as: string | undefined }[] = [];
+    const res = await uploadComposerAttachments({
+      link: mkLink({ home: "" }),
+      api: {
+        fsMkdir: async (path: string) => ({ path }),
+        fsList: async (path: string) => ({ path, entries: [] }),
+      },
+      dir: "/w/project-repo",
+      attachments: [{ id: "a1", item: { name: "shot 1.png" } }],
+      isStale: () => false,
+      onUploaded: () => {},
+      uploadFile: async (_link, dir, _item, _mode, as) => {
+        uploads.push({ dir, as });
+        return `${dir}/${as}`;
+      },
+    });
+
+    expect(uploads).toEqual([{ dir: "/w/project-repo/.blimp/uploads", as: "shot-1.png" }]);
+    expect(res.fileRefs).toEqual(["@/w/project-repo/.blimp/uploads/shot-1.png"]);
+  });
+});
+
+describe("resolveSubmitCatalog", () => {
+  test("force-refreshes stale catalog on retry after Open Models settings so newly available @model parses cleanly", async () => {
+    const staleCatalog: CatalogSnapshot = {
+      linkId: 1,
+      groups: [
+        {
+          harness: "codex",
+          label: "Codex",
+          options: [{ kind: "codex", model: "gpt-5.3-codex", label: "GPT-5.3 Codex", pill: "Codex · 5.3" }],
+        },
+      ],
+      kinds: [{ id: "codex", label: "Codex", available: true, note: "not signed in" }],
+    };
+    const refreshedCatalog: CatalogSnapshot = {
+      linkId: 1,
+      groups: staleCatalog.groups,
+      kinds: [{ id: "codex", label: "Codex", available: true }],
+    };
+
+    const forceCalls: boolean[] = [];
+    const resolved = await resolveSubmitCatalog({
+      rawText: "@codex fix auth",
+      linkId: 1,
+      needsCatalogRefresh: true,
+      currentCatalog: staleCatalog,
+      inFlightLinkId: null,
+      mentions: buildModelMentions(staleCatalog.groups, staleCatalog.kinds),
+      selectedDefault: { kind: "claude", label: "Claude", harness: "claude" },
+      storedDefault: null,
+      loadCatalog: async (force) => {
+        forceCalls.push(force);
+        return refreshedCatalog;
+      },
+      isStale: () => false,
+    });
+
+    expect(forceCalls).toEqual([true]);
+    expect(resolved.stale).toBe(false);
+    expect(parseChannelMention("@codex fix auth", resolved.mentions)).toEqual({
+      matched: true,
+      available: true,
+      alias: "codex",
+      kind: "codex",
+      model: undefined,
+      harness: "codex",
+      prompt: "fix auth",
+    });
+    expect(parseChannelMention("@gpt-5.3-codex fix auth", resolved.mentions)).toEqual({
+      matched: true,
+      available: true,
+      alias: "gpt-5.3-codex",
+      kind: "codex",
+      model: "gpt-5.3-codex",
+      harness: "codex",
+      prompt: "fix auth",
+    });
+
+    // Returns stale: true if context/request becomes stale while awaiting catalog refresh.
+    const staleRes = await resolveSubmitCatalog({
+      rawText: "@codex fix auth",
+      linkId: 1,
+      needsCatalogRefresh: true,
+      currentCatalog: staleCatalog,
+      inFlightLinkId: null,
+      mentions: [],
+      selectedDefault: { kind: "claude", label: "Claude", harness: "claude" },
+      storedDefault: null,
+      loadCatalog: async () => refreshedCatalog,
+      isStale: () => true,
+    });
+    expect(staleRes.stale).toBe(true);
   });
 });

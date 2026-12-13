@@ -18,9 +18,9 @@ import { runBar } from "../lib/runs";
 import { sessionTitle } from "../lib/sessions";
 import { useSettings } from "../lib/settings";
 import type { ThreadRef } from "../lib/tabs";
-import { pastedImages, upload, type Item } from "../lib/transfers";
+import { freePlainUploadName, pastedImages, upload, type Item } from "../lib/transfers";
 import { overlapHarnessLabel } from "../lib/work";
-import { ArchivedThreadView, freePlainUploadName, ThreadHeader } from "./ArchivedThreadView";
+import { ArchivedThreadView, ThreadHeader } from "./ArchivedThreadView";
 import { ChannelView } from "./ChannelView";
 import { ChatView, type PendingInitialSend } from "./ChatView";
 import { Dialog } from "./Dialog";
@@ -590,7 +590,10 @@ export function WorkspaceCenter(props: {
     },
     startKind: (kind) => void startKind(kind),
     dropIn: () => {},
-    release: () => {},
+    release: (name) => {
+      pendingStartsRef.current.delete(name);
+      chattedRef.current.delete(name);
+    },
     dropFiles: (name, dropped) => (chatDrops.has(name) ? chatDrops.get(name)!(dropped) : void uploadIntoTerminal(name, dropped)),
     targets: () => {
       const focusedName = activeThreadRef.current?.kind === "live" ? activeThreadRef.current.name : null;
@@ -685,6 +688,7 @@ export function WorkspaceCenter(props: {
           channels={channels}
           conversation={conv}
           pinned={pinned}
+          front={props.front}
           onBack={props.onBackToChannel}
           onResumed={(sessionName, pending) => {
             pendingStartsRef.current.set(sessionName, Date.now());
@@ -703,6 +707,7 @@ export function WorkspaceCenter(props: {
             setFocusComposerTick((n) => n + 1);
             props.onBackToChannel();
           }}
+          onSeen={props.onRefreshConvs}
           onOpenPath={(p) => props.onOpenPath(p)}
           onNotice={props.onNotice}
           workbenchControls={props.workbenchControls}

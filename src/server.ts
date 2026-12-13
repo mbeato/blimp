@@ -823,7 +823,8 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
 
   if (path === "/fs/list" && get) {
     const p = q.get("path");
-    return Response.json({ ...(await listDirAsync(guardList(p))), path: resolve(p!) });
+    const real = guardList(p);
+    return Response.json({ ...(await listDirAsync(real)), path: resolve(p!), real });
   }
   if (path === "/fs/file" && get) return readFile(guardFile(q.get("path")));
   if (path === "/fs/file" && req.method === "PUT") {

@@ -161,6 +161,24 @@ describe("releaseSession", () => {
     expect(releaseSession(l, "s2/x")).toBe(l);
     expect(releaseSession(l, "s1/none")).toBe(l);
   });
+
+  test("releaseSession clears matching live activeThread while preserving other or archived activeThreads", () => {
+    const live = openTab(newLayout("s1"), "s1", "/h/a", "x");
+    const released = releaseSession(live, "s1/x");
+    expect(released.tabs[1].activeThread).toBeUndefined();
+    expect(released.tabs[1].panes).toEqual([]);
+
+    // Non-matching live activeThread and archived activeThread stay intact.
+    const otherLive = openTab(newLayout("s1"), "s1", "/h/a", "y");
+    expect(releaseSession(otherLive, "s1/x")).toBe(otherLive);
+
+    const archived = openThread(openTab(newLayout("s1"), "s1", "/h/a"), 1, {
+      kind: "archived",
+      sessionId: "x",
+      harness: "claude",
+    });
+    expect(releaseSession(archived, "s1/x")).toBe(archived);
+  });
 });
 
 describe("stepTab", () => {
@@ -279,17 +297,19 @@ describe("channels and threads navigation", () => {
     expect(l.tabs[1].activeThread).toEqual({ kind: "live", name: "repo-1" });
     expect(l.tabs[1].panes).toContain("repo-1");
 
-    // backToChannel clears activeThread while preserving channelId.
+    // backToChannel clears activeThread and workspace panes while preserving channelId.
     l = backToChannel(l, 1);
     expect(l.tabs[1].channelId).toBe("ch_11111111");
     expect(l.tabs[1].activeThread).toBeUndefined();
+    expect(l.tabs[1].panes).toEqual([]);
+    expect(l.tabs[1].focus).toBe(0);
     expect(backToChannel(l, 1)).toBe(l);
 
     // Archived thread updates activeThread and channelId without modifying panes.
     l = openThread(l, 1, { kind: "archived", sessionId: "sess-1", harness: "claude" }, "ch_22222222");
     expect(l.tabs[1].channelId).toBe("ch_22222222");
     expect(l.tabs[1].activeThread).toEqual({ kind: "archived", sessionId: "sess-1", harness: "claude" });
-    expect(l.tabs[1].panes).toEqual(["repo-1"]);
+    expect(l.tabs[1].panes).toEqual([]);
 
     // Deleting a custom channel reconciles matching workspace tabs back to "general" while preserving an open activeThread.
     const other = openTab(l, "srv", "/w/other");
@@ -300,10 +320,14 @@ describe("channels and threads navigation", () => {
     expect(reconciled.tabs[2].channelId).toBe("ch_22222222");
     expect(reconcileDeletedChannels(reconciled, "srv", "/w/repo", new Set(["general"]))).toBe(reconciled);
 
-    // selectChannel clears any open activeThread.
-    const switched = selectChannel(reconciled, 1, "ch_33333333");
+    // selectChannel clears any open activeThread and workspace panes.
+    const withLive = openThread(reconciled, 1, { kind: "live", name: "repo-2" });
+    expect(withLive.tabs[1].panes).toEqual(["repo-2"]);
+    const switched = selectChannel(withLive, 1, "ch_33333333");
     expect(switched.tabs[1].channelId).toBe("ch_33333333");
     expect(switched.tabs[1].activeThread).toBeUndefined();
+    expect(switched.tabs[1].panes).toEqual([]);
+    expect(switched.tabs[1].focus).toBe(0);
 
     // selectWorkspaceAt focuses valid indices and ignores out-of-range indices.
     l = selectWorkspaceAt(switched, 0);

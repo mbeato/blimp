@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { resolveSessionOpenTarget, viewingForFrontTab } from "./App";
+import { resolveSessionOpenTarget, tabClaimed, viewingForFrontTab } from "./App";
 import type { ChannelsState, Session } from "./lib/api";
 import type { ServerLink } from "./lib/connection";
 import { homeTab, type Tab } from "./lib/tabs";
@@ -97,5 +97,32 @@ describe("App shell helpers", () => {
     });
 
     expect(resolveSessionOpenTarget(link, "missing")).toBeNull();
+  });
+
+  test("tabClaimed claims panes/groups/owned on Home and only live activeThread + owned on workspace tabs", () => {
+    const home: Tab = { ...homeTab("srv"), panes: ["assistant", "sh-1"], groups: [["sh-2", "sh-3"]], owned: ["sh-4"] };
+    expect(tabClaimed(home)).toEqual(["srv/assistant", "srv/sh-1", "srv/sh-2", "srv/sh-3", "srv/sh-4"]);
+
+    const wsAtChannelWithStalePanes: Tab = {
+      server: "srv",
+      dir: "/w/repo",
+      panes: ["repo-1"],
+      focus: 0,
+      groups: [],
+      owned: ["repo-owned"],
+    };
+    expect(tabClaimed(wsAtChannelWithStalePanes)).toEqual(["srv/repo-owned"]);
+
+    const wsArchived: Tab = {
+      ...wsAtChannelWithStalePanes,
+      activeThread: { kind: "archived", sessionId: "uuid-1", harness: "claude" },
+    };
+    expect(tabClaimed(wsArchived)).toEqual(["srv/repo-owned"]);
+
+    const wsLive: Tab = {
+      ...wsAtChannelWithStalePanes,
+      activeThread: { kind: "live", name: "repo-2" },
+    };
+    expect(tabClaimed(wsLive)).toEqual(["srv/repo-2", "srv/repo-owned"]);
   });
 });

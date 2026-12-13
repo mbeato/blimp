@@ -114,8 +114,22 @@ describe("Workbench", () => {
     expect(html).not.toContain('aria-label="Resize workbench"');
   });
 
-  test("shows editor empty state and both splitters in right panel when showTerm is false", () => {
-    const html = renderToStaticMarkup(
+  test("shows editor empty state when showTerm is false in classic mode, but not in workspace mode", () => {
+    const classicHtml = renderToStaticMarkup(
+      createElement(
+        Workbench,
+        baseProps({
+          showFiles: true,
+          showEditor: true,
+          showTerm: false,
+        }),
+      ),
+    );
+    expect(classicHtml).not.toContain('class="wb-right" hidden');
+    expect(classicHtml).not.toContain('class="wb-editor" hidden');
+    expect(classicHtml).toContain("No file open");
+
+    const workspaceFilesHtml = renderToStaticMarkup(
       createElement(
         Workbench,
         baseProps({
@@ -126,13 +140,13 @@ describe("Workbench", () => {
         }),
       ),
     );
-    expect(html).not.toContain('class="wb-right-panel" hidden');
-    expect(html).not.toContain('class="wb-right" hidden');
-    expect(html).toContain("No file open");
-    expect(html).toContain('aria-label="Resize workbench"');
-    expect(html).toContain('aria-label="Resize files"');
+    expect(workspaceFilesHtml).not.toContain('class="wb-right-panel" hidden');
+    expect(workspaceFilesHtml).toContain('class="wb-right" hidden');
+    expect(workspaceFilesHtml).toContain('class="wb-editor" hidden');
+    expect(workspaceFilesHtml).not.toContain('aria-label="Resize workbench"');
+    expect(workspaceFilesHtml).toContain('aria-label="Resize files"');
 
-    const editorOnlyHtml = renderToStaticMarkup(
+    const workspaceNoFilesHtml = renderToStaticMarkup(
       createElement(
         Workbench,
         baseProps({
@@ -143,10 +157,10 @@ describe("Workbench", () => {
         }),
       ),
     );
-    expect(editorOnlyHtml).not.toContain('class="wb-right-panel" hidden');
-    expect(editorOnlyHtml).not.toContain('class="wb-right" hidden');
-    expect(editorOnlyHtml).toContain('class="wb-tree" hidden');
-    expect(editorOnlyHtml).toContain('aria-label="Resize workbench"');
-    expect(editorOnlyHtml).not.toContain('aria-label="Resize files"');
+    expect(workspaceNoFilesHtml).toContain('class="wb-right-panel" hidden');
+    expect(workspaceNoFilesHtml).toContain('class="wb-right" hidden');
+    expect(workspaceNoFilesHtml).toContain('class="wb-editor" hidden');
+    expect(workspaceNoFilesHtml).not.toContain('aria-label="Resize workbench"');
+    expect(workspaceNoFilesHtml).not.toContain('aria-label="Resize files"');
   });
 });

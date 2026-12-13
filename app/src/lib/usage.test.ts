@@ -259,6 +259,21 @@ test("barInfo: working and waiting over every session; the focused session's lab
   const closed = barInfo([sess({ name: "d", work: { branch: "x", prs: [pr(1, "CLOSED")] } })], "/r/app", "d");
   expect(closed.branch).toBe("x");
   expect(closed.pr).toBeUndefined();
+  // Linked git worktree session rolls up branch, open PR, and running jobs into parent workspace StatusBar.
+  const worktreeSessions = [
+    sess({
+      name: "wt",
+      dir: "/r/app/.worktrees/feat",
+      workspaceDir: "/r/app",
+      work: { branch: "feat/channels", prs: [pr(42, "OPEN")] },
+      jobs: [job("wt-build", "running")],
+    }),
+  ];
+  expect(barInfo(worktreeSessions, "/r/app", undefined)).toMatchObject({
+    branch: "feat/channels",
+    pr: { number: 42, title: "PR 42", url: "https://x/42" },
+    jobs: ["wt-build"],
+  });
 });
 
 test("rangeAsk: Today, 7 days, 30 days and All by days; Yesterday, the months and Custom by dates from this Mac's day", () => {
