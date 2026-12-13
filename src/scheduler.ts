@@ -261,6 +261,7 @@ export async function runShellJob(
     proc = Bun.spawn([shell, "-l", "-c", command], {
       cwd,
       env,
+      detached: true,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -282,6 +283,11 @@ export async function runShellJob(
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
+    if (proc.pid > 0) {
+      try {
+        process.kill(-proc.pid, "SIGKILL");
+      } catch {}
+    }
     try {
       proc.kill("SIGKILL");
     } catch {}
@@ -443,9 +449,9 @@ export function buildPromptCommand(
 
     const cliArgs = [
       ...baseCmd,
-      "-p",
       "--output-format",
       "json",
+      `--print=${stdinText}`,
       ...(model && !hasModel ? ["--model", model] : []),
       ...(effort && !hasEffort ? ["--effort", effort] : []),
       ...(resumeId ? ["--resume", resumeId] : []),
@@ -457,7 +463,7 @@ export function buildPromptCommand(
     return {
       argv: [shell, "-l", "-i", "-c", `echo ${JOB_OUTPUT_MARKER}; exec "$@"`, "blimp", ...cliArgs],
       env,
-      stdinText,
+      stdinText: "",
       harness: "antigravity",
       marker: JOB_OUTPUT_MARKER,
     };
@@ -626,7 +632,12 @@ export function parseAgyJsonOutput(raw: string): { sessionId?: string; text: str
       (typeof obj.text === "string" && obj.text) ||
       (typeof obj.response === "string" && obj.response);
     const errText = extractErrorText(obj);
-    const isError = obj.is_error === true || obj.isError === true || (!hasText && !!errText);
+    const isError =
+      obj.is_error === true ||
+      obj.isError === true ||
+      (typeof obj.status === "string" && obj.status.toUpperCase() === "ERROR") ||
+      (typeof obj.finished_reason === "string" && obj.finished_reason.toLowerCase() === "error") ||
+      (!hasText && !!errText);
     const text = hasText || errText || "";
     return { ...(sessionId ? { sessionId } : {}), text, isError };
   };
@@ -654,6 +665,50 @@ export function parseAgyJsonOutput(raw: string): { sessionId?: string; text: str
       return fromObject(parsed);
     }
   } catch {
+  }
+
+  // Fallback for prefixed log/error lines followed by a trailing JSON line
+  const lines = trimmed.split("\n").map((l) => l.trim()).filter(Boolean);
+  let sessionId: string | undefined;
+  let lastObj: any;
+  const nonJsonLines: string[] = [];
+  for (const line of lines) {
+    try {
+      const item = JSON.parse(line);
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        nonJsonLines.push(line);
+        continue;
+      }
+      sessionId =
+        nonEmptyStr(item.session_id) ??
+        nonEmptyStr(item.conversation_id) ??
+        nonEmptyStr(item.sessionId) ??
+        nonEmptyStr(item.conversationId) ??
+        sessionId;
+      if (
+        "result" in item ||
+        "text" in item ||
+        "response" in item ||
+        "error" in item ||
+        "is_error" in item ||
+        "isError" in item ||
+        "status" in item ||
+        "finished_reason" in item
+      ) {
+        lastObj = item;
+      }
+    } catch {
+      nonJsonLines.push(line);
+    }
+  }
+  if (lastObj) {
+    const res = fromObject(lastObj);
+    const text = res.text || (res.isError ? nonJsonLines.join("\n") : "");
+    return {
+      ...(res.sessionId || sessionId ? { sessionId: res.sessionId ?? sessionId } : {}),
+      text,
+      isError: res.isError,
+    };
   }
 
   // Plain-text fallback when output is not JSON
@@ -696,20 +751,21 @@ export async function runPromptJob(
       writeScheduleReadOnlySettings(scheduleReadOnlySettingsPath(bDir), cmd, home);
     } else {
       const workerPath = opts?.blimpDir ? join(bDir, "worker-settings.json") : workerSettingsPath();
-      mkdirSync(dirname(workerPath), { recursive: true, mode: 0o700 });
-      writeWorkerSettings(workerPath, cmd);
+      writeWorkerSettings(workerPath, cmd, home);
     }
   }
 
   const outTail = new TailBuffer(PROMPT_STDOUT_MAX_BYTES);
   const errTail = new TailBuffer(PROMPT_STDERR_MAX_BYTES);
 
-  let proc: ReturnType<typeof Bun.spawn<"pipe", "pipe", "pipe">>;
+  const hasStdin = spec.stdinText.length > 0;
+  let proc: ReturnType<typeof Bun.spawn<"pipe" | "ignore", "pipe", "pipe">>;
   try {
     proc = Bun.spawn(spec.argv, {
       cwd: realDir(job.workspace),
       env: spec.env,
-      stdin: "pipe",
+      detached: true,
+      stdin: hasStdin ? "pipe" : "ignore",
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -733,15 +789,22 @@ export async function runPromptJob(
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
+    if (proc.pid > 0) {
+      try {
+        process.kill(-proc.pid, "SIGKILL");
+      } catch {}
+    }
     try {
       proc.kill("SIGKILL");
     } catch {}
   }, timeoutMs);
 
-  try {
-    proc.stdin.write(spec.stdinText);
-    await proc.stdin.end();
-  } catch {}
+  if (hasStdin && proc.stdin) {
+    try {
+      proc.stdin.write(spec.stdinText);
+      await proc.stdin.end();
+    } catch {}
+  }
 
   await proc.exited;
   clearTimeout(timer);

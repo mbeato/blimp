@@ -445,11 +445,12 @@ describe("cleanChildEnv and buildPromptCommand", () => {
     );
     expect(agySpec.harness).toBe("antigravity");
     expect(agySpec.marker).toBe("blimp-job-out:");
+    expect(agySpec.stdinText).toBe("");
     expect(agySpec.argv.slice(6)).toEqual([
       "agy",
-      "-p",
       "--output-format",
       "json",
+      `--print=Check logs${JOB_STATUS_SUFFIX}`,
       "--model",
       "gemini-4-neon",
       "--effort",
@@ -502,12 +503,13 @@ describe("cleanChildEnv and buildPromptCommand", () => {
     );
     expect(customAgy.harness).toBe("antigravity");
     expect(customAgy.env.AGY_FOO).toBe("bar");
+    expect(customAgy.stdinText).toBe("");
     expect(customAgy.argv.slice(6)).toEqual([
       "/opt/bin/agy",
       "--extra",
-      "-p",
       "--output-format",
       "json",
+      `--print=Hi${JOB_STATUS_SUFFIX}`,
       "--mode",
       "plan",
       "--settings",
@@ -633,7 +635,7 @@ describe("AI CLI output parsers", () => {
     });
   });
 
-  test("parseAgyJsonOutput handles session_id, conversation_id, result/text/is_error, and plain-text fallback", () => {
+  test("parseAgyJsonOutput handles session_id, conversation_id, status/finished_reason errors, prefixed log lines, and plain-text fallback", () => {
     expect(
       parseAgyJsonOutput(
         JSON.stringify({
@@ -660,6 +662,76 @@ describe("AI CLI output parsers", () => {
       sessionId: "33333333-3333-4444-5555-666666666666",
       text: "Quota exceeded",
       isError: true,
+    });
+
+    // Real agy --output-format json error shape
+    expect(
+      parseAgyJsonOutput(
+        JSON.stringify({
+          conversation_id: "",
+          status: "ERROR",
+          response: "",
+          error: "Authentication failed",
+          finished_reason: "error",
+        }),
+      ),
+    ).toEqual({
+      text: "Authentication failed",
+      isError: true,
+    });
+
+    // status: "ERROR" / finished_reason: "error" with non-empty response extracts response as text
+    expect(
+      parseAgyJsonOutput(
+        JSON.stringify({
+          conversation_id: "77777777-7777-7777-7777-777777777777",
+          status: "ERROR",
+          response: "Partial answer before crash",
+          error: "stream aborted",
+          finished_reason: "error",
+        }),
+      ),
+    ).toEqual({
+      sessionId: "77777777-7777-7777-7777-777777777777",
+      text: "Partial answer before crash",
+      isError: true,
+    });
+
+    // Prefixed Error: / log lines before trailing JSON line
+    expect(
+      parseAgyJsonOutput(
+        [
+          "Error: connection dropped, retrying...",
+          JSON.stringify({
+            conversation_id: "88888888-8888-8888-8888-888888888888",
+            status: "ERROR",
+            response: "",
+            error: "RPC timeout",
+            finished_reason: "error",
+          }),
+        ].join("\n"),
+      ),
+    ).toEqual({
+      sessionId: "88888888-8888-8888-8888-888888888888",
+      text: "RPC timeout",
+      isError: true,
+    });
+
+    expect(
+      parseAgyJsonOutput(
+        [
+          "Notice: using cached workspace index",
+          JSON.stringify({
+            conversation_id: "99999999-9999-9999-9999-999999999999",
+            status: "IDLE",
+            response: "All clean\nSTATUS: OK",
+          }),
+        ].join("\n"),
+      ),
+    ).toEqual({
+      sessionId: "99999999-9999-9999-9999-999999999999",
+      text: "All clean\nSTATUS: OK",
+      isError: false,
     });
 
     expect(parseAgyJsonOutput("Plain text reply\nSTATUS: ATTENTION")).toEqual({
@@ -691,10 +763,27 @@ describe("real subprocess runners (runShellJob & runPromptJob)", () => {
     expect(lines.at(-1)).toBe("err");
 
     const t0 = Date.now();
-    const timeoutRes = await runShellJob(ws, "sleep 5", { timeoutMs: 80, shell: "/bin/sh" });
+    const pidFile = join(ws, "child.pid");
+    const timeoutRes = await runShellJob(ws, `sleep 30 & echo $! > ${JSON.stringify(pidFile)}; wait`, {
+      timeoutMs: 150,
+      shell: "/bin/sh",
+    });
     expect(timeoutRes.timedOut).toBe(true);
     expect(timeoutRes.exitCode).toBeNull();
     expect(Date.now() - t0).toBeLessThan(1500);
+    expect(existsSync(pidFile)).toBe(true);
+    const childPid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(childPid).toBeGreaterThan(0);
+    await Bun.sleep(25);
+    const psStat = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(childPid)], { stdin: "ignore" })
+      .stdout.toString()
+      .trim();
+    if (psStat && !psStat.startsWith("Z")) {
+      try {
+        process.kill(childPid, "SIGKILL");
+      } catch {}
+    }
+    expect(psStat === "" || psStat.startsWith("Z")).toBe(true);
   });
 
   test("runPromptJob writes settings, strips env, closes stdin cleanly, strips banner before marker, and times out cleanly", async () => {
@@ -756,7 +845,7 @@ printf '{"type":"result","is_error":false,"session_id":"44444444-4444-4444-4444-
       expect(existsSync(roFile)).toBe(true);
       expect(statSync(roFile).mode & 0o777).toBe(0o600);
 
-      // Worker mode writes worker-settings.json
+      // Worker mode writes worker-settings.json with home forwarded
       const workerJob = makePromptJob({
         workspace: ws,
         action: {
@@ -771,7 +860,9 @@ printf '{"type":"result","is_error":false,"session_id":"44444444-4444-4444-4444-
       expect(workerRes.isError).toBe(false);
       const wFile = join(bDir, "worker-settings.json");
       expect(existsSync(wFile)).toBe(true);
-      expect(JSON.parse(readFileSync(wFile, "utf8"))).toHaveProperty("permissions.deny");
+      const writtenWorker = JSON.parse(readFileSync(wFile, "utf8"));
+      expect(writtenWorker).toHaveProperty("permissions.deny");
+      expect(writtenWorker.permissions.deny).toContain(`Read(/${root}/.blimp/**)`);
     } finally {
       if (prevLeak === undefined) delete process.env.CLAUDE_LEAK_TEST;
       else process.env.CLAUDE_LEAK_TEST = prevLeak;
@@ -822,8 +913,17 @@ exec /bin/sh -c "$script" "$@"
     writeFileSync(
       agyBin,
       `#!/bin/sh
-cat >/dev/null
-printf '%s\\n' '{"conversation_id":"66666666-6666-6666-6666-666666666666","result":"Banner stripped\\nSTATUS: OK","is_error":false}'
+has_print=0
+for arg in "$@"; do
+  case "$arg" in
+    --print=*) has_print=1 ;;
+  esac
+done
+if [ "$has_print" -ne 1 ]; then
+  echo '{"status":"ERROR","error":"missing --print=<prompt>","finished_reason":"error"}'
+  exit 1
+fi
+printf '%s\\n' '{"conversation_id":"66666666-6666-6666-6666-666666666666","response":"Banner stripped\\nSTATUS: OK"}'
 `,
       { mode: 0o755 },
     );
