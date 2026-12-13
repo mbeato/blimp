@@ -196,12 +196,35 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
   const [ctx, setCtx] = useState<ChannelMenu | null>(null);
   const [optimisticOrder, setOptimisticOrder] = useState<string[] | null>(null);
 
+  const workspaceKey = `${props.link.key}\n${props.dir}`;
+  const workspaceKeyRef = useRef(workspaceKey);
+  workspaceKeyRef.current = workspaceKey;
+  const mountedRef = useRef(true);
+
   const listRef = useRef<HTMLDivElement>(null);
   const createEsc = useRef(false);
   const renameEsc = useRef(false);
+  const focusChannelRef = useRef<string | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const createReq = useRef(0);
+  const renameReq = useRef(0);
+  const deleteReq = useRef(0);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    createReq.current += 1;
+    renameReq.current += 1;
+    deleteReq.current += 1;
+    createEsc.current = false;
+    renameEsc.current = false;
+    focusChannelRef.current = null;
+    returnFocus.current = null;
     setCreating(false);
     setCreateValue("");
     setCreateError("");
@@ -210,7 +233,15 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
     setDeleting(null);
     setCtx(null);
     setOptimisticOrder(null);
-  }, [props.link.key, props.dir]);
+  }, [workspaceKey]);
+
+  useEffect(() => {
+    if (renaming !== null || !focusChannelRef.current) return;
+    const targetId = focusChannelRef.current;
+    focusChannelRef.current = null;
+    const rows = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-channel-id]") ?? [])];
+    rows.find((el) => el.dataset.channelId === targetId)?.focus();
+  }, [renaming]);
 
   useEffect(() => {
     setOptimisticOrder(null);
@@ -257,22 +288,26 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
       setCreateError("Not connected.");
       return;
     }
+    const reqWorkspace = workspaceKey;
+    const reqId = ++createReq.current;
     setCreatingBusy(true);
     setCreateError("");
     try {
       const ch = await props.link.api.createChannel(props.dir, val);
+      if (!mountedRef.current || workspaceKeyRef.current !== reqWorkspace || createReq.current !== reqId) return;
       setCreating(false);
       setCreateValue("");
       setCreateError("");
+      setCreatingBusy(false);
       props.onSelectChannel(ch.id);
     } catch (e) {
+      if (!mountedRef.current || workspaceKeyRef.current !== reqWorkspace || createReq.current !== reqId) return;
       setCreateError(errorText(e));
-    } finally {
       setCreatingBusy(false);
     }
   };
 
-  const submitRename = async (state: RenameState) => {
+  const submitRename = async (state: RenameState, restoreFocus = false) => {
     if (state.busy) return;
     const val = state.value.trim();
     if (!val) {
@@ -280,6 +315,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
       return;
     }
     if (val === state.channel.name) {
+      if (restoreFocus) focusChannelRef.current = state.channel.id;
       setRenaming(null);
       return;
     }
@@ -287,11 +323,16 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
       setRenaming((r) => (r && r.channel.id === state.channel.id ? { ...r, error: "Not connected." } : r));
       return;
     }
+    const reqWorkspace = workspaceKey;
+    const reqId = ++renameReq.current;
     setRenaming((r) => (r && r.channel.id === state.channel.id ? { ...r, busy: true, error: "" } : r));
     try {
       await props.link.api.renameChannel(state.channel.id, props.dir, val);
+      if (!mountedRef.current || workspaceKeyRef.current !== reqWorkspace || renameReq.current !== reqId) return;
+      if (restoreFocus) focusChannelRef.current = state.channel.id;
       setRenaming(null);
     } catch (e) {
+      if (!mountedRef.current || workspaceKeyRef.current !== reqWorkspace || renameReq.current !== reqId) return;
       setRenaming((r) =>
         r && r.channel.id === state.channel.id ? { ...r, busy: false, error: errorText(e) } : r,
       );
@@ -300,11 +341,13 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
 
   const handleReorder = async (from: number, to: number) => {
     if (!props.link.api) return;
+    const reqWorkspace = workspaceKey;
     const nextIds = moved(customChannels, from, to).map((c) => c.id);
     setOptimisticOrder(nextIds);
     try {
       await props.link.api.reorderChannels(props.dir, nextIds);
     } catch (e) {
+      if (!mountedRef.current || workspaceKeyRef.current !== reqWorkspace) return;
       setOptimisticOrder(null);
       props.onNotice(`Couldn't reorder channels: ${errorText(e)}`);
     }
@@ -316,15 +359,19 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
       setDeleting((d) => (d ? { ...d, error: "Not connected." } : null));
       return;
     }
+    const reqWorkspace = workspaceKey;
+    const reqId = ++deleteReq.current;
     const target = deleting.channel;
     setDeleting({ channel: target, error: "", busy: true });
     try {
       await props.link.api.deleteChannel(target.id, props.dir);
+      if (!mountedRef.current || workspaceKeyRef.current !== reqWorkspace || deleteReq.current !== reqId) return;
       if (props.activeChannelId === target.id) {
         props.onSelectChannel(GENERAL_CHANNEL_ID);
       }
       setDeleting(null);
     } catch (e) {
+      if (!mountedRef.current || workspaceKeyRef.current !== reqWorkspace || deleteReq.current !== reqId) return;
       setDeleting({ channel: target, error: errorText(e), busy: false });
     }
   };
@@ -354,7 +401,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
           className="ch-inline-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void submitRename(renaming);
+            void submitRename(renaming, true);
           }}
         >
           <div className="ch-inline-input-wrap">
@@ -365,20 +412,25 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
               className="ch-inline-input"
               aria-label={`Rename #${ch.name}`}
               value={renaming.value}
-              disabled={renaming.busy}
+              readOnly={renaming.busy}
               autoFocus
               spellCheck={false}
               autoCapitalize="off"
               autoCorrect="off"
               onFocus={(e) => e.currentTarget.select()}
-              onChange={(e) => setRenaming((r) => (r ? { ...r, value: e.target.value, error: "" } : null))}
+              onChange={(e) => {
+                if (renaming.busy) return;
+                const value = e.target.value;
+                setRenaming((r) => (r ? { ...r, value, error: "" } : null));
+              }}
               onKeyDown={(e) => {
                 e.stopPropagation();
                 if (e.key !== "Escape") return;
                 e.preventDefault();
+                renameReq.current += 1;
                 renameEsc.current = true;
+                focusChannelRef.current = ch.id;
                 setRenaming(null);
-                returnFocus.current?.focus();
               }}
               onBlur={() => {
                 if (renameEsc.current) {
@@ -387,7 +439,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                 }
                 if (!renaming.error && !renaming.busy) {
                   if (!renaming.value.trim() || renaming.value.trim() === ch.name) setRenaming(null);
-                  else void submitRename(renaming);
+                  else void submitRename(renaming, false);
                 }
               }}
             />
@@ -506,8 +558,13 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                 : "New channel"
           }
           onClick={() => {
+            createReq.current += 1;
+            renameReq.current += 1;
+            createEsc.current = false;
+            renameEsc.current = false;
             setRenaming(null);
             setCtx(null);
+            setCreatingBusy(false);
             setCreateValue("");
             setCreateError("");
             setCreating(true);
@@ -537,12 +594,13 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                 placeholder="new-channel"
                 aria-label="New channel name"
                 value={createValue}
-                disabled={creatingBusy}
+                readOnly={creatingBusy}
                 autoFocus
                 spellCheck={false}
                 autoCapitalize="off"
                 autoCorrect="off"
                 onChange={(e) => {
+                  if (creatingBusy) return;
                   setCreateValue(e.target.value);
                   if (createError) setCreateError("");
                 }}
@@ -550,8 +608,10 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                   e.stopPropagation();
                   if (e.key !== "Escape") return;
                   e.preventDefault();
+                  createReq.current += 1;
                   createEsc.current = true;
                   setCreating(false);
+                  setCreatingBusy(false);
                   setCreateValue("");
                   setCreateError("");
                 }}
@@ -607,7 +667,12 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                 onClick={() => {
                   const target = ctx.channel;
                   closeMenu(false);
+                  createReq.current += 1;
+                  renameReq.current += 1;
+                  createEsc.current = false;
+                  renameEsc.current = false;
                   setCreating(false);
+                  setCreatingBusy(false);
                   setRenaming({ channel: target, value: target.name, error: "", busy: false });
                 }}
               >
