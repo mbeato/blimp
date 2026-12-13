@@ -667,4 +667,44 @@ describe("coordinator state helpers", () => {
       }),
     ).toBe(true);
   });
+
+  test("unanswerable coordinator PromptCard omits Open terminal button and explains channel chat limitation", () => {
+    const now = Date.now();
+    const coordOther = mkSession({
+      name: "coord-123456789abc-ch_bugs",
+      dir: "/home/max/.blimp/coordinators/123456789abc/ch_bugs",
+      title: "#bugs coordinator",
+      state: "waiting",
+      coordinator: { workspace: "/w/repo", channelId: "ch_bugs" },
+      prompt: {
+        kind: "other",
+        at: now,
+        answerable: false,
+        summary: "Waiting for custom confirmation",
+      },
+    });
+    const html = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink({
+          sessions: [coordOther],
+          channels: { workspaces: { "/w/repo": { channels: [bugs] } }, bindings: {} },
+        }),
+        dir: "/w/repo",
+        channel: bugs,
+        channels: [general, bugs],
+        items: [],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+
+    expect(html).toContain("This prompt can&#x27;t be answered from channel chat.");
+    expect(html).not.toContain("Open terminal");
+  });
 });

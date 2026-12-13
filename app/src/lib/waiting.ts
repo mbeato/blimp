@@ -61,6 +61,110 @@ export function toMarkSeen(server: string, sessions: Session[], f: Focus, sent: 
 }
 
 let permission: Promise<boolean> | null = null;
+let actionListener: Promise<void> | null = null;
+
+const MAX_ACTION_HANDLERS = 100;
+const actionHandlers = new Map<number, () => void>();
+
+function randomNotificationId(handlers: Map<number, () => void>): number {
+  for (let i = 0; i < 16; i++) {
+    let raw = 0;
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      raw = crypto.getRandomValues(new Uint32Array(1))[0] & 0x7fff_ffff;
+    } else {
+      raw = Math.floor(Math.random() * 0x7fff_fffe) + 1;
+    }
+    const id = raw || 1;
+    if (!handlers.has(id)) return id;
+  }
+  return (Date.now() & 0x7fff_fffe) || 1;
+}
+
+/** Registers a notification click handler under a random 31-bit positive integer id, bounding the map to 100 entries. */
+export function registerNotificationClick(onClick: () => void, handlers = actionHandlers): number {
+  while (handlers.size >= MAX_ACTION_HANDLERS) {
+    const oldest = handlers.keys().next().value;
+    if (oldest === undefined) break;
+    handlers.delete(oldest);
+  }
+  const id = randomNotificationId(handlers);
+  handlers.set(id, onClick);
+  return id;
+}
+
+/** Dispatches a notification tap/action event once, focusing the window and invoking the registered callback. */
+export function dispatchNotificationAction(
+  notificationId: number | undefined,
+  focusWindow: () => void,
+  handlers = actionHandlers,
+): boolean {
+  if (notificationId === undefined) return false;
+  const cb = handlers.get(notificationId);
+  if (!cb) return false;
+  handlers.delete(notificationId);
+  focusWindow();
+  cb();
+  return true;
+}
+
+function ensureTauriActionListener(): Promise<void> {
+  if (!actionListener) {
+    actionListener = (async () => {
+      const [{ onAction }, { getCurrentWindow }] = await Promise.all([
+        import("@tauri-apps/plugin-notification"),
+        import("@tauri-apps/api/window"),
+      ]);
+      await onAction((event) => {
+        dispatchNotificationAction(event.notification?.id, () => {
+          const w = getCurrentWindow();
+          void w.unminimize().catch(() => {});
+          void w.setFocus().catch(() => {});
+        });
+      });
+    })().catch((e) => {
+      actionListener = null;
+      throw e;
+    });
+  }
+  return actionListener;
+}
+
+/** Dispatches a desktop notification through Tauri plugin-notification or Web Notification with click handling. */
+export async function dispatchDesktopNotification(
+  opts: { title: string; body: string; onClick?: () => void },
+  deps: {
+    isTauri: boolean;
+    ensureListener: () => Promise<void>;
+    sendTauri: (payload: { id?: number; title: string; body: string }) => void | Promise<void>;
+    createWebNotification: (title: string, body: string) => Pick<Notification, "onclick"> & { close?: () => void };
+    focusWebWindow: () => void;
+    handlers?: Map<number, () => void>;
+  },
+): Promise<void> {
+  if (deps.isTauri) {
+    if (opts.onClick) {
+      await deps.ensureListener().catch(() => {});
+      const id = registerNotificationClick(opts.onClick, deps.handlers);
+      try {
+        await deps.sendTauri({ id, title: opts.title, body: opts.body });
+      } catch (e) {
+        (deps.handlers ?? actionHandlers).delete(id);
+        throw e;
+      }
+    } else {
+      await deps.sendTauri({ title: opts.title, body: opts.body });
+    }
+    return;
+  }
+  const n = deps.createWebNotification(opts.title, opts.body);
+  if (opts.onClick) {
+    n.onclick = () => {
+      deps.focusWebWindow();
+      opts.onClick!();
+      n.close?.();
+    };
+  }
+}
 
 async function allowed(): Promise<boolean> {
   if (inTauri()) {
@@ -76,18 +180,21 @@ export const notify: NotifyFn = (title, body, id, onClick) => {
   permission ??= allowed().catch(() => false);
   void permission.then(async (ok) => {
     if (!ok || !(await claimNotice(id.session, id.wait))) return;
-    if (inTauri() && (!onClick || typeof Notification === "undefined")) {
-      (await import("@tauri-apps/plugin-notification")).sendNotification({ title, body });
-    } else {
-      const n = new Notification(title, { body });
-      if (onClick) {
-        n.onclick = () => {
+    await dispatchDesktopNotification(
+      { title, body, onClick },
+      {
+        isTauri: inTauri(),
+        ensureListener: ensureTauriActionListener,
+        sendTauri: async (payload) => {
+          const { sendNotification } = await import("@tauri-apps/plugin-notification");
+          sendNotification(payload);
+        },
+        createWebNotification: (t, b) => new Notification(t, { body: b }),
+        focusWebWindow: () => {
           if (typeof window !== "undefined") window.focus();
-          onClick();
-          n.close();
-        };
-      }
-    }
+        },
+      },
+    );
   });
 };
 

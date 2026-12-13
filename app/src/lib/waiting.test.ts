@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import type { Session } from "./api";
-import { toMarkSeen, WaitWatcher, type Focus } from "./waiting";
+import {
+  dispatchDesktopNotification,
+  dispatchNotificationAction,
+  registerNotificationClick,
+  toMarkSeen,
+  WaitWatcher,
+  type Focus,
+} from "./waiting";
 
 const s = (name: string, state: Session["state"]): Session => ({
   name,
@@ -132,4 +139,105 @@ test("WaitWatcher formats waiting coordinator notification with workspace + chan
   w.update("srv", "/home/u", [coord("working")], undefined, channels);
   w.update("srv", "/home/u", [coord("waiting")], undefined, channels);
   expect(calls).toHaveLength(1);
+});
+
+test("Tauri notification action click registry bounds at 100 entries, allocates 31-bit ids, and dispatches once", async () => {
+  const handlers = new Map<number, () => void>();
+  const ids: number[] = [];
+  let fired = 0;
+  for (let i = 0; i < 105; i++) {
+    const idx = i;
+    const id = registerNotificationClick(() => {
+      if (idx === 104) fired += 1;
+    }, handlers);
+    expect(id).toBeGreaterThan(0);
+    expect(id).toBeLessThanOrEqual(0x7fff_ffff);
+    ids.push(id);
+  }
+  expect(handlers.size).toBe(100);
+  // Oldest 5 entries were pruned
+  for (let i = 0; i < 5; i++) expect(handlers.has(ids[i])).toBe(false);
+
+  const events: string[] = [];
+  const sent: { id?: number; title: string; body: string }[] = [];
+  await dispatchDesktopNotification(
+    { title: "#bugs coordinator is waiting for you", body: "repo · #bugs", onClick: () => events.push("picked") },
+    {
+      isTauri: true,
+      ensureListener: async () => {
+        events.push("listener-ready");
+      },
+      sendTauri: (payload) => {
+        events.push("sent");
+        sent.push(payload);
+      },
+      createWebNotification: () => {
+        throw new Error("should not call web notification in Tauri");
+      },
+      focusWebWindow: () => {},
+      handlers,
+    },
+  );
+  expect(events).toEqual(["listener-ready", "sent"]);
+  expect(sent[0].id).toBeGreaterThan(0);
+  expect(sent[0].id).toBeLessThanOrEqual(0x7fff_ffff);
+
+  let focused = 0;
+  expect(dispatchNotificationAction(sent[0].id, () => { focused += 1; }, handlers)).toBe(true);
+  expect(focused).toBe(1);
+  expect(events).toEqual(["listener-ready", "sent", "picked"]);
+  // Second action for same notification id is a no-op
+  expect(dispatchNotificationAction(sent[0].id, () => { focused += 1; }, handlers)).toBe(false);
+  expect(focused).toBe(1);
+
+  // Without onClick in Tauri: no listener registration, no id allocated
+  const plainSent: { id?: number; title: string; body: string }[] = [];
+  let listenerCalls = 0;
+  await dispatchDesktopNotification(
+    { title: "Job finished", body: "repo" },
+    {
+      isTauri: true,
+      ensureListener: async () => {
+        listenerCalls += 1;
+      },
+      sendTauri: (payload) => {
+        plainSent.push(payload);
+      },
+      createWebNotification: () => {
+        throw new Error("should not call web notification in Tauri");
+      },
+      focusWebWindow: () => {},
+      handlers,
+    },
+  );
+  expect(listenerCalls).toBe(0);
+  expect(plainSent).toEqual([{ title: "Job finished", body: "repo" }]);
+  expect(fired).toBe(0);
+});
+
+test("browser notification onclick focuses window, invokes onClick, and guards missing close()", async () => {
+  const created: (Pick<Notification, "onclick"> & { close?: () => void })[] = [];
+  let focused = 0;
+  let picked = 0;
+  await dispatchDesktopNotification(
+    { title: "Wait", body: "repo · #bugs", onClick: () => { picked += 1; } },
+    {
+      isTauri: false,
+      ensureListener: async () => {},
+      sendTauri: () => {},
+      createWebNotification: () => {
+        const obj: Pick<Notification, "onclick"> & { close?: () => void } = { onclick: null };
+        created.push(obj);
+        return obj;
+      },
+      focusWebWindow: () => {
+        focused += 1;
+      },
+    },
+  );
+  expect(created).toHaveLength(1);
+  expect(typeof created[0].onclick).toBe("function");
+  created[0].onclick?.call(created[0] as unknown as Notification, new Event("click"));
+  expect(focused).toBe(1);
+  expect(picked).toBe(1);
 });

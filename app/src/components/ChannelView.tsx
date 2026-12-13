@@ -1215,9 +1215,6 @@ export function ChannelView(props: {
                           clientRef.current?.clearNotice();
                           clientRef.current?.deny(at, why);
                         }}
-                        onTerminal={() => {
-                          if (coordSession) props.onOpenThread({ kind: "live", name: coordSession.name }, "terminal");
-                        }}
                       />
                     </div>
                   )}

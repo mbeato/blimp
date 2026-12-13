@@ -123,6 +123,37 @@ export function resolveSessionOpenTarget(
   return { wsDir, dir, ...(channelId !== undefined && { channelId }), assistant: false };
 }
 
+const COORD_NAME_RE = /^coord-[0-9a-f]{12}-(general|ch_[0-9a-f]{8})$/;
+
+/** Extracts the channelId from a coordinator session name, or null if not a coordinator name. */
+export function parseCoordinatorChannelId(name: string): string | null {
+  const m = COORD_NAME_RE.exec(name);
+  return m ? m[1] : null;
+}
+
+/** Resolves a `select-session` event payload from another window to either a channel-only or thread-open action. */
+export function resolveSelectSessionAction(
+  link: Pick<ServerLink, "home" | "channels" | "sessions"> | undefined,
+  p: { server: string; dir?: string; session?: string },
+):
+  | { kind: "channel"; server: string; wsDir: string; channelId: string }
+  | { kind: "session"; server: string; dir: string | null; session?: string; channelId?: string } {
+  const target = link && p.session ? resolveSessionOpenTarget(link, p.session) : null;
+  if (target) {
+    if (target.openChannelOnly) {
+      return { kind: "channel", server: p.server, wsDir: target.wsDir, channelId: target.channelId ?? GENERAL_CHANNEL_ID };
+    }
+    return { kind: "session", server: p.server, dir: target.dir, session: p.session, channelId: target.channelId };
+  }
+  const coordChannelId = p.session ? parseCoordinatorChannelId(p.session) : null;
+  if (coordChannelId) {
+    return { kind: "channel", server: p.server, wsDir: p.dir ?? "", channelId: coordChannelId };
+  }
+  const home = link?.home;
+  const dir = !p.dir || p.dir === home ? null : p.dir;
+  return { kind: "session", server: p.server, dir, session: p.session };
+}
+
 // One window: project tabs along the top (Home, the server's home folder, first), each laid out
 // by its own Workbench. Every tab stays mounted while open, so its files and terminals survive
 // switching. Several windows each run their own App; Rust shares the SSH tunnels between them.
@@ -199,7 +230,14 @@ export function App() {
   const onLinkChange = useRef((l: ServerLink) => {
     const curFront = frontRef.current;
     if (curFront && curFront.server === l.key) {
-      viewingRef.current = viewingForFrontTab(curFront, l.status === "connected" ? l.sessions : null);
+      const nextViewing = viewingForFrontTab(curFront, l.status === "connected" ? l.sessions : null);
+      const changed =
+        nextViewing.length !== viewingRef.current.length ||
+        nextViewing.some((v, idx) => v !== viewingRef.current[idx]);
+      viewingRef.current = nextViewing;
+      if (changed && document.hasFocus()) {
+        setViewing(viewingList(nextViewing, jobsOpen.current));
+      }
     }
     // With several servers saved, a notification says which one.
     const named = links.size > 1 ? l.name : undefined;
@@ -529,13 +567,9 @@ export function App() {
     let off = () => {};
     void onSelectSession((p) => {
       if (!p.server) return;
-      const l = links.get(p.server);
-      const target = l && p.session ? resolveSessionOpenTarget(l, p.session) : null;
-      if (target) {
-        if (target.openChannelOnly) return pickChannelRef.current(p.server, target.wsDir, target.channelId ?? GENERAL_CHANNEL_ID);
-        return openRef.current(p.server, target.dir, p.session, target.channelId);
-      }
-      openRef.current(p.server, tabDir(p.server, p.dir), p.session);
+      const action = resolveSelectSessionAction(links.get(p.server), { ...p, server: p.server });
+      if (action.kind === "channel") return pickChannelRef.current(action.server, action.wsDir, action.channelId);
+      openRef.current(action.server, action.dir, action.session, action.channelId);
     }).then((f) => (off = f));
     return () => off();
   }, []);

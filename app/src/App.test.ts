@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { resolveSessionOpenTarget, tabClaimed, viewingForFrontTab } from "./App";
+import {
+  parseCoordinatorChannelId,
+  resolveSelectSessionAction,
+  resolveSessionOpenTarget,
+  tabClaimed,
+  viewingForFrontTab,
+} from "./App";
 import type { ChannelsState, Session } from "./lib/api";
 import type { ServerLink } from "./lib/connection";
 import { homeTab, type Tab } from "./lib/tabs";
@@ -164,5 +170,57 @@ describe("App shell helpers", () => {
       activeThread: { kind: "live", name: "repo-2" },
     };
     expect(tabClaimed(wsLive)).toEqual(["srv/repo-2", "srv/repo-owned"]);
+  });
+
+  test("parseCoordinatorChannelId and resolveSelectSessionAction route stale/reconnecting coordinator names to channel view", () => {
+    expect(parseCoordinatorChannelId("coord-0123456789ab-general")).toBe("general");
+    expect(parseCoordinatorChannelId("coord-0123456789ab-ch_12ab34cd")).toBe("ch_12ab34cd");
+    expect(parseCoordinatorChannelId("repo-1")).toBeNull();
+    expect(parseCoordinatorChannelId("coord-bad-general")).toBeNull();
+
+    // Even when link.sessions is null or lacks the coordinator (reconnecting / auto-slept in flight), fallback routes to channel-only
+    const emptyLink: Pick<ServerLink, "home" | "channels" | "sessions"> = {
+      home: "/home/max",
+      channels: null,
+      sessions: null,
+    };
+    expect(
+      resolveSelectSessionAction(emptyLink, {
+        server: "srv",
+        dir: "/home/max/repo",
+        session: "coord-0123456789ab-ch_12ab34cd",
+      }),
+    ).toEqual({
+      kind: "channel",
+      server: "srv",
+      wsDir: "/home/max/repo",
+      channelId: "ch_12ab34cd",
+    });
+
+    expect(
+      resolveSelectSessionAction(undefined, {
+        server: "srv",
+        session: "coord-0123456789ab-general",
+      }),
+    ).toEqual({
+      kind: "channel",
+      server: "srv",
+      wsDir: "",
+      channelId: "general",
+    });
+
+    // Non-coordinator missing from link.sessions still falls back to session open
+    expect(
+      resolveSelectSessionAction(emptyLink, {
+        server: "srv",
+        dir: "/home/max/repo",
+        session: "repo-1",
+      }),
+    ).toEqual({
+      kind: "session",
+      server: "srv",
+      dir: "/home/max/repo",
+      session: "repo-1",
+    });
   });
 });
