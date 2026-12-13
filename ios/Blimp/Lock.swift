@@ -76,30 +76,43 @@ final class Lock {
 /// What shows while locked: nothing about the sessions, only the way to unlock.
 struct LockedView: View {
     @Environment(Lock.self) private var lock
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var raised = false
 
     var body: some View {
-        VStack(spacing: 14) {
-            Spacer()
-            BlimpMark(width: 200, onDark: true)
-            Wordmark(size: 40).foregroundStyle(.white)
-            Text("Locked").font(.subheadline).foregroundStyle(Color(white: 0.63))
-            Spacer()
-            Button { Task { await lock.unlock() } } label: {
-                Label("Unlock", systemImage: "faceid")
-                    .font(.headline)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 52)
-                    .foregroundStyle(Color(red: 0x0c / 255, green: 0x0c / 255, blue: 0x0f / 255))
-                    .background(.white, in: Capsule())
+        ZStack(alignment: .bottom) {
+            OpeningSky(horizon: 0.68)
+            // Start at the launch image, then clear the center for the system Face ID sheet.
+            GeometryReader { proxy in
+                let size = proxy.size
+                let landscape = size.width > size.height
+                OpeningMark()
+                    .position(x: size.width * (raised && landscape ? 0.22 : 0.5),
+                              y: raised ? size.height * (landscape ? 0.45 : 0.28) : size.height / 2 + 23)
             }
-            .buttonStyle(.plain)
-            .opacity(lock.locked ? 1 : 0)
-            if let note = lock.note, lock.locked { Text(note).font(.footnote).foregroundStyle(Color(white: 0.63)) }
+            .ignoresSafeArea()
+            .onAppear {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.42)) { raised = true }
+            }
+            if lock.locked {
+                VStack(spacing: 12) {
+                    if let note = lock.note {
+                        Text(note).font(.footnote).multilineTextAlignment(.center)
+                    }
+                    Button { Task { await lock.unlock() } } label: {
+                        Label("Unlock", systemImage: "faceid")
+                            .font(.headline)
+                            .padding(.horizontal, 20)
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 28)
+            }
         }
-        .padding(.horizontal, 32)
-        .padding(.bottom, 48)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Brand.graphite)
+        .environment(\.colorScheme, .dark)
         // Over a live Home, .accessibilityHidden doesn't reach Home's UIKit-hosted parts (the navigation bar,
         // the chat), so the cover itself shuts VoiceOver and the UI tests out of everything beside it.
         .accessibilityElement(children: .contain)

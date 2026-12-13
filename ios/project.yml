@@ -44,7 +44,10 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLName: dev.blimp.phone
             CFBundleURLSchemes: [blimp]
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: LaunchGraphite
+          UIImageName: BlimpGlyphOnDark
+          UIImageRespectsSafeAreaInsets: false
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSFaceIDUsageDescription: blimp locks with Face ID because it can run anything on your server.
         NSMicrophoneUsageDescription: blimp listens while you hold the mic button, to type what you say, and records sound with a video you take for a session.

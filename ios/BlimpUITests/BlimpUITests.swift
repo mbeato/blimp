@@ -29,10 +29,17 @@ final class BlimpUITests: XCTestCase {
         // Pair
         let field = element("pairField")
         try wait(field, "the pairing field")
-        field.tap()
-        field.typeText(link)
         let connect = app.buttons["connectButton"]
         try wait(connect, "Connect")
+        if connect.isEnabled { throw failed("Connect disabled without a pairing link") }
+        if connect.frame.height < 44 || connect.frame.width < 44 { throw failed("44-point Connect target") }
+        shot("0-pair")
+        // The pad above the text itself should focus the field too.
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: 0, dy: -18)).tap()
+        try wait(app.keyboards.firstMatch, "the keyboard from the top edge of the pairing field")
+        field.typeText(link)
+        try until(connect, "isHittable == true", "Connect with the keyboard up")
         connect.tap()
 
         // A project's inbox; the drawer lists blimp-demo's session by title, with a reply not seen yet
