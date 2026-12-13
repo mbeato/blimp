@@ -1,5 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import { addOwned, closeTab, decodeLayout, dropHomeTabs, encodeLayout, keepServers, moveTab, newLayout, openTab, releaseSession, removeOwned, setOwned, setPageOrder, stepTab, type Layout } from "./tabs";
+import {
+  addOwned,
+  backToChannel,
+  closeTab,
+  decodeLayout,
+  dropHomeTabs,
+  encodeLayout,
+  keepServers,
+  moveTab,
+  newLayout,
+  openTab,
+  openThread,
+  reconcileDeletedChannels,
+  releaseSession,
+  removeOwned,
+  selectChannel,
+  selectWorkspaceAt,
+  setOwned,
+  setPageOrder,
+  stepTab,
+  type Layout,
+} from "./tabs";
 
 const two = (): Layout => openTab(newLayout("s1"), "s1", "/h/a");
 
@@ -240,5 +261,100 @@ describe("scoped tabs and owned sessions", () => {
     expect(d.tabs).toHaveLength(1);
     expect(d.tabs[0]).toMatchObject({ server: "s1", dir: null, panes: ["x"], owned: ["x"] });
     expect(d.active).toBe(0);
+  });
+});
+
+describe("channels and threads navigation", () => {
+  test("selectChannel, openThread (live and archived), backToChannel, reconcileDeletedChannels, and selectWorkspaceAt", () => {
+    let l = openTab(newLayout("srv"), "srv", "/w/repo");
+    expect(l.active).toBe(1);
+
+    l = selectChannel(l, 1, "ch_11111111");
+    expect(l.tabs[1].channelId).toBe("ch_11111111");
+    expect(l.tabs[1].activeThread).toBeUndefined();
+
+    // Live thread updates activeThread and panes via showSession, keeping existing channelId.
+    l = openThread(l, 1, { kind: "live", name: "repo-1" });
+    expect(l.tabs[1].channelId).toBe("ch_11111111");
+    expect(l.tabs[1].activeThread).toEqual({ kind: "live", name: "repo-1" });
+    expect(l.tabs[1].panes).toContain("repo-1");
+
+    // backToChannel clears activeThread while preserving channelId.
+    l = backToChannel(l, 1);
+    expect(l.tabs[1].channelId).toBe("ch_11111111");
+    expect(l.tabs[1].activeThread).toBeUndefined();
+    expect(backToChannel(l, 1)).toBe(l);
+
+    // Archived thread updates activeThread and channelId without modifying panes.
+    l = openThread(l, 1, { kind: "archived", sessionId: "sess-1", harness: "claude" }, "ch_22222222");
+    expect(l.tabs[1].channelId).toBe("ch_22222222");
+    expect(l.tabs[1].activeThread).toEqual({ kind: "archived", sessionId: "sess-1", harness: "claude" });
+    expect(l.tabs[1].panes).toEqual(["repo-1"]);
+
+    // Deleting a custom channel reconciles matching workspace tabs back to "general" while preserving an open activeThread.
+    const other = openTab(l, "srv", "/w/other");
+    const otherScoped = selectChannel(other, 2, "ch_22222222");
+    const reconciled = reconcileDeletedChannels(otherScoped, "srv", "/w/repo", new Set(["general"]));
+    expect(reconciled.tabs[1].channelId).toBe("general");
+    expect(reconciled.tabs[1].activeThread).toEqual({ kind: "archived", sessionId: "sess-1", harness: "claude" });
+    expect(reconciled.tabs[2].channelId).toBe("ch_22222222");
+    expect(reconcileDeletedChannels(reconciled, "srv", "/w/repo", new Set(["general"]))).toBe(reconciled);
+
+    // selectChannel clears any open activeThread.
+    const switched = selectChannel(reconciled, 1, "ch_33333333");
+    expect(switched.tabs[1].channelId).toBe("ch_33333333");
+    expect(switched.tabs[1].activeThread).toBeUndefined();
+
+    // selectWorkspaceAt focuses valid indices and ignores out-of-range indices.
+    l = selectWorkspaceAt(switched, 0);
+    expect(l.active).toBe(0);
+    expect(selectWorkspaceAt(l, 0)).toBe(l);
+    expect(selectWorkspaceAt(l, -1)).toBe(l);
+    expect(selectWorkspaceAt(l, 9)).toBe(l);
+  });
+
+  test("openTab with session and optional channelId sets activeThread and channelId on project tabs", () => {
+    const l1 = openTab(newLayout("srv"), "srv", "/w/repo", "s-1", { channelId: "ch_aaaa1111" });
+    expect(l1.tabs[1].channelId).toBe("ch_aaaa1111");
+    expect(l1.tabs[1].activeThread).toEqual({ kind: "live", name: "s-1" });
+    expect(l1.tabs[1].panes).toEqual(["s-1"]);
+
+    // Without channelId, preserves existing tab channelId or falls back to "general".
+    const l2 = openTab(l1, "srv", "/w/repo", "s-2");
+    expect(l2.tabs[1].channelId).toBe("ch_aaaa1111");
+    expect(l2.tabs[1].activeThread).toEqual({ kind: "live", name: "s-2" });
+
+    const l3 = openTab(newLayout("srv"), "srv", "/w/repo", "s-3");
+    expect(l3.tabs[1].channelId).toBe("general");
+    expect(l3.tabs[1].activeThread).toEqual({ kind: "live", name: "s-3" });
+
+    // Home tab (dir === null) does not set activeThread.
+    const home = openTab(newLayout("srv"), "srv", null, "s-home", { channelId: "ch_ignored" });
+    expect(home.tabs[0].activeThread).toBeUndefined();
+    expect(home.tabs[0].panes).toEqual(["s-home"]);
+  });
+
+  test("encodeLayout and decodeLayout preserve valid channelId and activeThread and drop malformed ones", () => {
+    const live = openTab(newLayout("srv"), "srv", "/w/repo", "s-1", { channelId: "ch_11112222" });
+    expect(decodeLayout(encodeLayout(live))).toEqual(live);
+
+    const archived = openThread(openTab(newLayout("srv"), "srv", "/w/repo"), 1, { kind: "archived", sessionId: "conv-1", harness: "codex" }, "ch_33334444");
+    expect(decodeLayout(encodeLayout(archived))).toEqual(archived);
+
+    const malformed = decodeLayout(
+      JSON.stringify({
+        tabs: [
+          { server: "srv", dir: null, channelId: 123, activeThread: { kind: "live", name: 42 } },
+          { server: "srv", dir: "/w/bad1", channelId: "", activeThread: { kind: "archived", sessionId: "x", harness: "bogus" } },
+          { server: "srv", dir: "/w/ok", channelId: "ch_55556666", activeThread: { kind: "live", name: "" } },
+        ],
+      }),
+    );
+    expect(malformed?.tabs[0].channelId).toBeUndefined();
+    expect(malformed?.tabs[0].activeThread).toBeUndefined();
+    expect(malformed?.tabs[1].channelId).toBeUndefined();
+    expect(malformed?.tabs[1].activeThread).toBeUndefined();
+    expect(malformed?.tabs[2].channelId).toBe("ch_55556666");
+    expect(malformed?.tabs[2].activeThread).toBeUndefined();
   });
 });

@@ -2,14 +2,22 @@
 // each with the terminal splits it shows; and which panes are shown. Pure, so it's unit tested.
 // The window keeps it in its URL (a reload stays put) and on the Mac (the next launch reopens it).
 
+import type { Harness } from "./api";
+import { GENERAL_CHANNEL_ID } from "./channels";
 import type { Panes } from "./panes";
 import { forget, show as showSession } from "./panes";
 import { moved } from "./reorder";
+
+export type ThreadRef =
+  | { kind: "live"; name: string }
+  | { kind: "archived"; sessionId: string; harness: Harness };
 
 export type Tab = Panes & {
   server: string;
   dir: string | null; // null: Home
   pageOrder?: string[]; // the browser tabs' order, once dragged (their ids)
+  channelId?: string;
+  activeThread?: ThreadRef;
 };
 // The buttons at the top right (and ⌘B, ⌥⌘J, ⌘J, ⌘⌥B); browsers: the globe's, which hides the browser tabs.
 export type Show = { files: boolean; editor: boolean; term: boolean; sessions: boolean; browsers: boolean };
@@ -25,7 +33,7 @@ export const tabKey = (t: Tab) => `${t.server}\n${t.dir ?? ""}`;
 
 // Opens a folder in a new tab, or brings its tab to the front, and shows `session` there if given.
 // dir null is Home, which is always the first tab: another server's Home replaces it.
-export function openTab(l: Layout, server: string, dir: string | null, session?: string, opts?: { scoped?: boolean }): Layout {
+export function openTab(l: Layout, server: string, dir: string | null, session?: string, opts?: { scoped?: boolean; channelId?: string }): Layout {
   const tabs = [...l.tabs];
   let i: number;
   if (dir === null) {
@@ -41,9 +49,73 @@ export function openTab(l: Layout, server: string, dir: string | null, session?:
   if (session) {
     const t = tabs[i];
     const owned = t.owned ? (t.owned.includes(session) ? t.owned : [...t.owned, session]) : undefined;
-    tabs[i] = { ...t, ...showSession(t, session), ...(owned !== undefined && { owned }) };
+    tabs[i] = {
+      ...t,
+      ...showSession(t, session),
+      ...(owned !== undefined && { owned }),
+      ...(dir !== null && {
+        channelId: opts?.channelId ?? t.channelId ?? GENERAL_CHANNEL_ID,
+        activeThread: { kind: "live", name: session },
+      }),
+    };
+  } else if (dir !== null && opts?.channelId !== undefined) {
+    tabs[i] = { ...tabs[i], channelId: opts.channelId };
   }
   return { ...l, tabs, active: i };
+}
+
+export function selectChannel(l: Layout, i: number, channelId: string): Layout {
+  const cur = l.tabs[i];
+  if (!cur || (cur.channelId === channelId && cur.activeThread === undefined)) return l;
+  return {
+    ...l,
+    tabs: l.tabs.map((t, j) => {
+      if (j !== i) return t;
+      const { activeThread: _, ...rest } = t;
+      return { ...rest, channelId };
+    }),
+  };
+}
+
+export function openThread(l: Layout, i: number, thread: ThreadRef, channelId?: string): Layout {
+  if (i < 0 || i >= l.tabs.length) return l;
+  return {
+    ...l,
+    tabs: l.tabs.map((t, j) => {
+      if (j !== i) return t;
+      const base = thread.kind === "live" ? { ...t, ...showSession(t, thread.name) } : t;
+      return { ...base, channelId: channelId ?? t.channelId ?? GENERAL_CHANNEL_ID, activeThread: thread };
+    }),
+  };
+}
+
+export function backToChannel(l: Layout, i: number): Layout {
+  if (!l.tabs[i]?.activeThread) return l;
+  return {
+    ...l,
+    tabs: l.tabs.map((t, j) => {
+      if (j !== i || !t.activeThread) return t;
+      const { activeThread: _, ...rest } = t;
+      return rest;
+    }),
+  };
+}
+
+export function reconcileDeletedChannels(l: Layout, server: string, dir: string, validIds: Set<string>): Layout {
+  let changed = false;
+  const tabs = l.tabs.map((t) => {
+    if (t.server !== server || t.dir !== dir) return t;
+    const ch = t.channelId ?? GENERAL_CHANNEL_ID;
+    if (ch === GENERAL_CHANNEL_ID || validIds.has(ch)) return t;
+    changed = true;
+    return { ...t, channelId: GENERAL_CHANNEL_ID };
+  });
+  return changed ? { ...l, tabs } : l;
+}
+
+export function selectWorkspaceAt(l: Layout, index: number): Layout {
+  if (index < 0 || index >= l.tabs.length || l.active === index) return l;
+  return { ...l, active: index };
 }
 
 // Closes tab i (not Home). The tab to its right comes forward, else the one to its left.
@@ -138,6 +210,26 @@ export function releaseSession(l: Layout, key: string): Layout {
   return out;
 }
 
+const HARNESSES = new Set<string>(["claude", "glm", "codex", "antigravity", "shell", "run", "custom"]);
+
+function decodeThreadRef(v: unknown): ThreadRef | null {
+  if (!v || typeof v !== "object") return null;
+  const r = v as Record<string, unknown>;
+  if (r.kind === "live" && typeof r.name === "string" && r.name.length > 0) {
+    return { kind: "live", name: r.name };
+  }
+  if (
+    r.kind === "archived" &&
+    typeof r.sessionId === "string" &&
+    r.sessionId.length > 0 &&
+    typeof r.harness === "string" &&
+    HARNESSES.has(r.harness)
+  ) {
+    return { kind: "archived", sessionId: r.sessionId, harness: r.harness as Harness };
+  }
+  return null;
+}
+
 export const encodeLayout = (l: Layout) => JSON.stringify(l);
 
 // From the URL or the Mac's store: anything malformed is dropped rather than trusted.
@@ -173,7 +265,20 @@ export function decodeLayout(text: string): Layout | null {
     const order = Array.isArray(t.order) ? t.order.filter((n: unknown): n is string => typeof n === "string") : null;
     const pageOrder = Array.isArray(t.pageOrder) ? t.pageOrder.filter((n: unknown): n is string => typeof n === "string") : null;
     const owned = Array.isArray(t.owned) ? [...new Set(t.owned.filter((n: unknown): n is string => typeof n === "string"))] : null;
-    tabs.push({ server: t.server, dir: t.dir, panes, focus, groups, ...(order && { order }), ...(pageOrder && { pageOrder }), ...(owned && { owned }) });
+    const channelId = typeof t.channelId === "string" && t.channelId.length > 0 ? t.channelId : null;
+    const activeThread = decodeThreadRef(t.activeThread);
+    tabs.push({
+      server: t.server,
+      dir: t.dir,
+      panes,
+      focus,
+      groups,
+      ...(order && { order }),
+      ...(pageOrder && { pageOrder }),
+      ...(owned && { owned }),
+      ...(channelId && { channelId }),
+      ...(activeThread && { activeThread }),
+    });
   }
   if (!tabs.length) return null;
   const front = tabs[Number.isInteger(v.active) ? Math.max(0, Math.min(v.active, tabs.length - 1)) : 0];
