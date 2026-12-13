@@ -145,3 +145,57 @@ test("WorkspaceRail disables Open Folder and Usage when connectedCount is 0", ()
   expect(html).toMatch(/class="ws-add"[^>]*disabled=""/);
   expect(html).toMatch(/aria-label="Usage"[^>]*disabled=""/);
 });
+
+test("WorkspaceRail renders waiting and unread dots for channel coordinators in a workspace", () => {
+  const srv = mkLink({
+    key: "srv",
+    name: "Lab",
+    home: "/home/max",
+    status: "connected",
+    sessions: [
+      mkSession({
+        name: "coord-111111111111-ch_bugs",
+        dir: "/home/max/.blimp/coordinators/111111111111/ch_bugs",
+        state: "waiting",
+        prompt: { kind: "permission" },
+        coordinator: { workspace: "/home/max/repo-wait", channelId: "ch_bugs" },
+      }),
+      mkSession({
+        name: "coord-222222222222-general",
+        dir: "/home/max/.blimp/coordinators/222222222222/general",
+        state: "done",
+        unread: true,
+        coordinator: { workspace: "/home/max/repo-unread", channelId: "general" },
+      }),
+    ],
+  });
+  const links = new Map([[srv.key, srv]]);
+  const tabs: Tab[] = [
+    homeTab("srv"),
+    { server: "srv", dir: "/home/max/repo-wait", panes: [], focus: 0, groups: [] },
+    { server: "srv", dir: "/home/max/repo-unread", panes: [], focus: 0, groups: [] },
+  ];
+
+  const html = renderToStaticMarkup(
+    createElement(WorkspaceRail, {
+      links,
+      linkList: [srv],
+      tabs,
+      active: 0,
+      connectedCount: 1,
+      onSelect: () => {},
+      onReorder: () => {},
+      onClose: () => {},
+      onAddFolder: () => {},
+      onOpenUsage: () => {},
+      onManageServers: () => {},
+      onOpenSettings: () => {},
+    }),
+  );
+
+  expect(html).toContain("Home (⌘1) · 1 waiting for you");
+  expect(html).toContain('aria-label="repo-wait, waiting for you"');
+  expect(html).toContain("ws-dot waiting");
+  expect(html).toContain('aria-label="repo-unread, unread"');
+  expect(html).toContain("ws-dot unread");
+});

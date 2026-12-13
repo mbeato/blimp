@@ -690,7 +690,7 @@ test("code blocks render syntax highlight tokens and Copy copies the exact raw c
   await expect.poll(copied).toBe(rawCode);
 });
 
-test("typing @ opens the mention menu with project files, filters, and Enter inserts without sending", async ({ page }) => {
+test("typing @ opens file mentions and ^ opens session mentions, filters, and Enter inserts without sending", async ({ page }) => {
   const dir = fixtureDir("chat-mention");
   mkdirSync(join(dir, "src"), { recursive: true });
   writeFileSync(join(dir, "alpha-notes.md"), "# notes\n");
@@ -710,7 +710,7 @@ test("typing @ opens the mention menu with project files, filters, and Enter ins
   const menu = chat.locator(".chat-mention");
   await expect(menu).toBeVisible();
   await expect(menu.getByRole("option", { name: /beta-widget\.ts/ })).toBeVisible();
-  await expect(menu.getByRole("option", { name: /Fix billing/ })).toBeVisible();
+  await expect(menu.getByRole("option", { name: /Fix billing/ })).toHaveCount(0);
 
   await box.type("beta");
   await expect(menu.getByRole("option")).toHaveCount(1);
@@ -720,6 +720,17 @@ test("typing @ opens the mention menu with project files, filters, and Enter ins
   await box.press("Enter");
   await expect(menu).toHaveCount(0);
   await expect(box).toHaveValue("check @src/beta-widget.ts ");
+  await expect(box).toBeFocused();
+  await expect(chat.locator(".chat-msg.user.pending")).toHaveCount(0);
+
+  await box.type("^");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("option", { name: /Fix billing/ })).toBeVisible();
+  await expect(menu.getByRole("option", { name: /beta-widget\.ts/ })).toHaveCount(0);
+
+  await box.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(box).toHaveValue(`check @src/beta-widget.ts ^${mentionPeer} `);
   await expect(box).toBeFocused();
   await expect(chat.locator(".chat-msg.user.pending")).toHaveCount(0);
 

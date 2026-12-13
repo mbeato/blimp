@@ -47,6 +47,46 @@ describe("App shell helpers", () => {
       activeThread: { kind: "live", name: "repo-1" },
     };
     expect(viewingForFrontTab(wsLive)).toEqual(["srv/repo-1"]);
+
+    const coordGeneral = mkSession({
+      name: "coord-1234567890ab-general",
+      dir: "/home/max/.blimp/coordinators/1234567890ab/general",
+      coordinator: { workspace: "/w/repo", channelId: "general" },
+    });
+    const coordBugs = mkSession({
+      name: "coord-1234567890ab-ch_bugs",
+      dir: "/home/max/.blimp/coordinators/1234567890ab/ch_bugs",
+      coordinator: { workspace: "/w/repo", channelId: "ch_bugs" },
+    });
+    expect(viewingForFrontTab(wsChannelView, [coordGeneral, coordBugs])).toEqual([
+      "srv/coord-1234567890ab-ch_bugs",
+    ]);
+    expect(viewingForFrontTab({ ...wsChannelView, channelId: undefined }, [coordGeneral, coordBugs])).toEqual([
+      "srv/coord-1234567890ab-general",
+    ]);
+    expect(viewingForFrontTab(wsArchived, [coordGeneral, coordBugs])).toEqual([]);
+    expect(viewingForFrontTab(wsLive, [coordGeneral, coordBugs])).toEqual(["srv/repo-1"]);
+  });
+
+  test("resolveSessionOpenTarget routes coordinator sessions directly to workspace channel without activeThread", () => {
+    const coord = mkSession({
+      name: "coord-abcdef123456-ch_12345678",
+      dir: "/home/max/.blimp/coordinators/abcdef123456/ch_12345678",
+      coordinator: { workspace: "/w/repo", channelId: "ch_12345678" },
+    });
+    const link: Pick<ServerLink, "home" | "channels" | "sessions"> = {
+      home: "/home/max",
+      channels: null,
+      sessions: [coord],
+    };
+
+    expect(resolveSessionOpenTarget(link, coord.name)).toEqual({
+      wsDir: "/w/repo",
+      dir: "/w/repo",
+      channelId: "ch_12345678",
+      assistant: false,
+      openChannelOnly: true,
+    });
   });
 
   test("resolveSessionOpenTarget maps Assistant to Home, worktrees to parent workspace + channel, and home-dir sessions to Home", () => {

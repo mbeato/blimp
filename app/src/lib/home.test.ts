@@ -136,3 +136,53 @@ test("limitWords: resumes before the reset, limit reset after it, with the day w
   expect(limitWords({ until: at(13, 13, 0) }, NOW)).toBe("resumes Dec 13 13:00");
   expect(limitWords({ until: at(8, 23, 30) }, NOW)).toBe("limit reset at Dec 8 23:30");
 });
+
+test("coordinator sessions format where as <workspace> · #<channelName> (and server on multi-server) with clean title", () => {
+  const channels = {
+    workspaces: {
+      "/home/max/repo": {
+        channels: [{ id: "ch_bugs", name: "bugs", createdAt: 1 }],
+        order: ["ch_bugs"],
+      },
+    },
+    bindings: {},
+  };
+  const coordBugs = s("coord-1234567890ab-ch_bugs", {
+    dir: "/home/max/.blimp/coordinators/1234567890ab/ch_bugs",
+    title: "coord-1234567890ab-ch_bugs",
+    state: "waiting",
+    stateSince: 500,
+    prompt: { kind: "permission", summary: "Bash: blimpd start /home/max/repo" },
+    coordinator: { workspace: "/home/max/repo", channelId: "ch_bugs" },
+  });
+  const coordGeneral = s("coord-1234567890ab-general", {
+    dir: "/home/max/.blimp/coordinators/1234567890ab/general",
+    title: "(new session)",
+    state: "working",
+    stateSince: 800,
+    coordinator: { workspace: "/home/max/repo", channelId: "general" },
+  });
+
+  const single = home([server([coordBugs, coordGeneral], { channels })], NOW);
+  expect(single.needs).toHaveLength(1);
+  expect(single.needs[0]).toMatchObject({
+    title: "#bugs coordinator",
+    where: "repo · #bugs",
+    words: "Bash: blimpd start /home/max/repo",
+  });
+  expect(single.needs[0].where).not.toContain(".blimp/coordinators");
+  expect(single.working).toHaveLength(1);
+  expect(single.working[0]).toMatchObject({
+    title: "#general coordinator",
+    where: "repo · #general",
+  });
+
+  const multi = home(
+    [
+      server([coordBugs], { key: "max@one", name: "one", channels }),
+      server([], { key: "max@two", name: "two" }),
+    ],
+    NOW,
+  );
+  expect(multi.needs[0].where).toBe("repo · #bugs · one");
+});

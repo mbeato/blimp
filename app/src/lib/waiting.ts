@@ -1,13 +1,14 @@
 // Mac notifications and the Dock badge for sessions that start waiting for you.
 
 import { inTauri } from "./connection";
-import type { Session } from "./api";
+import type { ChannelsState, Session } from "./api";
+import { coordinatorLabel } from "./home";
 import { claimNotice } from "./place";
 import { tildify } from "./sessions";
 
 // session: "<server key>/<session name>". wait: that plus when the wait started, so each wait
 // is announced once even when several windows see it.
-export type NotifyFn = (title: string, body: string, id: { session: string; wait: string }) => void;
+export type NotifyFn = (title: string, body: string, id: { session: string; wait: string }, onClick?: () => void) => void;
 
 // Where the user is looking right now. viewing: the sessions on screen in this window
 // ("<server key>/<session name>"), one per terminal split.
@@ -23,9 +24,10 @@ export class WaitWatcher {
   constructor(
     private notify: NotifyFn,
     private focus: () => Focus,
+    private onPick?: (server: string, session: string) => void,
   ) {}
 
-  update(server: string, home: string, sessions: Session[], name?: string) {
+  update(server: string, home: string, sessions: Session[], name?: string, channels?: ChannelsState | null) {
     const prev = this.last.get(server);
     this.last.set(server, new Map(sessions.map((s) => [s.name, s.state])));
     if (!prev) return;
@@ -34,8 +36,12 @@ export class WaitWatcher {
       if (s.state !== "waiting" || prev.get(s.name) === "waiting") continue;
       const session = `${server}/${s.name}`;
       if (f.focused && f.viewing.includes(session)) continue;
-      const where = tildify(s.dir, home);
-      this.notify(`${s.title} is waiting for you`, name ? `${name} · ${where}` : where, { session, wait: `${session}/${s.stateSince ?? s.updatedAt ?? Date.now()}` });
+      const coord = s.coordinator ? coordinatorLabel(s.coordinator, channels, home) : null;
+      const where = coord ? coord.where : tildify(s.dir, home);
+      const title = `${coord ? coord.title : s.title} is waiting for you`;
+      const body = name ? `${name} · ${where}` : where;
+      const onClick = this.onPick ? () => this.onPick!(server, s.name) : undefined;
+      this.notify(title, body, { session, wait: `${session}/${s.stateSince ?? s.updatedAt ?? Date.now()}` }, onClick);
     }
   }
 }
@@ -66,12 +72,22 @@ async function allowed(): Promise<boolean> {
   return Notification.permission === "granted";
 }
 
-export const notify: NotifyFn = (title, body, id) => {
+export const notify: NotifyFn = (title, body, id, onClick) => {
   permission ??= allowed().catch(() => false);
   void permission.then(async (ok) => {
     if (!ok || !(await claimNotice(id.session, id.wait))) return;
-    if (inTauri()) (await import("@tauri-apps/plugin-notification")).sendNotification({ title, body });
-    else new Notification(title, { body });
+    if (inTauri() && (!onClick || typeof Notification === "undefined")) {
+      (await import("@tauri-apps/plugin-notification")).sendNotification({ title, body });
+    } else {
+      const n = new Notification(title, { body });
+      if (onClick) {
+        n.onclick = () => {
+          if (typeof window !== "undefined") window.focus();
+          onClick();
+          n.close();
+        };
+      }
+    }
   });
 };
 

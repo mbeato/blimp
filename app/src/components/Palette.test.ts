@@ -195,4 +195,19 @@ describe("Palette indexing and fuzzy ranking", () => {
     );
     expect(emptyHtml).toContain("No workspaces, channels, or threads.");
   });
+
+  test("excludes coordinator sessions from Palette live thread rows while keeping channels", () => {
+    const coord = mkSession({
+      name: "coord-1234567890ab-ch_bugs",
+      dir: "/home/max/.blimp/coordinators/1234567890ab/ch_bugs",
+      title: "Bugs Coordinator",
+      state: "waiting",
+      coordinator: { workspace: "/home/max/characterquilt", channelId: "ch_bugs" },
+    });
+    const withCoord = mkLink({ sessions: [live, coord, assistant], channels });
+    const items = buildPaletteItems({ tabs, links: [withCoord], archivedByWs });
+
+    expect(items.some((i) => i.kind === "live" && i.session.name === coord.name)).toBe(false);
+    expect(items.some((i) => i.kind === "channel" && i.channelId === "ch_bugs")).toBe(true);
+  });
 });

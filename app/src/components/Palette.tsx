@@ -83,6 +83,7 @@ export function buildPaletteItems(opts: {
   const liveIdsByWs = new Map<string, Set<string>>();
   for (const link of links) {
     for (const s of link.sessions ?? []) {
+      if (s.coordinator) continue;
       const wsDir = s.workspaceDir ?? s.dir;
       const wsName = baseName(wsDir) || wsDir;
       const folder = tildify(wsDir, link.home);

@@ -91,3 +91,45 @@ test("toMarkSeen: unread sessions on screen in a focused window, once until blim
   expect(toMarkSeen("srv", list, { focused: true, viewing }, sent, 4000)).toEqual(["c-a"]);
   expect(toMarkSeen("other", list, { focused: true, viewing }, sent, 9000)).toEqual([]);
 });
+
+test("WaitWatcher formats waiting coordinator notification with workspace + channel name and wires click pick", () => {
+  const calls: { title: string; body: string; session: string; onClick?: () => void }[] = [];
+  const picked: [string, string][] = [];
+  let focus: Focus = { focused: false, viewing: [] };
+  const w = new WaitWatcher(
+    (title, body, id, onClick) => calls.push({ title, body, session: id.session, onClick }),
+    () => focus,
+    (srv, name) => picked.push([srv, name]),
+  );
+  const channels = {
+    workspaces: {
+      "/home/u/repo": {
+        channels: [{ id: "ch_bugs", name: "bugs", createdAt: 1 }],
+        order: ["ch_bugs"],
+      },
+    },
+    bindings: {},
+  };
+  const coord = (state: Session["state"]): Session => ({
+    ...s("coord-abcdef123456-ch_bugs", state),
+    dir: "/home/u/.blimp/coordinators/abcdef123456/ch_bugs",
+    title: "coord-abcdef123456-ch_bugs",
+    coordinator: { workspace: "/home/u/repo", channelId: "ch_bugs" },
+  });
+
+  w.update("srv", "/home/u", [coord("working")], "Lab", channels);
+  w.update("srv", "/home/u", [coord("waiting")], "Lab", channels);
+  expect(calls).toHaveLength(1);
+  expect(calls[0].title).toBe("#bugs coordinator is waiting for you");
+  expect(calls[0].body).toBe("Lab · repo · #bugs");
+  expect(calls[0].body).not.toContain(".blimp/coordinators");
+
+  calls[0].onClick?.();
+  expect(picked).toEqual([["srv", "coord-abcdef123456-ch_bugs"]]);
+
+  // Suppresses notification when focused on that channel's coordinator
+  focus = { focused: true, viewing: ["srv/coord-abcdef123456-ch_bugs"] };
+  w.update("srv", "/home/u", [coord("working")], undefined, channels);
+  w.update("srv", "/home/u", [coord("waiting")], undefined, channels);
+  expect(calls).toHaveLength(1);
+});

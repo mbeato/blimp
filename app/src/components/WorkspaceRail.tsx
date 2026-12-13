@@ -108,9 +108,12 @@ export function WorkspaceRail(props: {
           const l = props.links.get(t.server);
           const name = baseName(dir) || dir;
           const monogram = workspaceMonogram(dir);
-          const sessions = l?.status === "connected" && l.sessions ? workspaceSessions(l.sessions, dir) : [];
-          const waiting = sessions.some((s) => s.state === "waiting");
-          const unread = !waiting && sessions.some((s) => s.unread);
+          const live = l?.status === "connected" && l.sessions ? l.sessions : [];
+          const sessions = workspaceSessions(live, dir);
+          const coordinators = live.filter((s) => s.coordinator?.workspace === dir);
+          const tileSessions = [...sessions, ...coordinators];
+          const waiting = tileSessions.some((s) => s.state === "waiting");
+          const unread = !waiting && tileSessions.some((s) => s.unread);
           const offline = l?.status !== "connected";
           const where = l ? tildify(dir, l.home) : dir;
           const shortcut = tabIndex <= 8 ? ` (⌘${tabIndex + 1})` : "";

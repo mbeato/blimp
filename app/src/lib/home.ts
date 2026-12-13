@@ -2,13 +2,43 @@
 // you, Finished and not read, Working, Stopped by a limit, and the rest as "other". Which heading, and the words, are
 // the inbox's rules (lib/inbox.ts), but for a turn that stopped on a usage limit: it waits for the reset, not for you.
 
-import type { Session } from "./api";
+import type { ChannelsState, Session } from "./api";
+import { channelsForWorkspace, GENERAL_CHANNEL_ID } from "./channels";
+import { baseName } from "./files";
 import { newestFirst, oldestFirst, sessionLine, unreadDone, waitingLine, type InboxLine } from "./inbox";
 import { sessionTitle } from "./sessions";
 import { place } from "./work";
 
 // A server as Home reads it (a ServerLink is one). sessions: null until its first list arrives.
-export type HomeServer = { key: string; name: string; home: string; status: string; sessions: Session[] | null };
+export type HomeServer = {
+  key: string;
+  name: string;
+  home: string;
+  status: string;
+  sessions: Session[] | null;
+  channels?: ChannelsState | null;
+};
+
+/** Formats a channel coordinator's workspace + `#channel` label and clean title for Home rows and notifications. */
+export function coordinatorLabel(
+  coordinator: NonNullable<Session["coordinator"]>,
+  channels?: ChannelsState | null,
+  homeDir?: string,
+): { channelName: string; workspaceName: string; where: string; title: string } {
+  const channelName =
+    channelsForWorkspace(channels ?? null, coordinator.workspace).find((c) => c.id === coordinator.channelId)?.name ??
+    (coordinator.channelId === GENERAL_CHANNEL_ID ? "general" : coordinator.channelId);
+  const workspaceName =
+    homeDir && coordinator.workspace === homeDir
+      ? "~"
+      : baseName(coordinator.workspace) || coordinator.workspace;
+  return {
+    channelName,
+    workspaceName,
+    where: `${workspaceName} · #${channelName}`,
+    title: `#${channelName} coordinator`,
+  };
+}
 
 // id: "<server key>/<session name>", so two servers' sessions never clash. where: "blimp · eng-4012", with the server's
 // name after it when there is more than one server.
@@ -38,14 +68,15 @@ export function home(servers: HomeServer[], now: number): Home {
   for (const srv of servers) {
     if (srv.status !== "connected") continue;
     for (const s of srv.sessions ?? []) {
+      const coord = s.coordinator ? coordinatorLabel(s.coordinator, srv.channels, srv.home) : null;
       const line = (l: InboxLine): HomeLine => ({
         ...l,
         id: `${srv.key}/${s.name}`,
-        title: sessionTitle(s),
+        title: coord ? coord.title : sessionTitle(s),
         server: srv.key,
         name: s.name,
         session: s,
-        where: place(s, srv.home) + (named ? ` · ${srv.name}` : ""),
+        where: (coord ? coord.where : place(s, srv.home)) + (named ? ` · ${srv.name}` : ""),
       });
       const limited = s.state === "done" && s.limit;
       const w = limited ? undefined : waitingLine(s);

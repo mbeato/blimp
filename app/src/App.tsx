@@ -14,8 +14,8 @@ import { Welcome } from "./components/Welcome";
 import { Workbench, type FileDrop, type Opener, type PageOpener } from "./components/Workbench";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { WorkspaceRail } from "./components/WorkspaceRail";
-import type { Conversation, Harness } from "./lib/api";
-import { channelsForWorkspace, GENERAL_CHANNEL_ID, sessionChannelId, workspaceSessions } from "./lib/channels";
+import type { Conversation, Harness, Session } from "./lib/api";
+import { channelsForWorkspace, findChannelCoordinator, GENERAL_CHANNEL_ID, sessionChannelId, workspaceSessions } from "./lib/channels";
 import { commandForKey, inChord, REPO, runner, type Action } from "./lib/commands";
 import { menuSpec, onMenu, setMenu } from "./lib/menu";
 import { errorText, inTauri, loadServers, onServersChanged, saveServers, serverKey, ServerLink, serverName, type Server } from "./lib/connection";
@@ -85,10 +85,13 @@ const UsageDialog = lazy(() => import("./components/UsageDialog").then((m) => ({
 type DialogKind = "palette" | "open" | "add" | "manage" | "settings" | "shortcuts" | "usage" | null;
 
 /** Sessions on screen in the front tab for seen-tracking and notification suppression. */
-export function viewingForFrontTab(front: Tab | null): string[] {
+export function viewingForFrontTab(front: Tab | null, sessions?: Session[] | null): string[] {
   if (!front) return [];
   if (front.dir === null) return front.panes.map((n) => `${front.server}/${n}`);
-  return front.activeThread?.kind === "live" ? [`${front.server}/${front.activeThread.name}`] : [];
+  if (front.activeThread?.kind === "live") return [`${front.server}/${front.activeThread.name}`];
+  if (front.activeThread) return [];
+  const coord = findChannelCoordinator(sessions ?? [], front.dir, front.channelId ?? GENERAL_CHANNEL_ID);
+  return coord ? [`${front.server}/${coord.name}`] : [];
 }
 
 /** Session keys (`<server>/<name>`) claimed by `t` across Home splits or a workspace's viewed live thread. */
@@ -100,14 +103,20 @@ export function tabClaimed(t: Tab): string[] {
   return [...new Set(names)].map((n) => `${t.server}/${n}`);
 }
 
-/** Resolves where a live session opens (Home for Assistant/home-dir, or parent workspace + channel). */
+/** Resolves where a live session opens (Home for Assistant/home-dir, channel view for coordinators, or parent workspace + channel). */
 export function resolveSessionOpenTarget(
   link: Pick<ServerLink, "home" | "channels" | "sessions">,
   name: string,
-): { wsDir: string; dir: string | null; channelId?: string; assistant: boolean } | null {
+): { wsDir: string; dir: string | null; channelId?: string; assistant: boolean; openChannelOnly?: true } | null {
   const s = link.sessions?.find((x) => x.name === name);
   if (!s) return null;
   if (s.assistant) return { wsDir: s.dir, dir: null, assistant: true };
+  if (s.coordinator) {
+    const wsDir = s.coordinator.workspace;
+    const dir = !wsDir || wsDir === link.home ? null : wsDir;
+    const channelId = s.coordinator.channelId || GENERAL_CHANNEL_ID;
+    return { wsDir, dir, channelId, assistant: false, openChannelOnly: true };
+  }
   const wsDir = s.workspaceDir ?? s.dir;
   const dir = !wsDir || wsDir === link.home ? null : wsDir;
   const channelId = dir ? sessionChannelId(s, link.channels, wsDir) : undefined;
@@ -159,12 +168,18 @@ export function App() {
   const convLoadedRef = useRef(new Set<string>());
   const prevWsSigsRef = useRef(new Map<string, string>());
   const prevFrontKeyRef = useRef<string | null>(null);
+  const frontRef = useRef<Tab | null>(null);
+  const pickSessionRef = useRef((_l: ServerLink, _name: string) => {});
   const viewingRef = useRef<string[]>([]);
   const watcher = useRef<WaitWatcher | null>(null);
   // Settings > Notifications: the watcher still follows states, it just doesn't announce them.
   watcher.current ??= new WaitWatcher(
-    (title, body, id) => getSettings().notifications && notify(title, body, id),
+    (title, body, id, onClick) => getSettings().notifications && notify(title, body, id, onClick),
     () => ({ focused: document.hasFocus(), viewing: viewingRef.current }),
+    (server, sessionName) => {
+      const targetLink = links.get(server);
+      if (targetLink) pickSessionRef.current(targetLink, sessionName);
+    },
   );
   // A background job that finished: announced even for a session on screen, not while its jobs popover is.
   const jobWatcher = useRef<JobWatcher | null>(null);
@@ -182,9 +197,13 @@ export function App() {
       void api.seen(id).catch(() => {});
   };
   const onLinkChange = useRef((l: ServerLink) => {
+    const curFront = frontRef.current;
+    if (curFront && curFront.server === l.key) {
+      viewingRef.current = viewingForFrontTab(curFront, l.status === "connected" ? l.sessions : null);
+    }
     // With several servers saved, a notification says which one.
     const named = links.size > 1 ? l.name : undefined;
-    if (l.status === "connected" && l.sessions) watcher.current!.update(l.key, l.home, l.sessions, named);
+    if (l.status === "connected" && l.sessions) watcher.current!.update(l.key, l.home, l.sessions, named, l.channels);
     if (l.status === "connected" && l.sessions) jobWatcher.current!.update(l.key, l.home, l.sessions, named);
     markSeen(l);
     rerender();
@@ -266,6 +285,7 @@ export function App() {
   const connected = linkList.filter((l) => l.status === "connected");
   const rootOf = (t: Tab) => t.dir ?? (links.get(t.server)?.home || null);
   const front = layout ? layout.tabs[layout.active] : null;
+  frontRef.current = front;
   const link = front ? (links.get(front.server) ?? null) : null;
   const root = front ? rootOf(front) : null;
 
@@ -286,10 +306,10 @@ export function App() {
   useEffect(() => setWindowProjects(projects), [projectsKey]);
   useEffect(() => void setWindowTitle(root && front?.dir ? `${baseName(root)} — blimp` : "blimp"), [root, front?.dir]);
 
-  // What this window shows (the front tab's splits on Home, or the viewed live thread in a workspace),
+  // What this window shows (the front tab's splits on Home, the viewed live thread, or an open channel's live coordinator),
   // while it has focus: no notification for those sessions from any window, nor for the jobs of a
   // session whose jobs popover is open.
-  const viewing = viewingForFrontTab(front);
+  const viewing = viewingForFrontTab(front, link?.status === "connected" ? link.sessions : null);
   viewingRef.current = viewing;
   const viewingKey = viewing.join("\n");
   useEffect(() => {
@@ -504,13 +524,17 @@ export function App() {
   // ⌘K in another window picked a session in a folder this window has a tab for.
   const openRef = useRef(open);
   openRef.current = open;
+  const pickChannelRef = useRef((_server: string, _wsDir: string, _channelId: string) => {});
   useEffect(() => {
     let off = () => {};
     void onSelectSession((p) => {
       if (!p.server) return;
       const l = links.get(p.server);
       const target = l && p.session ? resolveSessionOpenTarget(l, p.session) : null;
-      if (target) return openRef.current(p.server, target.dir, p.session, target.channelId);
+      if (target) {
+        if (target.openChannelOnly) return pickChannelRef.current(p.server, target.wsDir, target.channelId ?? GENERAL_CHANNEL_ID);
+        return openRef.current(p.server, target.dir, p.session, target.channelId);
+      }
       openRef.current(p.server, tabDir(p.server, p.dir), p.session);
     }).then((f) => (off = f));
     return () => off();
@@ -594,18 +618,23 @@ export function App() {
     a.current.startKind(k.kind);
   });
 
-  // ⌘K / Home / Assistant: jump to a session's parent workspace, channel, and live thread (or Home for Assistant).
+  // ⌘K / Home / Assistant: jump to a session's parent workspace, channel, and live thread (or channel feed for coordinators, Home for Assistant).
   const pickSession = async (l: ServerLink, name: string) => {
     setDialog(null);
     const target = resolveSessionOpenTarget(l, name);
     if (!target || !layout) return;
-    if (elsewhere.has(`${l.key}/${name}`) && (await focusSession({ server: l.key, dir: target.wsDir, session: name }))) return;
+    if (!target.openChannelOnly && elsewhere.has(`${l.key}/${name}`) && (await focusSession({ server: l.key, dir: target.wsDir, session: name }))) return;
     if (!target.assistant) {
       const here = layout.tabs.some((t) => t.server === l.key && t.dir === target.dir);
       if (!here && (await focusProject({ server: l.key, dir: target.wsDir, session: name }))) return;
     }
+    if (target.openChannelOnly) {
+      pickChannel(l.key, target.wsDir, target.channelId ?? GENERAL_CHANNEL_ID);
+      return;
+    }
     open(l.key, target.dir, name, target.channelId);
   };
+  pickSessionRef.current = (l, name) => void pickSession(l, name);
 
   const pickChannel = (server: string, wsDir: string, channelId: string) => {
     setDialog(null);
@@ -617,6 +646,7 @@ export function App() {
       return dir ? selectChannel(next, next.active, channelId) : next;
     });
   };
+  pickChannelRef.current = pickChannel;
 
   const pickArchived = (l: ServerLink, wsDir: string, channelId: string, sessionId: string, harness: Harness) => {
     setDialog(null);

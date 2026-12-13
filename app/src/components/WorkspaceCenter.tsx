@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ApiError, type Channel, type Conversation, type Harness, type Pill, type Port, type Session } from "../lib/api";
+import { ApiError, type Channel, type ChannelsState, type Conversation, type Harness, type Pill, type Port, type Session } from "../lib/api";
 import {
-  buildChannelThreads,
   channelsForWorkspace,
   convChannelId,
   convPinned,
@@ -15,7 +14,7 @@ import { hasSwitch, pick as pickView, pickedKey, prune as pruneViews, readPicked
 import { errorText, type ServerLink } from "../lib/connection";
 import { joinPath } from "../lib/files";
 import { runBar } from "../lib/runs";
-import { sessionTitle } from "../lib/sessions";
+import { lastActivity, sessionTitle } from "../lib/sessions";
 import { useSettings } from "../lib/settings";
 import type { ThreadRef } from "../lib/tabs";
 import { freePlainUploadName, pastedImages, upload, type Item } from "../lib/transfers";
@@ -88,6 +87,46 @@ function targetFromItem(item: ChannelThreadItem): ThreadTarget {
         key: item.conversation.sessionId,
         channelId: item.channelId,
       };
+}
+
+/** Builds deduplicated, ascending threads across all channels in a workspace (excluding coordinators and Assistant). */
+export function buildWorkspaceThreads(
+  sessions: Session[],
+  conversations: Conversation[],
+  state: ChannelsState | null,
+  workspaceDir: string,
+): ChannelThreadItem[] {
+  const wsLive = workspaceSessions(sessions, workspaceDir);
+  const liveIds = new Set<string>();
+  const items: ChannelThreadItem[] = [];
+  for (const s of wsLive) {
+    if (s.sessionId) liveIds.add(s.sessionId);
+    for (const seg of s.segmentIds ?? []) liveIds.add(seg);
+    items.push({
+      kind: "live",
+      key: `live:${s.name}`,
+      channelId: sessionChannelId(s, state, workspaceDir),
+      pinned: sessionPinned(s, state, workspaceDir),
+      createdAt: s.created * 1000,
+      updatedAt: lastActivity(s),
+      title: sessionTitle(s),
+      session: s,
+    });
+  }
+  for (const c of conversations) {
+    if (liveIds.has(c.sessionId)) continue;
+    items.push({
+      kind: "archived",
+      key: `archived:${c.sessionId}`,
+      channelId: convChannelId(c, state, workspaceDir),
+      pinned: convPinned(c, state, workspaceDir),
+      createdAt: c.createdAt ?? c.updatedAt,
+      updatedAt: c.updatedAt,
+      title: c.title,
+      conversation: c,
+    });
+  }
+  return items.sort((a, b) => a.createdAt - b.createdAt || a.updatedAt - b.updatedAt || a.key.localeCompare(b.key));
 }
 
 export function WorkspaceCenter(props: {
@@ -202,9 +241,13 @@ export function WorkspaceCenter(props: {
   const wsSessionsRef = useRef(wsSessions);
   wsSessionsRef.current = wsSessions;
 
+  const workspaceThreads = useMemo(
+    () => buildWorkspaceThreads(link.sessions ?? [], props.conversations, link.channels, dir),
+    [link.sessions, props.conversations, link.channels, dir],
+  );
   const items = useMemo(
-    () => buildChannelThreads(channel.id, link.sessions ?? [], props.conversations, link.channels, dir),
-    [channel.id, link.sessions, props.conversations, link.channels, dir],
+    () => workspaceThreads.filter((item) => item.channelId === channel.id),
+    [workspaceThreads, channel.id],
   );
 
   // Track last known sessionId/harness and clear ended/pending markers once server catches up.
@@ -650,13 +693,17 @@ export function WorkspaceCenter(props: {
         channel={channel}
         channels={channels}
         items={items}
+        workspaceThreads={workspaceThreads}
         loadingConvs={props.loadingConvs}
+        front={props.front}
         focusComposerTick={focusComposerTick}
         onOpenThread={(ref, initialView) => {
           if (ref.kind === "live" && initialView === "terminal") {
             setView(ref.name, "terminal");
           }
-          props.onOpenThread(ref, channel.id);
+          const target = ref.kind === "live" ? wsSessionsRef.current.find((x) => x.name === ref.name) : undefined;
+          const targetCh = target ? sessionChannelId(target, linkRef.current.channels, dirRef.current) : channel.id;
+          props.onOpenThread(ref, targetCh);
         }}
         onStarted={(sessionName, initialView) => {
           pendingStartsRef.current.set(sessionName, Date.now());
@@ -669,6 +716,10 @@ export function WorkspaceCenter(props: {
         onPin={(item, pinned) => void handlePinTarget(targetFromItem(item), pinned)}
         onMoveChannel={(item, targetChannelId) => void handleMoveTarget(targetFromItem(item), targetChannelId)}
         onOpenModels={props.onModels}
+        onOpenPath={(p) => props.onOpenPath(p)}
+        onOpenVisual={(id, title, session) =>
+          link.openVisual?.({ id, title, session, dir, source: id, at: Date.now() })
+        }
         onNotice={props.onNotice}
         workbenchControls={props.workbenchControls}
       />

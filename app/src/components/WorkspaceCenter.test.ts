@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Api, type ChannelsState, type Conversation, type Session } from "../lib/api";
 import type { ServerLink } from "../lib/connection";
 import { noActions, type PaneActions } from "./TerminalPane";
-import { isArchiveConfirmRequired, resolveLiveThreadStatus, WorkspaceCenter } from "./WorkspaceCenter";
+import { buildWorkspaceThreads, isArchiveConfirmRequired, resolveLiveThreadStatus, WorkspaceCenter } from "./WorkspaceCenter";
 
 const channelsState: ChannelsState = {
   workspaces: {
@@ -381,5 +381,27 @@ describe("WorkspaceCenter center swap and PaneActions", () => {
     expect(html).toContain('title="Back to #bugs (⌘[)"');
     expect(html).toContain(">bugs<");
     expect(html).not.toContain('title="Back to #general (⌘[)"');
+  });
+
+  test("buildWorkspaceThreads aggregates live and deduplicated archived threads across all channels, excluding coordinators and assistant", () => {
+    const genLive = mkSession({ name: "gen-1", sessionId: "uuid-gen-1", title: "General live", created: 100 });
+    const bugsLive = mkSession({ name: "repo-1", sessionId: "uuid-bugs-1", title: "Bugs live", created: 200 });
+    const coord = mkSession({
+      name: "coord-1234567890ab-ch_bugs",
+      dir: "/home/max/.blimp/coordinators/1234567890ab/ch_bugs",
+      coordinator: { workspace: "/w/repo", channelId: "ch_bugs" },
+    });
+    const assistant = mkSession({ name: "assistant", assistant: true, dir: "/home/max/.blimp/assistant" });
+    const dupArch = mkConv({ sessionId: "uuid-gen-1", title: "Dup general", createdAt: 90, updatedAt: 90 });
+    const bugsArch = mkConv({ sessionId: "11111111-1111-1111-1111-111111111111", title: "Bugs archived", createdAt: 50, updatedAt: 50 });
+    const genArch = mkConv({ sessionId: "uuid-gen-arch", title: "General archived", createdAt: 75, updatedAt: 75 });
+
+    const all = buildWorkspaceThreads([genLive, bugsLive, coord, assistant], [dupArch, bugsArch, genArch], channelsState, "/w/repo");
+    expect(all.map((t) => `${t.channelId}:${t.key}`)).toEqual([
+      "ch_bugs:archived:11111111-1111-1111-1111-111111111111",
+      "general:archived:uuid-gen-arch",
+      "general:live:gen-1",
+      "ch_bugs:live:repo-1",
+    ]);
   });
 });
