@@ -873,6 +873,10 @@
   background: var(--selected);
 }
 
+.ch-composer-error .tab-close {
+  visibility: visible;
+}
+
 .ch-composer-box {
   position: relative;
   display: flex;
@@ -912,6 +916,12 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ch-composer-file > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ch-composer-file button {

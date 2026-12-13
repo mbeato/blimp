@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Api, type Kind, type SwitchModelGroup } from "../lib/api";
+import { Api, ApiError, type Kind, type SwitchModelGroup } from "../lib/api";
 import { buildModelMentions } from "../lib/channels";
 import type { ServerLink } from "../lib/connection";
 import {
@@ -9,12 +9,14 @@ import {
   ChannelComposer,
   applyLeadingMention,
   buildDefaultModelOptions,
+  fetchServerCatalog,
   filterLeadingMentions,
   isModelAvailabilityError,
   leadingMentionToken,
   readStoredDefaultModel,
   resolveDefaultModel,
   writeStoredDefaultModel,
+  type CatalogSnapshot,
 } from "./ChannelComposer";
 
 const mkLink = (overrides: Partial<ServerLink> = {}): ServerLink =>
@@ -204,5 +206,44 @@ describe("isModelAvailabilityError and ChannelComposer SSR", () => {
     expect(html).toContain("ch-model-chip");
     expect(html).toContain(">Claude<");
     expect(html).toContain('aria-label="Send"');
+  });
+});
+
+describe("fetchServerCatalog", () => {
+  const existing: CatalogSnapshot = {
+    linkId: 1,
+    groups: [
+      {
+        harness: "claude",
+        label: "Claude",
+        options: [{ kind: "claude", model: "opus", label: "Opus", pill: "Opus" }],
+      },
+    ],
+    kinds: [{ id: "claude", label: "Claude Code", available: true }],
+  };
+
+  test("preserves existing catalog for same linkId on transient models/kinds errors", async () => {
+    const flakyApi = {
+      models: async () => {
+        throw new Error("timeout");
+      },
+      kinds: async () => [{ id: "shell", label: "Shell", available: true }],
+    };
+    expect(await fetchServerCatalog(flakyApi, 1, existing)).toEqual(existing);
+    expect(await fetchServerCatalog(flakyApi, 2, existing)).toBeNull();
+  });
+
+  test("falls back to empty groups when /models returns 404 on older blimpd", async () => {
+    const legacyApi = {
+      models: async () => {
+        throw new ApiError(404, "not found");
+      },
+      kinds: async () => [{ id: "claude", label: "Claude Code", available: true }],
+    };
+    expect(await fetchServerCatalog(legacyApi, 1, null)).toEqual({
+      linkId: 1,
+      groups: [],
+      kinds: [{ id: "claude", label: "Claude Code", available: true }],
+    });
   });
 });

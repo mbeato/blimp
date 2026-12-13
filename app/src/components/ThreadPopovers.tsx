@@ -165,7 +165,7 @@ export function ActiveThreadsPopover(props: {
                 title="Archive / Close thread"
                 aria-label={`Archive ${item.title}`}
                 onClick={() => {
-                  if (s.state === "working" || s.state === "waiting") props.onClose();
+                  props.onClose();
                   props.onArchive(s);
                 }}
               >

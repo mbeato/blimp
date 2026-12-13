@@ -8,7 +8,7 @@ import {
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import type { Harness, Kind, SwitchModelGroup } from "../lib/api";
+import { ApiError, type Api, type Harness, type Kind, type SwitchModelGroup } from "../lib/api";
 import { buildModelMentions, parseChannelMention, type ModelMention } from "../lib/channels";
 import { errorText, type ServerLink } from "../lib/connection";
 import { joinPath } from "../lib/files";
@@ -60,6 +60,35 @@ function harnessForKindId(id: string): Harness {
   if (id === "codex") return "codex";
   if (id === "shell") return "shell";
   return "custom";
+}
+
+export type CatalogSnapshot = {
+  linkId: number;
+  groups: SwitchModelGroup[];
+  kinds: Kind[];
+};
+
+export async function fetchServerCatalog(
+  api: Pick<Api, "models" | "kinds">,
+  linkId: number,
+  existing: CatalogSnapshot | null,
+): Promise<CatalogSnapshot | null> {
+  try {
+    const [modelsRes, kinds] = await Promise.all([
+      api.models().catch((e) => {
+        if (e instanceof ApiError && e.status === 404) return { groups: [] as SwitchModelGroup[] };
+        throw e;
+      }),
+      api.kinds(),
+    ]);
+    return {
+      linkId,
+      groups: Array.isArray(modelsRes?.groups) ? modelsRes.groups : [],
+      kinds: Array.isArray(kinds) ? kinds : [],
+    };
+  } catch {
+    return existing?.linkId === linkId ? existing : null;
+  }
 }
 
 export function isModelAvailabilityError(message: string): boolean {
@@ -230,7 +259,7 @@ export function ChannelComposer(props: {
   const [error, setError] = useState<ComposerError | null>(null);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [storedDefault, setStoredDefault] = useState<DefaultChannelModel | null>(() => readStoredDefaultModel());
-  const [catalog, setCatalog] = useState<{ linkId: number; groups: SwitchModelGroup[]; kinds: Kind[] } | null>(null);
+  const [catalog, setCatalog] = useState<CatalogSnapshot | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [dismissedToken, setDismissedToken] = useState<string | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -246,6 +275,8 @@ export function ChannelComposer(props: {
   const linkIdRef = useRef(props.link.id);
   linkIdRef.current = props.link.id;
   const modelsReqRef = useRef(0);
+  const catalogRef = useRef<CatalogSnapshot | null>(null);
+  const catalogLoadRef = useRef<{ linkId: number; promise: Promise<CatalogSnapshot | null> } | null>(null);
   const submitReqRef = useRef(0);
   const submittingRef = useRef(false);
 
@@ -290,52 +321,62 @@ export function ChannelComposer(props: {
 
       const saved = draftsRef.current.get(contextKey);
       const nextText = saved?.text ?? "";
+      const nextAtts = saved?.attachments ?? [];
+      textRef.current = nextText;
+      attachmentsRef.current = nextAtts;
       setText(nextText);
       setCaretPos(nextText.length);
-      setAttachments(saved?.attachments ?? []);
+      setAttachments(nextAtts);
     }
   }, [contextKey]);
 
-  // Fetch /models and /kinds for the connected server with stale-response cancellation.
+  // Fetch /models and /kinds for the connected server with stale-response cancellation and transient-failure preservation.
   const connected = props.link.status === "connected" && !!props.link.api;
-  const refreshCatalog = () => {
+  const startCatalogLoad = (force = false): { promise: Promise<CatalogSnapshot | null>; cancel: () => void } => {
     const api = props.link.api;
     if (props.link.status !== "connected" || !api) {
       setLoadingCatalog(false);
-      return () => {};
+      return { promise: Promise.resolve(null), cancel: () => {} };
     }
     const targetLinkId = props.link.id;
+    if (!force && catalogLoadRef.current?.linkId === targetLinkId) {
+      return { promise: catalogLoadRef.current.promise, cancel: () => {} };
+    }
     const reqId = ++modelsReqRef.current;
     let cancelled = false;
     setLoadingCatalog(true);
 
-    void Promise.all([
-      api.models().catch(() => ({ groups: [] as SwitchModelGroup[] })),
-      api.kinds().catch(() => [] as Kind[]),
-    ])
-      .then(([modelsRes, kinds]) => {
+    const promise = fetchServerCatalog(api, targetLinkId, catalogRef.current)
+      .then((next) => {
         if (cancelled || !mountedRef.current || modelsReqRef.current !== reqId || linkIdRef.current !== targetLinkId) {
-          return;
+          return null;
         }
-        setCatalog({
-          linkId: targetLinkId,
-          groups: Array.isArray(modelsRes?.groups) ? modelsRes.groups : [],
-          kinds: Array.isArray(kinds) ? kinds : [],
-        });
+        if (next) {
+          catalogRef.current = next;
+          setCatalog(next);
+        }
+        return next;
       })
       .finally(() => {
+        if (catalogLoadRef.current?.promise === promise) {
+          catalogLoadRef.current = null;
+        }
         if (!cancelled && mountedRef.current && modelsReqRef.current === reqId) {
           setLoadingCatalog(false);
         }
       });
 
-    return () => {
-      cancelled = true;
+    catalogLoadRef.current = { linkId: targetLinkId, promise };
+    return {
+      promise,
+      cancel: () => {
+        cancelled = true;
+      },
     };
   };
 
   useEffect(() => {
-    return refreshCatalog();
+    return startCatalogLoad(true).cancel;
   }, [connected, props.link.id, props.link.api]);
 
   const activeGroups = catalog?.linkId === props.link.id ? catalog.groups : [];
@@ -427,26 +468,29 @@ export function ChannelComposer(props: {
 
   const addAttachments = (items: Item[]) => {
     if (!items.length || submittingRef.current) return;
-    setAttachments((prev) => {
-      const room = MAX_FILES - prev.length;
-      if (items.length > room) {
-        setError({ message: "At most 10 files on one message.", showModels: false });
-      }
-      const take = items.slice(0, Math.max(0, room));
-      if (!take.length) return prev;
-      return [
-        ...prev,
-        ...take.map((item) => ({
-          id: `att-${++attachmentSeqRef.current}`,
-          item,
-        })),
-      ];
-    });
+    const prev = attachmentsRef.current;
+    const room = MAX_FILES - prev.length;
+    if (items.length > room) {
+      setError({ message: "At most 10 files on one message.", showModels: false });
+    }
+    const take = items.slice(0, Math.max(0, room));
+    if (!take.length) return;
+    const next = [
+      ...prev,
+      ...take.map((item) => ({
+        id: `att-${++attachmentSeqRef.current}`,
+        item,
+      })),
+    ];
+    attachmentsRef.current = next;
+    setAttachments(next);
   };
 
   const removeAttachment = (id: string) => {
     if (submittingRef.current) return;
-    setAttachments((prev) => prev.filter((a) => a.id !== id));
+    const next = attachmentsRef.current.filter((a) => a.id !== id);
+    attachmentsRef.current = next;
+    setAttachments(next);
   };
 
   const handleAttachClick = async () => {
@@ -505,38 +549,17 @@ export function ChannelComposer(props: {
     if (submittingRef.current) return;
     const rawText = textRef.current;
     const currentAttachments = attachmentsRef.current;
-    const parsed = parseChannelMention(rawText, mentions);
-
-    if (parsed.matched && !parsed.available) {
-      setError({ message: parsed.unavailableNote, showModels: true });
-      return;
-    }
-
-    let targetKind: string;
-    let targetModel: string | undefined;
-    let basePrompt: string;
-
-    if (parsed.matched && parsed.available) {
-      targetKind = parsed.kind;
-      targetModel = parsed.model;
-      basePrompt = parsed.prompt;
-      if (targetKind !== "shell" && !basePrompt && currentAttachments.length === 0) {
-        setError({ message: `Type a message after @${parsed.alias}.`, showModels: false });
-        return;
-      }
-      if (targetKind === "shell" && currentAttachments.length > 0) {
-        setError({ message: "Shell threads can't take file attachments.", showModels: false });
-        return;
-      }
-    } else {
-      if (!parsed.prompt && currentAttachments.length === 0) return;
-      targetKind = selectedDefault.kind;
-      targetModel = selectedDefault.model;
-      basePrompt = parsed.prompt;
-    }
+    if (!rawText.trim() && currentAttachments.length === 0) return;
 
     const api = props.link.api;
     if (!api || props.link.status !== "connected") {
+      if (catalogRef.current?.linkId === props.link.id) {
+        const offlineParsed = parseChannelMention(rawText, mentions);
+        if (offlineParsed.matched && !offlineParsed.available) {
+          setError({ message: offlineParsed.unavailableNote, showModels: true });
+          return;
+        }
+      }
       setError({ message: "Not connected to server.", showModels: false });
       return;
     }
@@ -544,6 +567,7 @@ export function ChannelComposer(props: {
     const reqContext = contextKey;
     const reqDir = props.dir;
     const reqChannelId = props.channelId;
+    const reqLinkId = props.link.id;
     const reqId = ++submitReqRef.current;
     const isStale = () => !mountedRef.current || contextKeyRef.current !== reqContext || submitReqRef.current !== reqId;
 
@@ -552,6 +576,47 @@ export function ChannelComposer(props: {
     setError(null);
 
     try {
+      let activeMentions = mentions;
+      let activeDefault = selectedDefault;
+      if (rawText.trimStart().startsWith("@") && catalogRef.current?.linkId !== reqLinkId) {
+        const loaded = await startCatalogLoad(false).promise;
+        if (isStale()) return;
+        if (loaded) {
+          activeMentions = buildModelMentions(loaded.groups, loaded.kinds);
+          activeDefault = resolveDefaultModel(storedDefault, buildDefaultModelOptions(loaded.groups, loaded.kinds));
+        }
+      }
+
+      const parsed = parseChannelMention(rawText, activeMentions);
+
+      if (parsed.matched && !parsed.available) {
+        setError({ message: parsed.unavailableNote, showModels: true });
+        return;
+      }
+
+      let targetKind: string;
+      let targetModel: string | undefined;
+      let basePrompt: string;
+
+      if (parsed.matched && parsed.available) {
+        targetKind = parsed.kind;
+        targetModel = parsed.model;
+        basePrompt = parsed.prompt;
+        if (targetKind !== "shell" && !basePrompt && currentAttachments.length === 0) {
+          setError({ message: `Type a message after @${parsed.alias}.`, showModels: false });
+          return;
+        }
+        if (targetKind === "shell" && currentAttachments.length > 0) {
+          setError({ message: "Shell threads can't take file attachments.", showModels: false });
+          return;
+        }
+      } else {
+        if (!parsed.prompt && currentAttachments.length === 0) return;
+        targetKind = activeDefault.kind;
+        targetModel = activeDefault.model;
+        basePrompt = parsed.prompt;
+      }
+
       const fileRefs: string[] = [];
       if (currentAttachments.length > 0) {
         const blimpDir = joinPath(reqDir, ".blimp");
@@ -578,7 +643,9 @@ export function ChannelComposer(props: {
             setError({ message: `Couldn't upload ${att.item.name}.`, showModels: false });
             return;
           }
-          setAttachments((prev) => prev.map((p) => (p.id === att.id ? { ...p, uploadedAs: as } : p)));
+          const nextAtts = attachmentsRef.current.map((p) => (p.id === att.id ? { ...p, uploadedAs: as } : p));
+          attachmentsRef.current = nextAtts;
+          setAttachments(nextAtts);
           fileRefs.push(`@${UPLOADS_SUBDIR}/${as}`);
         }
       }
@@ -602,6 +669,8 @@ export function ChannelComposer(props: {
       if (isStale()) return;
 
       draftsRef.current.delete(reqContext);
+      textRef.current = "";
+      attachmentsRef.current = [];
       setText("");
       setCaretPos(0);
       setAttachments([]);
@@ -745,7 +814,7 @@ export function ChannelComposer(props: {
           onSelect={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
           onFocus={() => {
             setDismissedToken(null);
-            if (error?.showModels) refreshCatalog();
+            if (error?.showModels) void startCatalogLoad(true);
           }}
           onBlur={(e) => {
             if (tokenText !== null && !composerBoxRef.current?.contains(e.relatedTarget as Node | null)) {
@@ -777,7 +846,7 @@ export function ChannelComposer(props: {
               title={`Default model: ${selectedDefault.label}`}
               disabled={submitting}
               onClick={() => {
-                if (!modelMenuOpen) refreshCatalog();
+                if (!modelMenuOpen) void startCatalogLoad(true);
                 setModelMenuOpen((o) => !o);
               }}
             >

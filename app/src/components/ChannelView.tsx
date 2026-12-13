@@ -138,7 +138,7 @@ export function ChannelView(props: {
     [props.items, query],
   );
 
-  // Auto-scroll to bottom when channel.id changes (and once initial async items arrive).
+  // Auto-scroll to bottom when channel.id changes (and once initial async items finish loading).
   useLayoutEffect(() => {
     const el = feedRef.current;
     if (!el) return;
@@ -149,9 +149,11 @@ export function ChannelView(props: {
     }
     if (needsBottomScrollRef.current && filteredItems.length > 0) {
       el.scrollTop = el.scrollHeight;
-      needsBottomScrollRef.current = false;
+      if (!props.loadingConvs) {
+        needsBottomScrollRef.current = false;
+      }
     }
-  }, [channelKey, filteredItems.length]);
+  }, [channelKey, filteredItems.length, props.loadingConvs]);
 
   const liveCount = useMemo(
     () => props.items.reduce((n, item) => (item.kind === "live" ? n + 1 : n), 0),
