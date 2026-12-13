@@ -20,6 +20,7 @@ import type { Harness } from "./kinds";
 import { askClaude, clip, configFile, namesOn, readConfig, saveConfig } from "./names";
 import { blimpDir, chatable, claudeDir, isSafeName, listSessionsLite, type Session, transcriptPath, zmxListAsync } from "./sessions";
 import { currentWhiteboard, type SessionWhiteboard, type SiblingEntry, siblingsOn, type Whiteboard, WHITEBOARD_STALE_MS } from "./siblings";
+import { appendSiblingsLog, siblingsLogFile } from "./siblings-log";
 
 export type RelevancePing = {
   id: string;
@@ -615,15 +616,35 @@ export function setPingsOn(on: boolean, file = configFile(), storeFile = pingsFi
   }
 }
 
-export function dismissPing(id: string, file = pingsFile()): boolean {
+export function dismissPing(
+  id: string,
+  file = pingsFile(),
+  logFile = siblingsLogFile(dirname(file)),
+  now = Date.now,
+): boolean {
   if (!isValidPingId(id)) return false;
   const store = readPings(file);
   const match = store.pings.find((p) => p.id === id);
   if (!match) return false;
   if (!match.dismissed) {
+    const t = now();
+    const wasInjected =
+      Boolean(match.injectedAt) || readDeliveredPings(match.to, join(dirname(file), "status")).includes(match.id);
     match.dismissed = true;
-    store.updatedAt = Date.now();
+    store.updatedAt = t;
     savePings(store, file);
+    appendSiblingsLog(
+      {
+        ts: t,
+        event: "ping-dismiss",
+        pingId: match.id,
+        from: match.from,
+        to: match.to,
+        ageMs: Math.max(0, t - match.at),
+        wasInjected,
+      },
+      logFile,
+    );
   }
   if (file === pingsFile()) cachedPings = store;
   return true;
@@ -757,6 +778,7 @@ export type PingsDeps = {
   readTurn: (s: Session) => Promise<LatestTurn | null>;
   deliveredFor: (session: string) => string[];
   file: string;
+  logFile?: string;
   on: () => boolean;
   namesOn: () => boolean;
   newId: () => string;
@@ -858,6 +880,7 @@ export async function pingsTick(ask = askClaude, now = Date.now, deps: PingsDeps
 
     const wb = deps.whiteboard();
     if (!wb || t - wb.updatedAt > WHITEBOARD_STALE_MS) return;
+    const logFile = deps.logFile ?? siblingsLogFile(dirname(deps.file));
 
     // On daemon startup, seed existing idle turns without firing Haiku so restarts never re-ping hours-old work.
     if (deps.seedOnFirstTick && !seeded) {
@@ -898,6 +921,27 @@ export async function pingsTick(ask = askClaude, now = Date.now, deps: PingsDeps
       if (!allRelated.length) {
         // Truly unrelated to all current siblings: mark turn evaluated so we don't rescan it.
         lastTurnBySession.set(s.name, turn.turnKey);
+        const eligibleCount = sw.siblings.filter(
+          (sib) => chatable(sib.harness) && t - sib.updatedAt <= TARGET_ACTIVE_MS,
+        ).length;
+        if (eligibleCount > 0) {
+          appendSiblingsLog(
+            {
+              ts: t,
+              event: "ping-skip",
+              from: s.name,
+              fromHarness: s.harness,
+              fromTitle: s.title,
+              ...(sourceBranch && { fromBranch: sourceBranch }),
+              repo: sw.repoName,
+              siblingCount: eligibleCount,
+              reason: "unrelated",
+              ...(turn.prompt && { promptPreview: turn.prompt }),
+              replyPreview: turn.reply,
+            },
+            logFile,
+          );
+        }
         continue;
       }
       const targets = selectCandidateTargets(srcInfo, sw, t, { lastEval: lastEvalByPair, lastPing: lastPingByPair });
@@ -923,9 +967,37 @@ export async function pingsTick(ask = askClaude, now = Date.now, deps: PingsDeps
         },
         targets,
       );
+      const targetLog = targets.map((tgt) => ({
+        name: tgt.name,
+        harness: tgt.harness,
+        title: tgt.title,
+        ...(tgt.branch && { branch: tgt.branch }),
+        reason: tgt.reason,
+      }));
+      const evalStart = now();
       const raw = await ask(prompt);
+      const evalEnd = now();
+      const durationMs = Math.max(0, evalEnd - evalStart);
       if (raw === undefined) {
-        lastFailedAt = now();
+        lastFailedAt = evalEnd;
+        appendSiblingsLog(
+          {
+            ts: evalEnd,
+            event: "ping-eval",
+            from: s.name,
+            fromHarness: s.harness,
+            fromTitle: s.title,
+            ...(sourceBranch && { fromBranch: sourceBranch }),
+            repo: sw.repoName,
+            targets: targetLog,
+            outcome: "error",
+            durationMs,
+            pings: [],
+            ...(turn.prompt && { promptPreview: turn.prompt }),
+            replyPreview: turn.reply,
+          },
+          logFile,
+        );
         return;
       }
 
@@ -937,12 +1009,14 @@ export async function pingsTick(ask = askClaude, now = Date.now, deps: PingsDeps
       if (!deps.on() || gen !== toggleGen) return;
 
       const matches = parseRelevanceReply(raw, new Set(targets.map((x) => x.name)));
+      const createdPings: { id: string; to: string; text: string }[] = [];
       if (matches.length) {
-        const doneAt = now();
+        const doneAt = evalEnd;
         const latest = readPings(deps.file);
         for (const m of matches) {
+          const id = deps.newId();
           latest.pings.unshift({
-            id: deps.newId(),
+            id,
             from: s.name,
             fromTitle: s.title,
             fromHarness: s.harness,
@@ -951,6 +1025,7 @@ export async function pingsTick(ask = askClaude, now = Date.now, deps: PingsDeps
             text: m.text,
             at: doneAt,
           });
+          createdPings.push({ id, to: m.to, text: m.text });
           lastPingByPair.set(`${s.name}\0${m.to}`, doneAt);
         }
         latest.pings = prunePings(latest.pings, liveNames.size ? liveNames : undefined, doneAt);
@@ -958,6 +1033,24 @@ export async function pingsTick(ask = askClaude, now = Date.now, deps: PingsDeps
         savePings(latest, deps.file);
         if (deps.file === pingsFile()) cachedPings = latest;
       }
+      appendSiblingsLog(
+        {
+          ts: evalEnd,
+          event: "ping-eval",
+          from: s.name,
+          fromHarness: s.harness,
+          fromTitle: s.title,
+          ...(sourceBranch && { fromBranch: sourceBranch }),
+          repo: sw.repoName,
+          targets: targetLog,
+          outcome: createdPings.length ? "ping" : "none",
+          durationMs,
+          pings: createdPings,
+          ...(turn.prompt && { promptPreview: turn.prompt }),
+          replyPreview: turn.reply,
+        },
+        logFile,
+      );
       return; // at most one classifier call per tick
     }
   } catch {

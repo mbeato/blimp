@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { recordJob, takeJob } from "./act";
 import { blimpDir, socketPath } from "./sessions";
+import { appendSiblingsLog } from "./siblings-log";
 
 export async function runSend(argv: string[]): Promise<number> {
   const fail = (m: string) => (console.error(`blimpd send: ${m}`), 1);
@@ -46,6 +47,9 @@ export async function runSend(argv: string[]): Promise<number> {
       if (m.id !== id) return;
       if (m.type === "ack") {
         console.log(`sent to ${name}`);
+        if (from) {
+          appendSiblingsLog({ ts: Date.now(), event: "sibling-action", action: "send", session: from, target: name });
+        }
         over = true;
         ws.close();
         return void recordJob("send", name, job || text).then(() => done(0));

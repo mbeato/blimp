@@ -110,6 +110,8 @@ export function isIgnoredPath(relPath: string): boolean {
   if (!norm || norm.startsWith("../") || norm === "..") return true;
   if (norm === ".git" || norm.startsWith(".git/") || norm.includes("/.git/")) return true;
   if (norm === "node_modules" || norm.startsWith("node_modules/") || norm.includes("/node_modules/")) return true;
+  if (norm === ".superpowers" || norm.startsWith(".superpowers/") || norm.includes("/.superpowers/") || norm.endsWith("/.superpowers")) return true;
+  if (norm === ".planning" || norm.startsWith(".planning/") || norm.includes("/.planning/") || norm.endsWith("/.planning")) return true;
   if (norm.startsWith("notes/") || norm.includes("/notes/")) return true;
   if (LOCKFILES.has(basename(norm).toLowerCase())) return true;
   return false;

@@ -19,6 +19,7 @@ import type { Prompt } from "./prompt";
 import { claudeDir, listSessionsLite, realDir, type Session, transcriptPath, zmxListAsync } from "./sessions";
 import { type WidgetState, widgetState } from "./widget";
 import type { Overlap } from "./siblings";
+import { appendSiblingsLog } from "./siblings-log";
 import type { PR } from "./work";
 
 export type Past = { sessionId: string; title: string; updatedAt: number; unread: boolean; note?: ShownNote };
@@ -211,5 +212,9 @@ export async function runRead(args: string[]): Promise<number> {
   if ("error" in resolved) return fail(resolved.error);
   const list = await readTargetMessages(resolved, n);
   console.log(list.length ? messagesText(list, speakerForHarness(resolved.harness)) : "(no messages yet)");
+  const self = process.env.ZMX_SESSION;
+  if (self && target !== self) {
+    appendSiblingsLog({ ts: Date.now(), event: "sibling-action", action: "read", session: self, target });
+  }
   return 0;
 }

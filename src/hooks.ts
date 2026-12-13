@@ -31,6 +31,7 @@ import {
   whiteboardHashOf,
 } from "./siblings";
 import { packPingsContext, pendingPingsFor, pingsFile, pingsOn, readPings } from "./pings";
+import { appendSiblingsLog, siblingsLogFile } from "./siblings-log";
 
 const EVENTS = ["Notification", "Stop", "UserPromptSubmit", "PostToolUse", "PermissionRequest", "PreToolUse", "Elicitation", "StopFailure"];
 
@@ -162,6 +163,7 @@ export function writeHookStatus(
   wbFile = whiteboardFile(dirname(statusDir)),
   cfgFile = join(dirname(statusDir), "config.json"),
   pFile = pingsFile(dirname(statusDir)),
+  logFile = siblingsLogFile(dirname(statusDir)),
 ): string | undefined {
   let ev: any;
   try {
@@ -294,9 +296,25 @@ export function writeHookStatus(
             if (hash !== whiteboardHash || remind) {
               const ctx = formatWhiteboardContext(sw, now);
               if (ctx) {
+                const reminded = hash === whiteboardHash && remind;
                 whiteboardHash = hash;
                 whiteboardAt = now;
                 parts.push(ctx);
+                appendSiblingsLog(
+                  {
+                    ts: now,
+                    event: "whiteboard",
+                    session,
+                    ...(typeof ev.session_id === "string" && ev.session_id && { sessionId: ev.session_id }),
+                    repo: sw.repoName,
+                    siblings: sw.siblings.length,
+                    overlaps: sw.overlaps.length,
+                    overlapKinds: [...new Set(sw.overlaps.map((o) => o.kind))],
+                    chars: ctx.length,
+                    reminded,
+                  },
+                  logFile,
+                );
               }
             }
           }
@@ -310,6 +328,18 @@ export function writeHookStatus(
                   if (!deliveredPings.includes(id)) deliveredPings.push(id);
                 }
                 if (deliveredPings.length > MAX_DELIVERED_PINGS) deliveredPings = deliveredPings.slice(-MAX_DELIVERED_PINGS);
+                appendSiblingsLog(
+                  {
+                    ts: now,
+                    event: "ping-deliver",
+                    session,
+                    ...(typeof ev.session_id === "string" && ev.session_id && { sessionId: ev.session_id }),
+                    pingIds: packed.deliveredIds,
+                    fromSessions: [...new Set(pending.filter((p) => packed.deliveredIds.includes(p.id)).map((p) => p.from))],
+                    chars: packed.text.length,
+                  },
+                  logFile,
+                );
               }
             }
           }
@@ -318,6 +348,9 @@ export function writeHookStatus(
           }
         } else if (editedPaths.length && sw && sw.siblings.length) {
           const warnings: string[] = [];
+          const warnedFiles = new Set<string>();
+          const warnedWith = new Set<string>();
+          let sameCheckout = false;
           for (const p of editedPaths) {
             const rel = normalizeRepoPath(p, sw.workRoot);
             if (!rel) continue;
@@ -326,12 +359,30 @@ export function writeHookStatus(
               const key = `${sib.name}:${rel}`;
               if (warnedOverlaps.includes(key)) continue;
               warnedOverlaps.push(key);
+              warnedFiles.add(rel);
+              warnedWith.add(sib.name);
+              if (sib.sameCheckout) sameCheckout = true;
               warnings.push(formatOverlapWarning(sib, rel, !!sib.sameCheckout, now));
             }
           }
           if (warnedOverlaps.length > MAX_WARNED_OVERLAPS) warnedOverlaps = warnedOverlaps.slice(-MAX_WARNED_OVERLAPS);
           if (warnings.length) {
-            output = JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: warnings.join("\n") } });
+            const warningText = warnings.join("\n");
+            output = JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: warningText } });
+            appendSiblingsLog(
+              {
+                ts: now,
+                event: "overlap",
+                session,
+                ...(typeof ev.session_id === "string" && ev.session_id && { sessionId: ev.session_id }),
+                repo: sw.repoName,
+                files: [...warnedFiles],
+                withSessions: [...warnedWith],
+                sameCheckout,
+                chars: warningText.length,
+              },
+              logFile,
+            );
           }
         }
       }
