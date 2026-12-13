@@ -1363,7 +1363,8 @@
   outline-offset: -2px;
 }
 
-.thread-shell > .thread-body {
+.thread-shell > .thread-body,
+.thread-shell.tsplit:not(.grouped) > .thread-body.chat-on {
   --header-height: 0px;
   flex: 1;
   min-height: 0;

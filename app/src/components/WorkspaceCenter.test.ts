@@ -353,4 +353,33 @@ describe("WorkspaceCenter center swap and PaneActions", () => {
     expect(html).toContain("archived-skeleton");
     expect(html).toContain("repo-new");
   });
+
+  test("renders live session's bound channel in ThreadHeader even when props.channelId differs", () => {
+    const actions: { current: PaneActions } = { current: noActions };
+    const html = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink({ sessions: [mkSession({ name: "repo-1", title: "Moved live thread" })] }),
+        dir: "/w/repo",
+        channelId: "general",
+        activeThread: { kind: "live", name: "repo-1" },
+        front: true,
+        conversations: [],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: () => {},
+        onBackToChannel: () => {},
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+
+    expect(html).toContain('title="Back to #bugs (⌘[)"');
+    expect(html).toContain(">bugs<");
+    expect(html).not.toContain('title="Back to #general (⌘[)"');
+  });
 });

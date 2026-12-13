@@ -442,9 +442,6 @@ export function WorkspaceCenter(props: {
     }
 
     const reqWs = workspaceKeyRef.current;
-    const lastSessionId = s.sessionId ?? lastSessionIdsRef.current.get(s.name);
-    const wasChannelId = sessionChannelId(s, linkRef.current.channels, dirRef.current);
-    const wasHarness = s.harness ?? lastHarnessesRef.current.get(s.name) ?? "claude";
 
     try {
       await curApi.endSession(s.name);
@@ -457,11 +454,7 @@ export function WorkspaceCenter(props: {
 
       const curActive = activeThreadRef.current;
       if (curActive?.kind === "live" && curActive.name === s.name) {
-        if (lastSessionId) {
-          props.onOpenThread({ kind: "archived", sessionId: lastSessionId, harness: wasHarness }, wasChannelId);
-        } else {
-          props.onBackToChannel();
-        }
+        props.onBackToChannel();
       }
     } catch (e) {
       if (!mountedRef.current || workspaceKeyRef.current !== reqWs) return;
@@ -793,16 +786,17 @@ export function WorkspaceCenter(props: {
       channelId: sessionChannelId(s, link.channels, dir),
       sessionName: s.name,
     };
+    const liveChannel = channels.find((c) => c.id === target.channelId) ?? channel;
 
     body = (
       <section key={s.name} className="thread-shell tsplit" data-split={s.name} aria-label={sessionTitle(s)}>
         <ThreadHeader
-          channel={channel}
+          channel={liveChannel}
           channels={channels}
           title={sessionTitle(s)}
           pill={sessionPillOf(s)}
           pinned={pinned}
-          onBack={props.onBackToChannel}
+          onBack={() => (liveChannel.id !== props.channelId ? props.onSelectChannel(liveChannel.id) : props.onBackToChannel())}
           onPin={(nextPinned) => void handlePinTarget(target, nextPinned)}
           onMoveChannel={(targetChannelId) => void handleMoveTarget(target, targetChannelId)}
           onArchive={() => requestArchive(s)}

@@ -310,7 +310,7 @@ export function ChatView(props: {
   onInitialSentRef.current = props.onInitialSent;
   useEffect(() => {
     const pending = props.initialSend;
-    if (!props.visible || state.phase !== "live" || !pending || !client.current) return;
+    if (!props.visible || state.phase !== "live" || !pending || !client.current || client.current.state.phase !== "live") return;
     if (dispatchedInitial.current.has(pending.id)) return;
     dispatchedInitial.current.add(pending.id);
     client.current.clearNotice();
