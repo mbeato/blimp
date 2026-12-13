@@ -501,6 +501,23 @@ export type JobEditorDraftInput = {
   initial?: ScheduledJob;
 };
 
+function resolveEditorSchedule(
+  scheduleForm: ScheduleFormState,
+  enabled: boolean,
+  initial: ScheduledJob | undefined,
+  now: number,
+): { schedule?: JobSchedule; error?: string } {
+  if (
+    initial?.schedule.kind === "at" &&
+    scheduleForm.preset === "once" &&
+    scheduleForm.onceLocal === formatLocalDateTime(initial.schedule.at) &&
+    (!enabled || initial.schedule.at > now)
+  ) {
+    return { schedule: initial.schedule };
+  }
+  return formToSchedule(scheduleForm, now);
+}
+
 /** Validates all `JobEditorDialog` fields and builds the clean `POST`/`PATCH /schedules` payload. */
 export function validateAndBuildJobPayload(
   input: JobEditorDraftInput,
@@ -514,7 +531,7 @@ export function validateAndBuildJobPayload(
     return { error: "Job name must be 1 to 80 characters." };
   }
 
-  const sched = formToSchedule(input.scheduleForm, now);
+  const sched = resolveEditorSchedule(input.scheduleForm, input.enabled, input.initial, now);
   if (sched.error || !sched.schedule) {
     return { error: sched.error ?? "Invalid schedule." };
   }
@@ -888,8 +905,11 @@ export function JobEditorDialog(props: JobEditorDialogProps) {
     [harnessKind, props.models, initialPrompt?.harnessKind, initialPrompt?.model],
   );
 
-  const previewNow = useMemo(() => Date.now(), [scheduleForm]);
-  const schedulePreview = useMemo(() => formToSchedule(scheduleForm, previewNow), [scheduleForm, previewNow]);
+  const previewNow = useMemo(() => Date.now(), [scheduleForm, enabled]);
+  const schedulePreview = useMemo(
+    () => resolveEditorSchedule(scheduleForm, enabled, props.initial, previewNow),
+    [scheduleForm, enabled, props.initial, previewNow],
+  );
 
   const handleKindChange = (nextKind: string) => {
     if (nextKind === harnessKind) return;

@@ -460,6 +460,99 @@ describe("AI harness/model catalog and payload safety helpers", () => {
       action: { kind: "shell", command: "bun test" },
     });
   });
+
+  test("preserves unchanged one-shot schedule for paused/completed or same-minute future jobs, while rejecting enabled expired timestamps", () => {
+    const expiredAt = NOW - 3_600_000;
+    const pausedCompleted = mkJob({
+      enabled: false,
+      schedule: { kind: "at", at: expiredAt },
+    });
+    const pausedForm = scheduleToForm(pausedCompleted.schedule, NOW);
+    const editedPaused = validateAndBuildJobPayload(
+      {
+        name: "Renamed completed job",
+        enabled: false,
+        scheduleForm: pausedForm,
+        actionKind: "prompt",
+        harnessKind: "claude",
+        model: "sonnet",
+        customModel: "",
+        useCustomModel: false,
+        prompt: "Updated notes",
+        permission: "readonly",
+        mode: "fresh",
+        command: "",
+        models: SAMPLE_MODELS,
+        initial: pausedCompleted,
+      },
+      NOW,
+    );
+    expect(editedPaused.error).toBeUndefined();
+    expect(editedPaused.payload).toEqual({
+      name: "Renamed completed job",
+      enabled: false,
+      schedule: { kind: "at", at: expiredAt },
+      action: {
+        kind: "prompt",
+        prompt: "Updated notes",
+        harnessKind: "claude",
+        model: "sonnet",
+        mode: "fresh",
+        permission: "readonly",
+      },
+    });
+
+    const sameMinNow = NOW + 10_000; // 10:00:10
+    const sameMinFutureAt = NOW + 45_000; // 10:00:45 (truncates to 10:00 in datetime-local)
+    const sameMinJob = mkJob({
+      enabled: true,
+      schedule: { kind: "at", at: sameMinFutureAt },
+    });
+    const sameMinForm = scheduleToForm(sameMinJob.schedule, sameMinNow);
+    expect(sameMinForm.onceLocal).toBe("2026-12-13T10:00");
+    const editedSameMin = validateAndBuildJobPayload(
+      {
+        name: "Same-minute future job",
+        enabled: true,
+        scheduleForm: sameMinForm,
+        actionKind: "prompt",
+        harnessKind: "claude",
+        model: "sonnet",
+        customModel: "",
+        useCustomModel: false,
+        prompt: "Still due this minute",
+        permission: "readonly",
+        mode: "fresh",
+        command: "",
+        models: SAMPLE_MODELS,
+        initial: sameMinJob,
+      },
+      sameMinNow,
+    );
+    expect(editedSameMin.error).toBeUndefined();
+    expect(editedSameMin.payload?.schedule).toEqual({ kind: "at", at: sameMinFutureAt });
+
+    const reenabledExpired = validateAndBuildJobPayload(
+      {
+        name: "Re-enabled expired job",
+        enabled: true,
+        scheduleForm: pausedForm,
+        actionKind: "prompt",
+        harnessKind: "claude",
+        model: "sonnet",
+        customModel: "",
+        useCustomModel: false,
+        prompt: "Should reject expired enabled one-shot",
+        permission: "readonly",
+        mode: "fresh",
+        command: "",
+        models: SAMPLE_MODELS,
+        initial: pausedCompleted,
+      },
+      NOW,
+    );
+    expect(reenabledExpired.error).toBe("One-shot date and time must be in the future.");
+  });
 });
 
 describe("ChannelJobsPopover SSR", () => {
@@ -568,6 +661,7 @@ describe("JobEditorDialog SSR", () => {
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-label="New scheduled job"');
     expect(html).toContain("New scheduled job");
+    expect(html).toContain('type="button" class="icon-button dialog-close" aria-label="Close job editor"');
     expect(html).toContain("in #ops");
     expect(html).toContain("Create job");
 
@@ -649,5 +743,26 @@ describe("JobEditorDialog SSR", () => {
     expect(html).toContain("Fix any lint errors and report status");
     expect(html).toContain('value="legacy-bot"');
     expect(html).toContain('value="legacy-v2"');
+  });
+
+  test("edit mode previews unchanged paused one-shot schedule cleanly without false past-time error", () => {
+    const expiredJob = mkJob({
+      name: "One-off audit",
+      enabled: false,
+      schedule: { kind: "at", at: NOW - 3_600_000 },
+    });
+    const html = renderToStaticMarkup(
+      createElement(JobEditorDialog, {
+        channelName: "eng",
+        initial: expiredJob,
+        kinds: SAMPLE_KINDS,
+        models: SAMPLE_MODELS,
+        onSave: async () => {},
+        onClose: () => {},
+      }),
+    );
+    expect(html).toContain("Preview: Once ");
+    expect(html).toContain("09:00");
+    expect(html).not.toContain("One-shot date and time must be in the future.");
   });
 });
