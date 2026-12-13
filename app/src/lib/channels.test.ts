@@ -203,10 +203,16 @@ describe("buildModelMentions and parseChannelMention", () => {
       label: "Antigravity",
       options: [{ kind: "antigravity", model: "gemini-4-neon", label: "Neon", pill: "Neon" }],
     },
+    {
+      harness: "glm",
+      label: "GLM",
+      options: [{ kind: "claude-glm", model: "GLM-5.3", label: "GLM 5.3", pill: "GLM 5.3" }],
+    },
   ];
   const kinds: Kind[] = [
     { id: "claude", label: "Claude Code", available: true },
     { id: "antigravity", label: "Antigravity", available: true },
+    { id: "claude-glm", label: "Claude Code on GLM", available: true },
     { id: "codex", label: "Codex", available: false, note: "not signed in" },
     { id: "shell", label: "Shell", available: true },
     { id: "aider-fast", label: "Aider Fast", available: true },
@@ -265,7 +271,7 @@ describe("buildModelMentions and parseChannelMention", () => {
     });
   });
 
-  test("flags unavailable @codex with unavailableNote instead of falling back", () => {
+  test("flags unavailable @codex with unavailableNote instead of falling back (including installed but unsigned-in Codex)", () => {
     expect(parseChannelMention("@codex review PR", mentions)).toEqual({
       matched: true,
       available: false,
@@ -275,6 +281,79 @@ describe("buildModelMentions and parseChannelMention", () => {
       harness: "codex",
       unavailableNote: "not signed in",
       prompt: "review PR",
+    });
+
+    // Live blimpd returns available: true with note: "not signed in" when codex is installed without auth.json.
+    const unsignedMentions = buildModelMentions(
+      [
+        {
+          harness: "codex",
+          label: "OpenAI",
+          options: [{ kind: "codex", model: "gpt-5.3-codex", label: "GPT-5.3 Codex", pill: "Codex · 5.3" }],
+        },
+      ],
+      [{ id: "codex", label: "Codex", available: true, note: "not signed in" }],
+    );
+    expect(parseChannelMention("@codex review PR", unsignedMentions)).toEqual({
+      matched: true,
+      available: false,
+      alias: "codex",
+      kind: "codex",
+      model: undefined,
+      harness: "codex",
+      unavailableNote: "not signed in",
+      prompt: "review PR",
+    });
+    expect(parseChannelMention("@gpt-5.3-codex review PR", unsignedMentions)).toEqual({
+      matched: true,
+      available: false,
+      alias: "gpt-5.3-codex",
+      kind: "codex",
+      model: "gpt-5.3-codex",
+      harness: "codex",
+      unavailableNote: "not signed in",
+      prompt: "review PR",
+    });
+  });
+
+  test("omits model for claude-glm and custom kinds while still matching @glm and @glm-5.3", () => {
+    expect(parseChannelMention("@glm fix tests", mentions)).toEqual({
+      matched: true,
+      available: true,
+      alias: "glm",
+      kind: "claude-glm",
+      model: undefined,
+      harness: "glm",
+      prompt: "fix tests",
+    });
+    expect(parseChannelMention("@glm-5.3 fix tests", mentions)).toEqual({
+      matched: true,
+      available: true,
+      alias: "glm-5.3",
+      kind: "claude-glm",
+      model: undefined,
+      harness: "glm",
+      prompt: "fix tests",
+    });
+
+    const customMentions = buildModelMentions(
+      [
+        {
+          harness: "claude",
+          label: "Claude",
+          options: [{ kind: "my-claude", model: "custom-sonnet", label: "My Claude", pill: "My Claude · custom-sonnet" }],
+        },
+      ],
+      [{ id: "my-claude", label: "My Claude", available: true }],
+    );
+    expect(parseChannelMention("@my-claude hello", customMentions)).toEqual({
+      matched: true,
+      available: true,
+      alias: "my-claude",
+      kind: "my-claude",
+      model: undefined,
+      harness: "claude",
+      prompt: "hello",
     });
   });
 

@@ -214,6 +214,10 @@ function harnessForKindId(id: string): Harness {
   return "custom";
 }
 
+const TAKES_MODEL_KINDS = new Set(["claude", "antigravity", "codex"]);
+
+const isKindAvailable = (k: Kind) => k.available && !(k.id === "codex" && k.note === "not signed in");
+
 /** Builds lowercase `@model` / `@kind` autocomplete and parser entries from server `/models` and `/kinds`. */
 export function buildModelMentions(groups: SwitchModelGroup[], kinds: Kind[]): ModelMention[] {
   const out: ModelMention[] = [];
@@ -229,14 +233,15 @@ export function buildModelMentions(groups: SwitchModelGroup[], kinds: Kind[]): M
   for (const g of groups) {
     for (const opt of g.options) {
       const k = kindById.get(opt.kind);
-      const available = k ? k.available : true;
+      const available = k ? isKindAvailable(k) : true;
+      const model = TAKES_MODEL_KINDS.has(opt.kind) ? opt.model : undefined;
       const alias = opt.label.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-|-$/g, "");
       add({
         alias,
         label: opt.label,
         harness: g.harness,
         kind: opt.kind,
-        model: opt.model,
+        ...(model !== undefined && { model }),
         available,
         note: k?.note,
       });
@@ -246,7 +251,7 @@ export function buildModelMentions(groups: SwitchModelGroup[], kinds: Kind[]): M
           label: opt.label,
           harness: g.harness,
           kind: opt.kind,
-          model: opt.model,
+          ...(model !== undefined && { model }),
           available,
           note: k?.note,
         });
@@ -262,7 +267,7 @@ export function buildModelMentions(groups: SwitchModelGroup[], kinds: Kind[]): M
       label: k.label,
       harness: harnessForKindId(k.id),
       kind: k.id,
-      available: k.available,
+      available: isKindAvailable(k),
       note: k.note,
     });
   }
