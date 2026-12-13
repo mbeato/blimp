@@ -323,15 +323,45 @@ struct HomeView: View {
                 Text("No projects yet. Start Claude in a folder on the Mac first.").foregroundStyle(.secondary).padding()
             }
         case .session(let name):
-            SessionView(name: name, onOpen: { show(.session($0)) })
-                // The assistant's chat: its jobs bar on top (no job to show: none).
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    if name == AssistantJobs.assistant {
-                        JobsBar(rows: AssistantJobs.rows(store.sessions)) { show(.session($0), fromAssistant: true) }
+            SessionView(
+                name: name,
+                onOpen: { show(.session($0)) },
+                onTogglePin: (store.channels != nil && name != AssistantJobs.assistant) ? { session in
+                    guard session.assistant != true, !session.isCoordinator else { return }
+                    let ws = canonicalProjectDir(session.canonicalWorkspace)
+                    togglePin(liveThreadItem(for: session, dir: ws), dir: ws)
+                } : nil,
+                onMoveChannel: (store.channels != nil && name != AssistantJobs.assistant) ? { session in
+                    guard session.assistant != true, !session.isCoordinator else { return }
+                    let ws = canonicalProjectDir(session.canonicalWorkspace)
+                    if store.dir.map({ !Channels.sameDir($0, ws) }) ?? true {
+                        store.dir = ws
                     }
+                    channelSheet = .moveThread(liveThreadItem(for: session, dir: ws))
+                } : nil
+            )
+            // The assistant's chat: its jobs bar on top (no job to show: none).
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if name == AssistantJobs.assistant {
+                    JobsBar(rows: AssistantJobs.rows(store.sessions)) { show(.session($0), fromAssistant: true) }
                 }
+            }
         case .past(let c):
-            if let dir = store.dir { StartView(dir: dir, past: c) { show(.session($0)) }.id(c.sessionId) }
+            if let dir = store.dir {
+                StartView(
+                    dir: dir,
+                    past: c,
+                    onTogglePin: store.channels != nil ? {
+                        togglePin(archivedThreadItem(for: c, dir: dir), dir: dir)
+                    } : nil,
+                    onMoveChannel: store.channels != nil ? {
+                        channelSheet = .moveThread(archivedThreadItem(for: c, dir: dir))
+                    } : nil
+                ) {
+                    show(.session($0))
+                }
+                .id(c.sessionId)
+            }
         }
     }
 
@@ -346,10 +376,29 @@ struct HomeView: View {
                 .accessibilityIdentifier("drawerButton")
                 .accessibilityHidden(covered)
             } else {
-                // In a chat: back to the project's inbox (or active channel), with the same mark; in a job opened
+                // In a chat: back to the thread's channel (or legacy project inbox), with the same mark; in a job opened
                 // from the assistant's jobs bar, back to the assistant. A swipe right opens the drawer.
                 Button {
-                    if fromAssistant { show(.session(AssistantJobs.assistant)) } else { show(.inbox) }
+                    if fromAssistant {
+                        show(.session(AssistantJobs.assistant))
+                    } else {
+                        if store.channels != nil, let dir = store.dir, let ch = openedThreadChannel(for: dir) {
+                            let targetDir: String
+                            if case .session(let name) = opened,
+                               let s = store.sessions.first(where: { $0.name == name }),
+                               s.assistant != true,
+                               !s.isCoordinator {
+                                targetDir = canonicalProjectDir(s.canonicalWorkspace)
+                                if store.dir.map({ !Channels.sameDir($0, targetDir) }) ?? true {
+                                    store.dir = targetDir
+                                }
+                            } else {
+                                targetDir = dir
+                            }
+                            store.selectChannel(ch.id, for: targetDir)
+                        }
+                        show(.inbox)
+                    }
                 } label: {
                     Image(systemName: "chevron.backward").font(.body.weight(.semibold))
                         .overlay(alignment: .topTrailing) { badge.offset(x: 6, y: -3) }
@@ -463,19 +512,39 @@ struct HomeView: View {
     private var projectName: String { store.dir.map(Drawer.name(of:)) ?? "blimp" }
 
     private var threadSubtitle: String {
-        if store.channels != nil, let dir = store.dir {
-            return "\(projectName) · #\(activeChannel(for: dir).name)"
+        if store.channels != nil, let dir = store.dir, let ch = openedThreadChannel(for: dir) {
+            return "\(projectName) · #\(ch.name)"
         }
         return projectName
     }
 
-    /// VoiceOver names the back destination, including a job opened from the assistant or an active channel.
+    /// VoiceOver names the back destination, including a job opened from the assistant or the thread's channel.
     private var backName: String {
         if fromAssistant { return "Assistant" }
-        if store.channels != nil, let dir = store.dir {
-            return "#\(activeChannel(for: dir).name)"
+        if store.channels != nil, let dir = store.dir, let ch = openedThreadChannel(for: dir) {
+            return "#\(ch.name)"
         }
         return projectName
+    }
+
+    private func openedThreadChannel(for dir: String) -> Channel? {
+        guard store.channels != nil else { return nil }
+        switch opened {
+        case .inbox:
+            return activeChannel(for: dir)
+        case .session(let name):
+            if let s = store.sessions.first(where: { $0.name == name }), s.assistant != true, !s.isCoordinator {
+                let ws = canonicalProjectDir(s.canonicalWorkspace)
+                let wsChannels = Channels.channelsForWorkspace(store.channels, workspace: ws)
+                let chId = Channels.sessionChannelId(s, state: store.channels, workspace: ws)
+                return wsChannels.first(where: { $0.id == chId }) ?? wsChannels.first ?? Channels.generalChannel
+            }
+            return activeChannel(for: dir)
+        case .past(let c):
+            let list = Channels.channelsForWorkspace(store.channels, workspace: dir)
+            let chId = Channels.convChannelId(c, state: store.channels, workspace: dir)
+            return list.first(where: { $0.id == chId }) ?? list.first ?? Channels.generalChannel
+        }
     }
 
     /// Needs you's rule (Drawer.badge), so the badge and the band agree: Needs you lists every project's waits but the
@@ -812,6 +881,30 @@ struct HomeView: View {
         }
     }
 
+    private func liveThreadItem(for s: Session, dir: String) -> ChannelThreadItem {
+        ChannelThreadItem(
+            kind: .live(s),
+            id: "live:\(s.name)",
+            channelId: Channels.sessionChannelId(s, state: store.channels, workspace: dir),
+            pinned: Channels.sessionPinned(s, state: store.channels, workspace: dir),
+            createdAt: s.created * 1000,
+            updatedAt: s.activity,
+            title: s.title.isEmpty ? s.name : s.title
+        )
+    }
+
+    private func archivedThreadItem(for c: Conversation, dir: String) -> ChannelThreadItem {
+        ChannelThreadItem(
+            kind: .archived(c),
+            id: "archived:\(c.sessionId)",
+            channelId: Channels.convChannelId(c, state: store.channels, workspace: dir),
+            pinned: Channels.convPinned(c, state: store.channels, workspace: dir),
+            createdAt: c.createdAt ?? c.updatedAt,
+            updatedAt: c.updatedAt,
+            title: c.title.isEmpty ? c.sessionId : c.title
+        )
+    }
+
     private func moveThread(_ item: ChannelThreadItem, dir: String, to targetChannelId: String) {
         Task {
             do {
@@ -821,6 +914,11 @@ struct HomeView: View {
                     channelId: targetChannelId,
                     sessionName: item.session?.name
                 )
+                if case .session(let name) = opened, item.session?.name == name {
+                    store.selectChannel(targetChannelId, for: dir)
+                } else if case .past(let c) = opened, item.conversation?.sessionId == c.sessionId {
+                    store.selectChannel(targetChannelId, for: dir)
+                }
             } catch {
                 actions.failure = Store.words(for: error)
             }

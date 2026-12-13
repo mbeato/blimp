@@ -178,10 +178,15 @@ struct ChannelView: View {
     }
 
     private var coordinatorModelChipLabel: String {
-        if let raw = effectiveCoordModelName, !raw.isEmpty {
-            return ChatFormat.modelName(raw)
+        guard let raw = effectiveCoordModelName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return "Claude"
         }
-        return "Claude (default)"
+        switch raw.lowercased() {
+        case "opus": return "Opus"
+        case "sonnet": return "Sonnet"
+        case "haiku": return "Haiku"
+        default: return ChatFormat.modelName(raw)
+        }
     }
 
     private var modelOptions: [ModelMentionOption] {
@@ -190,7 +195,7 @@ struct ChannelView: View {
 
     private var placeholderText: String {
         if coordinatorEnabled {
-            return "Message #\(channel.name) or @model…"
+            return "Message #\(channel.name) or @model to start a thread…"
         }
         return "Ask @model in #\(channel.name)…"
     }
@@ -239,6 +244,10 @@ struct ChannelView: View {
                 }
                 syncCoordinatorModel()
                 store.refreshKinds()
+                if store.modelsCatalog == nil && store.connection == .online {
+                    let storeRef = store
+                    Task { _ = try? await storeRef.models() }
+                }
             }
             .onDisappear {
                 isVisible = false
@@ -872,7 +881,9 @@ struct ChannelView: View {
                 mentionDir: dir,
                 mentionSessions: Channels.workspaceSessions(store.sessions, workspace: dir),
                 fetchFiles: { root in await store.files(root: root) },
-                disabled: coordSession?.isSwitching == true
+                disabled: coordSession?.isSwitching == true,
+                channelMode: true,
+                modelOptions: modelOptions
             )
         }
         .padding(.horizontal)
@@ -1119,7 +1130,19 @@ struct ChannelView: View {
                 guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
                 if store.channels?.coordinators == nil {
                     coordinatorUnsupported = true
-                    sendError = "Channel coordinators aren't supported on this server. Send again to start a thread."
+                    if files.isEmpty && !trimmed.isEmpty {
+                        do {
+                            let name = try await store.start(dir: dir, prompt: trimmed, channelId: channel.id)
+                            guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
+                            clearSentDraft(raw, expectedChannelKey: reqKey, draftKey: reqDraftKey)
+                            onOpenSession(name)
+                        } catch {
+                            guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
+                            sendError = Store.words(for: error)
+                        }
+                    } else {
+                        sendError = "Channel coordinators aren't supported on this server. Send again to start a thread."
+                    }
                 } else {
                     sendError = Store.words(for: APIError.notFound)
                 }
@@ -1458,8 +1481,11 @@ private struct ChannelThreadCard: View {
         case .archived(let c):
             Button("Resume", systemImage: "arrow.clockwise") {
                 Task {
-                    if let name = await actions.resume(c, dir: dir, store: store) {
+                    do {
+                        let name = try await store.start(dir: dir, resume: c.sessionId, channelId: item.channelId)
                         onOpenSession(name)
+                    } catch {
+                        actions.failure = "Couldn't resume it. " + Store.words(for: error)
                     }
                 }
             }

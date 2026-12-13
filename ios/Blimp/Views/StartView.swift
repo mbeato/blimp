@@ -11,6 +11,8 @@ struct StartView: View {
     var inbox: InboxView? = nil
     /// Set: the box takes the keyboard (the drawer's New session), and it's set back.
     var takeFocus: Binding<Bool>? = nil
+    var onTogglePin: (() -> Void)? = nil
+    var onMoveChannel: (() -> Void)? = nil
     /// The session Send started: the chat becomes it.
     let onStarted: (String) -> Void
     @Environment(Store.self) private var store
@@ -46,8 +48,9 @@ struct StartView: View {
                              takeFocus: takeFocus,
                              allowEmptySend: past == nil && !isClaudeKind,
                              mentionDir: dir,
-                             mentionSessions: store.sessions,
-                             fetchFiles: { root in await store.files(root: root) })
+                             mentionSessions: Channels.workspaceSessions(store.sessions, workspace: dir),
+                             fetchFiles: { root in await store.files(root: root) },
+                             channelMode: false)
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 10)
@@ -55,6 +58,25 @@ struct StartView: View {
                 .background(Brand.workspace)
             }
             .background(Brand.workspace)
+            .toolbar {
+                if let past, store.channels != nil, onTogglePin != nil || onMoveChannel != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        let pinned = Channels.convPinned(past, state: store.channels, workspace: dir)
+                        Menu {
+                            if let onTogglePin {
+                                Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin", action: onTogglePin)
+                            }
+                            if let onMoveChannel {
+                                Button("Move to channel…", systemImage: "arrow.right.square", action: onMoveChannel)
+                            }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                        }
+                        .accessibilityLabel("Thread actions")
+                        .accessibilityIdentifier("threadActionsMenu")
+                    }
+                }
+            }
             .environment(\.sessionLinks, sessionLinks)
             .environment(\.openURL, OpenURLAction { url in
                 if let target = SessionLinks.sessionName(from: url) {
@@ -81,7 +103,7 @@ struct StartView: View {
 
     private var sessionLinks: [String: String] {
         Dictionary(
-            store.sessions.map { ($0.name, $0.title.isEmpty ? $0.name : $0.title) },
+            store.sessions.filter { !$0.isCoordinator }.map { ($0.name, $0.title.isEmpty ? $0.name : $0.title) },
             uniquingKeysWith: { a, _ in a }
         )
     }
@@ -190,6 +212,9 @@ struct StartView: View {
         starting = true
         failure = nil
         let chosenKind: String? = (past == nil && selectedKind != "claude") ? selectedKind : nil
+        let convChannelId = store.channels != nil
+            ? past.map { Channels.convChannelId($0, state: store.channels, workspace: dir) }
+            : nil
         Task {
             defer { starting = false }
             do {
@@ -197,7 +222,8 @@ struct StartView: View {
                     dir: dir,
                     kind: chosenKind,
                     resume: past?.sessionId,
-                    prompt: acceptsPrompt && !text.isEmpty ? text : nil
+                    prompt: acceptsPrompt && !text.isEmpty ? text : nil,
+                    channelId: convChannelId
                 )
                 if !acceptsPrompt && !text.isEmpty {
                     store.insert = DraftInsert(chat: name, text: text)
