@@ -829,7 +829,10 @@ struct ChannelView: View {
 
             if coordinatorEnabled {
                 HStack(spacing: 8) {
-                    Button(action: onShowCoordinatorModelSheet) {
+                    Button {
+                        hideKeyboard()
+                        onShowCoordinatorModelSheet()
+                    } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "cpu")
                                 .font(.caption2)

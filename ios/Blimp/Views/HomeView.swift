@@ -62,8 +62,10 @@ struct HomeView: View {
     @State private var away: Double?
     /// The chat on screen is a job opened from the assistant's jobs bar: its back arrow goes back to the assistant.
     @State private var fromAssistant = false
-    /// Active channel sheet presented from the top bar or thread context menus (replaced by Task 6 sheets).
+    /// Active channel sheet presented from the top bar, composer chip, or thread context menus.
     @State private var channelSheet: ChannelSheetKind?
+    /// Live thread waiting for `.endConfirmation` after `ActiveThreadsSheet` finishes dismissing.
+    @State private var pendingArchiveSession: Session?
 
     var body: some View {
         NavigationStack {
@@ -152,19 +154,9 @@ struct HomeView: View {
                 ContentUnavailableView("Can't reach the server", systemImage: "wifi.slash")
             }
         }
-        .sheet(item: $channelSheet) { kind in
+        .sheet(item: $channelSheet, onDismiss: presentPendingArchive) { kind in
             if let dir = store.dir {
-                ChannelSheetPlaceholder(
-                    kind: kind,
-                    dir: dir,
-                    channel: activeChannel(for: dir),
-                    earlier: earlier,
-                    actions: actions,
-                    onOpenSession: { show(.session($0)) },
-                    onOpenPast: { show(.past($0)) },
-                    onTogglePin: { togglePin($0, dir: dir) },
-                    onMoveThread: { item, targetChannelId in moveThread(item, dir: dir, to: targetChannelId) }
-                )
+                channelSheetContent(for: kind, dir: dir)
             }
         }
         .modifier(KeepsPlace(opened: $opened, drawer: drawer))
@@ -724,6 +716,7 @@ struct HomeView: View {
         openVisual.message = nil
         showSettings = false
         showFolders = false
+        pendingArchiveSession = nil
         channelSheet = nil
     }
 
@@ -995,6 +988,57 @@ struct HomeView: View {
         away = leftAt > 0 && Self.now() - leftAt >= InboxText.away ? leftAt : nil
     }
 
+    @ViewBuilder
+    private func channelSheetContent(for kind: ChannelSheetKind, dir: String) -> some View {
+        let channel = activeChannel(for: dir)
+        switch kind {
+        case .threads:
+            ActiveThreadsSheet(
+                dir: dir,
+                channel: channel,
+                earlier: earlier,
+                onOpenSession: { show(.session($0)) },
+                onArchive: { session in
+                    pendingArchiveSession = session
+                    channelSheet = nil
+                }
+            )
+        case .pins:
+            PinnedThreadsSheet(
+                dir: dir,
+                channel: channel,
+                earlier: earlier,
+                onOpenSession: { show(.session($0)) },
+                onOpenPast: { show(.past($0)) },
+                onUnpin: { togglePin($0, dir: dir) }
+            )
+        case .jobs:
+            ChannelJobsSheet(dir: dir, channel: channel)
+        case .moveThread(let item):
+            MoveChannelSheet(
+                dir: dir,
+                item: item,
+                onMove: { targetChannelId in
+                    moveThread(item, dir: dir, to: targetChannelId)
+                }
+            )
+        case .coordinatorModel:
+            CoordinatorModelSheet(
+                dir: dir,
+                channel: channel,
+                onSelect: { model in
+                    _ = try await store.setCoordinatorModel(channelId: channel.id, dir: dir, model: model)
+                }
+            )
+        }
+    }
+
+    private func presentPendingArchive() {
+        guard let session = pendingArchiveSession else { return }
+        pendingArchiveSession = nil
+        actions.pendingEnd = session
+    }
+
     private static func now() -> Double { Date().timeIntervalSince1970 * 1000 }
 }
 
@@ -1066,256 +1110,6 @@ private struct CoordinatorStatusPill: View {
         .background(.quaternary.opacity(0.6), in: Capsule())
         .lineLimit(1)
         .fixedSize()
-    }
-}
-
-// MARK: - Task 6 Placeholder Sheets
-
-private struct ChannelSheetPlaceholder: View {
-    let kind: ChannelSheetKind
-    let dir: String
-    let channel: Channel
-    let earlier: [Conversation]
-    let actions: RowActions
-    let onOpenSession: (String) -> Void
-    let onOpenPast: (Conversation) -> Void
-    let onTogglePin: (ChannelThreadItem) -> Void
-    let onMoveThread: (ChannelThreadItem, String) -> Void
-
-    @Environment(Store.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    @State private var modelError: String?
-    @State private var modelBusy = false
-
-    private var threads: [ChannelThreadItem] {
-        Channels.buildChannelThreads(
-            channelId: channel.id,
-            sessions: store.sessions,
-            conversations: earlier,
-            state: store.channels,
-            workspace: dir
-        )
-    }
-
-    var body: some View {
-        NavigationStack {
-            content
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button("Done") { dismiss() }
-                    }
-                }
-        }
-        .presentationDetents([.medium, .large])
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        switch kind {
-        case .threads:
-            threadsList
-        case .pins:
-            pinsList
-        case .jobs:
-            jobsList
-        case .moveThread(let item):
-            moveList(for: item)
-        case .coordinatorModel:
-            coordinatorModelList
-        }
-    }
-
-    private var threadsList: some View {
-        let active = threads.filter(\.isLive)
-        return List {
-            if active.isEmpty {
-                Text("No active threads in #\(channel.name).")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(active) { item in
-                    Button {
-                        if let s = item.session {
-                            dismiss()
-                            onOpenSession(s.name)
-                        }
-                    } label: {
-                        HStack {
-                            if let s = item.session { MarkView(mark: s.mark) }
-                            Text(item.title).lineLimit(1)
-                            Spacer()
-                            if let pill = item.session?.pill { PillBadge(pill: pill) }
-                        }
-                    }
-                    .foregroundStyle(.primary)
-                    .swipeActions(edge: .trailing) {
-                        if let s = item.session {
-                            Button("Archive", systemImage: "xmark.circle", role: .destructive) {
-                                actions.pendingEnd = s
-                                dismiss()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        .navigationTitle("Threads · #\(channel.name)")
-    }
-
-    private var pinsList: some View {
-        let pinned = threads.filter(\.pinned).sorted { a, b in
-            if a.isLive != b.isLive { return a.isLive }
-            return a.updatedAt > b.updatedAt
-        }
-        return List {
-            if pinned.isEmpty {
-                Text("No pinned threads in #\(channel.name) yet.")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(pinned) { item in
-                    Button {
-                        dismiss()
-                        switch item.kind {
-                        case .live(let s): onOpenSession(s.name)
-                        case .archived(let c): onOpenPast(c)
-                        }
-                    } label: {
-                        HStack {
-                            if let s = item.session {
-                                MarkView(mark: s.mark)
-                            } else {
-                                Text("Archived")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(.quaternary, in: Capsule())
-                            }
-                            Text(item.title).lineLimit(1)
-                            Spacer()
-                            if let pill = item.session?.pill ?? item.conversation?.pill {
-                                PillBadge(pill: pill)
-                            }
-                        }
-                    }
-                    .foregroundStyle(.primary)
-                    .swipeActions(edge: .trailing) {
-                        Button("Unpin", systemImage: "pin.slash") {
-                            onTogglePin(item)
-                        }
-                        .tint(.orange)
-                    }
-                }
-            }
-        }
-        .navigationTitle("Pinned · #\(channel.name)")
-    }
-
-    private var jobsList: some View {
-        let jobs = Channels.schedulesForChannel(store.schedules, workspace: dir, channelId: channel.id)
-        return List {
-            if jobs.isEmpty {
-                Text("No scheduled jobs in #\(channel.name) yet.")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(jobs) { job in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(job.name).font(.headline)
-                            Spacer()
-                            Text(job.enabled ? "Enabled" : "Paused")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text(Channels.formatScheduleSummary(job.schedule))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        .navigationTitle("Jobs · #\(channel.name)")
-    }
-
-    private func moveList(for item: ChannelThreadItem) -> some View {
-        let channels = Channels.channelsForWorkspace(store.channels, workspace: dir)
-        return List(channels) { target in
-            Button {
-                dismiss()
-                if target.id != item.channelId {
-                    onMoveThread(item, target.id)
-                }
-            } label: {
-                HStack {
-                    Text("#\(target.name)")
-                    Spacer()
-                    if target.id == item.channelId {
-                        Image(systemName: "checkmark")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .foregroundStyle(.primary)
-        }
-        .navigationTitle("Move Thread")
-    }
-
-    private var coordinatorModelList: some View {
-        let coordSession = Channels.findChannelCoordinator(store.sessions, workspace: dir, channelId: channel.id)
-        let activeModel = Channels.coordinatorModel(
-            for: store.channels,
-            workspace: dir,
-            channelId: channel.id,
-            liveSession: coordSession
-        )
-        let presets: [(label: String, value: String?)] = [
-            ("Claude (default)", nil),
-            ("Opus", "opus"),
-            ("Sonnet", "sonnet"),
-            ("Haiku", "haiku"),
-        ]
-        return List {
-            if let modelError {
-                Text(modelError)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-            }
-            ForEach(presets, id: \.label) { option in
-                let isSelected = option.value == nil
-                    ? activeModel == nil
-                    : activeModel?.lowercased() == option.value?.lowercased()
-                Button {
-                    guard !modelBusy else { return }
-                    modelBusy = true
-                    modelError = nil
-                    Task {
-                        defer { modelBusy = false }
-                        do {
-                            _ = try await store.setCoordinatorModel(
-                                channelId: channel.id,
-                                dir: dir,
-                                model: option.value
-                            )
-                            dismiss()
-                        } catch {
-                            modelError = Store.words(for: error)
-                        }
-                    }
-                } label: {
-                    HStack {
-                        Text(option.label)
-                        Spacer()
-                        if isSelected {
-                            Image(systemName: "checkmark")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                .disabled(modelBusy)
-                .foregroundStyle(.primary)
-            }
-        }
-        .navigationTitle("Coordinator Model")
     }
 }
 
