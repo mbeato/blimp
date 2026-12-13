@@ -31,9 +31,17 @@ export type ThreadBinding = {
   updatedAt: number;
 };
 
+export type CoordinatorMeta = {
+  workspace: string;
+  channelId: string;
+  model?: string;
+  updatedAt: number;
+};
+
 export type ChannelsStore = {
   workspaces: Record<string, WorkspaceChannels>;
   bindings: Record<string, ThreadBinding>;
+  coordinators?: Record<string, CoordinatorMeta>;
 };
 
 export type SessionObservation = {
@@ -55,6 +63,10 @@ export function isValidThreadKey(key: unknown): key is string {
   if (typeof key !== "string") return false;
   if (UUID_RE.test(key)) return true;
   return key.startsWith("name:") && isSafeName(key.slice(5));
+}
+
+export function isValidCoordinatorKey(key: unknown): key is string {
+  return typeof key === "string" && !FORBIDDEN_KEYS.has(key) && key.startsWith("coord-") && isSafeName(key);
 }
 
 export function normalizeChannelName(raw: unknown): string {
@@ -127,7 +139,29 @@ export function readChannels(file = channelsFile()): ChannelsStore {
         };
       }
     }
-    return { workspaces, bindings };
+    const coordinators: Record<string, CoordinatorMeta> = {};
+    if (raw.coordinators && typeof raw.coordinators === "object" && !Array.isArray(raw.coordinators)) {
+      for (const [key, m] of Object.entries(raw.coordinators as Record<string, any>)) {
+        if (FORBIDDEN_KEYS.has(key) || !isValidCoordinatorKey(key)) continue;
+        if (!m || typeof m !== "object" || Array.isArray(m)) continue;
+        if (typeof m.workspace !== "string" || !m.workspace) continue;
+        if (typeof m.channelId !== "string" || (m.channelId !== GENERAL_CHANNEL_ID && !CHANNEL_ID_RE.test(m.channelId))) {
+          continue;
+        }
+        if (typeof m.updatedAt !== "number" || !Number.isFinite(m.updatedAt)) continue;
+        coordinators[key] = {
+          workspace: m.workspace,
+          channelId: m.channelId,
+          ...(typeof m.model === "string" && m.model ? { model: m.model } : {}),
+          updatedAt: m.updatedAt,
+        };
+      }
+    }
+    return {
+      workspaces,
+      bindings,
+      ...(Object.keys(coordinators).length ? { coordinators } : {}),
+    };
   } catch {
     return emptyStore();
   }
@@ -141,9 +175,14 @@ export function saveChannels(store: ChannelsStore, file = channelsFile()): void 
     else regular.push(entry);
   }
   const keptRegular = regular.sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, MAX_NON_PINNED);
+  const coords =
+    store.coordinators && Object.keys(store.coordinators).length > 0
+      ? Object.fromEntries(Object.entries(store.coordinators).filter(([k]) => isValidCoordinatorKey(k)))
+      : undefined;
   const trimmed: ChannelsStore = {
     workspaces: store.workspaces,
     bindings: Object.fromEntries([...pinned, ...keptRegular]),
+    ...(coords && Object.keys(coords).length > 0 ? { coordinators: coords } : {}),
   };
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const tmp = `${file}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
@@ -257,7 +296,44 @@ export function deleteChannel(workspace: string, id: string, file = channelsFile
       b.channelId = GENERAL_CHANNEL_ID;
     }
   }
+  if (store.coordinators) {
+    for (const [k, m] of Object.entries(store.coordinators)) {
+      if (realDir(m.workspace) === ws && m.channelId === id) {
+        delete store.coordinators[k];
+      }
+    }
+    if (!Object.keys(store.coordinators).length) delete store.coordinators;
+  }
   saveChannels(store, file);
+}
+
+export function setCoordinatorMeta(coordName: string, meta: CoordinatorMeta, file = channelsFile()): CoordinatorMeta {
+  if (!isValidCoordinatorKey(coordName)) throw new HttpError(400, "invalid coordinator name");
+  if (!meta || typeof meta.workspace !== "string" || !meta.workspace) throw new HttpError(400, "workspace is required");
+  if (typeof meta.channelId !== "string" || (meta.channelId !== GENERAL_CHANNEL_ID && !CHANNEL_ID_RE.test(meta.channelId))) {
+    throw new HttpError(400, "invalid channelId");
+  }
+  const ws = realDir(meta.workspace);
+  const store = readChannels(file);
+  const next: CoordinatorMeta = {
+    workspace: ws,
+    channelId: meta.channelId,
+    ...(typeof meta.model === "string" && meta.model ? { model: meta.model } : {}),
+    updatedAt: typeof meta.updatedAt === "number" && Number.isFinite(meta.updatedAt) ? meta.updatedAt : Date.now(),
+  };
+  store.coordinators = { ...(store.coordinators ?? {}), [coordName]: next };
+  saveChannels(store, file);
+  return next;
+}
+
+export function removeCoordinatorMeta(coordName: string, file = channelsFile()): boolean {
+  if (!isValidCoordinatorKey(coordName)) return false;
+  const store = readChannels(file);
+  if (!store.coordinators || !Object.hasOwn(store.coordinators, coordName)) return false;
+  delete store.coordinators[coordName];
+  if (!Object.keys(store.coordinators).length) delete store.coordinators;
+  saveChannels(store, file);
+  return true;
 }
 
 export function bindThreadChannel(

@@ -96,7 +96,7 @@ export const CLAUDE_MD = `@blimp.md
 `;
 
 // Tools that send something as the user: connectors' send actions ask first, as the act commands do.
-const SEND_TOOLS = [
+export const SEND_TOOLS = [
   "mcp__claude_ai_Gmail__send_message",
   "mcp__claude_ai_Gmail__reply",
   "mcp__claude_ai_Gmail__forward",

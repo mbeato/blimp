@@ -26,6 +26,7 @@ import { type Git, type Job, sessionActivity } from "./activity";
 import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravityRootId, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
 import { channelsFile, promoteBindings, readChannels, resolveBinding, type SessionObservation } from "./channels";
+import { parseCoordinatorName, workspaceHash } from "./coordinator";
 import { type CodexSummary, codexAutoApproves, codexDir, codexFindSessionForCwd, codexSummary, codexTranscriptPath } from "./codex";
 import {
   type CodexPendingQuestion,
@@ -129,6 +130,8 @@ export type Session = ZmxSession & {
   channelId?: string;
   pinned?: true;
   segmentIds?: string[];
+  // On-demand channel coordinator (coordinator.ts); excluded from normal channel thread lists & bindings.
+  coordinator?: { workspace: string; channelId: string };
 };
 
 export type State = "working" | "waiting" | "done" | "unknown";
@@ -725,6 +728,7 @@ export function listSessions(
   const { kinds: custom, glm } = readKindsFile(kindsPath); // for the labels and pills, once per list
   const markers = readMarkers(markersPath);
   const threads = readThreads(threadsPath);
+  let chStore = readChannels(chFile);
   const rows: Session[] = parseZmxList(zmxOut).map((z) => {
     const info = readJson(join(dir, "sessions", `${z.pid}.json`));
     const hook = isSafeName(z.name) ? readJson(join(statusDir, `${z.name}.json`)) : {};
@@ -888,6 +892,19 @@ export function listSessions(
         ? savedTitle
         : rawTitle;
 
+    const coordMeta = chStore.coordinators && Object.hasOwn(chStore.coordinators, z.name) ? chStore.coordinators[z.name] : undefined;
+    const parsedCoord = !coordMeta ? parseCoordinatorName(z.name) : undefined;
+    const coordinator =
+      coordMeta || parsedCoord
+        ? {
+            workspace:
+              coordMeta?.workspace ??
+              Object.keys(chStore.workspaces).find((w) => workspaceHash(w) === parsedCoord!.wsHash) ??
+              realDir(listed),
+            channelId: coordMeta?.channelId ?? parsedCoord!.channelId,
+          }
+        : undefined;
+
     return {
       ...z,
       kind,
@@ -919,6 +936,7 @@ export function listSessions(
       ...handoffLinks(handoffs, z.name, z.created),
       ...(z.name === ASSISTANT && { assistant: true as const }),
       ...(isWorker(workers, z.name, z.created) && { worker: true as const }),
+      ...(coordinator && { coordinator }),
       ...(jobs[z.name] && { job: { reason: jobs[z.name].reason, at: jobs[z.name].at } }),
       ...(run && runFields(run)),
       ...(limit && { limit }),
@@ -935,6 +953,7 @@ export function listSessions(
   const enriched = work ? withPings(withSiblings(withWork(rows))) : rows;
   const obs: SessionObservation[] = [];
   for (const s of enriched) {
+    if (s.coordinator) continue;
     const main = s.work?.main ?? linkedWorktreeMain(s.git?.cwd ?? s.dir);
     const dirReal = realDir(s.dir);
     const ws = main ? realDir(main) : dirReal;
@@ -943,13 +962,15 @@ export function listSessions(
     if (segIds.length) s.segmentIds = segIds;
     if (s.sessionId) obs.push({ workspace: ws, name: s.name, sessionId: s.sessionId, ...(segIds.length && { segmentIds: segIds }) });
   }
+  let promoted = false;
   if (obs.length) {
     try {
-      promoteBindings(obs, chFile);
+      promoted = promoteBindings(obs, chFile);
     } catch {}
   }
-  const chStore = readChannels(chFile);
+  if (promoted) chStore = readChannels(chFile);
   for (const s of enriched) {
+    if (s.coordinator) continue;
     const ws = s.workspaceDir ?? realDir(s.dir);
     const nameKey = isSafeName(s.name) ? `name:${s.name}` : undefined;
     const b = resolveBinding(chStore, ws, [s.sessionId, nameKey, ...(s.segmentIds ?? [])]);
