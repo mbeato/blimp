@@ -388,13 +388,33 @@ describe("blimpd integration set validation errors", () => {
       ["set", "m8", "--command", "node", "--env-stdin", ""],
       ["set", "m9", "--command", "node", "--env-stdin", "A=B"],
       ["set", "m10", "--command", "node", "--remove-env", ""],
-      // same-key conflicts
+      // same-key conflicts (including case-insensitive HTTP headers)
       ["set", "k1", "--url", "https://a.test", "--header", "X-Key=1", "--header-stdin", "X-Key"],
+      ["set", "k1b", "--url", "https://a.test", "--header", "X-Key=1", "--header-stdin", "x-key"],
       ["set", "k2", "--url", "https://a.test", "--header", "X-Key=1", "--remove-header", "X-Key"],
+      ["set", "k2b", "--url", "https://a.test", "--header", "X-Key=1", "--remove-header", "x-key"],
       ["set", "k3", "--url", "https://a.test", "--header-stdin", "X-Key", "--remove-header", "X-Key"],
+      ["set", "k3b", "--url", "https://a.test", "--header-stdin", "X-Key", "--remove-header", "x-key"],
       ["set", "k4", "--command", "node", "--env", "API_KEY=1", "--env-stdin", "API_KEY"],
       ["set", "k5", "--command", "node", "--env", "API_KEY=1", "--remove-env", "API_KEY"],
       ["set", "k6", "--command", "node", "--env-stdin", "API_KEY", "--remove-env", "API_KEY"],
+      // malformed --remove-header / --remove-env & flag-swallowing
+      ["set", "r1", "--url", "https://a.test", "--remove-header", "X-Key=old", "--bearer-stdin"],
+      ["set", "r2", "--url", "https://a.test", "--remove-header", "--disabled", "--bearer-stdin"],
+      ["set", "r3", "--url", "https://a.test", "--header-stdin", "--test"],
+      ["set", "r4", "--command", "node", "--remove-env", "API_KEY=old", "--env-stdin", "K"],
+      ["set", "r5", "--command", "node", "--remove-env", "--disabled", "--env-stdin", "K"],
+      ["set", "r6", "--command", "node", "--env-stdin", "--disabled"],
+      // pre-stdin URL, bearer, header/command/arg/env value validation
+      ["set", "v1", "--url", "http://example.com/mcp", "--bearer-stdin"],
+      ["set", "v2", "--url", "not-a-url", "--bearer-stdin"],
+      ["set", "v3", "--url", "https://a.test", "--bearer", "", "--header-stdin", "x-k"],
+      ["set", "v4", "--url", "https://a.test", "--bearer", "   ", "--header-stdin", "x-k"],
+      ["set", "v5", "--url", "https://a.test", "--bearer", "a\nb", "--header-stdin", "x-k"],
+      ["set", "v6", "--url", "https://a.test", "--header", "X-A=a\nb", "--bearer-stdin"],
+      ["set", "v7", "--command", "node\nid", "--env-stdin", "K"],
+      ["set", "v8", "--command", "node", "--arg", "bad\0arg", "--env-stdin", "K"],
+      ["set", "v9", "--command", "node", "--env", "A=bad\0val", "--env-stdin", "K"],
       // unknown flags, extra positional args, missing values
       ["set", "u1", "--url", "https://a.test", "--unknown", "--bearer-stdin"],
       ["set", "u2", "--url", "https://a.test", "--json=true"],
@@ -405,8 +425,10 @@ describe("blimpd integration set validation errors", () => {
       // prototype keys
       ["set", "p1", "--url", "https://a.test", "--header", "__proto__=polluted", "--bearer-stdin"],
       ["set", "p2", "--url", "https://a.test", "--header-stdin", "__proto__"],
-      ["set", "p3", "--command", "node", "--env", "__proto__=polluted", "--env-stdin", "OK"],
-      ["set", "p4", "--command", "node", "--env-stdin", "__proto__"],
+      ["set", "p3", "--url", "https://a.test", "--remove-header", "__proto__", "--bearer-stdin"],
+      ["set", "p4", "--command", "node", "--env", "__proto__=polluted", "--env-stdin", "OK"],
+      ["set", "p5", "--command", "node", "--env-stdin", "__proto__"],
+      ["set", "p6", "--command", "node", "--remove-env", "__proto__", "--env-stdin", "OK"],
     ];
 
     for (const argv of cases) {
@@ -418,8 +440,8 @@ describe("blimpd integration set validation errors", () => {
     }
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
 
-    // Empty stdin ("" and "\n" and "\r\n") fails without saving or syncing
-    for (const emptyStdin of ["", "\n", "\r\n"]) {
+    // Empty / whitespace-only bearer stdin fails without saving or syncing
+    for (const emptyStdin of ["", "\n", "\r\n", "   \n"]) {
       const r = await invoke((o) => runIntegration(["set", "empty-in", "--url", "https://a.test", "--bearer-stdin"], o), {
         file,
         home,
@@ -431,6 +453,133 @@ describe("blimpd integration set validation errors", () => {
       expect(r.syncCalls).toEqual([]);
       expect(getIntegration("empty-in", file)).toBeUndefined();
     }
+  });
+
+  test("never leaks secrets to stderr on bad flags, curl-style headers, or misplaced positional tokens", async () => {
+    const { file, home } = freshDir();
+    const leakCases: Array<{ argv: string[]; secret: string }> = [
+      { argv: ["set", "s1", "--url", "https://a.test", "--bearer-stdin=sk-live-secret-1"], secret: "sk-live-secret-1" },
+      { argv: ["set", "s2", "--url", "https://a.test", "--token=sk-live-secret-2"], secret: "sk-live-secret-2" },
+      { argv: ["set", "s3", "--url", "https://a.test", "--header", "Authorization: Bearer dG9rZW4="], secret: "dG9rZW4" },
+      { argv: ["set", "s4", "--url", "https://a.test", "--header-stdin", "Authorization: Bearer sk-live-secret-4"], secret: "sk-live-secret-4" },
+      { argv: ["set", "s5", "--url", "https://a.test", "--bearer-stdin", "sk-live-secret-5"], secret: "sk-live-secret-5" },
+    ];
+    for (const { argv, secret } of leakCases) {
+      const r = await invoke((o) => runIntegration(argv, o), { file, home, stdin: "unused\n" });
+      expect(r.code).toBe(1);
+      expect(r.stdinCalls).toBe(0);
+      expect(r.err).not.toContain(secret);
+      expect(r.out).not.toContain(secret);
+    }
+  });
+
+  test("case-insensitive HTTP headers, multi-line stdin, kind switching, and store-vs-sync error reporting", async () => {
+    const { file, home } = freshDir();
+
+    // Case-insensitive dedupe within one invocation, replacement across updates, and removal
+    const h1 = await invoke(
+      (o) => runIntegration(["set", "ci", "--url", "https://a.test", "--header", "X-Api-Key=first", "--header", "x-api-key=second"], o),
+      { file, home },
+    );
+    expect(h1.code).toBe(0);
+    expect(getIntegration("ci", file)).toMatchObject({ headers: { "x-api-key": "second" } });
+
+    const h2 = await invoke((o) => runIntegration(["set", "ci", "--header-stdin", "X-API-KEY"], o), {
+      file,
+      home,
+      stdin: "third\n",
+    });
+    expect(h2.code).toBe(0);
+    const rec2 = getIntegration("ci", file);
+    expect(rec2?.kind === "http" ? rec2.headers : undefined).toEqual({ "X-API-KEY": "third" });
+
+    const h3 = await invoke((o) => runIntegration(["set", "ci", "--remove-header", "x-api-key"], o), { file, home });
+    expect(h3.code).toBe(0);
+    const rec3 = getIntegration("ci", file);
+    expect(rec3?.kind === "http" ? rec3.headers : undefined).toBeUndefined();
+
+    // Multi-line stdin: allowed for --env-stdin, rejected for --bearer-stdin and --header-stdin
+    const mlEnv = await invoke((o) => runIntegration(["set", "pem", "--command", "node", "--env-stdin", "CERT"], o), {
+      file,
+      home,
+      stdin: "line1\nline2\n",
+    });
+    expect(mlEnv.code).toBe(0);
+    expect(getIntegration("pem", file)).toMatchObject({ env: { CERT: "line1\nline2" } });
+
+    const mlBearer = await invoke((o) => runIntegration(["set", "mlb", "--url", "https://a.test", "--bearer-stdin"], o), {
+      file,
+      home,
+      stdin: "tok1\ntok2\n",
+    });
+    expect(mlBearer.code).toBe(1);
+    expect(getIntegration("mlb", file)).toBeUndefined();
+
+    const mlHdr = await invoke((o) => runIntegration(["set", "mlh", "--url", "https://a.test", "--header-stdin", "X-Key"], o), {
+      file,
+      home,
+      stdin: "val1\nval2\n",
+    });
+    expect(mlHdr.code).toBe(1);
+    expect(getIntegration("mlh", file)).toBeUndefined();
+
+    // Kind switching preserves enabled state and clears previous kind's secrets
+    saveIntegration(
+      "morph",
+      { kind: "http", enabled: false, url: "https://a.test", bearerToken: "old-tok", headers: { "X-Old": "1" } },
+      file,
+    );
+    const toStdio = await invoke((o) => runIntegration(["set", "morph", "--command", "node", "--arg", "srv.js"], o), { file, home });
+    expect(toStdio.code).toBe(0);
+    expect(getIntegration("morph", file)).toMatchObject({ kind: "stdio", enabled: false, command: "node", args: ["srv.js"] });
+
+    const toHttp = await invoke((o) => runIntegration(["set", "morph", "--url", "https://b.test"], o), { file, home });
+    expect(toHttp.code).toBe(0);
+    const recHttp = getIntegration("morph", file);
+    expect(recHttp).toMatchObject({ kind: "http", enabled: false, url: "https://b.test" });
+    expect(recHttp?.kind === "http" ? recHttp.bearerToken : undefined).toBeUndefined();
+    expect(recHttp?.kind === "http" ? recHttp.headers : undefined).toBeUndefined();
+
+    // Separate store commit vs sync failure reporting
+    const failingSync = () => {
+      throw new Error("disk full");
+    };
+    const out: string[] = [];
+    const err: string[] = [];
+    const syncFailSet = await runIntegration(["set", "sf", "--url", "https://sf.test"], {
+      file,
+      home,
+      sync: failingSync,
+      out: (s) => out.push(s),
+      err: (s) => err.push(s),
+    });
+    expect(syncFailSet).toBe(1);
+    expect(err.join("\n")).toContain('saved "sf", but failed to sync harness configs: disk full');
+    expect(getIntegration("sf", file)).toMatchObject({ url: "https://sf.test" });
+
+    err.length = 0;
+    const syncFailDis = await runIntegration(["disable", "sf"], {
+      file,
+      home,
+      sync: failingSync,
+      out: (s) => out.push(s),
+      err: (s) => err.push(s),
+    });
+    expect(syncFailDis).toBe(1);
+    expect(err.join("\n")).toContain('disabled "sf", but failed to sync harness configs: disk full');
+    expect(getIntegration("sf", file)?.enabled).toBe(false);
+
+    err.length = 0;
+    const syncFailRem = await runIntegration(["remove", "sf"], {
+      file,
+      home,
+      sync: failingSync,
+      out: (s) => out.push(s),
+      err: (s) => err.push(s),
+    });
+    expect(syncFailRem).toBe(1);
+    expect(err.join("\n")).toContain('removed "sf", but failed to sync harness configs: disk full');
+    expect(getIntegration("sf", file)).toBeUndefined();
   });
 });
 

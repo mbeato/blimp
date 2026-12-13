@@ -3,7 +3,7 @@
 // harness configs via integrations/sync.ts, and never prints bearer tokens, header values, or env values.
 
 import { type IntegrationTestResult, testIntegration } from "./bridge";
-import { checkIntegrationId, getIntegration, type IntegrationInput, type IntegrationView, listIntegrations, removeIntegration, saveIntegration, toggleIntegration } from "./store";
+import { checkIntegrationId, getIntegration, type IntegrationInput, type IntegrationView, listIntegrations, removeIntegration, saveIntegration, toggleIntegration, validateUrl } from "./store";
 import { syncIntegrations } from "./sync";
 
 export type IntegrationCliOptions = {
@@ -72,7 +72,7 @@ stdio options (for set):
   --remove-env <NAME>       remove a private env var (repeatable)
 
 examples:
-  blimpd integration set linear --url https://mcp.linear.app/mcp --bearer-stdin --test
+  printf '%s\\n' "$TOKEN" | blimpd integration set linear --url https://mcp.linear.app/mcp --bearer-stdin --test
   printf '%s\\n' "$KEY" | blimpd integration set api --url https://mcp.example.com/mcp --header-stdin x-api-key
   blimpd integration set fs --command npx --arg -y --arg @modelcontextprotocol/server-filesystem --arg /tmp
   blimpd integrations --json
@@ -142,14 +142,24 @@ function splitKeyValue(raw: string, flag: string, kind: "header" | "env"): { nam
   const idx = raw.indexOf("=");
   if (idx <= 0) return { error: `blimpd integration: ${flag} expects NAME=VALUE` };
   const name = raw.slice(0, idx);
-  if (!isValidKeyName(name, kind)) return { error: `blimpd integration: invalid ${kind} name "${name}"` };
+  if (!isValidKeyName(name, kind)) return { error: `blimpd integration: invalid ${kind} name for ${flag}` };
   return { name, value: raw.slice(idx + 1) };
 }
 
-function validateStdinName(raw: string, flag: string, kind: "header" | "env"): string | { error: string } {
+function validateKeyName(raw: string, flag: string, kind: "header" | "env"): string | { error: string } {
   if (!raw || raw.includes("=")) return { error: `blimpd integration: ${flag} requires a non-empty name without "="` };
-  if (!isValidKeyName(raw, kind)) return { error: `blimpd integration: invalid ${kind} name "${raw}"` };
+  if (!isValidKeyName(raw, kind)) return { error: `blimpd integration: invalid ${kind} name for ${flag}` };
   return raw;
+}
+
+function setHeaderCaseInsensitive(headers: Map<string, string>, name: string, value: string) {
+  const lower = name.toLowerCase();
+  for (const existingKey of headers.keys()) {
+    if (existingKey !== name && existingKey.toLowerCase() === lower) {
+      headers.delete(existingKey);
+    }
+  }
+  headers.set(name, value);
 }
 
 function resolveKeyValueConflict(
@@ -158,16 +168,36 @@ function resolveKeyValueConflict(
   stdinName: string | undefined,
   removals: Set<string>,
 ): string | undefined {
-  if (stdinName !== undefined && entries.has(stdinName)) {
+  const norm = (k: string) => (kind === "header" ? k.toLowerCase() : k);
+  const entryNorms = new Map<string, string>();
+  for (const key of entries.keys()) entryNorms.set(norm(key), key);
+  const removalNorms = new Set<string>();
+  for (const key of removals) removalNorms.add(norm(key));
+
+  if (stdinName !== undefined && entryNorms.has(norm(stdinName))) {
     return `cannot pass both --${kind} and --${kind}-stdin for "${stdinName}"`;
   }
-  if (stdinName !== undefined && removals.has(stdinName)) {
+  if (stdinName !== undefined && removalNorms.has(norm(stdinName))) {
     return `cannot both set and remove ${kind} "${stdinName}"`;
   }
-  for (const key of entries.keys()) {
-    if (removals.has(key)) return `cannot both set and remove ${kind} "${key}"`;
+  for (const [n, key] of entryNorms) {
+    if (removalNorms.has(n)) return `cannot both set and remove ${kind} "${key}"`;
   }
   return undefined;
+}
+
+function runSync(
+  syncFn: NonNullable<IntegrationCliOptions["sync"]>,
+  opts: IntegrationCliOptions | undefined,
+  action: string,
+  id: string,
+): string | undefined {
+  try {
+    syncFn({ file: opts?.file, home: opts?.home });
+    return undefined;
+  } catch (e) {
+    return `blimpd: ${action} "${id}", but failed to sync harness configs: ${(e as Error).message}`;
+  }
 }
 
 function runList(args: string[], opts: IntegrationCliOptions | undefined, usage: string): number {
@@ -242,20 +272,28 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
   for (let i = 0; i < flagArgs.length; i++) {
     const tok = flagArgs[i];
     if (!tok.startsWith("-")) {
-      return fail(`blimpd integration: unexpected argument ${tok}`);
+      return fail('blimpd integration: unexpected positional argument (options must start with "-")');
     }
     const eq = tok.indexOf("=");
     const flag = eq >= 0 ? tok.slice(0, eq) : tok;
     let val: string | undefined;
 
     if (eq >= 0) {
-      if (!VALUE_FLAGS.has(flag)) return fail(`blimpd integration: unknown option ${tok}`);
+      if (!VALUE_FLAGS.has(flag)) {
+        return fail(BOOL_FLAGS.has(flag) ? `blimpd integration: ${flag} does not take a value` : `blimpd integration: unknown option ${flag}`);
+      }
       val = tok.slice(eq + 1);
     } else if (VALUE_FLAGS.has(flag)) {
       if (i + 1 >= flagArgs.length) return fail(`blimpd integration: missing value for ${flag}`);
       val = flagArgs[++i];
+      if (
+        (flag === "--header-stdin" || flag === "--remove-header" || flag === "--env-stdin" || flag === "--remove-env") &&
+        (VALUE_FLAGS.has(val) || BOOL_FLAGS.has(val))
+      ) {
+        return fail(`blimpd integration: missing value for ${flag}`);
+      }
     } else if (!BOOL_FLAGS.has(flag)) {
-      return fail(`blimpd integration: unknown option ${tok}`);
+      return fail(`blimpd integration: unknown option ${flag}`);
     }
 
     switch (flag) {
@@ -266,11 +304,11 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
       case "--header": {
         const kv = splitKeyValue(val!, "--header", "header");
         if ("error" in kv) return fail(kv.error);
-        headers.set(kv.name, kv.value);
+        setHeaderCaseInsensitive(headers, kv.name, kv.value);
         break;
       }
       case "--header-stdin": {
-        const name = validateStdinName(val!, "--header-stdin", "header");
+        const name = validateKeyName(val!, "--header-stdin", "header");
         if (typeof name !== "string") return fail(name.error);
         headerStdin = name;
         stdinFlags++;
@@ -287,10 +325,12 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
       case "--clear-bearer":
         clearBearer = true;
         break;
-      case "--remove-header":
-        if (!val) return fail("blimpd integration: --remove-header requires a non-empty name");
-        removeHeaders.add(val);
+      case "--remove-header": {
+        const name = validateKeyName(val!, "--remove-header", "header");
+        if (typeof name !== "string") return fail(name.error);
+        removeHeaders.add(name);
         break;
+      }
       case "--command":
         if (command !== undefined) return fail("blimpd integration: duplicate --command");
         command = val!;
@@ -309,16 +349,18 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
         break;
       }
       case "--env-stdin": {
-        const name = validateStdinName(val!, "--env-stdin", "env");
+        const name = validateKeyName(val!, "--env-stdin", "env");
         if (typeof name !== "string") return fail(name.error);
         envStdin = name;
         stdinFlags++;
         break;
       }
-      case "--remove-env":
-        if (!val) return fail("blimpd integration: --remove-env requires a non-empty name");
-        removeEnv.add(val);
+      case "--remove-env": {
+        const name = validateKeyName(val!, "--remove-env", "env");
+        if (typeof name !== "string") return fail(name.error);
+        removeEnv.add(name);
         break;
+      }
       case "--enabled":
         enabledFlag = true;
         break;
@@ -350,8 +392,30 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
   const envConflict = resolveKeyValueConflict("env", env, envStdin, removeEnv);
   if (envConflict) return fail(`blimpd integration: ${envConflict}`);
 
-  if (url !== undefined && !url.trim()) return fail("blimpd: url is required");
-  if (command !== undefined && !command.trim()) return fail("blimpd: command is required");
+  if (url !== undefined) {
+    try {
+      url = validateUrl(url);
+    } catch (e) {
+      return fail(`blimpd: ${(e as Error).message}`);
+    }
+  }
+  if (bearer !== undefined) {
+    if (!bearer.trim()) return fail("blimpd integration: --bearer cannot be empty (use --clear-bearer to remove it)");
+    if (/[\0\r\n]/.test(bearer)) return fail("blimpd: bearerToken must be a single-line string");
+  }
+  for (const [k, v] of headers) {
+    if (/[\0\r\n]/.test(v)) return fail(`blimpd: invalid value for header "${k}"`);
+  }
+  if (command !== undefined) {
+    if (/[\0\r\n]/.test(command)) return fail("blimpd: command must be a single-line string");
+    if (!command.trim()) return fail("blimpd: command is required");
+  }
+  for (const a of argsList) {
+    if (a.includes("\0")) return fail("blimpd: args must be an array of strings");
+  }
+  for (const [k, v] of env) {
+    if (v.includes("\0")) return fail(`blimpd: invalid value for env "${k}"`);
+  }
 
   const enabled = enabledFlag ? true : disabledFlag ? false : undefined;
   let existing: ReturnType<typeof getIntegration>;
@@ -402,10 +466,28 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
       return fail(`blimpd: ${(e as Error).message}`);
     }
     const secret = raw.replace(/\r?\n$/, "");
-    if (secret === "") return fail("blimpd integration: stdin was empty");
+    if (secret === "" || (bearerStdin && !secret.trim())) return fail("blimpd integration: stdin was empty");
     if (bearerStdin) bearer = secret;
-    else if (headerStdin !== undefined) headers.set(headerStdin, secret);
+    else if (headerStdin !== undefined) setHeaderCaseInsensitive(headers, headerStdin, secret);
     else if (envStdin !== undefined) env.set(envStdin, secret);
+  }
+
+  // Case-insensitive HTTP header replacement/removal against previously saved headers so
+  // changing casing (e.g. X-Api-Key -> x-api-key) never leaves duplicate headers on the wire.
+  if (kind === "http" && existing?.kind === "http" && existing.headers) {
+    const existingKeys = Object.keys(existing.headers);
+    for (const newKey of headers.keys()) {
+      const lower = newKey.toLowerCase();
+      for (const oldKey of existingKeys) {
+        if (oldKey !== newKey && oldKey.toLowerCase() === lower) removeHeaders.add(oldKey);
+      }
+    }
+    for (const remKey of [...removeHeaders]) {
+      const lower = remKey.toLowerCase();
+      for (const oldKey of existingKeys) {
+        if (oldKey.toLowerCase() === lower) removeHeaders.add(oldKey);
+      }
+    }
   }
 
   const input: IntegrationInput =
@@ -431,10 +513,11 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
   let view: IntegrationView;
   try {
     view = saveIntegration(validId, input, opts?.file);
-    (opts?.sync ?? syncIntegrations)({ file: opts?.file, home: opts?.home });
   } catch (e) {
     return fail(`blimpd: ${(e as Error).message}`);
   }
+  const syncErr = runSync(opts?.sync ?? syncIntegrations, opts, "saved", view.id);
+  if (syncErr) return fail(syncErr);
 
   if (!runTest) {
     if (json) {
@@ -491,16 +574,22 @@ export async function runIntegration(args: string[], opts?: IntegrationCliOption
       err(parsed.error);
       return 1;
     }
+    let view: IntegrationView;
     try {
-      const view = toggleIntegration(parsed.id, sub === "enable", opts?.file);
-      (opts?.sync ?? syncIntegrations)({ file: opts?.file, home: opts?.home });
-      if (parsed.json) out(JSON.stringify(view, null, 2));
-      else out(`${sub === "enable" ? "enabled" : "disabled"} ${formatView(view)}`);
-      return 0;
+      view = toggleIntegration(parsed.id, sub === "enable", opts?.file);
     } catch (e) {
       err(`blimpd: ${(e as Error).message}`);
       return 1;
     }
+    const action = sub === "enable" ? "enabled" : "disabled";
+    const syncErr = runSync(opts?.sync ?? syncIntegrations, opts, action, view.id);
+    if (syncErr) {
+      err(syncErr);
+      return 1;
+    }
+    if (parsed.json) out(JSON.stringify(view, null, 2));
+    else out(`${action} ${formatView(view)}`);
+    return 0;
   }
   if (sub === "test") {
     const parsed = parseIdAndJson(rest, "usage: blimpd integration test <id> [--json]");
@@ -534,14 +623,18 @@ export async function runIntegration(args: string[], opts?: IntegrationCliOption
     }
     try {
       removeIntegration(parsed.id, opts?.file);
-      (opts?.sync ?? syncIntegrations)({ file: opts?.file, home: opts?.home });
-      if (parsed.json) out(JSON.stringify({ removed: parsed.id }, null, 2));
-      else out(`removed ${parsed.id}`);
-      return 0;
     } catch (e) {
       err(`blimpd: ${(e as Error).message}`);
       return 1;
     }
+    const syncErr = runSync(opts?.sync ?? syncIntegrations, opts, "removed", parsed.id);
+    if (syncErr) {
+      err(syncErr);
+      return 1;
+    }
+    if (parsed.json) out(JSON.stringify({ removed: parsed.id }, null, 2));
+    else out(`removed ${parsed.id}`);
+    return 0;
   }
 
   err(`blimpd integration: unknown command "${sub}"\n${HELP}`);
