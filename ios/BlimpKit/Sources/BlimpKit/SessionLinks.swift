@@ -18,7 +18,8 @@ public enum SessionLinks {
     // RFC 3986 unreserved characters so "/", "?", "#", "%", and whitespace always percent-encode cleanly.
     private static let allowedChars: CharacterSet = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
 
-    /// Finds every whole-word occurrence of any session name (length >= 4) in `text`, longest-first at each position.
+    /// Finds every whole-word occurrence of any session name (length >= 4) in `text`, longest-first at each position,
+    /// consuming an optional leading `^` into `SessionMatch.range`.
     /// Excludes names embedded in identifiers or file paths (`atlas-web.ts`, `path/atlas-web`, `.atlas-web`) while
     /// still matching a name followed by sentence punctuation (`atlas-web.`).
     public static func find(in text: String, names: [String]) -> [SessionMatch] {
@@ -50,7 +51,13 @@ public enum SessionLinks {
                 i = text.index(after: i)
                 continue
             }
-            if !isValidBefore(in: text, at: i) {
+            let matchStart: String.Index
+            if i > text.startIndex, text[text.index(before: i)] == "^" {
+                matchStart = text.index(before: i)
+            } else {
+                matchStart = i
+            }
+            if !isValidBefore(in: text, at: matchStart) {
                 i = text.index(after: i)
                 continue
             }
@@ -60,7 +67,7 @@ public enum SessionLinks {
                    let end = text.index(i, offsetBy: name.count, limitedBy: text.endIndex),
                    text[i..<end] == name,
                    isValidAfter(in: text, at: end) {
-                    out.append(SessionMatch(range: i..<end, name: name))
+                    out.append(SessionMatch(range: matchStart..<end, name: name))
                     i = end
                     matched = true
                     break

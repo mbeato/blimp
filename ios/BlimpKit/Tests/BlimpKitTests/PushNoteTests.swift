@@ -57,3 +57,55 @@ private func choice(_ pick: Int, _ label: String) -> [String: Any] { ["pick": pi
         #expect(note?.no == nil)
     }
 }
+
+@Test func coordinatorPushCarriesWorkspaceAndChannelId() {
+    let note = PushNote([
+        "session": "coord-abc123def456-ch_12345678",
+        "kind": "ask",
+        "workspace": "/w/repo",
+        "channelId": "ch_12345678",
+    ])
+    #expect(note?.session == "coord-abc123def456-ch_12345678")
+    #expect(note?.kind == .ask)
+    #expect(note?.workspace == "/w/repo")
+    #expect(note?.channelId == "ch_12345678")
+    #expect(note?.postId == nil)
+
+    let emptyMeta = PushNote([
+        "session": "s1",
+        "kind": "finish",
+        "workspace": "",
+        "channelId": "",
+    ])
+    #expect(emptyMeta?.session == "s1")
+    #expect(emptyMeta?.workspace == nil)
+    #expect(emptyMeta?.channelId == nil)
+}
+
+@Test func botPushDecodesWorkspaceChannelAndPostIdWithoutSession() {
+    let note = PushNote([
+        "kind": "bot",
+        "workspace": "/w/repo",
+        "channelId": "ch_12345678",
+        "postId": "post_deadbeef",
+    ])
+    #expect(note?.kind == .bot)
+    #expect(note?.session == nil)
+    #expect(note?.workspace == "/w/repo")
+    #expect(note?.channelId == "ch_12345678")
+    #expect(note?.postId == "post_deadbeef")
+    #expect(note?.at == nil && note?.yes == nil && note?.no == nil)
+
+    let withoutPost = PushNote([
+        "kind": "bot",
+        "workspace": "/w/repo",
+        "channelId": "general",
+    ])
+    #expect(withoutPost?.kind == .bot)
+    #expect(withoutPost?.postId == nil)
+
+    #expect(PushNote(["kind": "bot", "workspace": "/w/repo"]) == nil)
+    #expect(PushNote(["kind": "bot", "channelId": "general"]) == nil)
+    #expect(PushNote(["kind": "bot", "workspace": "", "channelId": "general"]) == nil)
+    #expect(PushNote(["kind": "bot", "workspace": "/w/repo", "channelId": ""]) == nil)
+}

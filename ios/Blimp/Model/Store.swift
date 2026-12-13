@@ -102,7 +102,7 @@ final class Store {
                     self.feedUnseen = unseen
                 case .assistant(let on):
                     self.assistantOn = on
-                case .other:
+                case .channels, .schedules, .botPosts, .other:
                     break
                 }
             },

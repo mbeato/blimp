@@ -21,6 +21,12 @@ import Testing
     let bareKindJSON = #"{"id":"shell","label":"Shell","available":true}"#
     let bareKind = try JSONDecoder().decode(SessionKind.self, from: Data(bareKindJSON.utf8))
     #expect(bareKind == SessionKind(id: "shell", label: "Shell", available: true, note: nil))
+    #expect(bareKind.harness == nil)
+
+    let customKindJSON = #"{"id":"my-claude","label":"My Claude","available":true,"harness":"claude"}"#
+    let customKind = try JSONDecoder().decode(SessionKind.self, from: Data(customKindJSON.utf8))
+    #expect(customKind.harness == "claude")
+    #expect(customKind == SessionKind(id: "my-claude", label: "My Claude", available: true, note: nil, harness: "claude"))
 }
 
 @Test func sessionDecodesMarkerLenientlyAndComputesMarkerKey() throws {
@@ -84,6 +90,17 @@ import Testing
     // Existing memberwise call sites remain intact
     let constructed = Conversation(sessionId: "conv-4", title: "Built", updatedAt: 3000, unread: false)
     #expect(constructed.harness == nil && constructed.marker == nil)
+
+    let channelConvJSON = """
+    {"sessionId":"conv-5","title":"Channel thread","updatedAt":5000,"createdAt":1000,
+     "channelId":"ch_12345678","pinned":true,"replyCount":12,"openingPrompt":"Fix auth flow"}
+    """
+    let channelConv = try JSONDecoder().decode(Conversation.self, from: Data(channelConvJSON.utf8))
+    #expect(channelConv.channelId == "ch_12345678")
+    #expect(channelConv.pinned == true)
+    #expect(channelConv.createdAt == 1000)
+    #expect(channelConv.replyCount == 12)
+    #expect(channelConv.openingPrompt == "Fix auth flow")
 }
 
 // MARK: - CodeHighlight
@@ -256,6 +273,26 @@ private func assertValidTokens(_ code: String, language: String) -> [CodeToken] 
 
     // Short names (< 4 chars) are ignored
     #expect(SessionLinks.find(in: "api foo bar", names: ["api", "foo", "bar"]).isEmpty)
+}
+
+@Test func sessionLinksConsumesOptionalLeadingCaretWhileRespectingBoundaries() {
+    let text = "see ^blimp-1 and blimp-2"
+    let matches = SessionLinks.find(in: text, names: ["blimp-1", "blimp-2"])
+    #expect(matches.map(\.name) == ["blimp-1", "blimp-2"])
+    #expect(matches.map { String(text[$0.range]) } == ["^blimp-1", "blimp-2"])
+
+    let longestText = "^atlas-web and ^atlas"
+    let longestMatches = SessionLinks.find(in: longestText, names: ["atlas", "atlas-web"])
+    #expect(longestMatches.map(\.name) == ["atlas-web", "atlas"])
+    #expect(longestMatches.map { String(longestText[$0.range]) } == ["^atlas-web", "^atlas"])
+
+    let punctText = "(^blimp-1), then ^blimp-1."
+    let punctMatches = SessionLinks.find(in: punctText, names: ["blimp-1"])
+    #expect(punctMatches.map(\.name) == ["blimp-1", "blimp-1"])
+    #expect(punctMatches.map { String(punctText[$0.range]) } == ["^blimp-1", "^blimp-1"])
+
+    let invalid = "foo^blimp-1 .^blimp-1 ^blimp-1.ts ^blimp-1-extra"
+    #expect(SessionLinks.find(in: invalid, names: ["blimp-1"]).isEmpty)
 }
 
 @Test func sessionLinksUrlAndSessionNameRoundTrip() throws {

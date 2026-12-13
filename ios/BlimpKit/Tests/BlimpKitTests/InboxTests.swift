@@ -161,3 +161,48 @@ private func waits(_ name: String, dir: String, since: Double, state: SessionSta
     let band = Inbox.needsYou(sessions: [sub, tree, here], dir: "/p", earlier: [])
     #expect(band.map(\.place) == [nil, "web · feat-x", "web · eng-12"])
 }
+
+@Test func botAlertsFiltersQuietAndHiddenPostsAndSortsNewestFirst() {
+    let okPost = BotPost(id: "post_ok", workspace: "/p", channelId: "general", jobId: "j1", jobName: "Green",
+                         actionKind: "shell", status: .ok, startedAt: 900, summary: "ok", unread: true)
+    let runningPost = BotPost(id: "post_run", workspace: "/p", channelId: "general", jobId: "j2", jobName: "Run",
+                              actionKind: "shell", status: .running, startedAt: 950, summary: "running", unread: true)
+    let seenErr = BotPost(id: "post_seen", workspace: "/p", channelId: "general", jobId: "j3", jobName: "Seen",
+                          actionKind: "shell", status: .error, startedAt: 990, summary: "err", unread: nil, seenAt: 1000)
+    let hiddenErr = BotPost(id: "post_hid", workspace: "/hid", channelId: "general", jobId: "j4", jobName: "Hid",
+                            actionKind: "shell", status: .error, startedAt: 1200, summary: "err", unread: true)
+    let olderAttn = BotPost(id: "post_old", workspace: "/p", channelId: "general", jobId: "j5", jobName: "Audit",
+                            actionKind: "prompt", status: .attention, startedAt: 100, endedAt: 300, summary: "check", unread: true)
+    let newerErr = BotPost(id: "post_new", workspace: "/q", channelId: "ch_bugs", jobId: "j6", jobName: "CI",
+                           actionKind: "shell", status: .error, startedAt: 200, endedAt: 500, summary: "failed", unread: true)
+
+    let alerts = Inbox.botAlerts(botPosts: [okPost, runningPost, seenErr, hiddenErr, olderAttn, newerErr], hidden: ["/hid/"])
+    #expect(alerts.map(\.id) == ["post_new", "post_old"])
+}
+
+@Test func needsYouFormatsWaitingCoordinatorsWithChannelTitleAndWorkspacePlaceAndRespectsHidden() {
+    let channels = ChannelsState(
+        workspaces: [
+            "/w/api": WorkspaceChannels(channels: [Channel(id: "ch_12345678", name: "bugs", createdAt: 1)])
+        ],
+        bindings: [:]
+    )
+    var hereCoord = waits("coord-111111111111-general", dir: "/home/u/.blimp/coordinators/111111111111/general", since: 1000)
+    hereCoord.coordinator = SessionCoordinator(workspace: "/p", channelId: "general")
+
+    var bugsCoord = waits("coord-222222222222-ch_12345678", dir: "/home/u/.blimp/coordinators/222222222222/ch_12345678", since: 2000)
+    bugsCoord.coordinator = SessionCoordinator(workspace: "/w/api", channelId: "ch_12345678")
+
+    var hiddenCoord = waits("coord-333333333333-general", dir: "/home/u/.blimp/coordinators/333333333333/general", since: 500)
+    hiddenCoord.coordinator = SessionCoordinator(workspace: "/w/secret", channelId: "general")
+
+    let band = Inbox.needsYou(
+        sessions: [bugsCoord, hiddenCoord, hereCoord],
+        dir: "/p",
+        earlier: [],
+        hidden: ["/w/secret"],
+        channels: channels
+    )
+    #expect(band.map(\.title) == ["#general coordinator", "#bugs coordinator"])
+    #expect(band.map(\.place) == ["p · #general", "api · #bugs"])
+}
