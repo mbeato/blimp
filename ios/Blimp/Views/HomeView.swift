@@ -898,23 +898,17 @@ struct HomeView: View {
         )
     }
 
-    private func moveThread(_ item: ChannelThreadItem, dir: String, to targetChannelId: String) {
-        Task {
-            do {
-                try await store.bindThread(
-                    dir: dir,
-                    key: item.threadKey,
-                    channelId: targetChannelId,
-                    sessionName: item.session?.name
-                )
-                if case .session(let name) = opened, item.session?.name == name {
-                    store.selectChannel(targetChannelId, for: dir)
-                } else if case .past(let c) = opened, item.conversation?.sessionId == c.sessionId {
-                    store.selectChannel(targetChannelId, for: dir)
-                }
-            } catch {
-                actions.failure = Store.words(for: error)
-            }
+    private func moveThread(_ item: ChannelThreadItem, dir: String, to targetChannelId: String) async throws {
+        try await store.bindThread(
+            dir: dir,
+            key: item.threadKey,
+            channelId: targetChannelId,
+            sessionName: item.session?.name
+        )
+        if case .session(let name) = opened, item.session?.name == name {
+            store.selectChannel(targetChannelId, for: dir)
+        } else if case .past(let c) = opened, item.conversation?.sessionId == c.sessionId {
+            store.selectChannel(targetChannelId, for: dir)
         }
     }
 
@@ -1010,7 +1004,15 @@ struct HomeView: View {
                 earlier: earlier,
                 onOpenSession: { show(.session($0)) },
                 onOpenPast: { show(.past($0)) },
-                onUnpin: { togglePin($0, dir: dir) }
+                onUnpin: { item in
+                    try await store.pinThread(
+                        dir: dir,
+                        key: item.threadKey,
+                        pinned: false,
+                        channelId: item.channelId,
+                        sessionName: item.session?.name
+                    )
+                }
             )
         case .jobs:
             ChannelJobsSheet(dir: dir, channel: channel)
@@ -1019,7 +1021,7 @@ struct HomeView: View {
                 dir: dir,
                 item: item,
                 onMove: { targetChannelId in
-                    moveThread(item, dir: dir, to: targetChannelId)
+                    try await moveThread(item, dir: dir, to: targetChannelId)
                 }
             )
         case .coordinatorModel:

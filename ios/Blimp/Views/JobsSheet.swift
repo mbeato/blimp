@@ -576,6 +576,7 @@ struct JobEditorSheet: View {
                 handleHarnessChange(to: nextKind)
             }
         }
+        .interactiveDismissDisabled(saving)
         .accessibilityIdentifier("jobEditorSheet")
     }
 
