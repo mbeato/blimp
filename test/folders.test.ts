@@ -11,6 +11,8 @@ import type { Custom } from "../src/kinds";
 const root = realpathSync(mkdtempSync(join(tmpdir(), "blimp-folders-")));
 const claude = join(root, "claude");
 const noAgy = join(root, "no-agy");
+const noCodex = join(root, "no-codex");
+const noChannels = join(root, "no-channels.json");
 const web = join(root, "work", "my.web");
 const api = join(root, "work", "api");
 mkdirSync(web, { recursive: true });
@@ -133,18 +135,18 @@ test("recentFolders: a folder in a worktree Claude made counts as the folder it'
 });
 
 test("conversations: the folder's transcripts, newest first, with titles", () => {
-  expect(conversations(web, claude, {}, { since: 0, seen: {} }, {}, noAgy, {})).toEqual([
-    { sessionId: "22222222-2222-2222-2222-222222222222", title: "Web v2", updatedAt: 3_000_000, unread: false, harness: "claude", pill: { harness: "claude", text: "Claude" } },
-    { sessionId: "11111111-1111-1111-1111-111111111111", title: "old web", updatedAt: 1_000_000, unread: false, harness: "claude", pill: { harness: "claude", text: "Claude" } },
+  expect(conversations(web, claude, {}, { since: 0, seen: {} }, {}, noAgy, {}, undefined, noCodex, noChannels)).toEqual([
+    { sessionId: "22222222-2222-2222-2222-222222222222", title: "Web v2", updatedAt: 3_000_000, replyCount: 0, openingPrompt: "newer web", unread: false, harness: "claude", pill: { harness: "claude", text: "Claude" }, channelId: "general" },
+    { sessionId: "11111111-1111-1111-1111-111111111111", title: "old web", updatedAt: 1_000_000, replyCount: 0, openingPrompt: "old web", unread: false, harness: "claude", pill: { harness: "claude", text: "Claude" }, channelId: "general" },
   ]);
-  expect(conversations(join(root, "nothing-here"), claude, {}, { since: 0, seen: {} }, {}, noAgy, {})).toEqual([]);
+  expect(conversations(join(root, "nothing-here"), claude, {}, { since: 0, seen: {} }, {}, noAgy, {}, undefined, noCodex, noChannels)).toEqual([]);
 });
 
 test("conversations: a path through a symlink finds the real folder's transcripts", () => {
   // Like /home/u -> /Users/u: the app may hold the symlinked path, Claude names folders after the real one.
   symlinkSync(join(root, "work"), join(root, "link"));
-  expect(conversations(join(root, "link", "my.web"), claude, {}, { since: 0, seen: {} }, {}, noAgy, {})).toEqual(conversations(web, claude, {}, { since: 0, seen: {} }, {}, noAgy, {}));
-  expect(conversations(join(root, "link", "my.web"), claude, {}, { since: 0, seen: {} }, {}, noAgy, {})).toHaveLength(2);
+  expect(conversations(join(root, "link", "my.web"), claude, {}, { since: 0, seen: {} }, {}, noAgy, {}, undefined, noCodex, noChannels)).toEqual(conversations(web, claude, {}, { since: 0, seen: {} }, {}, noAgy, {}, undefined, noCodex, noChannels));
+  expect(conversations(join(root, "link", "my.web"), claude, {}, { since: 0, seen: {} }, {}, noAgy, {}, undefined, noCodex, noChannels)).toHaveLength(2);
 });
 
 test("firstCwd looks only at the first lines, and copes with huge ones", () => {
@@ -256,13 +258,13 @@ test("conversations merges Claude and Antigravity sorted newest first with harne
     [agyNeon]: { kind: "icon" as const, value: "rocket" as const, at: 2 },
   };
 
-  const merged = conversations(projDir, cDir, {}, { since: 0, seen: {} }, {}, agyDir, markers);
+  const merged = conversations(projDir, cDir, {}, { since: 0, seen: {} }, {}, agyDir, markers, undefined, noCodex, noChannels);
   expect(merged).toHaveLength(50);
   expect(merged.slice(0, 4)).toEqual([
-    { sessionId: agyPlain, title: "Agy Plain work", updatedAt: (baseSec + 400) * 1000, unread: false, harness: "antigravity", pill: { harness: "antigravity", text: "AGY" } },
-    { sessionId: cGlm, title: "GLM work", updatedAt: (baseSec + 300) * 1000, unread: false, harness: "glm", model: "GLM-5.3", pill: { harness: "glm", text: "GLM 5.3" }, marker: { kind: "color", value: "blue" } },
-    { sessionId: agyNeon, title: "Agy Neon work", updatedAt: (baseSec + 200) * 1000, unread: false, harness: "antigravity", model: "gemini-4-neon-high", pill: { harness: "antigravity", text: "AGY · Neon" }, marker: { kind: "icon", value: "rocket" } },
-    { sessionId: cOpus, title: "Claude Opus work", updatedAt: (baseSec + 100) * 1000, unread: false, harness: "claude", model: "claude-opus-5-5", pill: { harness: "claude", text: "Claude · Opus" } },
+    { sessionId: agyPlain, title: "Agy Plain work", updatedAt: (baseSec + 400) * 1000, unread: false, harness: "antigravity", pill: { harness: "antigravity", text: "AGY" }, channelId: "general" },
+    { sessionId: cGlm, title: "GLM work", updatedAt: (baseSec + 300) * 1000, replyCount: 1, openingPrompt: "GLM work", unread: false, harness: "glm", model: "GLM-5.3", pill: { harness: "glm", text: "GLM 5.3" }, marker: { kind: "color", value: "blue" }, channelId: "general" },
+    { sessionId: agyNeon, title: "Agy Neon work", updatedAt: (baseSec + 200) * 1000, unread: false, harness: "antigravity", model: "gemini-4-neon-high", pill: { harness: "antigravity", text: "AGY · Neon" }, marker: { kind: "icon", value: "rocket" }, channelId: "general" },
+    { sessionId: cOpus, title: "Claude Opus work", updatedAt: (baseSec + 100) * 1000, replyCount: 1, openingPrompt: "Claude Opus work", unread: false, harness: "claude", model: "claude-opus-5-5", pill: { harness: "claude", text: "Claude · Opus" }, channelId: "general" },
   ]);
 });
 

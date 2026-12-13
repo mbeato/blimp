@@ -6,7 +6,12 @@ import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, s
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { agyTranscriptPath, newAgyScan } from "./agychat";
 import { antigravityConversations, antigravityDir, antigravityModel, antigravityRecentFolders } from "./antigravity";
+import { channelsFile, readChannels, resolveBinding } from "./channels";
+import { type ChatMessage, cut, newScan, readLast } from "./chat";
+import { codexConversations, codexDir, codexTranscriptPath } from "./codex";
+import { newCodexScan } from "./codexchat";
 import { type Custom, customKindModel, type Harness, harnessOf, isAntigravityKind, type Pill, pillFor, readKindsFile } from "./kinds";
 import { type Marker, type Markers, readMarkers, shownMarker } from "./markers";
 import { shownNames } from "./names";
@@ -19,12 +24,17 @@ export type Conversation = {
   sessionId: string;
   title: string;
   updatedAt: number;
+  createdAt?: number;
+  replyCount?: number;
+  openingPrompt?: string;
   unread?: boolean;
   note?: ShownNote;
   harness: Harness;
   model?: string;
   pill: Pill;
   marker?: Marker;
+  channelId?: string;
+  pinned?: true;
 };
 
 function transcripts(folder: string): { file: string; mtime: number }[] {
@@ -167,7 +177,10 @@ export function conversations(
   agyDir = antigravityDir(),
   markers: Markers = readMarkers(),
   kinds = readKindsFile(),
+  cxDir = codexDir(),
+  chFile = channelsFile(),
 ): Conversation[] {
+  const chStore = readChannels(chFile);
   const claudeRows: Conversation[] = transcripts(join(dir, "projects", projectFolderName(realDir(cwd))))
     .slice(0, 50)
     .map(({ file, mtime }) => {
@@ -177,20 +190,28 @@ export function conversations(
       const kind = claudeKindForModel(model, kinds.glm);
       const note = shownNote(notes[sessionId]);
       const marker = Object.hasOwn(markers, sessionId) ? shownMarker(markers[sessionId]) : undefined;
+      const preview = claudePreview(file);
+      const binding = resolveBinding(chStore, cwd, [sessionId]);
       return {
         sessionId,
         title: pickTitle(scan, names[sessionId]?.name),
         updatedAt: mtime,
+        ...(preview.createdAt !== undefined && { createdAt: preview.createdAt }),
+        replyCount: preview.replyCount,
+        ...(preview.openingPrompt && { openingPrompt: preview.openingPrompt }),
         unread: isUnread(seen, sessionId, scan?.replied),
         ...(note && { note }),
         harness: harnessOf(kind, kinds.kinds),
         ...(model && { model }),
         pill: pillFor(kind, model, kinds.kinds, kinds.glm.model),
         ...(marker && { marker }),
+        channelId: binding.channelId,
+        ...(binding.pinned && { pinned: true as const }),
       };
     });
   const agyRows: Conversation[] = antigravityConversations(cwd, agyDir).map((c) => {
     const marker = Object.hasOwn(markers, c.sessionId) ? shownMarker(markers[c.sessionId]) : undefined;
+    const binding = resolveBinding(chStore, cwd, [c.sessionId]);
     return {
       sessionId: c.sessionId,
       title: c.title,
@@ -200,9 +221,183 @@ export function conversations(
       ...(c.model && { model: c.model }),
       pill: pillFor("antigravity", c.model, kinds.kinds, kinds.glm.model),
       ...(marker && { marker }),
+      channelId: binding.channelId,
+      ...(binding.pinned && { pinned: true as const }),
     };
   });
-  return [...claudeRows, ...agyRows].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 50);
+  const codexRows: Conversation[] = codexConversations(cwd, cxDir).map((c) => {
+    const marker = Object.hasOwn(markers, c.id) ? shownMarker(markers[c.id]) : undefined;
+    const binding = resolveBinding(chStore, cwd, [c.id]);
+    const openingPrompt = c.title ? cut(c.title.replace(/\s+/g, " ").trim(), 160) : undefined;
+    return {
+      sessionId: c.id,
+      title: c.title || "(new session)",
+      updatedAt: c.updatedAt ?? c.createdAt ?? 0,
+      ...(c.createdAt !== undefined && { createdAt: c.createdAt }),
+      ...(openingPrompt && { openingPrompt }),
+      unread: false,
+      harness: "codex",
+      ...(c.model && { model: c.model }),
+      pill: pillFor("codex", c.model, kinds.kinds, kinds.glm.model),
+      ...(marker && { marker }),
+      channelId: binding.channelId,
+      ...(binding.pinned && { pinned: true as const }),
+    };
+  });
+  return [...claudeRows, ...agyRows, ...codexRows].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 50);
+}
+
+export type ClaudePreview = { createdAt?: number; openingPrompt?: string; replyCount: number };
+
+const PREVIEW_CACHE_MAX = 500;
+const PREVIEW_CHUNK = 64 * 1024;
+const PREVIEW_MAX_LINE = 2 << 20;
+const claudePreviewCache = new Map<string, ClaudePreview>();
+
+function extractUserText(content: unknown): string {
+  if (typeof content === "string") {
+    const trimmed = content.trim();
+    return !trimmed || trimmed.startsWith("<") ? "" : trimmed.replace(/\s+/g, " ");
+  }
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const b of content) {
+    if (b && typeof b === "object" && b.type === "text" && typeof b.text === "string") {
+      const trimmed = b.text.trim();
+      if (trimmed && !trimmed.startsWith("<")) parts.push(trimmed.replace(/\s+/g, " "));
+    }
+  }
+  return parts.join(" ").trim();
+}
+
+export function claudePreview(file: string): ClaudePreview {
+  let st;
+  try {
+    st = statSync(file);
+  } catch {
+    return { replyCount: 0 };
+  }
+  if (!st.isFile() || st.size === 0) return { replyCount: 0 };
+  const key = `${file}\0${st.mtimeMs}\0${st.size}`;
+  const cached = claudePreviewCache.get(key);
+  if (cached) return cached;
+
+  let createdAt: number | undefined;
+  let openingPrompt: string | undefined;
+  let replyCount = 0;
+  const seenMsgIds = new Set<string>();
+
+  const visit = (line: string) => {
+    const needCreated = createdAt === undefined && line.includes('"timestamp"');
+    const needPrompt = openingPrompt === undefined && line.includes('"user"');
+    const maybeReply = line.includes('"assistant"');
+    if (!needCreated && !needPrompt && !maybeReply) return;
+    let o: any;
+    try {
+      o = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!o || typeof o !== "object") return;
+    if (createdAt === undefined && typeof o.timestamp === "string") {
+      const ms = Date.parse(o.timestamp);
+      if (Number.isFinite(ms) && ms > 0) createdAt = ms;
+    }
+    if (openingPrompt === undefined && o.type === "user" && !o.isMeta && !o.isCompactSummary) {
+      const text = extractUserText(o.message?.content);
+      if (text) openingPrompt = cut(text, 160);
+    }
+    if (o.type === "assistant" && !o.isSidechain && o.message?.model !== "<synthetic>") {
+      const msgId = typeof o.message?.id === "string" && o.message.id ? o.message.id : undefined;
+      if (msgId) {
+        if (!seenMsgIds.has(msgId)) {
+          seenMsgIds.add(msgId);
+          replyCount++;
+        }
+      } else {
+        replyCount++;
+      }
+    }
+  };
+
+  try {
+    const fd = openSync(file, "r");
+    try {
+      let pending = "";
+      let skipping = false;
+      let pos = 0;
+      const buf = Buffer.alloc(PREVIEW_CHUNK);
+      const utf8 = new StringDecoder("utf8");
+      for (;;) {
+        const n = readSync(fd, buf, 0, buf.length, pos);
+        pos += n;
+        const chunk = n ? utf8.write(buf.subarray(0, n)) : utf8.end();
+        const combined = pending + chunk;
+        if (skipping) {
+          const nl = combined.indexOf("\n");
+          if (nl < 0) {
+            pending = "";
+            if (!n) break;
+            continue;
+          }
+          skipping = false;
+          pending = combined.slice(nl + 1);
+        } else {
+          pending = combined;
+        }
+        const parts = pending.split("\n");
+        pending = n ? parts.pop()! : "";
+        if (pending.length > PREVIEW_MAX_LINE) {
+          pending = "";
+          skipping = true;
+        }
+        for (const line of parts) {
+          if (line) visit(line);
+        }
+        if (!n) break;
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return { replyCount: 0 };
+  }
+
+  const out: ClaudePreview = {
+    ...(createdAt !== undefined && { createdAt }),
+    ...(openingPrompt && { openingPrompt }),
+    replyCount,
+  };
+  if (claudePreviewCache.size >= PREVIEW_CACHE_MAX) claudePreviewCache.delete(claudePreviewCache.keys().next().value!);
+  claudePreviewCache.set(key, out);
+  return out;
+}
+
+const SAFE_SESSION_ID = /^[A-Za-z0-9_.-]+$/;
+
+export async function readPastMessages(
+  cwd: string,
+  sessionId: string,
+  opts: { claudeDir?: string; agyDir?: string; codexDir?: string; limit?: number } = {},
+): Promise<ChatMessage[] | undefined> {
+  if (!cwd || !sessionId || sessionId === "." || sessionId === ".." || !SAFE_SESSION_ID.test(sessionId)) {
+    return undefined;
+  }
+  const real = realDir(cwd);
+  const limit = opts.limit ?? 200;
+  const claudeFile = join(opts.claudeDir ?? claudeDir(), "projects", projectFolderName(real), `${sessionId}.jsonl`);
+  if (existsSync(claudeFile)) {
+    return readLast(claudeFile, newScan(real), limit);
+  }
+  const agyFile = agyTranscriptPath(sessionId, opts.agyDir ?? antigravityDir());
+  if (agyFile && existsSync(agyFile)) {
+    return readLast(agyFile, newAgyScan(real), limit);
+  }
+  const cxFile = codexTranscriptPath(sessionId, opts.codexDir ?? codexDir());
+  if (cxFile && existsSync(cxFile)) {
+    return readLast(cxFile, newCodexScan(real), limit);
+  }
+  return undefined;
 }
 
 const FIRST_MODEL_CACHE_MAX = 500;
