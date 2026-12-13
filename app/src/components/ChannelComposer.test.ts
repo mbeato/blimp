@@ -1,19 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Api, ApiError, type Kind, type SwitchModelGroup } from "../lib/api";
-import { buildModelMentions, parseChannelMention } from "../lib/channels";
+import { Api, ApiError, type Conversation, type Kind, type Session, type SwitchModelGroup } from "../lib/api";
+import { buildModelMentions, parseChannelMention, type ChannelThreadItem } from "../lib/channels";
 import type { ServerLink } from "../lib/connection";
+import { insertMention, mentionAt } from "../lib/chatrules";
 import {
+  COORDINATOR_MODELS,
   DEFAULT_CHANNEL_MODEL_KEY,
   ChannelComposer,
   applyLeadingMention,
   buildDefaultModelOptions,
+  buildSessionRefItems,
   fetchServerCatalog,
   filterLeadingMentions,
   isModelAvailabilityError,
   leadingMentionToken,
   readStoredDefaultModel,
+  resolveChannelSubmitRoute,
   resolveDefaultModel,
   resolveSubmitCatalog,
   uploadComposerAttachments,
@@ -395,5 +399,367 @@ describe("resolveSubmitCatalog", () => {
       isStale: () => true,
     });
     expect(staleRes.stale).toBe(true);
+  });
+});
+
+const mkSession = (overrides: Partial<Session>): Session => ({
+  name: "blimp-1",
+  kind: "claude",
+  harness: "claude",
+  pid: 1,
+  clients: 0,
+  created: 100,
+  dir: "/w/repo",
+  cmd: "claude",
+  title: "Fix auth",
+  status: "idle",
+  state: "done",
+  ...overrides,
+});
+
+const mkConv = (overrides: Partial<Conversation>): Conversation => ({
+  sessionId: "conv-1111",
+  title: "Old migration",
+  updatedAt: 500,
+  createdAt: 400,
+  harness: "claude",
+  ...overrides,
+});
+
+describe("buildSessionRefItems and ^session insertion", () => {
+  const liveOlder: ChannelThreadItem = {
+    kind: "live",
+    key: "live:blimp-100",
+    channelId: "general",
+    pinned: false,
+    createdAt: 1000,
+    updatedAt: 2000,
+    title: "Fix OAuth redirect",
+    session: mkSession({ name: "blimp-100", sessionId: "live-uuid-100", title: "Fix OAuth redirect", state: "waiting" }),
+  };
+  const liveNewer: ChannelThreadItem = {
+    kind: "live",
+    key: "live:blimp-200",
+    channelId: "ch_bugs",
+    pinned: false,
+    createdAt: 1500,
+    updatedAt: 5000,
+    title: "Investigate timeout",
+    session: mkSession({ name: "blimp-200", sessionId: "live-uuid-200", title: "Investigate timeout", state: "working" }),
+  };
+  const coordinatorThread: ChannelThreadItem = {
+    kind: "live",
+    key: "live:coord-abc-general",
+    channelId: "general",
+    pinned: false,
+    createdAt: 9000,
+    updatedAt: 9000,
+    title: "Coordinator",
+    session: mkSession({
+      name: "coord-abc-general",
+      title: "Coordinator",
+      coordinator: { workspace: "/w/repo", channelId: "general" },
+    }),
+  };
+  const archivedMatch: ChannelThreadItem = {
+    kind: "archived",
+    key: "archived:arch-9999-oauth",
+    channelId: "general",
+    pinned: false,
+    createdAt: 800,
+    updatedAt: 8000,
+    title: "OAuth",
+    conversation: mkConv({ sessionId: "arch-9999-oauth", title: "OAuth", updatedAt: 8000 }),
+  };
+  const archivedDupOfLive: ChannelThreadItem = {
+    kind: "archived",
+    key: "archived:live-uuid-100",
+    channelId: "general",
+    pinned: false,
+    createdAt: 700,
+    updatedAt: 1500,
+    title: "Fix OAuth redirect",
+    conversation: mkConv({ sessionId: "live-uuid-100", title: "Fix OAuth redirect", updatedAt: 1500 }),
+  };
+
+  const threads = [liveOlder, archivedMatch, coordinatorThread, liveNewer, archivedDupOfLive];
+
+  test("excludes coordinators, deduplicates live sessionIds, and puts active threads first", () => {
+    const all = buildSessionRefItems("", threads);
+    expect(all.map((i) => i.insert)).toEqual(["^blimp-200", "^blimp-100", "^arch-9999-oauth"]);
+    expect(all[0]).toMatchObject({ kind: "live", title: "Investigate timeout", sub: "blimp-200", insert: "^blimp-200" });
+    expect(all[2]).toMatchObject({ kind: "archived", title: "OAuth", insert: "^arch-9999-oauth" });
+  });
+
+  test("matches active and archived threads by title, name, or id while keeping active threads first", () => {
+    const byTitle = buildSessionRefItems("oauth", threads);
+    expect(byTitle.map((i) => i.insert)).toEqual(["^blimp-100", "^arch-9999-oauth"]);
+
+    expect(buildSessionRefItems("blimp-100", threads).map((i) => i.insert)).toEqual(["^blimp-100"]);
+    expect(buildSessionRefItems("live-uuid-200", threads).map((i) => i.insert)).toEqual(["^blimp-200"]);
+    expect(buildSessionRefItems("arch-9999", threads).map((i) => i.insert)).toEqual(["^arch-9999-oauth"]);
+  });
+
+  test("supports ^session completion inside @model prompts without triggering leading @ autocomplete", () => {
+    const text = "@codex review ^bl";
+    expect(leadingMentionToken(text, text.length)).toBeNull();
+    const match = mentionAt(text, text.length);
+    expect(match).toEqual({ trigger: "^", start: 14, end: 17, query: "bl" });
+    expect(insertMention(text, match!, "^blimp-100")).toEqual({
+      text: "@codex review ^blimp-100 ",
+      caret: 25,
+    });
+  });
+});
+
+describe("ChannelComposer coordinator SSR and fallback parity", () => {
+  test("exports COORDINATOR_MODELS in exact order", () => {
+    expect(COORDINATOR_MODELS).toEqual([
+      { id: null, label: "Claude" },
+      { id: "fable", label: "Fable" },
+      { id: "opus", label: "Opus" },
+      { id: "sonnet", label: "Sonnet" },
+      { id: "haiku", label: "Haiku" },
+    ]);
+  });
+
+  test("renders coordinator model chip, coordinator placeholder, and Stop button when coordinatorEnabled and coordinatorWorking", () => {
+    const defaultHtml = renderToStaticMarkup(
+      createElement(ChannelComposer, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "general",
+        channelName: "general",
+        coordinatorEnabled: true,
+        onStarted: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(defaultHtml).toContain('placeholder="Message #general or @model to start a thread · ^ to reference…"');
+    expect(defaultHtml).toContain("Coordinator:");
+    expect(defaultHtml).toContain(">Claude<");
+    expect(defaultHtml).not.toContain("ch-composer-stop");
+
+    const opusWorkingHtml = renderToStaticMarkup(
+      createElement(ChannelComposer, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "general",
+        channelName: "backend",
+        coordinatorEnabled: true,
+        coordinatorModel: "opus",
+        coordinatorWorking: true,
+        onStarted: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+        onInterruptCoordinator: () => {},
+      }),
+    );
+    expect(opusWorkingHtml).toContain('placeholder="Message #backend or @model to start a thread · ^ to reference…"');
+    expect(opusWorkingHtml).toContain(">Opus<");
+    expect(opusWorkingHtml).toContain("ch-composer-stop");
+    expect(opusWorkingHtml).toContain(">Stop<");
+  });
+
+  test("shows waking hint when coordinatorWaking is true", () => {
+    const wakingHtml = renderToStaticMarkup(
+      createElement(ChannelComposer, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "general",
+        channelName: "general",
+        coordinatorEnabled: true,
+        coordinatorWaking: true,
+        onStarted: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(wakingHtml).toContain("Waking coordinator…");
+  });
+
+  test("preserves Slice 1 placeholder and default model chip when coordinatorEnabled is false", () => {
+    const html = renderToStaticMarkup(
+      createElement(ChannelComposer, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "general",
+        channelName: "general",
+        coordinatorEnabled: false,
+        coordinatorWorking: true,
+        onStarted: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(html).toContain('placeholder="Message #general or type @model to pick…"');
+    expect(html).toContain("ch-model-chip");
+    expect(html).toContain(">Claude<");
+    expect(html).not.toContain("Coordinator:");
+    expect(html).not.toContain("ch-composer-stop");
+  });
+});
+
+describe("resolveChannelSubmitRoute", () => {
+  const groups: SwitchModelGroup[] = [
+    {
+      harness: "claude",
+      label: "Claude",
+      options: [{ kind: "claude", model: "opus", label: "Opus", pill: "Opus" }],
+    },
+    {
+      harness: "antigravity",
+      label: "Antigravity",
+      options: [{ kind: "antigravity", model: "gemini-4-neon", label: "Neon", pill: "Neon" }],
+    },
+  ];
+  const kinds: Kind[] = [
+    { id: "claude", label: "Claude Code", available: true },
+    { id: "antigravity", label: "Antigravity", available: true },
+    { id: "codex", label: "Codex", available: true },
+    { id: "shell", label: "Shell", available: true },
+  ];
+  const mentions = buildModelMentions(groups, kinds);
+  const defaultModel = { kind: "claude", label: "Claude", harness: "claude" as const };
+
+  test("routes plain text to coordinator when coordinatorEnabled, and to default thread when false", () => {
+    expect(
+      resolveChannelSubmitRoute({
+        rawText: "check the failing tests in ^blimp-1",
+        mentions,
+        defaultModel,
+        coordinatorEnabled: true,
+        hasAttachments: false,
+      }),
+    ).toEqual({
+      action: "coordinator",
+      text: "check the failing tests in ^blimp-1",
+    });
+
+    expect(
+      resolveChannelSubmitRoute({
+        rawText: "check the failing tests",
+        mentions,
+        defaultModel,
+        coordinatorEnabled: false,
+        hasAttachments: false,
+      }),
+    ).toEqual({
+      action: "thread",
+      kind: "claude",
+      prompt: "check the failing tests",
+      initialView: "chat",
+    });
+  });
+
+  test("routes leading @opus / @neon / @shell to thread creation even when coordinatorEnabled, and preserves ^refs", () => {
+    expect(
+      resolveChannelSubmitRoute({
+        rawText: "@opus fix auth",
+        mentions,
+        defaultModel,
+        coordinatorEnabled: true,
+        hasAttachments: false,
+      }),
+    ).toEqual({
+      action: "thread",
+      kind: "claude",
+      model: "opus",
+      prompt: "fix auth",
+      initialView: "chat",
+    });
+
+    expect(
+      resolveChannelSubmitRoute({
+        rawText: "@neon polish layout",
+        mentions,
+        defaultModel,
+        coordinatorEnabled: true,
+        hasAttachments: false,
+      }),
+    ).toEqual({
+      action: "thread",
+      kind: "antigravity",
+      model: "gemini-4-neon",
+      prompt: "polish layout",
+      initialView: "chat",
+    });
+
+    expect(
+      resolveChannelSubmitRoute({
+        rawText: "@shell",
+        mentions,
+        defaultModel,
+        coordinatorEnabled: true,
+        hasAttachments: false,
+      }),
+    ).toEqual({
+      action: "thread",
+      kind: "shell",
+      prompt: "",
+      initialView: "terminal",
+    });
+
+    expect(
+      resolveChannelSubmitRoute({
+        rawText: "@codex review ^blimp-1",
+        mentions,
+        defaultModel,
+        coordinatorEnabled: true,
+        hasAttachments: false,
+      }),
+    ).toEqual({
+      action: "thread",
+      kind: "codex",
+      prompt: "review ^blimp-1",
+      initialView: "chat",
+    });
+  });
+
+  test("handles attachment-only messages, unavailable models, empty @model, and @shell attachments", () => {
+    expect(
+      resolveChannelSubmitRoute({
+        rawText: "",
+        mentions,
+        defaultModel,
+        coordinatorEnabled: true,
+        hasAttachments: true,
+      }),
+    ).toEqual({ action: "coordinator", text: "" });
+
+    expect(
+      resolveChannelSubmitRoute({
+        rawText: "@opus",
+        mentions,
+        defaultModel,
+        coordinatorEnabled: true,
+        hasAttachments: false,
+      }),
+    ).toEqual({ action: "error", message: "Type a message after @opus.", showModels: false });
+
+    expect(
+      resolveChannelSubmitRoute({
+        rawText: "@shell ls",
+        mentions,
+        defaultModel,
+        coordinatorEnabled: true,
+        hasAttachments: true,
+      }),
+    ).toEqual({ action: "error", message: "Shell threads can't take file attachments.", showModels: false });
+
+    const offlineCodex = buildModelMentions(groups, [
+      ...kinds.filter((k) => k.id !== "codex"),
+      { id: "codex", label: "Codex", available: true, note: "not signed in" },
+    ]);
+    expect(
+      resolveChannelSubmitRoute({
+        rawText: "@codex review",
+        mentions: offlineCodex,
+        defaultModel,
+        coordinatorEnabled: true,
+        hasAttachments: false,
+      }),
+    ).toEqual({ action: "error", message: "not signed in", showModels: true });
   });
 });

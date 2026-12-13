@@ -1082,6 +1082,11 @@
   color: var(--fg);
 }
 
+.ch-model-prefix {
+  color: var(--fg-faint);
+  font-weight: 400;
+}
+
 .ch-model-menu {
   position: absolute;
   left: 0;
@@ -1133,9 +1138,37 @@
 
 .ch-composer-hint {
   margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11px;
   color: var(--fg-faint);
   white-space: nowrap;
+}
+
+.ch-composer-stop {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.ch-composer-stop .chat-i {
+  width: 13px;
+  height: 13px;
+}
+
+.ch-composer-stop:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--fg);
 }
 
 .ch-composer-send {
@@ -1174,6 +1207,10 @@
   z-index: 8;
 }
 
+.ch-session-pop {
+  width: 380px;
+}
+
 .ch-mention-item {
   display: flex;
   align-items: center;
@@ -1198,11 +1235,47 @@
   opacity: 0.65;
 }
 
+.ch-mention-mark {
+  flex: none;
+  width: 14px;
+  display: grid;
+  place-items: center;
+}
+
+.ch-mention-mark .unread-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.ch-mention-mark .ask {
+  font-size: 11px;
+}
+
 .ch-mention-alias {
   flex: none;
   font-family: var(--mono);
   font-size: 12px;
   font-weight: 600;
+}
+
+.ch-mention-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+
+.ch-mention-sub {
+  flex: none;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--fg-faint);
 }
 
 .ch-mention-label {
@@ -1219,6 +1292,23 @@
   font-size: 11px;
   color: var(--fg-faint);
   white-space: nowrap;
+}
+
+.ch-mention-kbd {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--fg-dim);
 }
 
 .ch-mention-empty {
