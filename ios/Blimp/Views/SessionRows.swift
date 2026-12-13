@@ -63,10 +63,22 @@ struct RowMenu: ViewModifier {
             if s.state == .working && s.isChatCapable { stop(s) }
             if s.unread == true, let id = s.sessionId { markRead(id) }
             if s.supportsHandoff {
+                let writing = s.handoff?.state == .writing
                 Button("Continue in new session", systemImage: "arrow.turn.down.right") {
                     Task { await actions.handoff(s, api: store.api) }
                 }
-                .disabled(s.handoff?.state == .writing)
+                .disabled(writing)
+                let targets = HandoffTargets.available(kinds: store.availableKinds, currentKind: s.kind)
+                if !targets.isEmpty {
+                    Menu("Hand off to…", systemImage: "arrow.triangle.branch") {
+                        ForEach(targets) { target in
+                            Button(target.label) {
+                                Task { await actions.handoff(s, kind: target.id, api: store.api) }
+                            }
+                            .disabled(writing)
+                        }
+                    }
+                }
             }
             MarkerMenu(
                 current: s.marker,

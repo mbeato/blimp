@@ -12,7 +12,7 @@ import Testing
     #expect(codex.isCodex)
     #expect(codex.isChatCapable)
     #expect(codex.canSwitchModel)
-    #expect(!codex.supportsHandoff)
+    #expect(codex.supportsHandoff)
     #expect(!codex.isSwitching)
     #expect(codex.agentName == "Codex")
     #expect(codex.effort == "ultra")

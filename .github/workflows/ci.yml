@@ -34,12 +34,27 @@ jobs:
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       # The server tests run real zmx sessions. Same pinned release and checksum as install.sh.
+      # Cached across runs and fetched via gh (authenticated) with curl retries to avoid 403 rate limits.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blimp-zmx
+          key: zmx-v0.8.1-${{ runner.os }}-${{ runner.arch }}
       - name: Install zmx
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           f=zmx-0.8.1-linux-x86_64.tar.gz
-          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/neurosnap/zmx/releases/download/v0.8.1/$f"
-          echo "dfd75720b942466f28870731cc86dbc07afa72fb8f3bd5eeb4ff707e4eecebe8  $RUNNER_TEMP/$f" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" zmx
+          sha=dfd75720b942466f28870731cc86dbc07afa72fb8f3bd5eeb4ff707e4eecebe8
+          cache="$HOME/.cache/blimp-zmx"
+          mkdir -p "$cache"
+          if ! echo "$sha  $cache/$f" | sha256sum -c - >/dev/null 2>&1; then
+            rm -f "$cache/$f"
+            gh release download v0.8.1 --repo neurosnap/zmx --pattern "$f" --dir "$RUNNER_TEMP" --clobber \
+              || curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$RUNNER_TEMP/$f" "https://github.com/neurosnap/zmx/releases/download/v0.8.1/$f"
+            echo "$sha  $RUNNER_TEMP/$f" | sha256sum -c -
+            mv -f "$RUNNER_TEMP/$f" "$cache/$f"
+          fi
+          tar xzf "$cache/$f" -C "$RUNNER_TEMP" zmx
           install -D -m 755 "$RUNNER_TEMP/zmx" "$HOME/.local/bin/zmx"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # Only blimpd's tests; the app's tests run in app-macos, where its packages are installed.
@@ -63,12 +78,27 @@ jobs:
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       # The server tests run real zmx sessions. Same pinned release and checksum as install.sh.
+      # Cached across runs and fetched via gh (authenticated) with curl retries to avoid 403 rate limits.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blimp-zmx
+          key: zmx-v0.8.1-${{ runner.os }}-${{ runner.arch }}
       - name: Install zmx
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           f=zmx-0.8.1-linux-x86_64.tar.gz
-          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/neurosnap/zmx/releases/download/v0.8.1/$f"
-          echo "dfd75720b942466f28870731cc86dbc07afa72fb8f3bd5eeb4ff707e4eecebe8  $RUNNER_TEMP/$f" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" zmx
+          sha=dfd75720b942466f28870731cc86dbc07afa72fb8f3bd5eeb4ff707e4eecebe8
+          cache="$HOME/.cache/blimp-zmx"
+          mkdir -p "$cache"
+          if ! echo "$sha  $cache/$f" | sha256sum -c - >/dev/null 2>&1; then
+            rm -f "$cache/$f"
+            gh release download v0.8.1 --repo neurosnap/zmx --pattern "$f" --dir "$RUNNER_TEMP" --clobber \
+              || curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$RUNNER_TEMP/$f" "https://github.com/neurosnap/zmx/releases/download/v0.8.1/$f"
+            echo "$sha  $RUNNER_TEMP/$f" | sha256sum -c -
+            mv -f "$RUNNER_TEMP/$f" "$cache/$f"
+          fi
+          tar xzf "$cache/$f" -C "$RUNNER_TEMP" zmx
           install -D -m 755 "$RUNNER_TEMP/zmx" "$HOME/.local/bin/zmx"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: bun test test/server.test.ts
@@ -186,12 +216,27 @@ jobs:
       - working-directory: app
         run: bun install --frozen-lockfile
       # The e2e tests run real zmx sessions. Same pinned release and checksum as blimpd.
+      # Cached across shards/runs and fetched via gh (authenticated) with curl retries to avoid 403 rate limits.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blimp-zmx
+          key: zmx-v0.8.1-${{ runner.os }}-${{ runner.arch }}
       - name: Install zmx
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           f=zmx-0.8.1-linux-x86_64.tar.gz
-          curl -fsSL -o "$RUNNER_TEMP/$f" "https://github.com/neurosnap/zmx/releases/download/v0.8.1/$f"
-          echo "dfd75720b942466f28870731cc86dbc07afa72fb8f3bd5eeb4ff707e4eecebe8  $RUNNER_TEMP/$f" | sha256sum -c -
-          tar xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP" zmx
+          sha=dfd75720b942466f28870731cc86dbc07afa72fb8f3bd5eeb4ff707e4eecebe8
+          cache="$HOME/.cache/blimp-zmx"
+          mkdir -p "$cache"
+          if ! echo "$sha  $cache/$f" | sha256sum -c - >/dev/null 2>&1; then
+            rm -f "$cache/$f"
+            gh release download v0.8.1 --repo neurosnap/zmx --pattern "$f" --dir "$RUNNER_TEMP" --clobber \
+              || curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors -o "$RUNNER_TEMP/$f" "https://github.com/neurosnap/zmx/releases/download/v0.8.1/$f"
+            echo "$sha  $RUNNER_TEMP/$f" | sha256sum -c -
+            mv -f "$RUNNER_TEMP/$f" "$cache/$f"
+          fi
+          tar xzf "$cache/$f" -C "$RUNNER_TEMP" zmx
           install -D -m 755 "$RUNNER_TEMP/zmx" "$HOME/.local/bin/zmx"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - id: pw-cache

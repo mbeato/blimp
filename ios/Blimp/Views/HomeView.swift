@@ -154,9 +154,13 @@ struct HomeView: View {
             hidden = Set((try? await api.hiddenFolders()) ?? [])
             if store.dir == nil { store.dir = projects.first?.dir }
         }
-        // The drawer opens: the keyboard goes (☰ on the inbox), and the hidden projects and recent folders are
-        // fetched again, as a session started on the Mac shows one again.
-        .onChange(of: drawer) { _, open in if open { hideKeyboard() } }
+        // The drawer opens: the keyboard goes (☰ on the inbox), and available session kinds refresh for handoff menus.
+        .onChange(of: drawer) { _, open in
+            if open {
+                hideKeyboard()
+                store.refreshKinds()
+            }
+        }
         // The lock's cover is an overlay, and a sheet sits above it: close the folder browser as the cover goes on,
         // with animations off so it's gone before the app switcher's snapshot, or it shows the computer's folders.
         .onChange(of: covered) { _, c in

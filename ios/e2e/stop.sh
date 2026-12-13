@@ -14,6 +14,9 @@ for f in "$E2E_DIR"/*.pid; do
     *"src/main.ts serve"* | *http.server* | *forward.py* | *signals.sh*) kill -9 "$pid" 2>/dev/null ;;
   esac
 done
+[ -z "$E2E_DIR" ] || pkill -9 -f "ios/e2e/signals\.sh $E2E_DIR\$" 2>/dev/null
+[ -z "$E2E_PORT" ] || pkill -9 -f "ios/e2e/forward\.py $E2E_PORT " 2>/dev/null
+[ -z "$E2E_SITE_PORT" ] || pkill -9 -f "http\.server $E2E_SITE_PORT " 2>/dev/null
 if [ -d "$ZMX_DIR" ]; then
   names=$(zmx list 2>/dev/null | sed -n 's/^.*name=\([^[:space:]]*\).*$/\1/p')
   [ -z "$names" ] || zmx kill $names --force >/dev/null 2>&1

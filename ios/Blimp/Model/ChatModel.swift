@@ -446,12 +446,13 @@ final class ChatModel {
         }
     }
 
-    /// Continue in a new session: Claude writes a handoff, then blimpd starts a new session that reads it.
-    func handOff() async {
+    /// Continue in a new session (same kind by default, or `kind` for cross-model handoff): the agent writes a
+    /// handoff, then blimpd starts a new linked session that reads it.
+    func handOff(kind: String? = nil) async {
         guard let api = store.api else { return }
         lastError = nil
         do {
-            _ = try await api.handoff(name: name)
+            _ = try await api.handoff(name: name, kind: kind)
         } catch APIError.notFound {
             lastError = HandoffText.failure("not found")
         } catch {

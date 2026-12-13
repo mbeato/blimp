@@ -92,6 +92,8 @@ private struct ChatContent: View {
     @State private var switchBusy = false
     @State private var sessionCommands: SessionCommands = .none
     @State private var shellMode = false
+    /// Optimistically dismissed relevance ping ids while POST /pings/:id/dismiss settles.
+    @State private var dismissedPings: Set<String> = []
 
     private static let bottom = "bottom"
     /// The screen's height (less the keyboard), so Claude's questions can take most of it.
@@ -183,9 +185,18 @@ private struct ChatContent: View {
                 if let meter = ContextText.meter(model.session?.context) {
                     Menu {
                         Section(meter.label) {
-                            if canHandoff {
-                                Button("Continue in New Session", systemImage: "arrow.forward.circle") { Task { await model.handOff() } }
-                                    .disabled(model.session?.handoff?.state == .writing)
+                            if canHandoff, let session = model.session {
+                                let writing = session.handoff?.state == .writing
+                                Button("Continue in New Session", systemImage: "arrow.forward.circle") {
+                                    Task { await model.handOff() }
+                                }
+                                .disabled(writing)
+                                ForEach(HandoffTargets.available(kinds: store.availableKinds, currentKind: session.kind)) { target in
+                                    Button("Hand off to \(target.label)", systemImage: "arrow.triangle.branch") {
+                                        Task { await model.handOff(kind: target.id) }
+                                    }
+                                    .disabled(writing)
+                                }
                             }
                         }
                     } label: {
@@ -270,6 +281,9 @@ private struct ChatContent: View {
         .onChange(of: model.ended) { _, ended in
             if ended { showModelPicker = false }
         }
+        .onChange(of: OverlapText.signature(model.session?.overlaps)) { _, sig in
+            if sig.isEmpty { store.dismissedOverlaps.removeValue(forKey: model.name) }
+        }
         .task(id: ModelsKey(
             canSwitch: model.session?.canSwitchModel == true,
             harness: model.session?.harness,
@@ -353,10 +367,51 @@ private struct ChatContent: View {
         if !typable { workingRow }
     }
 
-    /// Over the top of the chat: Reconnecting.
+    /// Over the top of the chat: Reconnecting, live sibling overlap/conflict strip, and smart cross-session heads-ups.
     @ViewBuilder private var top: some View {
-        if model.reconnecting && !model.ended {
-            ReconnectingBar(retryAt: model.retryAt) { model.reconnectNow() }
+        VStack(spacing: 0) {
+            if model.reconnecting && !model.ended {
+                ReconnectingBar(retryAt: model.retryAt) { model.reconnectNow() }
+            }
+            if !model.ended, let overlap = OverlapText.banner(model.session?.overlaps, dismissedSignature: store.dismissedOverlaps[model.name]) {
+                SessionOverlapBanner(
+                    banner: overlap,
+                    onSwitch: { onResumed(overlap.target) },
+                    onDismiss: { store.dismissedOverlaps[model.name] = overlap.signature }
+                )
+            }
+            if !model.ended,
+               let ping = PingText.banner(
+                   model.session?.pings,
+                   dismissed: dismissedPings,
+                   liveSessions: Set(store.sessions.map(\.name))
+               ) {
+                SessionPingBanner(
+                    banner: ping,
+                    onSwitch: { onResumed(ping.ping.from) },
+                    onDismiss: { dismissPing(ping.ping.id) }
+                )
+            }
+        }
+    }
+
+    private func dismissPing(_ id: String) {
+        guard store.api != nil else {
+            model.lastError = Store.words(for: APIError.offline)
+            return
+        }
+        dismissedPings.insert(id)
+        Task {
+            do {
+                try await store.dismissPing(id: id)
+            } catch APIError.notFound {
+                // Already pruned on server: keep dismissed locally.
+            } catch APIError.server(let message) where message == "no such ping" {
+                // Already pruned on server: keep dismissed locally.
+            } catch {
+                dismissedPings.remove(id)
+                model.lastError = Store.words(for: error)
+            }
         }
     }
 
@@ -560,7 +615,7 @@ private struct ChatContent: View {
     private var agent: String { model.agentName }
     /// A chat-capable session runs in it and the phone can type into it: Stop, Run.
     private var canAct: Bool { typable && model.session?.isChatCapable == true }
-    /// Continue in New Session handoff (Claude only, not Antigravity).
+    /// Continue in New Session / cross-model handoff (any non-worker agent session with a conversation).
     private var canHandoff: Bool { typable && model.session?.supportsHandoff == true }
 
     /// In the scroll where the phone can't type into the session (no Stop); pinned above the box where it can.
@@ -698,6 +753,7 @@ private struct ChatContent: View {
     private func appeared() {
         onScreen = true
         openedLocked = lock.locked
+        store.refreshKinds()
         readAloud = UserDefaults.standard.bool(forKey: readAloudKey)
         if let prompt = model.prompt { promptsSeen.append(prompt) }
         lastStates = Dictionary(store.sessions.map { ($0.name, $0.state) }, uniquingKeysWith: { a, _ in a })

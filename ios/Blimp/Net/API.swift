@@ -218,11 +218,32 @@ struct API {
         _ = try await call("POST", "/sessions/" + name + "/answer", body: JSONEncoder().encode(request))
     }
 
-    /// Continue in new session: Claude writes a handoff, then a new session reads it. Returns the handoff as
-    /// it starts (writing); the session list follows it to started (with the new session) or failed.
+    /// Continue in new session: the agent writes a handoff, then a new linked session (same kind by default, or
+    /// `kind` for cross-model handoff) reads it. Returns the handoff as it starts (writing).
     /// An older blimpd: APIError.server("not found"), which HandoffText.failure turns into "update it".
-    func handoff(name: String) async throws -> Handoff {
-        try await decode(call("POST", "/sessions/" + name + "/handoff"))
+    func handoff(name: String, kind: String? = nil) async throws -> Handoff {
+        var body: Data? = nil
+        if let kind {
+            struct Body: Encodable { let kind: String }
+            body = try JSONEncoder().encode(Body(kind: kind))
+        }
+        return try await decode(call("POST", "/sessions/\(Self.encodeSegment(name))/handoff", encodedPath: true, body: body))
+    }
+
+    /// Live conflict radar & smart cross-session heads-ups toggles (GET /siblings; older blimpd: 404).
+    func siblings() async throws -> SiblingsStatus {
+        try await decode(call("GET", "/siblings"))
+    }
+
+    /// Updates server-side overlap awareness and/or smart cross-session heads-ups toggles (PUT /siblings).
+    func setSiblings(on: Bool? = nil, pings: Bool? = nil) async throws {
+        struct Body: Encodable { let on: Bool?; let pings: Bool? }
+        _ = try await call("PUT", "/siblings", body: JSONEncoder().encode(Body(on: on, pings: pings)))
+    }
+
+    /// Dismisses a smart cross-session heads-up ping on the server (POST /pings/<enc>/dismiss).
+    func dismissPing(id: String) async throws {
+        _ = try await call("POST", "/pings/\(Self.encodeSegment(id))/dismiss", encodedPath: true)
     }
 
     /// Runs a command Claude handed over (one of Session.runnable) for that Claude session, in a run session

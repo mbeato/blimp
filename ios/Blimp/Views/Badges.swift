@@ -16,10 +16,21 @@ struct SessionDetails: View {
         }
     }
 
+    private var overlaps: [SessionOverlap]? {
+        if case .running(let s) = item { return s.overlaps }
+        return nil
+    }
+
     var body: some View {
+        let overlapBadge = OverlapText.badgeLabel(overlaps)
         HStack(spacing: 6) {
             if let pill {
                 PillBadge(pill: pill)
+            }
+            if let overlapBadge {
+                OverlapBadge(label: overlapBadge, isConflict: overlapBadge == "Conflict")
+            }
+            if pill != nil || overlapBadge != nil {
                 Spacer(minLength: 0)
             }
             Text(age).monospacedDigit().layoutPriority(1)
@@ -27,6 +38,24 @@ struct SessionDetails: View {
         .font(.caption)
         .foregroundStyle(.secondary)
         .lineLimit(1)
+    }
+}
+
+/// Compact Conflict/Overlap capsule shown on a session row only when sibling overlaps exist.
+struct OverlapBadge: View {
+    let label: String
+    let isConflict: Bool
+
+    var body: some View {
+        let tint: Color = isConflict ? .red : .orange
+        Text(label)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.14), in: Capsule())
+            .lineLimit(1)
+            .accessibilityLabel(isConflict ? "Merge conflict with sibling session" : "File overlap with sibling session")
     }
 }
 

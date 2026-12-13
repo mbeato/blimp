@@ -138,3 +138,108 @@ struct SinceYouLeftLine: View {
         .accessibilityIdentifier("sinceYouLeft")
     }
 }
+
+/// Compact dismissible warning strip shown over a chat ONLY when another live session overlaps on files or conflicts.
+struct SessionOverlapBanner: View {
+    let banner: OverlapBannerModel
+    let onSwitch: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let tint: Color = banner.isConflict ? .red : .orange
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text(banner.label)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(tint)
+                    Text("· \(banner.detail)")
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                }
+                if !banner.files.isEmpty {
+                    Text(banner.files)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Button("Switch", action: onSwitch)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(tint)
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Switch to \(banner.target)")
+                .accessibilityIdentifier("overlapSwitch")
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss overlap warning")
+            .accessibilityIdentifier("overlapDismiss")
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(0.10))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("overlapBanner")
+    }
+}
+
+/// Calm dismissible heads-up strip shown over a chat ONLY when a related sibling session shared a relevant finding.
+struct SessionPingBanner: View {
+    let banner: PingBannerModel
+    let onSwitch: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text("Heads-up")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.blue)
+                    Text("· \(banner.header)\(banner.extra > 0 ? " (+\(banner.extra) more)" : "")")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Text(banner.body)
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+            }
+            Spacer(minLength: 4)
+            if banner.canSwitch {
+                Button("Switch", action: onSwitch)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.blue)
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Switch to \(banner.ping.from)")
+                    .accessibilityIdentifier("pingSwitch")
+            }
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Dismiss sibling heads-up")
+            .accessibilityIdentifier("pingDismiss")
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.blue.opacity(0.08))
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pingBanner")
+    }
+}

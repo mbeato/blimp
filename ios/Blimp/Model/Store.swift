@@ -23,6 +23,10 @@ final class Store {
     /// The assistant's switch, from the events' assistant message: Settings' Assistant switch. Off until blimpd says
     /// (an older one never does).
     var assistantOn = false
+    /// Available session kinds installed on the server (GET /kinds), refreshed on connect and drawer/chat open.
+    var availableKinds: [SessionKind] = []
+    /// Dismissed overlap banner signatures keyed by session name, persisted across chat navigation.
+    var dismissedOverlaps: [String: String] = [:]
     /// Words for a chat's box from elsewhere (the browser's Send to Session): that chat adds them to its box
     /// and sets this back.
     var insert: DraftInsert?
@@ -147,6 +151,8 @@ final class Store {
         feedOn = false
         feedUnseen = 0
         assistantOn = false
+        availableKinds = []
+        dismissedOverlaps = [:]
         connection = .connecting
         everOnline = false
         tailnetOff = false
@@ -163,7 +169,33 @@ final class Store {
     /// Session kinds blimpd can start (empty on an older server or error).
     func kinds() async -> [SessionKind] {
         guard let api else { return [] }
-        return (try? await api.kinds()) ?? []
+        let fetched = (try? await api.kinds()) ?? []
+        if !fetched.isEmpty, server == api.server { availableKinds = fetched }
+        return fetched
+    }
+
+    /// Refreshes `availableKinds` in the background for handoff and start menus.
+    func refreshKinds() {
+        guard api != nil else { return }
+        Task { _ = await kinds() }
+    }
+
+    /// Live overlap awareness & smart heads-ups toggles (GET /siblings).
+    func siblings() async throws -> SiblingsStatus {
+        guard let api else { throw APIError.offline }
+        return try await api.siblings()
+    }
+
+    /// Updates server-side overlap awareness and/or smart heads-ups toggles (PUT /siblings).
+    func setSiblings(on: Bool? = nil, pings: Bool? = nil) async throws {
+        guard let api else { throw APIError.offline }
+        try await api.setSiblings(on: on, pings: pings)
+    }
+
+    /// Dismisses a smart cross-session heads-up ping on the server (POST /pings/:id/dismiss).
+    func dismissPing(id: String) async throws {
+        guard let api else { throw APIError.offline }
+        try await api.dismissPing(id: id)
     }
 
     /// Files under `root` on the server, for @ mentions (empty on an older server or error).
@@ -299,6 +331,9 @@ final class Store {
                 self?.serverVersion = health.version
                 self?.serverHome = health.home
                 await WidgetShare.update(api: api) { self?.server == api.server }
+                if let fetched = try? await api.kinds(), !fetched.isEmpty, self?.server == api.server {
+                    self?.availableKinds = fetched
+                }
             }
         case .waiting:
             break
