@@ -1,0 +1,356 @@
+import { describe, expect, test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { Api, type ChannelsState, type Conversation, type Session } from "../lib/api";
+import type { ServerLink } from "../lib/connection";
+import { noActions, type PaneActions } from "./TerminalPane";
+import { isArchiveConfirmRequired, resolveLiveThreadStatus, WorkspaceCenter } from "./WorkspaceCenter";
+
+const channelsState: ChannelsState = {
+  workspaces: {
+    "/w/repo": {
+      channels: [{ id: "ch_bugs", name: "bugs", createdAt: 10 }],
+      order: ["ch_bugs"],
+    },
+  },
+  bindings: {
+    "11111111-1111-1111-1111-111111111111": {
+      workspace: "/w/repo",
+      channelId: "ch_bugs",
+      pinned: true,
+      pinnedAt: 100,
+      updatedAt: 100,
+    },
+    "name:repo-1": {
+      workspace: "/w/repo",
+      channelId: "ch_bugs",
+      updatedAt: 120,
+    },
+  },
+};
+
+const mkSession = (overrides: Partial<Session> = {}): Session => ({
+  name: "repo-1",
+  kind: "claude",
+  harness: "claude",
+  chat: true,
+  pid: 1,
+  clients: 0,
+  created: Math.floor(Date.now() / 1000),
+  dir: "/w/repo",
+  cmd: "claude",
+  title: "Migrate schema",
+  status: "idle",
+  state: "done",
+  ...overrides,
+});
+
+const mkConv = (overrides: Partial<Conversation> = {}): Conversation => ({
+  sessionId: "11111111-1111-1111-1111-111111111111",
+  title: "Fix webhook retry",
+  updatedAt: Date.now() - 3600_000,
+  createdAt: Date.now() - 7200_000,
+  harness: "claude",
+  pill: { harness: "claude", text: "Claude · Sonnet" },
+  ...overrides,
+});
+
+const mkLink = (overrides: Partial<ServerLink> = {}): ServerLink =>
+  ({
+    id: 1,
+    key: "lab",
+    name: "Lab",
+    home: "/home/max",
+    status: "connected",
+    error: "",
+    sessions: [],
+    ports: [],
+    portsKnown: true,
+    browserTabs: [],
+    assistantOn: null,
+    channels: channelsState,
+    conn: null,
+    api: new Api({ id: "lab", base: "http://127.0.0.1:1", token: "t", home: "/home/max" }),
+    ...overrides,
+  }) as unknown as ServerLink;
+
+describe("WorkspaceCenter helpers", () => {
+  test("isArchiveConfirmRequired distinguishes idle vs working/waiting sessions", () => {
+    expect(isArchiveConfirmRequired({ state: "done" })).toBe(false);
+    expect(isArchiveConfirmRequired({ state: "unknown" })).toBe(false);
+    expect(isArchiveConfirmRequired({ state: "working" })).toBe(true);
+    expect(isArchiveConfirmRequired({ state: "waiting" })).toBe(true);
+  });
+
+  test("resolveLiveThreadStatus waits while unloaded or within 3s startup grace, then falls back", () => {
+    const s = mkSession();
+    expect(resolveLiveThreadStatus({ loaded: true, hasLiveSession: true })).toEqual({ status: "live", remainingMs: 0 });
+    expect(resolveLiveThreadStatus({ loaded: false, hasLiveSession: false })).toEqual({ status: "wait", remainingMs: 0 });
+    expect(
+      resolveLiveThreadStatus({ loaded: true, hasLiveSession: false, pendingStartedAt: 1000, now: 2500 }),
+    ).toEqual({ status: "wait", remainingMs: 1500 });
+    expect(
+      resolveLiveThreadStatus({ loaded: true, hasLiveSession: false, pendingStartedAt: 1000, now: 4500 }),
+    ).toEqual({ status: "fallback", remainingMs: 0 });
+    expect(resolveLiveThreadStatus({ loaded: true, hasLiveSession: false, now: 5000 })).toEqual({
+      status: "fallback",
+      remainingMs: 0,
+    });
+    expect(s.name).toBe("repo-1");
+  });
+});
+
+describe("WorkspaceCenter center swap and PaneActions", () => {
+  test("renders ChannelView when activeThread is undefined", () => {
+    const actions: { current: PaneActions } = { current: noActions };
+    const html = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        front: true,
+        conversations: [mkConv()],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: () => {},
+        onBackToChannel: () => {},
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+        workbenchControls: createElement("button", { type: "button", "data-wb": "files" }, "Files"),
+      }),
+    );
+
+    expect(html).toContain('class="ch-view"');
+    expect(html).toContain(">bugs<");
+    expect(html).toContain("Fix webhook retry");
+    expect(html).toContain('data-wb="files"');
+    expect(actions.current.onScreen()).toBeNull();
+    expect(actions.current.canToggleView()).toBe(false);
+  });
+
+  test("renders ArchivedThreadView, loading skeleton, and Thread not found states for archived activeThread", () => {
+    const actions: { current: PaneActions } = { current: noActions };
+    const foundHtml = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        activeThread: { kind: "archived", sessionId: "11111111-1111-1111-1111-111111111111", harness: "claude" },
+        front: true,
+        conversations: [mkConv()],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: () => {},
+        onBackToChannel: () => {},
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+    expect(foundHtml).toContain("Fix webhook retry");
+    expect(foundHtml).toContain(">Archived<");
+    expect(foundHtml).toContain(">Unpin<");
+    expect(foundHtml).toContain("archived-skeleton");
+
+    const loadingHtml = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        activeThread: { kind: "archived", sessionId: "missing-id", harness: "claude" },
+        front: true,
+        conversations: [],
+        loadingConvs: true,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: () => {},
+        onBackToChannel: () => {},
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+    expect(loadingHtml).toContain("Loading thread…");
+    expect(loadingHtml).toContain("archived-skeleton");
+
+    const missingHtml = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        activeThread: { kind: "archived", sessionId: "missing-id", harness: "claude" },
+        front: true,
+        conversations: [],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: () => {},
+        onBackToChannel: () => {},
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+    expect(missingHtml).toContain("Thread not found.");
+    expect(missingHtml).toContain("Back to #bugs");
+  });
+
+  test("renders Live Thread Shell with banners, RunBar, ViewSwitch, ChatView, TerminalView, and wires PaneActions", async () => {
+    const actions: { current: PaneActions } = { current: noActions };
+    let backed = 0;
+    const opened: { ref: unknown; ch?: string }[] = [];
+    let createdPayload: unknown = null;
+
+    const api = new Api({ id: "lab", base: "http://127.0.0.1:1", token: "t", home: "/home/max" });
+    api.createSession = async (body) => {
+      createdPayload = body;
+      return { name: "repo-shell-9" };
+    };
+
+    const s1 = mkSession({
+      name: "repo-1",
+      title: "Migrate schema",
+      pill: { harness: "claude", text: "Claude · Opus" },
+      overlaps: [{ with: "repo-2", withTitle: "API refactor", withHarness: "codex", kind: "file-overlap", files: ["db.ts"], at: 100 }],
+      pings: [{ id: "pg-1", from: "repo-2", fromTitle: "API refactor", fromHarness: "codex", to: "repo-1", text: "Changed User type", at: 100 }],
+      runnable: ["bun test src"],
+      runnableAt: 100,
+    });
+    const s2 = mkSession({
+      name: "repo-2",
+      title: "API refactor",
+      kind: "codex",
+      harness: "codex",
+    });
+
+    const html = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink({ api, sessions: [s2, s1] }),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        activeThread: { kind: "live", name: "repo-1" },
+        front: true,
+        conversations: [],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: (ref, ch) => opened.push({ ref, ch }),
+        onBackToChannel: () => {
+          backed += 1;
+        },
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+
+    expect(html).toContain('class="thread-shell tsplit"');
+    expect(html).toContain('data-split="repo-1"');
+    expect(html).toContain("Migrate schema");
+    expect(html).toContain("overlap-banner");
+    expect(html).toContain("ping-banner");
+    expect(html).toContain("runbar");
+    expect(html).toContain("bun test src");
+    expect(html).toContain("view-switch");
+    expect(html).toContain('data-chat="repo-1"');
+    expect(html).toContain('class="term"');
+
+    // PaneActions wiring
+    expect(actions.current.onScreen()).toBe("repo-1");
+    expect(actions.current.canToggleView()).toBe(true);
+    expect(actions.current.targets().map((t) => t.name)).toEqual(["repo-1", "repo-2"]);
+
+    actions.current.newClaude();
+    expect(backed).toBe(1);
+
+    actions.current.startKind("shell");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(createdPayload).toEqual({ dir: "/w/repo", kind: "shell", channelId: "ch_bugs" });
+    expect(opened).toEqual([{ ref: { kind: "live", name: "repo-shell-9" }, ch: "ch_bugs" }]);
+  });
+
+  test("renders shell live thread in terminal mode without ViewSwitch or ChatView", () => {
+    const actions: { current: PaneActions } = { current: noActions };
+    const shell = mkSession({
+      name: "repo-shell",
+      kind: "shell",
+      harness: "shell",
+      chat: undefined,
+      state: "unknown",
+      title: "repo-shell",
+    });
+    const html = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink({ sessions: [shell] }),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        activeThread: { kind: "live", name: "repo-shell" },
+        front: true,
+        conversations: [],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: () => {},
+        onBackToChannel: () => {},
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+
+    expect(html).toContain('class="term"');
+    expect(html).not.toContain("view-switch");
+    expect(html).not.toContain('data-chat="repo-shell"');
+    expect(actions.current.canToggleView()).toBe(false);
+    expect(actions.current.onScreen()).toBe("repo-shell");
+  });
+
+  test("renders starting skeleton when live activeThread awaits initial sessions load", () => {
+    const actions: { current: PaneActions } = { current: noActions };
+    const html = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink({ sessions: null }),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        activeThread: { kind: "live", name: "repo-new" },
+        front: true,
+        conversations: [],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: () => {},
+        onBackToChannel: () => {},
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+
+    expect(html).toContain("archived-skeleton");
+    expect(html).toContain("repo-new");
+  });
+});
