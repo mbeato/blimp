@@ -1,0 +1,128 @@
+import { describe, expect, test } from "bun:test";
+import { resolveSessionOpenTarget, tabClaimed, viewingForFrontTab } from "./App";
+import type { ChannelsState, Session } from "./lib/api";
+import type { ServerLink } from "./lib/connection";
+import { homeTab, type Tab } from "./lib/tabs";
+
+const mkSession = (overrides: Partial<Session> = {}): Session => ({
+  name: "s1",
+  kind: "claude",
+  harness: "claude",
+  pid: 1,
+  clients: 0,
+  created: 100,
+  dir: "/home/max/repo",
+  cmd: "claude",
+  title: "Task",
+  status: "idle",
+  state: "done",
+  ...overrides,
+});
+
+describe("App shell helpers", () => {
+  test("viewingForFrontTab tracks live splits on Home and only live activeThread in project workspaces", () => {
+    expect(viewingForFrontTab(null)).toEqual([]);
+
+    const home: Tab = { ...homeTab("srv"), panes: ["assistant", "sh-1"] };
+    expect(viewingForFrontTab(home)).toEqual(["srv/assistant", "srv/sh-1"]);
+
+    const wsChannelView: Tab = {
+      server: "srv",
+      dir: "/w/repo",
+      panes: ["repo-1"],
+      focus: 0,
+      groups: [],
+      channelId: "ch_bugs",
+    };
+    expect(viewingForFrontTab(wsChannelView)).toEqual([]);
+
+    const wsArchived: Tab = {
+      ...wsChannelView,
+      activeThread: { kind: "archived", sessionId: "uuid-1", harness: "claude" },
+    };
+    expect(viewingForFrontTab(wsArchived)).toEqual([]);
+
+    const wsLive: Tab = {
+      ...wsChannelView,
+      activeThread: { kind: "live", name: "repo-1" },
+    };
+    expect(viewingForFrontTab(wsLive)).toEqual(["srv/repo-1"]);
+  });
+
+  test("resolveSessionOpenTarget maps Assistant to Home, worktrees to parent workspace + channel, and home-dir sessions to Home", () => {
+    const channels: ChannelsState = {
+      workspaces: {
+        "/home/max/repo": {
+          channels: [{ id: "ch_bugs", name: "bugs", createdAt: 1 }],
+          order: ["ch_bugs"],
+        },
+      },
+      bindings: {
+        "wt-uuid": { workspace: "/home/max/repo", channelId: "ch_bugs", updatedAt: 100 },
+      },
+    };
+
+    const link: Pick<ServerLink, "home" | "channels" | "sessions"> = {
+      home: "/home/max",
+      channels,
+      sessions: [
+        mkSession({ name: "assistant", assistant: true, dir: "/home/max/.blimp/assistant" }),
+        mkSession({
+          name: "wt-sess",
+          sessionId: "wt-uuid",
+          dir: "/home/max/repo/.worktrees/wt-1",
+          workspaceDir: "/home/max/repo",
+        }),
+        mkSession({ name: "home-sh", kind: "shell", dir: "/home/max" }),
+      ],
+    };
+
+    expect(resolveSessionOpenTarget(link, "assistant")).toEqual({
+      wsDir: "/home/max/.blimp/assistant",
+      dir: null,
+      assistant: true,
+    });
+
+    expect(resolveSessionOpenTarget(link, "wt-sess")).toEqual({
+      wsDir: "/home/max/repo",
+      dir: "/home/max/repo",
+      channelId: "ch_bugs",
+      assistant: false,
+    });
+
+    expect(resolveSessionOpenTarget(link, "home-sh")).toEqual({
+      wsDir: "/home/max",
+      dir: null,
+      assistant: false,
+    });
+
+    expect(resolveSessionOpenTarget(link, "missing")).toBeNull();
+  });
+
+  test("tabClaimed claims panes/groups/owned on Home and only live activeThread + owned on workspace tabs", () => {
+    const home: Tab = { ...homeTab("srv"), panes: ["assistant", "sh-1"], groups: [["sh-2", "sh-3"]], owned: ["sh-4"] };
+    expect(tabClaimed(home)).toEqual(["srv/assistant", "srv/sh-1", "srv/sh-2", "srv/sh-3", "srv/sh-4"]);
+
+    const wsAtChannelWithStalePanes: Tab = {
+      server: "srv",
+      dir: "/w/repo",
+      panes: ["repo-1"],
+      focus: 0,
+      groups: [],
+      owned: ["repo-owned"],
+    };
+    expect(tabClaimed(wsAtChannelWithStalePanes)).toEqual(["srv/repo-owned"]);
+
+    const wsArchived: Tab = {
+      ...wsAtChannelWithStalePanes,
+      activeThread: { kind: "archived", sessionId: "uuid-1", harness: "claude" },
+    };
+    expect(tabClaimed(wsArchived)).toEqual(["srv/repo-owned"]);
+
+    const wsLive: Tab = {
+      ...wsAtChannelWithStalePanes,
+      activeThread: { kind: "live", name: "repo-2" },
+    };
+    expect(tabClaimed(wsLive)).toEqual(["srv/repo-2", "srv/repo-owned"]);
+  });
+});

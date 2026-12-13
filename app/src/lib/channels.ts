@@ -1,0 +1,308 @@
+import type { Channel, ChannelsState, Conversation, Harness, Kind, Session, SwitchModelGroup } from "./api";
+import { lastActivity, sessionTitle } from "./sessions";
+
+export const GENERAL_CHANNEL_ID = "general";
+export const GENERAL_CHANNEL: Channel = { id: GENERAL_CHANNEL_ID, name: "general", createdAt: 0 };
+
+export type ChannelThreadItem =
+  | {
+      kind: "live";
+      key: string;
+      channelId: string;
+      pinned: boolean;
+      createdAt: number;
+      updatedAt: number;
+      title: string;
+      session: Session;
+    }
+  | {
+      kind: "archived";
+      key: string;
+      channelId: string;
+      pinned: boolean;
+      createdAt: number;
+      updatedAt: number;
+      title: string;
+      conversation: Conversation;
+    };
+
+export type ChannelBadges = {
+  waiting: boolean;
+  unread: boolean;
+  activeCount: number;
+  pinnedCount: number;
+};
+
+export type ModelMention = {
+  alias: string; // lowercase without "@"
+  label: string;
+  harness: Harness;
+  kind: string;
+  model?: string;
+  available: boolean;
+  note?: string;
+};
+
+export type ParsedChannelInput =
+  | { matched: false; prompt: string }
+  | { matched: true; available: true; alias: string; kind: string; model?: string; harness: Harness; prompt: string }
+  | {
+      matched: true;
+      available: false;
+      alias: string;
+      kind: string;
+      model?: string;
+      harness: Harness;
+      unavailableNote: string;
+      prompt: string;
+    };
+
+/** Ordered channels for a workspace, always starting with `#general` and falling back cleanly when channels state is absent. */
+export function channelsForWorkspace(state: ChannelsState | null, workspaceDir: string): Channel[] {
+  const entry = state?.workspaces && Object.hasOwn(state.workspaces, workspaceDir) ? state.workspaces[workspaceDir] : undefined;
+  if (!entry || !entry.channels.length) return [GENERAL_CHANNEL];
+  const byId = new Map<string, Channel>();
+  for (const ch of entry.channels) {
+    if (ch.id !== GENERAL_CHANNEL_ID) byId.set(ch.id, ch);
+  }
+  const ordered: Channel[] = [];
+  for (const id of entry.order ?? []) {
+    const ch = byId.get(id);
+    if (ch) {
+      ordered.push(ch);
+      byId.delete(id);
+    }
+  }
+  for (const ch of entry.channels) {
+    if (byId.has(ch.id)) ordered.push(ch);
+  }
+  return [GENERAL_CHANNEL, ...ordered];
+}
+
+/** Live non-assistant sessions belonging to `workspaceDir` (including linked git worktrees via `workspaceDir`). */
+export function workspaceSessions(sessions: Session[], workspaceDir: string): Session[] {
+  return sessions.filter((s) => !s.assistant && (s.workspaceDir ?? s.dir) === workspaceDir);
+}
+
+function bindingFor(
+  state: ChannelsState | null,
+  workspaceDir: string,
+  keys: (string | undefined)[],
+): { channelId: string; pinned: boolean } | null {
+  if (!state?.bindings) return null;
+  const valid = new Set(channelsForWorkspace(state, workspaceDir).map((c) => c.id));
+  for (const k of keys) {
+    if (!k || !Object.hasOwn(state.bindings, k)) continue;
+    const b = state.bindings[k];
+    if (b) return { channelId: valid.has(b.channelId) ? b.channelId : GENERAL_CHANNEL_ID, pinned: !!b.pinned };
+  }
+  return null;
+}
+
+function resolveChannelFallback(rawChannelId: string | undefined, state: ChannelsState | null, workspaceDir: string): string {
+  const fallback = rawChannelId ?? GENERAL_CHANNEL_ID;
+  if (!state || fallback === GENERAL_CHANNEL_ID) return fallback;
+  return channelsForWorkspace(state, workspaceDir).some((c) => c.id === fallback) ? fallback : GENERAL_CHANNEL_ID;
+}
+
+export function sessionChannelId(s: Session, state: ChannelsState | null, workspaceDir: string): string {
+  const b = bindingFor(state, workspaceDir, [s.sessionId, `name:${s.name}`, ...(s.segmentIds ?? [])]);
+  if (b) return b.channelId;
+  return resolveChannelFallback(s.channelId, state, workspaceDir);
+}
+
+export function sessionPinned(s: Session, state: ChannelsState | null, workspaceDir: string): boolean {
+  const b = bindingFor(state, workspaceDir, [s.sessionId, `name:${s.name}`, ...(s.segmentIds ?? [])]);
+  if (b) return b.pinned;
+  return !!s.pinned;
+}
+
+export function convChannelId(c: Conversation, state: ChannelsState | null, workspaceDir: string): string {
+  const b = bindingFor(state, workspaceDir, [c.sessionId]);
+  if (b) return b.channelId;
+  return resolveChannelFallback(c.channelId, state, workspaceDir);
+}
+
+export function convPinned(c: Conversation, state: ChannelsState | null, workspaceDir: string): boolean {
+  const b = bindingFor(state, workspaceDir, [c.sessionId]);
+  if (b) return b.pinned;
+  return !!c.pinned;
+}
+
+/** Deduplicated, chronologically ascending feed items for a workspace channel. */
+export function buildChannelThreads(
+  channelId: string,
+  sessions: Session[],
+  conversations: Conversation[],
+  state: ChannelsState | null,
+  workspaceDir: string,
+): ChannelThreadItem[] {
+  const wsLive = workspaceSessions(sessions, workspaceDir);
+  const liveIds = new Set<string>();
+  for (const s of wsLive) {
+    if (s.sessionId) liveIds.add(s.sessionId);
+    for (const seg of s.segmentIds ?? []) liveIds.add(seg);
+  }
+
+  const items: ChannelThreadItem[] = [];
+  for (const s of wsLive) {
+    const ch = sessionChannelId(s, state, workspaceDir);
+    if (ch !== channelId) continue;
+    items.push({
+      kind: "live",
+      key: `live:${s.name}`,
+      channelId: ch,
+      pinned: sessionPinned(s, state, workspaceDir),
+      createdAt: s.created * 1000,
+      updatedAt: lastActivity(s),
+      title: sessionTitle(s),
+      session: s,
+    });
+  }
+
+  for (const c of conversations) {
+    if (liveIds.has(c.sessionId)) continue;
+    const ch = convChannelId(c, state, workspaceDir);
+    if (ch !== channelId) continue;
+    items.push({
+      kind: "archived",
+      key: `archived:${c.sessionId}`,
+      channelId: ch,
+      pinned: convPinned(c, state, workspaceDir),
+      createdAt: c.createdAt ?? c.updatedAt,
+      updatedAt: c.updatedAt,
+      title: c.title,
+      conversation: c,
+    });
+  }
+
+  return items.sort((a, b) => a.createdAt - b.createdAt || a.updatedAt - b.updatedAt || a.key.localeCompare(b.key));
+}
+
+/** Rollup status badges for one channel across live and archived threads. */
+export function channelBadges(
+  channelId: string,
+  sessions: Session[],
+  conversations: Conversation[],
+  state: ChannelsState | null,
+  workspaceDir: string,
+): ChannelBadges {
+  const items = buildChannelThreads(channelId, sessions, conversations, state, workspaceDir);
+  let waiting = false;
+  let unread = false;
+  let activeCount = 0;
+  let pinnedCount = 0;
+  for (const item of items) {
+    if (item.pinned) pinnedCount++;
+    if (item.kind === "live") {
+      activeCount++;
+      if (item.session.state === "waiting") waiting = true;
+      if (item.session.unread) unread = true;
+    } else if (item.conversation.unread) {
+      unread = true;
+    }
+  }
+  return { waiting, unread, activeCount, pinnedCount };
+}
+
+function harnessForKindId(id: string): Harness {
+  if (id === "claude") return "claude";
+  if (id === "claude-glm") return "glm";
+  if (id === "antigravity") return "antigravity";
+  if (id === "codex") return "codex";
+  if (id === "shell") return "shell";
+  return "custom";
+}
+
+const TAKES_MODEL_KINDS = new Set(["claude", "antigravity", "codex"]);
+
+const isKindAvailable = (k: Kind) => k.available && !(k.id === "codex" && k.note === "not signed in");
+
+/** Builds lowercase `@model` / `@kind` autocomplete and parser entries from server `/models` and `/kinds`. */
+export function buildModelMentions(groups: SwitchModelGroup[], kinds: Kind[]): ModelMention[] {
+  const out: ModelMention[] = [];
+  const seen = new Set<string>();
+  const add = (m: ModelMention) => {
+    const alias = m.alias.toLowerCase();
+    if (!alias || seen.has(alias)) return;
+    seen.add(alias);
+    out.push({ ...m, alias });
+  };
+  const kindById = new Map(kinds.map((k) => [k.id, k]));
+
+  for (const g of groups) {
+    for (const opt of g.options) {
+      const k = kindById.get(opt.kind);
+      const available = k ? isKindAvailable(k) : true;
+      const model = TAKES_MODEL_KINDS.has(opt.kind) ? opt.model : undefined;
+      const alias = opt.label.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-|-$/g, "");
+      add({
+        alias,
+        label: opt.label,
+        harness: g.harness,
+        kind: opt.kind,
+        ...(model !== undefined && { model }),
+        available,
+        note: k?.note,
+      });
+      if (opt.model && opt.model.toLowerCase() !== alias) {
+        add({
+          alias: opt.model.toLowerCase(),
+          label: opt.label,
+          harness: g.harness,
+          kind: opt.kind,
+          ...(model !== undefined && { model }),
+          available,
+          note: k?.note,
+        });
+      }
+    }
+  }
+
+  for (const k of kinds) {
+    if (k.id === "codex-login" || k.id === "kinds.json") continue;
+    const alias = k.id === "claude-glm" ? "glm" : k.id;
+    add({
+      alias,
+      label: k.label,
+      harness: harnessForKindId(k.id),
+      kind: k.id,
+      available: isKindAvailable(k),
+      note: k.note,
+    });
+  }
+
+  return out;
+}
+
+/** Parses a leading `@<token>` mention strictly; unknown tokens and mid-text `@` fall through unchanged. */
+export function parseChannelMention(raw: string, mentions: ModelMention[]): ParsedChannelInput {
+  const trimmed = raw.trim();
+  const match = /^@([A-Za-z0-9._-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (!match) return { matched: false, prompt: trimmed };
+  const token = match[1].toLowerCase();
+  const prompt = (match[2] ?? "").trim();
+  const found = mentions.find((m) => m.alias === token);
+  if (!found) return { matched: false, prompt: trimmed };
+  if (!found.available) {
+    return {
+      matched: true,
+      available: false,
+      alias: found.alias,
+      kind: found.kind,
+      model: found.model,
+      harness: found.harness,
+      unavailableNote: found.note || `${found.label} isn't available on this server`,
+      prompt,
+    };
+  }
+  return {
+    matched: true,
+    available: true,
+    alias: found.alias,
+    kind: found.kind,
+    model: found.model,
+    harness: found.harness,
+    prompt,
+  };
+}

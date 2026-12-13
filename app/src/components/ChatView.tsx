@@ -98,6 +98,8 @@ const ChatRows = memo(function ChatRows(props: {
 // elsewhere (Send Path to Session, a browser tab's Send to session): it goes in the message box, unsent.
 // sessions: the app's session list beside it, whose names in the chat are chips; onOpenSession: a chip's click, the
 // list row's own (TerminalPane's showHere).
+export type PendingInitialSend = { id: string; text: string; files: string[] };
+
 export function ChatView(props: {
   link: ServerLink;
   session: Session;
@@ -111,6 +113,8 @@ export function ChatView(props: {
   pastes: Map<string, (text: string) => void>;
   sessions: Session[];
   onOpenSession: (name: string) => void;
+  initialSend?: PendingInitialSend;
+  onInitialSent?: (id: string) => void;
 }) {
   const { session } = props;
   // The chat's text follows the terminal's size, one step bigger: at the same size its letters look smaller than the terminal's.
@@ -299,6 +303,26 @@ export function ChatView(props: {
   const held = useRef(0);
   // This view's own notice (too many files); the socket's (state.notice) shows in the same line.
   const [local, setLocal] = useState<string | null>(null);
+
+  // One-shot initial prompt dispatch (used when resuming an archived thread into chat).
+  const dispatchedInitial = useRef(new Set<string>());
+  const onInitialSentRef = useRef(props.onInitialSent);
+  onInitialSentRef.current = props.onInitialSent;
+  useEffect(() => {
+    const pending = props.initialSend;
+    if (!props.visible || state.phase !== "live" || !pending || !client.current || client.current.state.phase !== "live") return;
+    if (dispatchedInitial.current.has(pending.id)) return;
+    dispatchedInitial.current.add(pending.id);
+    client.current.clearNotice();
+    setLocal(null);
+    setSinceId(undefined);
+    markLastShown(sessionKeyRef.current);
+    client.current.send(pending.text, pending.files);
+    stick.current = true;
+    setAway(false);
+    toEnd();
+    onInitialSentRef.current?.(pending.id);
+  }, [props.initialSend, state.phase, props.visible]);
   const sw = session.switch;
   const switching = sw?.state === "writing" || sw?.state === "swapping";
   const switchingRef = useRef(switching);

@@ -1,5 +1,6 @@
 // Typed client for blimpd (docs/DESIGN.md, "blimpd API"). One instance per connected server.
 
+import type { ChatMessage } from "./chat";
 import type { NowView, UsageView } from "./usage";
 
 export type SessionState = "working" | "waiting" | "done" | "unknown";
@@ -127,6 +128,10 @@ export type Session = {
   siblingCount?: number; // other live sessions in the same git repo (blimpd's siblings.ts; older blimpd: absent)
   overlaps?: Overlap[]; // live file overlaps or branch merge conflicts with sibling sessions (older blimpd: absent)
   pings?: RelevancePing[]; // targeted semantic heads-ups from related sibling sessions (blimpd's pings.ts; older blimpd: absent)
+  workspaceDir?: string; // parent repo root for linked git worktrees (older blimpd: absent)
+  channelId?: string; // workspace channel id (older blimpd: absent)
+  pinned?: true; // pinned inside its channel (older blimpd: absent)
+  segmentIds?: string[]; // prior session IDs from in-chat model switches (older blimpd: absent)
 };
 
 // What a waiting Claude asks (blimpd's prompt.ts), and when the wait began (at, ms). kind: "permission", "question",
@@ -206,19 +211,29 @@ export type IntegrationInput =
 export type IntegrationTestResult = { ok: true; tools: number; names: string[] } | { ok: false; error: string };
 // Haiku's note on a Claude session's last turn: done, still going, or asking you something.
 export type Note = { status: "done" | "progress" | "question"; text: string; at: number };
+export type Channel = { id: string; name: string; createdAt: number };
+export type WorkspaceChannels = { channels: Channel[]; order?: string[] };
+export type ThreadBinding = { workspace: string; channelId: string; pinned?: true; pinnedAt?: number; updatedAt: number };
+export type ChannelsState = { workspaces: Record<string, WorkspaceChannels>; bindings: Record<string, ThreadBinding> };
+
 export type Conversation = {
   sessionId: string;
   title: string;
   updatedAt: number;
+  createdAt?: number;
+  replyCount?: number;
+  openingPrompt?: string;
   unread?: boolean;
   note?: Note;
   harness?: Harness;
   model?: string;
   pill?: Pill;
   marker?: Marker;
+  channelId?: string;
+  pinned?: true;
 };
 export type DirEntry = { name: string; kind: "file" | "dir"; size: number; mtime: number };
-export type DirListing = { path: string; entries: DirEntry[] };
+export type DirListing = { path: string; real?: string; entries: DirEntry[] };
 export type FileBody = { bytes: Uint8Array<ArrayBuffer>; mtime: number; contentType: string };
 
 // A page a session showed (lib/visuals.ts): its copy's id, its title, and the session, folder and file it came from.
@@ -280,7 +295,16 @@ export class Api {
     await this.req("/seen", { method: "POST", body: JSON.stringify({ sessionId }), headers: { "Content-Type": "application/json" } });
   }
 
-  createSession(body: { dir: string; name?: string; resume?: string; kind?: string }) {
+  createSession(body: {
+    dir: string;
+    name?: string;
+    resume?: string;
+    kind?: string;
+    model?: string;
+    effort?: string;
+    prompt?: string;
+    channelId?: string;
+  }) {
     return this.post<{ name: string }>("/sessions", body);
   }
 
@@ -406,6 +430,60 @@ export class Api {
 
   conversations(dir: string) {
     return this.json<Conversation[]>("/conversations", { query: { dir } });
+  }
+
+  pastMessages(dir: string, sessionId: string) {
+    return this.json<ChatMessage[]>(`/conversations/${encodeURIComponent(sessionId)}/messages`, { query: { dir } });
+  }
+
+  channels(dir?: string) {
+    return this.json<ChannelsState>("/channels", { query: dir !== undefined ? { dir } : undefined });
+  }
+
+  createChannel(dir: string, name: string) {
+    return this.post<Channel>("/channels", { dir, name });
+  }
+
+  renameChannel(id: string, dir: string, name: string) {
+    return this.json<Channel>(`/channels/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ dir, name }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  reorderChannels(dir: string, order: string[]) {
+    return this.json<{ channels: Channel[] }>("/channels/order", {
+      method: "PUT",
+      body: JSON.stringify({ dir, order }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  async deleteChannel(id: string, dir: string) {
+    await this.req(`/channels/${encodeURIComponent(id)}`, { method: "DELETE", query: { dir } });
+  }
+
+  moveThread(dir: string, key: string, channelId: string, sessionName?: string) {
+    return this.json<ThreadBinding>("/threads/channel", {
+      method: "PUT",
+      body: JSON.stringify({ dir, key, channelId, ...(sessionName ? { sessionName } : {}) }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  pinThread(dir: string, key: string, pinned: boolean, opts?: { channelId?: string; sessionName?: string }) {
+    return this.json<ThreadBinding>("/threads/pin", {
+      method: "PUT",
+      body: JSON.stringify({
+        dir,
+        key,
+        pinned,
+        ...(opts?.channelId ? { channelId: opts.channelId } : {}),
+        ...(opts?.sessionName ? { sessionName: opts.sessionName } : {}),
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
   }
 
   async setMarker(key: string, marker: Marker) {

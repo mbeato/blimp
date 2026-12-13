@@ -29,6 +29,7 @@ export type CodexSummary = {
   contextWindow?: number;
   approvalsReviewer?: string;
   approvalPolicy?: string;
+  createdAt?: number;
   updatedAt?: number;
 };
 
@@ -156,6 +157,8 @@ type ThreadQueryRow = {
   tokens_used?: number | null;
   model_context_window?: number | null;
   context_window?: number | null;
+  created_at_ms?: number | null;
+  created_at?: number | null;
   updated_at_ms?: number | null;
   updated_at?: number | null;
 };
@@ -401,6 +404,9 @@ function toSummary(row: ThreadQueryRow): CodexSummary {
   const contextWindow = posInt(row.model_context_window) ?? posInt(row.context_window) ?? meta?.contextWindow;
   const approvalsReviewer = meta?.approvalsReviewer;
   const approvalPolicy = meta?.approvalPolicy;
+  const createdMs = typeof row.created_at_ms === "number" && row.created_at_ms > 0 ? row.created_at_ms : 0;
+  const createdSec = typeof row.created_at === "number" && row.created_at > 0 ? row.created_at * 1000 : 0;
+  const createdAt = createdMs || createdSec || undefined;
   const ms = typeof row.updated_at_ms === "number" && row.updated_at_ms > 0 ? row.updated_at_ms : 0;
   const sec = typeof row.updated_at === "number" && row.updated_at > 0 ? row.updated_at * 1000 : 0;
   const updatedAt = ms || sec || undefined;
@@ -416,6 +422,7 @@ function toSummary(row: ThreadQueryRow): CodexSummary {
     ...(contextWindow !== undefined && { contextWindow }),
     ...(approvalsReviewer !== undefined && { approvalsReviewer }),
     ...(approvalPolicy !== undefined && { approvalPolicy }),
+    ...(createdAt !== undefined && { createdAt }),
     ...(updatedAt !== undefined && { updatedAt }),
   };
 }
@@ -431,10 +438,19 @@ function selectColumns(cols: Set<string>): string {
     "tokens_used",
     "model_context_window",
     "context_window",
+    "created_at_ms",
+    "created_at",
     "updated_at_ms",
     "updated_at",
   ];
   return wanted.filter((c) => cols.has(c)).join(", ");
+}
+
+function updatedAtSql(cols: Set<string>): string | undefined {
+  if (cols.has("updated_at_ms") && cols.has("updated_at")) return "COALESCE(NULLIF(updated_at_ms, 0), updated_at * 1000)";
+  if (cols.has("updated_at_ms")) return "updated_at_ms";
+  if (cols.has("updated_at")) return "updated_at * 1000";
+  return undefined;
 }
 
 const DB_CACHE_MAX = 256;
@@ -521,14 +537,7 @@ export function codexFindSessionForCwd(cwd: string, createdMs: number, dir = cod
           : cols.has("created_at")
             ? "created_at * 1000"
             : undefined;
-    const updatedExpr =
-      cols.has("updated_at_ms") && cols.has("updated_at")
-        ? "COALESCE(NULLIF(updated_at_ms, 0), updated_at * 1000)"
-        : cols.has("updated_at_ms")
-          ? "updated_at_ms"
-          : cols.has("updated_at")
-            ? "updated_at * 1000"
-            : undefined;
+    const updatedExpr = updatedAtSql(cols);
     const where: string[] = [];
     const params: number[] = [];
     if (cols.has("archived")) where.push("COALESCE(archived, 0) = 0");
@@ -550,6 +559,31 @@ export function codexFindSessionForCwd(cwd: string, createdMs: number, dir = cod
   });
   if (ok && st.cacheable) setDbCache(key, match);
   return match ? toSummary(match) : undefined;
+}
+
+export function codexConversations(cwd: string, dir = codexDir(), limit = 50): CodexSummary[] {
+  if (!cwd || limit <= 0) return [];
+  const targetReal = realPath(cwd);
+  return withDb(dir, [] as CodexSummary[], (db, cols) => {
+    if (!cols.has("id") || !cols.has("cwd")) return [];
+    const updatedExpr = updatedAtSql(cols);
+    const where: string[] = [];
+    if (cols.has("archived")) where.push("COALESCE(archived, 0) = 0");
+    if (cols.has("parent_thread_id")) where.push("(parent_thread_id IS NULL OR parent_thread_id = '')");
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const orderSql = updatedExpr ? `ORDER BY ${updatedExpr} DESC` : "";
+    const rows = db.query(`SELECT ${selectColumns(cols)} FROM threads ${whereSql} ${orderSql}`).all() as ThreadQueryRow[];
+    const out: CodexSummary[] = [];
+    for (const row of rows) {
+      if (typeof row.id !== "string" || !row.id || typeof row.cwd !== "string" || !row.cwd) continue;
+      if (row.cwd === cwd || row.cwd === targetReal || realPath(row.cwd) === targetReal) {
+        out.push(toSummary(row));
+        if (orderSql && out.length >= limit) break;
+      }
+    }
+    if (!orderSql) out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    return out.slice(0, limit);
+  });
 }
 
 function findRolloutWalk(dir: string, suffix: string): string | undefined {

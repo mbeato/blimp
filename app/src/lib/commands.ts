@@ -36,6 +36,7 @@ export const COMMANDS: Command[] = [
   { id: "toggle-editor", title: "Editor", menu: "View", key: { key: "j", alt: true, code: "KeyJ" } },
   { id: "toggle-terminal", title: "Terminal", menu: "View", key: { key: "j" } },
   { id: "toggle-view", title: "Show Chat or Terminal", menu: "View", key: { key: "j", shift: true } },
+  { id: "back-to-channel", title: "Back to Channel", menu: "View", key: { key: "[", code: "BracketLeft" } },
   { id: "toggle-sessions", title: "Sessions", menu: "View", key: { key: "b", alt: true, code: "KeyB" } },
   { id: "toggle-browsers", title: "Browser Tabs", menu: "View" },
   { id: "palette", title: "Jump to Session…", menu: "View", key: { key: "k" }, pageOnly: true },
@@ -76,6 +77,7 @@ export const OTHER_KEYS: { group: string; keys: string; title: string }[] = [
   { group: "Terminal", keys: "⌥← ⌥→", title: "A word left or right" },
   { group: "Terminal", keys: "⇧Enter", title: "New line in Claude" },
   { group: "Terminal", keys: "⌘-click", title: "Open a path or a link" },
+  { group: "Anywhere", keys: "⌘1–⌘9", title: "Switch to Home or a workspace" },
   { group: "Anywhere", keys: "↑ ↓ Enter", title: "Move and pick in a list" },
   { group: "Anywhere", keys: "Esc", title: "Close a dialog or menu" },
 ];
@@ -95,6 +97,10 @@ const matches = (k: Key, e: KeyEvent) => {
 // The command a keydown is, if any. Control is never part of one: the terminal gets those.
 export function commandForKey(e: KeyEvent): string | undefined {
   if (!e.metaKey || e.ctrlKey) return undefined;
+  if (!e.altKey && !e.shiftKey) {
+    const digit = /^Digit([1-9])$/.exec(e.code)?.[1] ?? (/^[1-9]$/.test(e.key) ? e.key : undefined);
+    if (digit) return `workspace-${digit}`;
+  }
   return COMMANDS.find((c) => c.key && matches(c.key, e))?.id;
 }
 

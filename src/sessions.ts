@@ -20,11 +20,12 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
 import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravityRootId, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
+import { channelsFile, promoteBindings, readChannels, resolveBinding, type SessionObservation } from "./channels";
 import { type CodexSummary, codexAutoApproves, codexDir, codexFindSessionForCwd, codexSummary, codexTranscriptPath } from "./codex";
 import {
   type CodexPendingQuestion,
@@ -123,6 +124,11 @@ export type Session = ZmxSession & {
   overlaps?: Overlap[];
   // Targeted cross-session relevance heads-ups (pings.ts).
   pings?: RelevancePing[];
+  // Channel & thread overlay (channels.ts), plus parent workspace for linked worktrees and prior switch segment IDs.
+  workspaceDir?: string;
+  channelId?: string;
+  pinned?: true;
+  segmentIds?: string[];
 };
 
 export type State = "working" | "waiting" | "done" | "unknown";
@@ -654,6 +660,45 @@ export async function warmSessionScreens(
   for (const [name, text] of fetched) screenCache.set(screenCacheKey(name), { text, at });
 }
 
+const WORKTREE_MAIN_TTL_MS = 60_000;
+const worktreeMainCache = new Map<string, { at: number; main?: string }>();
+
+function readLinkedWorktreeMain(dir: string): string | undefined {
+  let cur = realDir(dir);
+  for (;;) {
+    const dotGit = join(cur, ".git");
+    try {
+      const st = lstatSync(dotGit);
+      if (st.isDirectory()) return undefined;
+      if (st.isFile()) {
+        const raw = readFileSync(dotGit, "utf8");
+        const m = /^gitdir:\s*(.+)$/m.exec(raw);
+        if (!m) return undefined;
+        const gitDir = realDir(resolve(cur, m[1].trim()));
+        try {
+          const commonRel = readFileSync(join(gitDir, "commondir"), "utf8").trim();
+          const common = realDir(resolve(gitDir, commonRel));
+          if (basename(common) === ".git") return dirname(common);
+        } catch {}
+        return undefined;
+      }
+    } catch {}
+    const parent = dirname(cur);
+    if (parent === cur) return undefined;
+    cur = parent;
+  }
+}
+
+function linkedWorktreeMain(dir: string, now = Date.now()): string | undefined {
+  if (!dir) return undefined;
+  const hit = worktreeMainCache.get(dir);
+  if (hit && now - hit.at < WORKTREE_MAIN_TTL_MS) return hit.main;
+  const main = readLinkedWorktreeMain(dir);
+  if (worktreeMainCache.size > 500) worktreeMainCache.clear();
+  worktreeMainCache.set(dir, { at: now, main });
+  return main;
+}
+
 export function listSessions(
   dir = claudeDir(),
   zmxOut = runZmxList(),
@@ -673,6 +718,7 @@ export function listSessions(
   workers: Workers = readWorkers(),
   threadsPath = threadsFile(),
   codexDataDir = codexDir(),
+  chFile = channelsFile(),
 ): Session[] {
   const memo = readJson(memoFile);
   const convMemo = readConversationsMemo(convMemoFile);
@@ -886,7 +932,31 @@ export function listSessions(
     const savedEffort = threads[snap.name]?.effort?.level ?? snap.effort;
     rows.push({ ...snap, state: "working", ...(savedEffort && { effort: savedEffort }), ...(sw && { switch: sw }) });
   }
-  return work ? withPings(withSiblings(withWork(rows))) : rows;
+  const enriched = work ? withPings(withSiblings(withWork(rows))) : rows;
+  const obs: SessionObservation[] = [];
+  for (const s of enriched) {
+    const main = s.work?.main ?? linkedWorktreeMain(s.git?.cwd ?? s.dir);
+    const dirReal = realDir(s.dir);
+    const ws = main ? realDir(main) : dirReal;
+    if (main && ws !== dirReal) s.workspaceDir = ws;
+    const segIds = [...new Set((threads[s.name]?.segments ?? []).map((seg) => seg.sessionId).filter((id): id is string => !!id && id !== s.sessionId))];
+    if (segIds.length) s.segmentIds = segIds;
+    if (s.sessionId) obs.push({ workspace: ws, name: s.name, sessionId: s.sessionId, ...(segIds.length && { segmentIds: segIds }) });
+  }
+  if (obs.length) {
+    try {
+      promoteBindings(obs, chFile);
+    } catch {}
+  }
+  const chStore = readChannels(chFile);
+  for (const s of enriched) {
+    const ws = s.workspaceDir ?? realDir(s.dir);
+    const nameKey = isSafeName(s.name) ? `name:${s.name}` : undefined;
+    const b = resolveBinding(chStore, ws, [s.sessionId, nameKey, ...(s.segmentIds ?? [])]);
+    s.channelId = b.channelId;
+    if (b.pinned) s.pinned = true;
+  }
+  return enriched;
 }
 
 // The list without jobs, context, git or work, for the background loops and the lookups that use none
