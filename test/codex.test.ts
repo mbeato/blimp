@@ -7,6 +7,7 @@ import {
   codexAuthFile,
   codexAutoApproves,
   codexConfigApprovals,
+  codexConversations,
   codexDir,
   codexFindSessionForCwd,
   codexModelLabel,
@@ -280,6 +281,22 @@ describe("SQLite thread queries and transcript path", () => {
     mkdirSync(corrupt, { recursive: true });
     writeFileSync(join(corrupt, "state_5.sqlite"), "not sqlite");
     expect(codexSummary("t-ms", corrupt)).toBeUndefined();
+  });
+
+  test("automatic Guardian reviews do not displace real conversations or match a new session", () => {
+    const dir = join(root, "guardian");
+    makeStateDb(dir, [
+      { id: "human", cwd: root, title: "Guardian review", created_at_ms: 10000, updated_at_ms: 10000 },
+      { id: "review", cwd: root, title: "Guardian review", created_at_ms: 11000, updated_at_ms: 11000 },
+    ]);
+    const db = new Database(join(dir, "state_5.sqlite"));
+    db.exec("ALTER TABLE threads ADD COLUMN thread_source TEXT");
+    db.exec("UPDATE threads SET thread_source = 'guardian_review' WHERE id = 'review'");
+    db.close();
+
+    expect(codexConversations(root, dir, 1).map((c) => c.id)).toEqual(["human"]);
+    expect(codexFindSessionForCwd(root, 10000, dir)?.id).toBe("human");
+    expect(codexSummary("review", dir)?.id).toBe("review");
   });
 
   test("codexFindSessionForCwd matches non-archived threads by resolved cwd and creation window", () => {
