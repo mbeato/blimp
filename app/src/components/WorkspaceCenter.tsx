@@ -20,7 +20,6 @@ import { useSettings } from "../lib/settings";
 import type { ThreadRef } from "../lib/tabs";
 import { freePlainUploadName, pastedImages, upload, type Item } from "../lib/transfers";
 import { overlapHarnessLabel } from "../lib/work";
-import { ActiveSessionsDock } from "./ActiveSessionsDock";
 import { ArchivedThreadView, ThreadBackButton, ThreadHeader } from "./ArchivedThreadView";
 import { ChannelView } from "./ChannelView";
 import { ChatView, type PendingInitialSend } from "./ChatView";
@@ -167,7 +166,6 @@ export function WorkspaceCenter(props: {
   channelId: string;
   activeThread?: ThreadRef;
   front: boolean;
-  showDesk?: boolean;
   conversations: Conversation[];
   loadingConvs: boolean;
   onRefreshConvs: () => void;
@@ -735,6 +733,21 @@ export function WorkspaceCenter(props: {
       const s = wsSessionsRef.current.find((x) => x.name === cur.name);
       return !!s && !whyNoChat(s);
     },
+    archiveSession: (s) => requestArchive(s),
+    newSessionInChannel: (channelId) => {
+      if (channelRef.current.id !== channelId) props.onSelectChannel(channelId);
+      else if (activeThreadRef.current) props.onBackToChannel();
+      setFocusComposerTick((n) => n + 1);
+    },
+    togglePinSession: (s) => {
+      const chId = sessionChannelId(s, linkRef.current.channels, dirRef.current);
+      const pinned = sessionPinned(s, linkRef.current.channels, dirRef.current);
+      void handlePinTarget({ key: s.sessionId || `name:${s.name}`, channelId: chId, sessionName: s.name }, !pinned);
+    },
+    moveSessionToChannel: (s, targetChannelId) => {
+      const chId = sessionChannelId(s, linkRef.current.channels, dirRef.current);
+      void handleMoveTarget({ key: s.sessionId || `name:${s.name}`, channelId: chId, sessionName: s.name }, targetChannelId);
+    },
   };
 
   const showChannel = !activeThread;
@@ -883,12 +896,9 @@ export function WorkspaceCenter(props: {
     ? (channels.find((c) => c.id === sessionChannelId(confirmTarget, link.channels, dir))?.name ?? channel.name)
     : channel.name;
 
-  const showDesk = props.showDesk ?? true;
-
   return (
     <>
-      <div className="ws-center-split">
-        <div className="ws-center-main">
+      <div className="ws-center-main">
           {renderChannel && (
             <ChannelView
               link={link}
@@ -1057,24 +1067,6 @@ export function WorkspaceCenter(props: {
           })}
 
           {extraBody}
-        </div>
-
-        {showDesk && (
-          <ActiveSessionsDock
-            items={workspaceThreads}
-            channels={channels}
-            activeChannel={channel}
-            activeThread={activeThread}
-            onOpenThread={(ref, targetChannelId) => props.onOpenThread(ref, targetChannelId)}
-            onArchive={requestArchive}
-            onNewSession={() => {
-              if (activeThreadRef.current) {
-                props.onBackToChannel();
-              }
-              setFocusComposerTick((n) => n + 1);
-            }}
-          />
-        )}
       </div>
 
       {confirmTarget && (

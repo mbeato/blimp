@@ -1442,12 +1442,6 @@ export function App() {
                 onClick={() => toggle("editor")}
                 pane={<rect x="6" y="2.5" width="5" height="11" rx="1" />}
               />
-              <LayoutToggle
-                label="Desk"
-                on={show.desk}
-                onClick={() => toggle("desk")}
-                pane={<rect x="10.5" y="2.5" width="4" height="11" rx="1" />}
-              />
               <button
                 type="button"
                 className={"icon-button small globe-btn" + (tabPageCount > 0 ? " has-pages" : "")}
@@ -1468,6 +1462,7 @@ export function App() {
             </div>
           );
 
+          const tabActions = refFor(actions, key, noActions);
           return (
             <Fragment key={key}>
               <Workbench
@@ -1482,7 +1477,7 @@ export function App() {
                 onDrop={refFor(fileDrops, key, () => {})}
                 commands={refFor(wbCommands, key, {})}
                 onCommands={() => menuSoon(false)}
-                pane={refFor(actions, key, noActions)}
+                pane={tabActions}
                 onShowFiles={() => setLayout((cur) => cur && { ...cur, show: { ...cur.show, files: true } })}
                 onNotice={setNotice}
                 sidebar={
@@ -1493,12 +1488,26 @@ export function App() {
                       dir={r}
                       multiServer={linkList.length > 1}
                       activeChannelId={activeChannelId}
+                      activeThread={t.activeThread}
                       conversations={wsConvs}
                       onSelectChannel={(channelId) =>
                         setLayout((x) => {
                           const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
                           return x && idx >= 0 ? selectChannel(x, idx, channelId) : x;
                         })
+                      }
+                      onOpenThread={(ref, channelId) => {
+                        if (ref.kind === "live") takeSession(`${t.server}/${ref.name}`);
+                        setLayout((x) => {
+                          const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
+                          return x && idx >= 0 ? openThread(x, idx, ref, channelId) : x;
+                        });
+                      }}
+                      onNewSessionInChannel={(channelId) => tabActions.current.newSessionInChannel(channelId)}
+                      onArchiveSession={(session) => tabActions.current.archiveSession(session)}
+                      onTogglePinSession={(session) => tabActions.current.togglePinSession(session)}
+                      onMoveSessionToChannel={(session, channelId) =>
+                        tabActions.current.moveSessionToChannel(session, channelId)
                       }
                       onNotice={setNotice}
                     />
@@ -1511,7 +1520,6 @@ export function App() {
                     channelId={activeChannelId}
                     activeThread={t.activeThread}
                     front={isFront && !browserMode}
-                    showDesk={show.desk}
                     conversations={wsConvs}
                     loadingConvs={wsLoadingConvs}
                     onRefreshConvs={() => refreshConvs(l, r)}
@@ -1542,7 +1550,7 @@ export function App() {
                       setDialog("settings");
                     }}
                     onNotice={setNotice}
-                    actions={refFor(actions, key, noActions)}
+                    actions={tabActions}
                     workbenchControls={compactWorkbenchToggles}
                   />
                 }
@@ -1562,7 +1570,7 @@ export function App() {
                 pages={refFor(pageOpeners, key, () => {})}
                 commands={refFor(browserCommands, key, {})}
                 onCommands={() => menuSoon(false)}
-                pane={refFor(actions, key, noActions)}
+                pane={tabActions}
                 onNotice={setNotice}
               />
             </Fragment>

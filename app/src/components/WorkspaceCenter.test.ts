@@ -154,9 +154,9 @@ describe("WorkspaceCenter center swap and PaneActions", () => {
       }),
     );
 
-    expect(html).toContain('class="ws-center-split"');
+    expect(html).not.toContain('class="ws-center-split"');
     expect(html).toContain('class="ws-center-main"');
-    expect(html).toContain('class="desk-dock"');
+    expect(html).not.toContain("desk-dock");
     expect(html).toContain('class="ch-view"');
     expect(html).toContain(">bugs<");
     expect(html).toContain("Fix webhook retry");
@@ -165,11 +165,11 @@ describe("WorkspaceCenter center swap and PaneActions", () => {
     expect(actions.current.canToggleView()).toBe(false);
   });
 
-  test("keeps ActiveSessionsDock visible inside archived and live thread views and hides when showDesk is false", () => {
+  test("never renders ActiveSessionsDock in channel, archived thread, or live thread views", () => {
     const actions: { current: PaneActions } = { current: noActions };
     const s1 = mkSession({ name: "repo-1", title: "Migrate schema", state: "working" });
 
-    const liveWithDesk = renderToStaticMarkup(
+    const liveHtml = renderToStaticMarkup(
       createElement(WorkspaceCenter, {
         link: mkLink({ sessions: [s1] }),
         dir: "/w/repo",
@@ -190,19 +190,17 @@ describe("WorkspaceCenter center swap and PaneActions", () => {
         actions,
       }),
     );
-    expect(liveWithDesk).toContain('class="desk-dock"');
-    expect(liveWithDesk).toContain("desk-row active");
-    expect(liveWithDesk).toContain("Migrate schema");
+    expect(liveHtml).not.toContain("desk-dock");
+    expect(liveHtml).toContain("Migrate schema");
 
-    const hiddenDesk = renderToStaticMarkup(
+    const archHtml = renderToStaticMarkup(
       createElement(WorkspaceCenter, {
         link: mkLink({ sessions: [s1] }),
         dir: "/w/repo",
         channelId: "ch_bugs",
-        activeThread: { kind: "live", name: "repo-1" },
+        activeThread: { kind: "archived", sessionId: "11111111-1111-1111-1111-111111111111", harness: "claude" },
         front: true,
-        showDesk: false,
-        conversations: [],
+        conversations: [mkConv()],
         loadingConvs: false,
         onRefreshConvs: () => {},
         onSelectChannel: () => {},
@@ -216,7 +214,93 @@ describe("WorkspaceCenter center swap and PaneActions", () => {
         actions,
       }),
     );
-    expect(hiddenDesk).not.toContain('class="desk-dock"');
+    expect(archHtml).not.toContain("desk-dock");
+  });
+
+  test("wires archiveSession, newSessionInChannel, togglePinSession, and moveSessionToChannel on PaneActions", async () => {
+    const actions: { current: PaneActions } = { current: noActions };
+    const selectedChannels: string[] = [];
+    let backed = 0;
+    const ended: string[] = [];
+    const pinCalls: unknown[] = [];
+    const moveCalls: unknown[] = [];
+
+    const api = new Api({ id: "lab", base: "http://127.0.0.1:1", token: "t", home: "/home/max" });
+    api.endSession = async (name) => {
+      ended.push(name);
+    };
+    api.pinThread = async (dir, key, pinned, opts) => {
+      pinCalls.push({ dir, key, pinned, opts });
+      return { workspace: dir, channelId: opts?.channelId ?? "general", ...(pinned ? { pinned: true as const } : {}), updatedAt: 1 };
+    };
+    api.moveThread = async (dir, key, channelId, sessionName) => {
+      moveCalls.push({ dir, key, channelId, sessionName });
+      return { workspace: dir, channelId, updatedAt: 1 };
+    };
+
+    const doneSession = mkSession({ name: "repo-1", sessionId: "sid-1", state: "done" });
+    const workingSession = mkSession({ name: "repo-2", sessionId: "sid-2", state: "working" });
+
+    renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink({ api, sessions: [doneSession, workingSession] }),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        activeThread: { kind: "live", name: "repo-1" },
+        front: true,
+        conversations: [],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: (chId) => selectedChannels.push(chId),
+        onOpenThread: () => {},
+        onBackToChannel: () => {
+          backed += 1;
+        },
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+
+    actions.current.newSessionInChannel("general");
+    expect(selectedChannels).toEqual(["general"]);
+    expect(backed).toBe(0);
+
+    actions.current.newSessionInChannel("ch_bugs");
+    expect(backed).toBe(1);
+
+    actions.current.archiveSession(workingSession);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ended).toEqual([]);
+
+    actions.current.archiveSession(doneSession);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(ended).toEqual(["repo-1"]);
+
+    actions.current.togglePinSession(doneSession);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(pinCalls).toEqual([
+      {
+        dir: "/w/repo",
+        key: "sid-1",
+        pinned: true,
+        opts: { channelId: "ch_bugs", sessionName: "repo-1" },
+      },
+    ]);
+
+    actions.current.moveSessionToChannel(doneSession, "general");
+    await new Promise((r) => setTimeout(r, 0));
+    expect(moveCalls).toEqual([
+      {
+        dir: "/w/repo",
+        key: "sid-1",
+        channelId: "general",
+        sessionName: "repo-1",
+      },
+    ]);
   });
 
   test("renders ArchivedThreadView, loading skeleton, and Thread not found states for archived activeThread", () => {

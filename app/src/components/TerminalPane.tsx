@@ -49,6 +49,10 @@ export type PaneActions = {
   onScreen: () => string | null;
   toggleView: () => void;
   canToggleView: () => boolean;
+  archiveSession: (session: Session) => void;
+  newSessionInChannel: (channelId: string) => void;
+  togglePinSession: (session: Session) => void;
+  moveSessionToChannel: (session: Session, channelId: string) => void;
 };
 export const noActions: PaneActions = {
   newClaude: () => {},
@@ -61,6 +65,10 @@ export const noActions: PaneActions = {
   onScreen: () => null,
   toggleView: () => {},
   canToggleView: () => false,
+  archiveSession: () => {},
+  newSessionInChannel: () => {},
+  togglePinSession: () => {},
+  moveSessionToChannel: () => {},
 };
 
 const EARLIER_KEY = "blimp.earlierOpen";
@@ -411,6 +419,10 @@ export function TerminalPane(props: {
       const s = sessionOf(p.panes[p.focus]);
       return !!s && !whyNoChat(s);
     },
+    archiveSession: () => {},
+    newSessionInChannel: () => {},
+    togglePinSession: () => {},
+    moveSessionToChannel: () => {},
   };
 
   const uploadInto = async (name: string, items: Item[]) => {

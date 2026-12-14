@@ -1,15 +1,50 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import type { Channel, Conversation } from "../lib/api";
-import { channelBadges, channelsForWorkspace, GENERAL_CHANNEL_ID } from "../lib/channels";
+import type { Channel, Conversation, Session } from "../lib/api";
+import {
+  channelBadges,
+  channelsForWorkspace,
+  GENERAL_CHANNEL_ID,
+  liveSessionsByChannel,
+  waitingSummary,
+  type ChannelLiveSession,
+} from "../lib/channels";
 import { errorText, type ServerLink } from "../lib/connection";
 import { home, workspaceDisplayName, type HomeWorkspaceSummary } from "../lib/home";
 import { byOrder, moved, startReorder } from "../lib/reorder";
 import { tildify } from "../lib/sessions";
+import type { ThreadRef } from "../lib/tabs";
 import { AssistantGroup } from "./AssistantGroup";
 import { Icon } from "./ChatIcons";
 import { Dialog } from "./Dialog";
 import { ServerDot, ServerSwitcher } from "./ServerSwitcher";
+import { LiveThreadMark, threadPillOf } from "./ThreadPopovers";
+
+export const COLLAPSED_CHANNELS_KEY = "blimp.collapsedChannels";
+
+export function collapsedChannelKey(serverKey: string, dir: string, channelId: string): string {
+  return `${serverKey}\n${dir}\n${channelId}`;
+}
+
+function readCollapsedChannels(): Set<string> | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(COLLAPSED_CHANNELS_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((v): v is string => typeof v === "string"));
+  } catch {
+    return null;
+  }
+}
+
+function writeCollapsedChannels(keys: Set<string>): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(COLLAPSED_CHANNELS_KEY, JSON.stringify([...keys]));
+  } catch {}
+}
 
 export type ChannelSidebarProps =
   | {
@@ -34,8 +69,14 @@ export type ChannelSidebarProps =
       dir: string;
       multiServer: boolean;
       activeChannelId: string;
+      activeThread?: ThreadRef;
       conversations: Conversation[];
       onSelectChannel: (channelId: string) => void;
+      onOpenThread: (ref: ThreadRef, channelId: string) => void;
+      onNewSessionInChannel: (channelId: string) => void;
+      onArchiveSession: (session: Session) => void;
+      onTogglePinSession: (session: Session) => void;
+      onMoveSessionToChannel: (session: Session, channelId: string) => void;
       onNotice: (msg: string) => void;
     };
 
@@ -171,7 +212,9 @@ function HomeSidebar(props: Extract<ChannelSidebarProps, { mode: "home" }>) {
   );
 }
 
-type ChannelMenu = { channel: Channel; x: number; y: number };
+type SidebarMenu =
+  | { kind: "channel"; channel: Channel; x: number; y: number }
+  | { kind: "session"; item: ChannelLiveSession; x: number; y: number };
 type RenameState = { channel: Channel; value: string; error: string; busy: boolean };
 type DeleteState = { channel: Channel; error: string; busy: boolean };
 
@@ -182,8 +225,9 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
   const [creatingBusy, setCreatingBusy] = useState(false);
   const [renaming, setRenaming] = useState<RenameState | null>(null);
   const [deleting, setDeleting] = useState<DeleteState | null>(null);
-  const [ctx, setCtx] = useState<ChannelMenu | null>(null);
+  const [menu, setMenu] = useState<SidebarMenu | null>(null);
   const [optimisticOrder, setOptimisticOrder] = useState<string[] | null>(null);
+  const [collapsedChannels, setCollapsedChannels] = useState<Set<string>>(() => readCollapsedChannels() ?? new Set());
 
   const workspaceKey = `${props.link.key}\n${props.dir}`;
   const workspaceKeyRef = useRef(workspaceKey);
@@ -220,8 +264,10 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
     setCreatingBusy(false);
     setRenaming(null);
     setDeleting(null);
-    setCtx(null);
+    setMenu(null);
     setOptimisticOrder(null);
+    const saved = readCollapsedChannels();
+    if (saved) setCollapsedChannels(saved);
   }, [workspaceKey]);
 
   useEffect(() => {
@@ -237,12 +283,12 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
   }, [props.link.channels]);
 
   const closeMenu = (restoreFocus = false) => {
-    setCtx(null);
+    setMenu(null);
     if (restoreFocus) returnFocus.current?.focus();
   };
 
   useEffect(() => {
-    if (!ctx) return;
+    if (!menu) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
@@ -251,7 +297,20 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [ctx]);
+  }, [menu]);
+
+  const setChannelCollapsed = (channelId: string, nextCollapsed: boolean) => {
+    const key = collapsedChannelKey(props.link.key, props.dir, channelId);
+    setCollapsedChannels((prev) => {
+      const base = readCollapsedChannels() ?? prev;
+      if (base.has(key) === nextCollapsed && prev.has(key) === nextCollapsed) return prev;
+      const next = new Set(base);
+      if (nextCollapsed) next.add(key);
+      else next.delete(key);
+      writeCollapsedChannels(next);
+      return next;
+    });
+  };
 
   const allChannels = channelsForWorkspace(props.link.channels, props.dir);
   const general = allChannels[0];
@@ -263,6 +322,8 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
     : GENERAL_CHANNEL_ID;
   const liveSessions = props.link.status === "connected" && props.link.sessions ? props.link.sessions : [];
   const liveBotPosts = props.link.status === "connected" ? props.link.botPosts : null;
+  const liveByChannel = liveSessionsByChannel(liveSessions, props.link.channels, props.dir);
+  const activeLiveName = props.activeThread?.kind === "live" ? props.activeThread.name : null;
 
   const workspaceName = workspaceDisplayName(props.dir, props.link.home);
   const canCreate = props.link.channels !== null && !!props.link.api;
@@ -279,7 +340,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
     createEsc.current = false;
     renameEsc.current = false;
     setRenaming(null);
-    setCtx(null);
+    setMenu(null);
     setCreatingBusy(false);
     setCreateValue("");
     setCreateError("");
@@ -388,25 +449,49 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
   const onListKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if ((e.target as Element).closest("input")) return;
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Home" && e.key !== "End") return;
-    const options = [...(listRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+    const options = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-sidebar-option]") ?? [])];
     if (!options.length) return;
     e.preventDefault();
     if (e.key === "Home") return void options[0].focus();
     if (e.key === "End") return void options[options.length - 1].focus();
     const cur = options.indexOf(document.activeElement as HTMLElement);
     const next =
-      e.key === "ArrowDown"
-        ? options[(cur + 1 + options.length) % options.length]
-        : options[(cur - 1 + options.length) % options.length];
+      cur < 0
+        ? e.key === "ArrowDown"
+          ? options[0]
+          : options[options.length - 1]
+        : e.key === "ArrowDown"
+          ? options[(cur + 1) % options.length]
+          : options[(cur - 1 + options.length) % options.length];
     next.focus();
   };
 
   const renderChannelRow = (ch: Channel) => {
     const isGeneral = ch.id === GENERAL_CHANNEL_ID;
-    if (renaming && renaming.channel.id === ch.id) {
-      return (
+    const chSessions = liveByChannel.get(ch.id) ?? [];
+    const hasSessions = chSessions.length > 0;
+    const collapsed = hasSessions && collapsedChannels.has(collapsedChannelKey(props.link.key, props.dir, ch.id));
+    const expandedWithSessions = hasSessions && !collapsed;
+
+    const badges = channelBadges(ch.id, liveSessions, props.conversations, props.link.channels, props.dir, liveBotPosts);
+    const hasActiveLive = !!activeLiveName && chSessions.some((item) => item.session.name === activeLiveName);
+    const channelIsActive = hasActiveLive ? collapsed : !activeLiveName && ch.id === effectiveActiveId;
+
+    const shownWaiting = expandedWithSessions ? badges.channelWaiting : badges.waiting;
+    const shownUnread = expandedWithSessions ? badges.channelUnread : badges.unread;
+    const shownActiveCount = collapsed ? badges.activeCount : 0;
+
+    const badgeNotes = [
+      shownWaiting && "waiting for you",
+      shownUnread && (badges.botAlert ? "scheduled job alert" : "unread replies"),
+      shownActiveCount > 0 && `${shownActiveCount} active`,
+    ]
+      .filter(Boolean)
+      .join(", ");
+
+    const header =
+      renaming && renaming.channel.id === ch.id ? (
         <form
-          key={ch.id}
           className="ch-inline-form"
           onSubmit={(e) => {
             e.preventDefault();
@@ -459,91 +544,201 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
             </div>
           )}
         </form>
-      );
-    }
-
-    const badges = channelBadges(ch.id, liveSessions, props.conversations, props.link.channels, props.dir, liveBotPosts);
-    const isActive = ch.id === effectiveActiveId;
-    const badgeNotes = [
-      badges.waiting && "waiting for you",
-      badges.unread && (badges.botAlert ? "scheduled job alert" : "unread replies"),
-      badges.activeCount > 0 && `${badges.activeCount} active`,
-    ]
-      .filter(Boolean)
-      .join(", ");
-
-    return (
-      <button
-        key={ch.id}
-        type="button"
-        role="option"
-        aria-selected={isActive}
-        data-channel-id={ch.id}
-        data-custom-channel={isGeneral ? undefined : "true"}
-        className={"ch-row" + (isActive ? " active" : "") + (badges.unread ? " unread" : "")}
-        title={badgeNotes ? `#${ch.name} (${badgeNotes})` : `#${ch.name}`}
-        onClick={() => props.onSelectChannel(ch.id)}
-        onPointerDown={
-          isGeneral || customChannels.length < 2 || !canCreate
-            ? undefined
-            : (e) => {
-                if (!listRef.current) return;
-                const listEl = listRef.current;
-                startReorder(
-                  e,
-                  () => [...listEl.querySelectorAll<HTMLElement>("[data-custom-channel]")],
-                  (from, to) => void handleReorder(from, to),
-                  "y",
-                );
-              }
-        }
-        onContextMenu={
-          isGeneral
-            ? undefined
-            : (e) => {
+      ) : (
+        <div
+          className={"ch-row ch-ws-row" + (channelIsActive ? " active" : "") + (shownUnread ? " unread" : "")}
+          onPointerDown={
+            isGeneral || customChannels.length < 2 || !canCreate
+              ? undefined
+              : (e) => {
+                  if ((e.target as Element).closest(".ch-chevron, .ch-add-btn")) return;
+                  if (!listRef.current) return;
+                  const groupEl = e.currentTarget.closest<HTMLElement>("[data-custom-channel]");
+                  if (!groupEl) return;
+                  const listEl = listRef.current;
+                  startReorder(
+                    {
+                      button: e.button,
+                      clientX: e.clientX,
+                      clientY: e.clientY,
+                      pointerId: e.pointerId,
+                      currentTarget: groupEl,
+                    },
+                    () => [...listEl.querySelectorAll<HTMLElement>("[data-custom-channel]")],
+                    (from, to) => void handleReorder(from, to),
+                    "y",
+                  );
+                }
+          }
+        >
+          <span className="ch-chevron-slot">
+            {hasSessions ? (
+              <button
+                type="button"
+                className={"ch-chevron" + (collapsed ? " collapsed" : "")}
+                aria-expanded={!collapsed}
+                aria-label={`${collapsed ? "Expand" : "Collapse"} #${ch.name}`}
+                title={`${collapsed ? "Expand" : "Collapse"} #${ch.name}`}
+                onClick={() => setChannelCollapsed(ch.id, !collapsed)}
+              >
+                <Icon name="chev" />
+              </button>
+            ) : (
+              <span className="ch-chevron-spacer" aria-hidden />
+            )}
+          </span>
+          <button
+            type="button"
+            role="option"
+            data-sidebar-option="true"
+            data-channel-id={ch.id}
+            aria-selected={channelIsActive}
+            className="ch-row-main"
+            title={badgeNotes ? `#${ch.name} (${badgeNotes})` : `#${ch.name}`}
+            onClick={() => props.onSelectChannel(ch.id)}
+            onContextMenu={
+              isGeneral
+                ? undefined
+                : (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    returnFocus.current = e.currentTarget;
+                    setMenu({ kind: "channel", channel: ch, x: e.clientX, y: e.clientY });
+                  }
+            }
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft" && hasSessions && !collapsed) {
                 e.preventDefault();
                 e.stopPropagation();
-                returnFocus.current = e.currentTarget;
-                setCtx({ channel: ch, x: e.clientX, y: e.clientY });
+                setChannelCollapsed(ch.id, true);
+                return;
               }
-        }
-        onKeyDown={
-          isGeneral
-            ? undefined
-            : (e) => {
-                if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+              if (e.key === "ArrowRight" && hasSessions && collapsed) {
+                e.preventDefault();
+                e.stopPropagation();
+                setChannelCollapsed(ch.id, false);
+                return;
+              }
+              if (!isGeneral && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
                 e.preventDefault();
                 e.stopPropagation();
                 const r = e.currentTarget.getBoundingClientRect();
                 returnFocus.current = e.currentTarget;
-                setCtx({ channel: ch, x: r.left + 12, y: r.bottom + 2 });
+                setMenu({ kind: "channel", channel: ch, x: r.left + 12, y: r.bottom + 2 });
               }
-        }
-      >
-        <span className="ch-hash" aria-hidden>
-          #
-        </span>
-        <span className="ch-name">{ch.name}</span>
-        {(badges.waiting || badges.unread || badges.activeCount > 0) && (
-          <span className="ch-badges">
-            {badges.waiting && (
-              <span className="ch-state-dot waiting" title="Waiting for you" aria-label="Waiting for you" />
-            )}
-            {badges.unread && (
-              <span
-                className="unread-dot"
-                title={badges.botAlert ? "Scheduled job needs attention" : "Unread replies"}
-                aria-label={badges.botAlert ? "Scheduled job needs attention" : "Unread replies"}
-              />
-            )}
-            {badges.activeCount > 0 && (
-              <span className="ch-badge-count" title={`${badges.activeCount} active`}>
-                {badges.activeCount}
+            }}
+          >
+            <span className="ch-hash" aria-hidden>
+              #
+            </span>
+            <span className="ch-name">{ch.name}</span>
+            {(shownWaiting || shownUnread || shownActiveCount > 0) && (
+              <span className="ch-badges">
+                {shownWaiting && (
+                  <span className="ch-state-dot waiting" title="Waiting for you" aria-label="Waiting for you" />
+                )}
+                {shownUnread && (
+                  <span
+                    className="unread-dot"
+                    title={badges.botAlert ? "Scheduled job needs attention" : "Unread replies"}
+                    aria-label={badges.botAlert ? "Scheduled job needs attention" : "Unread replies"}
+                  />
+                )}
+                {shownActiveCount > 0 && (
+                  <span className="ch-badge-count" title={`${shownActiveCount} active`}>
+                    {shownActiveCount}
+                  </span>
+                )}
               </span>
             )}
-          </span>
+          </button>
+          <button
+            type="button"
+            className="ch-add-btn"
+            title={`New session in #${ch.name}`}
+            aria-label={`New session in #${ch.name}`}
+            disabled={!props.link.api}
+            onClick={() => props.onNewSessionInChannel(ch.id)}
+          >
+            <Icon name="plus" />
+          </button>
+        </div>
+      );
+
+    return (
+      <div key={ch.id} className="ch-group" data-custom-channel={isGeneral ? undefined : "true"}>
+        {header}
+        {expandedWithSessions && (
+          <div className="ch-threads">
+            {chSessions.map((item) => {
+              const s = item.session;
+              const isThreadActive = activeLiveName === s.name;
+              const isWaiting = s.state === "waiting";
+              const isUnread = !!s.unread;
+              const waitText = isWaiting ? waitingSummary(s) : "";
+              const pill = threadPillOf({ kind: "live", key: `live:${s.name}`, ...item });
+              return (
+                <div
+                  key={s.name}
+                  data-channel-session={s.name}
+                  className={
+                    "ch-thread-row" +
+                    (isThreadActive ? " active" : "") +
+                    (isWaiting ? " waiting" : "") +
+                    (isUnread ? " unread" : "")
+                  }
+                >
+                  <button
+                    type="button"
+                    role="option"
+                    data-sidebar-option="true"
+                    aria-selected={isThreadActive}
+                    className="ch-thread-main"
+                    title={pill?.text}
+                    onClick={() => props.onOpenThread({ kind: "live", name: s.name }, ch.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      returnFocus.current = e.currentTarget;
+                      setMenu({ kind: "session", item, x: e.clientX, y: e.clientY });
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const r = e.currentTarget.getBoundingClientRect();
+                      returnFocus.current = e.currentTarget;
+                      setMenu({ kind: "session", item, x: r.left + 12, y: r.bottom + 2 });
+                    }}
+                  >
+                    <span className="ch-thread-top">
+                      <LiveThreadMark session={s} />
+                      <span className="ch-thread-title" title={item.title}>
+                        {item.title}
+                      </span>
+                    </span>
+                    {isWaiting && (
+                      <span className="ch-thread-wait" title={waitText}>
+                        {waitText}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="ch-thread-x"
+                    title="Archive"
+                    aria-label={`Archive ${item.title}`}
+                    disabled={!props.link.api}
+                    onClick={() => props.onArchiveSession(s)}
+                  >
+                    <Icon name="close" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         )}
-      </button>
+      </div>
     );
   };
 
@@ -647,7 +842,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
         )}
       </div>
 
-      {ctx &&
+      {menu &&
         typeof document !== "undefined" &&
         createPortal(
           <>
@@ -659,49 +854,119 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                 closeMenu(false);
               }}
             />
-            <div
-              className="menu context-menu"
-              role="menu"
-              aria-label={`#${ctx.channel.name}`}
-              style={{ left: ctx.x, top: ctx.y }}
-              ref={(el) => {
-                if (!el) return;
-                el.style.left = `${Math.max(4, Math.min(ctx.x, innerWidth - el.offsetWidth - 4))}px`;
-                el.style.top = `${Math.max(4, Math.min(ctx.y, innerHeight - el.offsetHeight - 4))}px`;
-              }}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                autoFocus
-                disabled={!props.link.api}
-                onClick={() => {
-                  const target = ctx.channel;
-                  closeMenu(false);
-                  createReq.current += 1;
-                  renameReq.current += 1;
-                  createEsc.current = false;
-                  renameEsc.current = false;
-                  setCreating(false);
-                  setCreatingBusy(false);
-                  setRenaming({ channel: target, value: target.name, error: "", busy: false });
+            {menu.kind === "channel" ? (
+              <div
+                className="menu context-menu"
+                role="menu"
+                aria-label={`#${menu.channel.name}`}
+                style={{ left: menu.x, top: menu.y }}
+                ref={(el) => {
+                  if (!el) return;
+                  el.style.left = `${Math.max(4, Math.min(menu.x, innerWidth - el.offsetWidth - 4))}px`;
+                  el.style.top = `${Math.max(4, Math.min(menu.y, innerHeight - el.offsetHeight - 4))}px`;
                 }}
               >
-                Rename…
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                disabled={!props.link.api}
-                onClick={() => {
-                  const target = ctx.channel;
-                  closeMenu(false);
-                  setDeleting({ channel: target, error: "", busy: false });
-                }}
-              >
-                Delete…
-              </button>
-            </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  autoFocus
+                  disabled={!props.link.api}
+                  onClick={() => {
+                    const target = menu.channel;
+                    closeMenu(false);
+                    createReq.current += 1;
+                    renameReq.current += 1;
+                    createEsc.current = false;
+                    renameEsc.current = false;
+                    setCreating(false);
+                    setCreatingBusy(false);
+                    setRenaming({ channel: target, value: target.name, error: "", busy: false });
+                  }}
+                >
+                  Rename…
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={!props.link.api}
+                  onClick={() => {
+                    const target = menu.channel;
+                    closeMenu(false);
+                    setDeleting({ channel: target, error: "", busy: false });
+                  }}
+                >
+                  Delete…
+                </button>
+              </div>
+            ) : (
+              (() => {
+                const currentItem =
+                  orderedChannels
+                    .flatMap((c) => liveByChannel.get(c.id) ?? [])
+                    .find((x) => x.session.name === menu.item.session.name) ?? menu.item;
+                const moveTargets = orderedChannels.filter((dest) => dest.id !== currentItem.channelId);
+                return (
+                  <div
+                    className="menu context-menu"
+                    role="menu"
+                    aria-label={currentItem.title}
+                    style={{ left: menu.x, top: menu.y }}
+                    ref={(el) => {
+                      if (!el) return;
+                      el.style.left = `${Math.max(4, Math.min(menu.x, innerWidth - el.offsetWidth - 4))}px`;
+                      el.style.top = `${Math.max(4, Math.min(menu.y, innerHeight - el.offsetHeight - 4))}px`;
+                    }}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      autoFocus
+                      disabled={!props.link.api}
+                      onClick={() => {
+                        const target = currentItem.session;
+                        closeMenu(false);
+                        props.onTogglePinSession(target);
+                      }}
+                    >
+                      {currentItem.pinned ? "Unpin thread" : "Pin thread"}
+                    </button>
+                    {orderedChannels.length > 1 && moveTargets.length > 0 && (
+                      <>
+                        <div className="menu-sep" role="separator" />
+                        {moveTargets.map((dest) => (
+                          <button
+                            key={dest.id}
+                            type="button"
+                            role="menuitem"
+                            disabled={!props.link.api}
+                            onClick={() => {
+                              const target = currentItem.session;
+                              closeMenu(false);
+                              props.onMoveSessionToChannel(target, dest.id);
+                            }}
+                          >
+                            Move to #{dest.name}
+                          </button>
+                        ))}
+                      </>
+                    )}
+                    <div className="menu-sep" role="separator" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!props.link.api}
+                      onClick={() => {
+                        const target = currentItem.session;
+                        closeMenu(false);
+                        props.onArchiveSession(target);
+                      }}
+                    >
+                      Archive
+                    </button>
+                  </div>
+                );
+              })()
+            )}
           </>,
           document.body,
         )}

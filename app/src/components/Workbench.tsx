@@ -1437,8 +1437,7 @@ export function Workbench(props: {
                 const centerRect = centerEl.current?.getBoundingClientRect();
                 const wbW = wbRect?.width ?? 1000;
                 const sidebarW = centerRect && wbRect ? Math.max(0, centerRect.left - wbRect.left) : 0;
-                const dockW = centerEl.current?.querySelector<HTMLElement>(".desk-dock")?.getBoundingClientRect().width ?? 0;
-                const centerFloor = dockW + 320;
+                const centerFloor = 320;
                 if (showEditor) {
                   const maxEd = Math.max(260, wbW - sidebarW - (treeOpen ? treeWidth + 1 : 0) - centerFloor - 1);
                   setEditorWidth(clamp(w - (treeOpen ? treeWidth + 1 : 0), 260, maxEd));
