@@ -517,70 +517,64 @@ describe("buildSessionRefItems and ^session insertion", () => {
 describe("ChannelComposer coordinator SSR and fallback parity", () => {
   test("exports COORDINATOR_MODELS in exact order", () => {
     expect(COORDINATOR_MODELS).toEqual([
-      { id: null, label: "Neon", harness: "antigravity" },
-      { id: "gemini-4-neon-xhigh", label: "Neon (XHigh)", harness: "antigravity" },
-      { id: "gemini-4-carbon-high", label: "Carbon", harness: "antigravity" },
-      { id: "gemini-4-hydrogen-high", label: "Hydrogen", harness: "antigravity" },
+      { id: null, label: "Neon (Low)", harness: "antigravity" },
+      { id: "gemini-4-neon-medium", label: "Neon (Medium)", harness: "antigravity" },
+      { id: "gemini-4-neon-high", label: "Neon (High)", harness: "antigravity" },
+      { id: "gemini-4-carbon-low", label: "Carbon (Low)", harness: "antigravity" },
+      { id: "haiku", label: "Haiku", harness: "claude" },
+      { id: "sonnet", label: "Sonnet", harness: "claude" },
       { id: "fable", label: "Fable", harness: "claude" },
       { id: "opus", label: "Opus", harness: "claude" },
-      { id: "sonnet", label: "Sonnet", harness: "claude" },
-      { id: "haiku", label: "Haiku", harness: "claude" },
     ]);
   });
 
-  test("resolveCoordinatorModel defaults to Neon, normalizes neon variants, and infers harness on custom models", () => {
+  test("resolveCoordinatorModel defaults to Neon (Low), normalizes gemini-4-neon-low, and infers harness on custom models", () => {
     expect(resolveCoordinatorModel(undefined)).toEqual({
       id: null,
-      label: "Neon",
+      label: "Neon (Low)",
       activeId: null,
       harness: "antigravity",
     });
     expect(resolveCoordinatorModel("   ")).toEqual({
       id: null,
-      label: "Neon",
+      label: "Neon (Low)",
       activeId: null,
       harness: "antigravity",
     });
-    expect(resolveCoordinatorModel("gemini-4-neon")).toEqual({
+    expect(resolveCoordinatorModel("gemini-4-neon-low")).toEqual({
       id: null,
-      label: "Neon",
+      label: "Neon (Low)",
       activeId: null,
       harness: "antigravity",
     });
-    expect(resolveCoordinatorModel("GEMINI-4-NEON-HIGH")).toEqual({
+    expect(resolveCoordinatorModel("GEMINI-4-NEON-LOW")).toEqual({
       id: null,
-      label: "Neon",
+      label: "Neon (Low)",
       activeId: null,
       harness: "antigravity",
     });
-    expect(resolveCoordinatorModel("gemini-4-neon-xhigh")).toEqual({
-      id: "gemini-4-neon-xhigh",
-      label: "Neon (XHigh)",
-      activeId: "gemini-4-neon-xhigh",
+    expect(resolveCoordinatorModel("gemini-4-neon-medium")).toEqual({
+      id: "gemini-4-neon-medium",
+      label: "Neon (Medium)",
+      activeId: "gemini-4-neon-medium",
       harness: "antigravity",
     });
-    expect(resolveCoordinatorModel("gemini-4-carbon-high")).toEqual({
-      id: "gemini-4-carbon-high",
-      label: "Carbon",
-      activeId: "gemini-4-carbon-high",
+    expect(resolveCoordinatorModel("gemini-4-neon-high")).toEqual({
+      id: "gemini-4-neon-high",
+      label: "Neon (High)",
+      activeId: "gemini-4-neon-high",
       harness: "antigravity",
     });
-    expect(resolveCoordinatorModel("gemini-4-hydrogen-high")).toEqual({
-      id: "gemini-4-hydrogen-high",
-      label: "Hydrogen",
-      activeId: "gemini-4-hydrogen-high",
+    expect(resolveCoordinatorModel("gemini-4-carbon-low")).toEqual({
+      id: "gemini-4-carbon-low",
+      label: "Carbon (Low)",
+      activeId: "gemini-4-carbon-low",
       harness: "antigravity",
     });
-    expect(resolveCoordinatorModel("opus")).toEqual({
-      id: "opus",
-      label: "Opus",
-      activeId: "opus",
-      harness: "claude",
-    });
-    expect(resolveCoordinatorModel("FABLE")).toEqual({
-      id: "fable",
-      label: "Fable",
-      activeId: "fable",
+    expect(resolveCoordinatorModel("haiku")).toEqual({
+      id: "haiku",
+      label: "Haiku",
+      activeId: "haiku",
       harness: "claude",
     });
     expect(resolveCoordinatorModel("sonnet")).toEqual({
@@ -589,12 +583,27 @@ describe("ChannelComposer coordinator SSR and fallback parity", () => {
       activeId: "sonnet",
       harness: "claude",
     });
-    expect(resolveCoordinatorModel("haiku")).toEqual({
-      id: "haiku",
-      label: "Haiku",
-      activeId: "haiku",
+    expect(resolveCoordinatorModel("FABLE")).toEqual({
+      id: "fable",
+      label: "Fable",
+      activeId: "fable",
       harness: "claude",
     });
+    expect(resolveCoordinatorModel("opus")).toEqual({
+      id: "opus",
+      label: "Opus",
+      activeId: "opus",
+      harness: "claude",
+    });
+
+    const untieredNeon = resolveCoordinatorModel("gemini-4-neon");
+    expect(untieredNeon).toEqual({
+      id: "gemini-4-neon",
+      label: "Gemini 4 Neon",
+      activeId: "gemini-4-neon",
+      harness: "antigravity",
+    });
+    expect(COORDINATOR_MODELS.some((m) => m.id === untieredNeon.activeId)).toBe(false);
 
     const customClaude = resolveCoordinatorModel("claude-opus-4-7");
     expect(customClaude).toEqual({
@@ -604,6 +613,25 @@ describe("ChannelComposer coordinator SSR and fallback parity", () => {
       harness: "claude",
     });
     expect(COORDINATOR_MODELS.some((m) => m.id === customClaude.activeId)).toBe(false);
+
+    expect(resolveCoordinatorModel("opus[1m]")).toEqual({
+      id: "opus[1m]",
+      label: "opus[1m]",
+      activeId: "opus[1m]",
+      harness: "claude",
+    });
+    expect(resolveCoordinatorModel("SONNET[1M]")).toEqual({
+      id: "SONNET[1M]",
+      label: "SONNET[1M]",
+      activeId: "SONNET[1M]",
+      harness: "claude",
+    });
+    expect(resolveCoordinatorModel("claude-sonnet-4-6[1m]")).toEqual({
+      id: "claude-sonnet-4-6[1m]",
+      label: "Sonnet 4.6",
+      activeId: "claude-sonnet-4-6[1m]",
+      harness: "claude",
+    });
 
     const customAgy = resolveCoordinatorModel("gemini-4-carbon-medium");
     expect(customAgy).toEqual({
@@ -630,11 +658,28 @@ describe("ChannelComposer coordinator SSR and fallback parity", () => {
     );
     expect(defaultHtml).toContain('placeholder="Message #general or @model to start a thread · ^ to reference…"');
     expect(defaultHtml).toContain("Coordinator:");
-    expect(defaultHtml).toContain(">Neon<");
+    expect(defaultHtml).toContain('title="Coordinator model: Neon (Low)"');
+    expect(defaultHtml).toContain(">Neon (Low)<");
     expect(defaultHtml).toContain("M8 1.2C8 4.95");
     expect(defaultHtml).not.toContain("ch-composer-stop");
 
     const liveDefaultHtml = renderToStaticMarkup(
+      createElement(ChannelComposer, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "general",
+        channelName: "general",
+        coordinatorEnabled: true,
+        coordinatorModel: "gemini-4-neon-low",
+        onStarted: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(liveDefaultHtml).toContain(">Neon (Low)<");
+    expect(liveDefaultHtml).toContain("M8 1.2C8 4.95");
+
+    const neonHighHtml = renderToStaticMarkup(
       createElement(ChannelComposer, {
         link: mkLink(),
         dir: "/w/repo",
@@ -647,8 +692,8 @@ describe("ChannelComposer coordinator SSR and fallback parity", () => {
         onNotice: () => {},
       }),
     );
-    expect(liveDefaultHtml).toContain(">Neon<");
-    expect(liveDefaultHtml).toContain("M8 1.2C8 4.95");
+    expect(neonHighHtml).toContain(">Neon (High)<");
+    expect(neonHighHtml).toContain("M8 1.2C8 4.95");
 
     const opusWorkingHtml = renderToStaticMarkup(
       createElement(ChannelComposer, {

@@ -34,14 +34,14 @@ export type CoordinatorModelOption = {
 };
 
 export const COORDINATOR_MODELS: CoordinatorModelOption[] = [
-  { id: null, label: "Neon", harness: "antigravity" },
-  { id: "gemini-4-neon-xhigh", label: "Neon (XHigh)", harness: "antigravity" },
-  { id: "gemini-4-carbon-high", label: "Carbon", harness: "antigravity" },
-  { id: "gemini-4-hydrogen-high", label: "Hydrogen", harness: "antigravity" },
+  { id: null, label: "Neon (Low)", harness: "antigravity" },
+  { id: "gemini-4-neon-medium", label: "Neon (Medium)", harness: "antigravity" },
+  { id: "gemini-4-neon-high", label: "Neon (High)", harness: "antigravity" },
+  { id: "gemini-4-carbon-low", label: "Carbon (Low)", harness: "antigravity" },
+  { id: "haiku", label: "Haiku", harness: "claude" },
+  { id: "sonnet", label: "Sonnet", harness: "claude" },
   { id: "fable", label: "Fable", harness: "claude" },
   { id: "opus", label: "Opus", harness: "claude" },
-  { id: "sonnet", label: "Sonnet", harness: "claude" },
-  { id: "haiku", label: "Haiku", harness: "claude" },
 ];
 
 export type SessionRefItem = {
@@ -361,8 +361,8 @@ export function resolveCoordinatorModel(
 ): { id: string | null; label: string; activeId: string | null; harness: "antigravity" | "claude" } {
   const trimmed = model?.trim();
   const norm = trimmed?.toLowerCase();
-  if (!norm || norm === "gemini-4-neon" || norm === "gemini-4-neon-high") {
-    return { id: null, label: "Neon", activeId: null, harness: "antigravity" };
+  if (!norm || norm === "gemini-4-neon-low") {
+    return { id: null, label: "Neon (Low)", activeId: null, harness: "antigravity" };
   }
   const exact = COORDINATOR_MODELS.find((m) => m.id === norm);
   if (exact) return { id: exact.id, label: exact.label, activeId: exact.id, harness: exact.harness };
