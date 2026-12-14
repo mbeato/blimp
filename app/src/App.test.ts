@@ -30,11 +30,14 @@ const mkSession = (overrides: Partial<Session> = {}): Session => ({
 });
 
 describe("App shell helpers", () => {
-  test("viewingForFrontTab tracks live splits on Home and only live activeThread in project workspaces", () => {
+  test("viewingForFrontTab tracks live activeThread on Home (Assistant) and workspace tabs", () => {
     expect(viewingForFrontTab(null)).toEqual([]);
 
-    const home: Tab = { ...homeTab("srv"), panes: ["assistant", "sh-1"] };
-    expect(viewingForFrontTab(home)).toEqual(["srv/assistant", "srv/sh-1"]);
+    const homeActivity: Tab = { ...homeTab("srv"), panes: ["assistant", "sh-1"] };
+    expect(viewingForFrontTab(homeActivity)).toEqual([]);
+
+    const homeAssistant: Tab = { ...homeTab("srv"), activeThread: { kind: "live", name: "assistant" } };
+    expect(viewingForFrontTab(homeAssistant)).toEqual(["srv/assistant"]);
 
     const wsChannelView: Tab = {
       server: "srv",
@@ -99,7 +102,7 @@ describe("App shell helpers", () => {
     });
   });
 
-  test("resolveSessionOpenTarget maps Assistant to Home, worktrees to parent workspace + channel, and home-dir sessions to Home", () => {
+  test("resolveSessionOpenTarget maps Assistant to Home, worktrees to parent workspace + channel, and home-dir sessions to ~ workspace", () => {
     const channels: ChannelsState = {
       workspaces: {
         "/home/max/repo": {
@@ -124,6 +127,11 @@ describe("App shell helpers", () => {
           workspaceDir: "/home/max/repo",
         }),
         mkSession({ name: "home-sh", kind: "shell", dir: "/home/max" }),
+        mkSession({
+          name: "coord-0123456789ab-general",
+          dir: "/home/max/.blimp/coordinators/0123456789ab/general",
+          coordinator: { workspace: "/home/max", channelId: "general" },
+        }),
       ],
     };
 
@@ -142,16 +150,30 @@ describe("App shell helpers", () => {
 
     expect(resolveSessionOpenTarget(link, "home-sh")).toEqual({
       wsDir: "/home/max",
-      dir: null,
+      dir: "/home/max",
+      channelId: "general",
       assistant: false,
+    });
+
+    expect(resolveSessionOpenTarget(link, "coord-0123456789ab-general")).toEqual({
+      wsDir: "/home/max",
+      dir: "/home/max",
+      channelId: "general",
+      assistant: false,
+      openChannelOnly: true,
     });
 
     expect(resolveSessionOpenTarget(link, "missing")).toBeNull();
   });
 
-  test("tabClaimed claims panes/groups/owned on Home and only live activeThread + owned on workspace tabs", () => {
-    const home: Tab = { ...homeTab("srv"), panes: ["assistant", "sh-1"], groups: [["sh-2", "sh-3"]], owned: ["sh-4"] };
-    expect(tabClaimed(home)).toEqual(["srv/assistant", "srv/sh-1", "srv/sh-2", "srv/sh-3", "srv/sh-4"]);
+  test("tabClaimed claims only live activeThread + owned on Home and workspace tabs", () => {
+    const home: Tab = {
+      ...homeTab("srv"),
+      panes: ["stale-1"],
+      activeThread: { kind: "live", name: "assistant" },
+      owned: ["sh-4"],
+    };
+    expect(tabClaimed(home)).toEqual(["srv/assistant", "srv/sh-4"]);
 
     const wsAtChannelWithStalePanes: Tab = {
       server: "srv",
@@ -253,12 +275,12 @@ describe("App shell helpers", () => {
     });
   });
 
-  test("viewingChannelsForFrontTab returns channel key only when workspace channel feed is front without activeThread", () => {
-    expect(viewingChannelsForFrontTab(null, "/home/max")).toEqual([]);
-    expect(viewingChannelsForFrontTab(homeTab("srv"), "/home/max")).toEqual([]);
+  test("viewingChannelsForFrontTab returns channel key for any workspace channel feed including ~ without activeThread", () => {
+    expect(viewingChannelsForFrontTab(null)).toEqual([]);
+    expect(viewingChannelsForFrontTab(homeTab("srv"))).toEqual([]);
 
     const wsHome: Tab = { server: "srv", dir: "/home/max", panes: [], focus: 0, groups: [], channelId: "general" };
-    expect(viewingChannelsForFrontTab(wsHome, "/home/max")).toEqual([]);
+    expect(viewingChannelsForFrontTab(wsHome)).toEqual(["srv//home/max#general"]);
 
     const wsBugs: Tab = {
       server: "srv",

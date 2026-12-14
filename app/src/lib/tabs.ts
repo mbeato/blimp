@@ -53,9 +53,9 @@ export function openTab(l: Layout, server: string, dir: string | null, session?:
       ...t,
       ...showSession(t, session),
       ...(owned !== undefined && { owned }),
+      activeThread: { kind: "live", name: session },
       ...(dir !== null && {
         channelId: opts?.channelId ?? t.channelId ?? GENERAL_CHANNEL_ID,
-        activeThread: { kind: "live", name: session },
       }),
     };
   } else if (dir !== null && opts?.channelId !== undefined) {
@@ -96,7 +96,7 @@ export function backToChannel(l: Layout, i: number): Layout {
     tabs: l.tabs.map((t, j) => {
       if (j !== i || !t.activeThread) return t;
       const { activeThread: _, ...rest } = t;
-      return t.dir !== null ? { ...rest, panes: [], focus: 0 } : rest;
+      return { ...rest, panes: [], focus: 0 };
     }),
   };
 }
@@ -312,20 +312,6 @@ export function decodeLayout(text: string): Layout | null {
     desk: s.desk !== false,
   };
   return { tabs: out, active: Math.max(0, out.indexOf(front)), show };
-}
-
-// A project tab for a server's home folder is Home's: it closes (Home comes forward if it was in
-// front). Only an odd URL or a stored layout has one; the app's own paths open Home instead.
-export function dropHomeTabs(l: Layout, homeOf: (server: string) => string | undefined): Layout {
-  const i = l.tabs.findIndex((t, j) => j > 0 && t.dir === homeOf(t.server));
-  if (i < 0) return l;
-  const dropped = l.tabs[i];
-  const front = l.active === i || l.active === 0 ? null : l.tabs[l.active];
-  let tabs = l.tabs.filter((_, j) => j !== i);
-  if (dropped.owned !== undefined && tabs[0].server === dropped.server && !tabs[0].owned && !tabs[0].panes.length && !tabs[0].groups.length) {
-    tabs = [{ ...dropped, dir: null }, ...tabs.slice(1)];
-  }
-  return dropHomeTabs({ ...l, tabs, active: front ? tabs.indexOf(front) : 0 }, homeOf);
 }
 
 // Tabs only for saved servers: a removed server's tabs close, and Home moves to the first server

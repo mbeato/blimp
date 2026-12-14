@@ -210,4 +210,19 @@ describe("Palette indexing and fuzzy ranking", () => {
     expect(items.some((i) => i.kind === "live" && i.session.name === coord.name)).toBe(false);
     expect(items.some((i) => i.kind === "channel" && i.channelId === "ch_bugs")).toBe(true);
   });
+
+  test("indexes channels in the server home folder (~) as a normal workspace", () => {
+    const homeCh: ChannelsState = {
+      workspaces: {
+        "/home/max": {
+          channels: [{ id: "ch_home", name: "notes", createdAt: 1 }],
+          order: ["ch_home"],
+        },
+      },
+      bindings: {},
+    };
+    const link = mkLink({ sessions: [], channels: homeCh });
+    const items = buildPaletteItems({ tabs: [homeTab("lab")], links: [link], archivedByWs: new Map() });
+    expect(items.some((i) => i.kind === "channel" && i.dir === "/home/max" && i.channelId === "ch_home")).toBe(true);
+  });
 });

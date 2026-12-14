@@ -12,8 +12,9 @@ import { tabKey, type Tab } from "../lib/tabs";
 import { Icon } from "./ChatIcons";
 import { ServerDot } from "./ServerSwitcher";
 
-/** Two-character uppercase monogram derived from a folder name. */
-export function workspaceMonogram(dir: string): string {
+/** Two-character uppercase monogram derived from a folder name, or "~" for the server home folder. */
+export function workspaceMonogram(dir: string, homeDir?: string): string {
+  if (homeDir && sameDir(dir, homeDir)) return "~";
   const name = baseName(dir) || dir;
   const parts = name.split(/[-_.\s]+/).filter(Boolean);
   if (parts.length >= 2) {
@@ -116,8 +117,9 @@ export function WorkspaceRail(props: {
           if (!dir) return null;
           const tabIndex = i + 1;
           const l = props.links.get(t.server);
-          const name = baseName(dir) || dir;
-          const monogram = workspaceMonogram(dir);
+          const isHomeDir = !!l?.home && sameDir(dir, l.home);
+          const name = isHomeDir ? "~" : baseName(dir) || dir;
+          const monogram = workspaceMonogram(dir, l?.home);
           const live = l?.status === "connected" && l.sessions ? l.sessions : [];
           const liveBotPosts = l?.status === "connected" && l.botPosts ? l.botPosts : [];
           const sessions = workspaceSessions(live, dir);

@@ -40,13 +40,16 @@ const mkLink = (overrides: Partial<ServerLink>): ServerLink =>
     ...overrides,
   }) as unknown as ServerLink;
 
-test("workspaceMonogram extracts initials for hyphen/underscore words or first two letters", () => {
+test("workspaceMonogram extracts initials for hyphen/underscore words, first two letters, or ~ for server home", () => {
   expect(workspaceMonogram("/w/characterquilt")).toBe("CH");
   expect(workspaceMonogram("/w/recense-next")).toBe("RN");
   expect(workspaceMonogram("/w/my_app")).toBe("MA");
   expect(workspaceMonogram("/w/.blimp")).toBe("BL");
   expect(workspaceMonogram("/w/a")).toBe("A");
   expect(workspaceMonogram("/")).toBe("/");
+  expect(workspaceMonogram("/home/max", "/home/max")).toBe("~");
+  expect(workspaceMonogram("/home/max/", "/home/max")).toBe("~");
+  expect(workspaceMonogram("/home/max/blimp", "/home/max")).toBe("BL");
 });
 
 test("WorkspaceRail renders Home badge from connected servers, workspace monograms, status dots, and tooltips", () => {
@@ -274,4 +277,32 @@ test("WorkspaceRail counts unread error/attention bot alerts in Home badge and l
   // Quiet workspace with only ok/running/seen bot posts has NO dot
   expect(html).toContain('aria-label="repo-ok on Lab"');
   expect(html).toContain('aria-label="repo-off on Offline"');
+});
+
+test("WorkspaceRail renders ~ monogram and label for server home folder workspace tile", () => {
+  const srv = mkLink({ key: "srv", name: "Lab", home: "/home/max", status: "connected" });
+  const tabs: Tab[] = [
+    homeTab("srv"),
+    { server: "srv", dir: "/home/max", panes: [], focus: 0, groups: [] },
+    { server: "srv", dir: "/home/max/blimp", panes: [], focus: 0, groups: [] },
+  ];
+  const html = renderToStaticMarkup(
+    createElement(WorkspaceRail, {
+      links: new Map([[srv.key, srv]]),
+      linkList: [srv],
+      tabs,
+      active: 1,
+      connectedCount: 1,
+      onSelect: () => {},
+      onReorder: () => {},
+      onClose: () => {},
+      onAddFolder: () => {},
+      onOpenUsage: () => {},
+      onManageServers: () => {},
+      onOpenSettings: () => {},
+    }),
+  );
+  expect(html).toContain(">~<");
+  expect(html).toContain('aria-label="~"');
+  expect(html).toContain(">BL<");
 });

@@ -4,7 +4,6 @@ import {
   backToChannel,
   closeTab,
   decodeLayout,
-  dropHomeTabs,
   encodeLayout,
   keepServers,
   moveTab,
@@ -127,14 +126,22 @@ describe("keepServers", () => {
   });
 });
 
-describe("dropHomeTabs", () => {
-  test("a project tab for the home folder closes; Home comes forward if it was in front", () => {
-    const l = openTab(openTab(two(), "s1", "/h"), "s1", "/h/b"); // [home, a, /h, b], b in front
-    const d = dropHomeTabs({ ...l, active: 2 }, () => "/h");
-    expect(d.tabs.map((t) => t.dir)).toEqual([null, "/h/a", "/h/b"]);
-    expect(d.active).toBe(0);
-    expect(dropHomeTabs(l, () => "/h").active).toBe(2);
-    expect(dropHomeTabs(two(), () => "/h")).toEqual(two());
+describe("Home Assistant activeThread", () => {
+  test("openTab on Home with a session sets live activeThread and backToChannel clears it back to Activity", () => {
+    const l = openTab(two(), "s1", null, "assistant");
+    expect(l.active).toBe(0);
+    expect(l.tabs[0].activeThread).toEqual({ kind: "live", name: "assistant" });
+    expect(l.tabs[0].panes).toEqual(["assistant"]);
+
+    const back = backToChannel(l, 0);
+    expect(back.tabs[0].activeThread).toBeUndefined();
+    expect(back.tabs[0].panes).toEqual([]);
+  });
+
+  test("opening the server home directory creates a normal workspace tab", () => {
+    const l = openTab(newLayout("s1"), "s1", "/h");
+    expect(l.tabs.map((t) => t.dir)).toEqual([null, "/h"]);
+    expect(l.active).toBe(1);
   });
 });
 
@@ -281,14 +288,6 @@ describe("scoped tabs and owned sessions", () => {
     expect(removeOwned(withMore, ["b", "c"]).owned).toEqual(["a"]);
     expect(removeOwned(withMore, ["z"])).toBe(withMore);
   });
-
-  test("dropHomeTabs merges a scoped tab for the home folder into Home", () => {
-    const l = openTab(newLayout("s1"), "s1", "/h", "x", { scoped: true });
-    const d = dropHomeTabs(l, () => "/h");
-    expect(d.tabs).toHaveLength(1);
-    expect(d.tabs[0]).toMatchObject({ server: "s1", dir: null, panes: ["x"], owned: ["x"] });
-    expect(d.active).toBe(0);
-  });
 });
 
 describe("channels and threads navigation", () => {
@@ -361,9 +360,10 @@ describe("channels and threads navigation", () => {
     expect(l3.tabs[1].channelId).toBe("general");
     expect(l3.tabs[1].activeThread).toEqual({ kind: "live", name: "s-3" });
 
-    // Home tab (dir === null) does not set activeThread.
+    // Home tab (dir === null) sets activeThread (for Assistant) while ignoring channelId.
     const home = openTab(newLayout("srv"), "srv", null, "s-home", { channelId: "ch_ignored" });
-    expect(home.tabs[0].activeThread).toBeUndefined();
+    expect(home.tabs[0].activeThread).toEqual({ kind: "live", name: "s-home" });
+    expect(home.tabs[0].channelId).toBeUndefined();
     expect(home.tabs[0].panes).toEqual(["s-home"]);
   });
 

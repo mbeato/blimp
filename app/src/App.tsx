@@ -62,7 +62,6 @@ import {
   addOwned,
   backToChannel,
   closeTab,
-  dropHomeTabs,
   homeTab,
   keepServers,
   moveTab,
@@ -95,7 +94,9 @@ type DialogKind = "palette" | "open" | "add" | "manage" | "settings" | "shortcut
 /** Sessions on screen in the front tab for seen-tracking and notification suppression. */
 export function viewingForFrontTab(front: Tab | null, sessions?: Session[] | null): string[] {
   if (!front) return [];
-  if (front.dir === null) return front.panes.map((n) => `${front.server}/${n}`);
+  if (front.dir === null) {
+    return front.activeThread?.kind === "live" ? [`${front.server}/${front.activeThread.name}`] : [];
+  }
   if (front.activeThread?.kind === "live") return [`${front.server}/${front.activeThread.name}`];
   if (front.activeThread) return [];
   const coord = findChannelCoordinator(sessions ?? [], front.dir, front.channelId ?? GENERAL_CHANNEL_ID);
@@ -103,24 +104,23 @@ export function viewingForFrontTab(front: Tab | null, sessions?: Session[] | nul
 }
 
 /** Channel keys (`<server>/<dir>#<channelId>`) currently viewed in the front tab without an open thread. */
-export function viewingChannelsForFrontTab(front: Tab | null, homeDir?: string | null): string[] {
+export function viewingChannelsForFrontTab(front: Tab | null): string[] {
   if (!front || !front.dir || front.activeThread) return [];
-  if (homeDir && sameDir(front.dir, homeDir)) return [];
   const dir = normalizeDir(front.dir) || front.dir;
   const channelId = front.channelId ?? GENERAL_CHANNEL_ID;
   return [`${front.server}/${dir}#${channelId}`];
 }
 
-/** Session keys (`<server>/<name>`) claimed by `t` across Home splits or a workspace's viewed live thread. */
+/** Session keys (`<server>/<name>`) claimed by `t` across Home's viewed Assistant or a workspace's viewed live thread. */
 export function tabClaimed(t: Tab): string[] {
-  const names =
-    t.dir === null
-      ? [...t.panes, ...t.groups.flat(), ...(t.owned ?? [])]
-      : [...(t.activeThread?.kind === "live" ? [t.activeThread.name] : []), ...(t.owned ?? [])];
+  const names = [
+    ...(t.activeThread?.kind === "live" ? [t.activeThread.name] : []),
+    ...(t.owned ?? []),
+  ];
   return [...new Set(names)].map((n) => `${t.server}/${n}`);
 }
 
-/** Resolves where a live session opens (Home for Assistant/home-dir, channel view for coordinators, or parent workspace + channel). */
+/** Resolves where a live session opens (Home for Assistant, channel view for coordinators, or parent workspace + channel). */
 export function resolveSessionOpenTarget(
   link: Pick<ServerLink, "home" | "channels" | "sessions">,
   name: string,
@@ -130,12 +130,12 @@ export function resolveSessionOpenTarget(
   if (s.assistant) return { wsDir: s.dir, dir: null, assistant: true };
   if (s.coordinator) {
     const wsDir = s.coordinator.workspace;
-    const dir = !wsDir || wsDir === link.home ? null : wsDir;
+    const dir = wsDir || null;
     const channelId = s.coordinator.channelId || GENERAL_CHANNEL_ID;
     return { wsDir, dir, channelId, assistant: false, openChannelOnly: true };
   }
   const wsDir = s.workspaceDir ?? s.dir;
-  const dir = !wsDir || wsDir === link.home ? null : wsDir;
+  const dir = wsDir || null;
   const channelId = dir ? sessionChannelId(s, link.channels, wsDir) : undefined;
   return { wsDir, dir, ...(channelId !== undefined && { channelId }), assistant: false };
 }
@@ -169,8 +169,7 @@ export function resolveSelectSessionAction(
   if (coordChannelId) {
     return { kind: "channel", server: p.server, wsDir: p.dir ?? "", channelId: coordChannelId };
   }
-  const home = link?.home;
-  const dir = !p.dir || p.dir === home ? null : p.dir;
+  const dir = p.dir || null;
   return { kind: "session", server: p.server, dir, session: p.session };
 }
 
@@ -268,7 +267,7 @@ export function App() {
       if (changed && document.hasFocus()) {
         setViewing(viewingList(nextViewing, jobsOpen.current));
       }
-      viewingChannelsRef.current = viewingChannelsForFrontTab(curFront, l.home);
+      viewingChannelsRef.current = viewingChannelsForFrontTab(curFront);
     }
     // With several servers saved, a notification says which one.
     const named = links.size > 1 ? l.name : undefined;
@@ -349,9 +348,6 @@ export function App() {
   }, [notice]);
 
   const linkList = (servers ?? []).map((s) => links.get(serverKey(s))).filter((l): l is ServerLink => !!l);
-  // Home folders become known as servers answer.
-  const homesKey = linkList.map((l) => l.home).join("\n");
-  useEffect(() => setLayout((l) => l && dropHomeTabs(l, (s) => links.get(s)?.home || undefined)), [homesKey]);
   const connected = linkList.filter((l) => l.status === "connected");
   const rootOf = (t: Tab) => t.dir ?? (links.get(t.server)?.home || null);
   const front = layout ? layout.tabs[layout.active] : null;
@@ -382,7 +378,7 @@ export function App() {
   const viewing = viewingForFrontTab(front, link?.status === "connected" ? link.sessions : null);
   viewingRef.current = viewing;
   const viewingKey = viewing.join("\n");
-  const viewingChannels = viewingChannelsForFrontTab(front, link?.home);
+  const viewingChannels = viewingChannelsForFrontTab(front);
   viewingChannelsRef.current = viewingChannels;
   const viewingChannelsKey = viewingChannels.join("\n");
   useEffect(() => {
@@ -583,11 +579,9 @@ export function App() {
     });
   }, [channelsSig]);
 
-  // A folder as a tab's dir: null for the server's home folder (Home).
+  // A folder as a tab's dir: null only for Home (Activity).
   const tabDir = (server: string, dir: string | null | undefined) => {
     if (!dir) return null;
-    const srvHome = links.get(server)?.home;
-    if (srvHome && sameDir(dir, srvHome)) return null;
     const existing = layout?.tabs.slice(1).find((t) => t.server === server && sameDir(t.dir, dir));
     return existing?.dir ?? (normalizeDir(dir) || dir);
   };

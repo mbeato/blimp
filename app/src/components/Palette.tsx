@@ -191,7 +191,6 @@ export function buildPaletteItems(opts: {
     if (link.status !== "connected" || !link.channels?.workspaces) continue;
     for (const [wsDir, entry] of Object.entries(link.channels.workspaces)) {
       if (openWsKeys.has(`${link.key}\n${wsDir}`)) continue;
-      if (link.home && wsDir === link.home) continue;
       if (!entry?.channels?.length) continue;
       pushWorkspaceChannels(link.key, wsDir, link);
     }
