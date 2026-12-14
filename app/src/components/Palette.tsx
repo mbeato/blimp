@@ -4,6 +4,7 @@ import { channelsForWorkspace, convChannelId, sessionChannelId, workspaceSession
 import type { ServerLink } from "../lib/connection";
 import { baseName } from "../lib/files";
 import { rank, sessionScore } from "../lib/fuzzy";
+import { parseSessionLink } from "../lib/sessionLocal";
 import { sessionTitle, tildify } from "../lib/sessions";
 import type { Tab } from "../lib/tabs";
 import { Dialog } from "./Dialog";
@@ -314,7 +315,11 @@ export function Palette(props: {
     () => buildPaletteItems({ tabs: props.tabs, links: props.links, archivedByWs }),
     [props.tabs, props.links, archivedByWs],
   );
-  const items = useMemo(() => rank(all, (i) => scorePaletteItem(query, i), 60), [all, query]);
+  const items = useMemo(() => {
+    const link = parseSessionLink(query.trim());
+    if (link) return all.filter((i) => i.kind === "live" && i.link.key === link.server && i.session.name === link.session);
+    return rank(all, (i) => scorePaletteItem(query, i), 60);
+  }, [all, query]);
   const activeIndex = items.length ? Math.min(sel, items.length - 1) : 0;
 
   const pick = (item: PaletteItem | undefined) => {

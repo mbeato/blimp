@@ -24,6 +24,7 @@ export const hasState = (s: Pick<Session, "kind" | "harness">) => isClaude(s) ||
 
 // What a row shows: Claude's or Antigravity's conversation title, a run's command, or the zmx name for anything else.
 export const sessionTitle = (s: Session) => {
+  if (s.localTitle) return s.localTitle;
   if (isClaude(s) || s.run) return s.title;
   if (isAntigravity(s)) {
     const title = s.title?.trim();

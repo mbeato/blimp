@@ -2,7 +2,10 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent }
 import { createPortal } from "react-dom";
 import type { Channel, Conversation, Session } from "../lib/api";
 import {
+  botPostsForChannel,
+  buildChannelThreads,
   channelBadges,
+  findChannelCoordinator,
   channelsForWorkspace,
   GENERAL_CHANNEL_ID,
   liveSessionsByChannel,
@@ -16,9 +19,12 @@ import { tildify } from "../lib/sessions";
 import type { ThreadRef } from "../lib/tabs";
 import { AssistantGroup } from "./AssistantGroup";
 import { Icon } from "./ChatIcons";
+import { channelKey, readLocal, sessionKey, unreadKey, writeLocal } from "../lib/sessionLocal";
+import { DraftMark } from "./DraftMark";
+import { popOutSession, RenameSession, SessionMenuItems, SessionPreview } from "./SessionDetails";
 import { Dialog } from "./Dialog";
 import { ServerDot, ServerSwitcher } from "./ServerSwitcher";
-import { LiveThreadMark, threadPillOf } from "./ThreadPopovers";
+import { LiveThreadMark } from "./ThreadPopovers";
 
 export const COLLAPSED_CHANNELS_KEY = "blimp.collapsedChannels";
 
@@ -73,6 +79,7 @@ export type ChannelSidebarProps =
       conversations: Conversation[];
       onSelectChannel: (channelId: string) => void;
       onOpenThread: (ref: ThreadRef, channelId: string) => void;
+      onRefreshConvs?: () => void;
       onNewSessionInChannel: (channelId: string) => void;
       onArchiveSession: (session: Session) => void;
       onTogglePinSession: (session: Session) => void;
@@ -226,6 +233,21 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
   const [renaming, setRenaming] = useState<RenameState | null>(null);
   const [deleting, setDeleting] = useState<DeleteState | null>(null);
   const [menu, setMenu] = useState<SidebarMenu | null>(null);
+  const [renameSession, setRenameSession] = useState<Session | null>(null);
+  const [preview, setPreview] = useState<{ name: string; rect: DOMRect } | null>(null);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hidePreview = () => {
+    clearTimeout(hoverTimer.current);
+    setPreview(null);
+  };
+  useEffect(() => {
+    window.addEventListener("blur", hidePreview);
+    return () => {
+      clearTimeout(hoverTimer.current);
+      window.removeEventListener("blur", hidePreview);
+    };
+  }, []);
+  useEffect(hidePreview, [menu, renameSession, props.activeThread, props.activeChannelId]);
   const [optimisticOrder, setOptimisticOrder] = useState<string[] | null>(null);
   const [collapsedChannels, setCollapsedChannels] = useState<Set<string>>(() => readCollapsedChannels() ?? new Set());
 
@@ -330,6 +352,49 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [effectiveActiveId, activeLiveName]);
 
+  // Freeze the initial order. Status updates change dots, never the target under the pointer.
+  const [orders, setOrders] = useState(new Map<string, string[]>());
+  const orderKey = (id: string) => "blimp.order." + channelKey(props.link.key, props.dir, id);
+  const sorted = (id: string, items: ChannelLiveSession[]) =>
+    byOrder(items, (item) => item.session.name, orders.get(id) ?? readLocal(orderKey(id)).split("\n"));
+  useEffect(() => {
+    if (!liveSessions.length) return;
+    const next = new Map(orders);
+    let changed = false;
+    for (const [id, items] of liveByChannel) {
+      const names = sorted(id, items).map((x) => x.session.name);
+      if (names.join("\n") === orders.get(id)?.join("\n")) continue;
+      next.set(id, names);
+      changed = true;
+    }
+    if (changed) setOrders(next);
+  }, [props.link.sessions, props.link.channels]);
+
+  const markChannelRead = async (channelId: string) => {
+    const { link, dir } = props;
+    const api = link.api;
+    if (!api) return;
+    const ids = new Set<string>();
+    const coord = findChannelCoordinator(liveSessions, dir, channelId);
+    if (coord?.unread && coord.sessionId) ids.add(coord.sessionId);
+    for (const item of buildChannelThreads(channelId, liveSessions, props.conversations, link.channels, dir)) {
+      if (item.kind === "archived") {
+        if (item.conversation.unread) ids.add(item.conversation.sessionId);
+      } else if (item.session.unread) {
+        writeLocal(unreadKey(link.key, item.session), "");
+        if (item.session.sessionId) ids.add(item.session.sessionId);
+      }
+    }
+    link.refreshLocalSessions();
+    const posts = botPostsForChannel(liveBotPosts, dir, channelId).filter((p) => p.unread);
+    await Promise.all([
+      ...[...ids].map((id) => api.seen(id)),
+      posts.length && api.markBotPostsSeen({ ids: posts.map((p) => p.id) }),
+    ]);
+    if (ids.size) props.onRefreshConvs?.();
+  };
+  const report = (e: unknown) => props.onNotice(errorText(e));
+  const previewSession = preview && liveSessions.find((s) => s.name === preview.name);
   const workspaceName = workspaceDisplayName(props.dir, props.link.home);
   const canCreate = props.link.channels !== null && !!props.link.api;
   const newChannelTitle =
@@ -473,7 +538,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
 
   const renderChannelRow = (ch: Channel) => {
     const isGeneral = ch.id === GENERAL_CHANNEL_ID;
-    const chSessions = liveByChannel.get(ch.id) ?? [];
+    const chSessions = sorted(ch.id, liveByChannel.get(ch.id) ?? []);
     const hasSessions = chSessions.length > 0;
     const collapsed = hasSessions && collapsedChannels.has(collapsedChannelKey(props.link.key, props.dir, ch.id));
     const expandedWithSessions = hasSessions && !collapsed;
@@ -601,16 +666,12 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
             className="ch-row-main"
             title={badgeNotes ? `#${ch.name} (${badgeNotes})` : `#${ch.name}`}
             onClick={() => props.onSelectChannel(ch.id)}
-            onContextMenu={
-              isGeneral
-                ? undefined
-                : (e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    returnFocus.current = e.currentTarget;
-                    setMenu({ kind: "channel", channel: ch, x: e.clientX, y: e.clientY });
-                  }
-            }
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              returnFocus.current = e.currentTarget;
+              setMenu({ kind: "channel", channel: ch, x: e.clientX, y: e.clientY });
+            }}
             onKeyDown={(e) => {
               if (e.key === "ArrowLeft" && hasSessions && !collapsed) {
                 e.preventDefault();
@@ -624,7 +685,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                 setChannelCollapsed(ch.id, false);
                 return;
               }
-              if (!isGeneral && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+              if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
                 e.preventDefault();
                 e.stopPropagation();
                 const r = e.currentTarget.getBoundingClientRect();
@@ -637,6 +698,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
               #
             </span>
             <span className="ch-name">{ch.name}</span>
+            <DraftMark id={channelKey(props.link.key, props.dir, ch.id)} />
             {(shownWaiting || shownUnread || shownActiveCount > 0) && (
               <span className="ch-badges">
                 {shownWaiting && (
@@ -681,11 +743,29 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
               const isWaiting = s.state === "waiting";
               const isUnread = !!s.unread;
               const waitText = isWaiting ? waitingSummary(s) : "";
-              const pill = threadPillOf({ kind: "live", key: `live:${s.name}`, ...item });
               return (
                 <div
                   key={s.name}
                   data-channel-session={s.name}
+                  onMouseEnter={(e) => {
+                    if (e.buttons || menu) return;
+                    const row = e.currentTarget;
+                    hidePreview();
+                    hoverTimer.current = setTimeout(() => {
+                      if (row.matches(":hover")) setPreview({ name: s.name, rect: row.getBoundingClientRect() });
+                    }, 450);
+                  }}
+                  onMouseLeave={hidePreview}
+                  onPointerDown={(e) => {
+                    hidePreview();
+                    if (chSessions.length < 2 || (e.target as Element).closest(".ch-thread-x")) return;
+                    const group = e.currentTarget.parentElement!;
+                    startReorder(e, () => [...group.querySelectorAll<HTMLElement>(".ch-thread-row")], (from, to) => {
+                      const names = moved(chSessions.map((x) => x.session.name), from, to);
+                      setOrders((prev) => new Map(prev).set(ch.id, names));
+                      writeLocal(orderKey(ch.id), names.join("\n"));
+                    }, "y");
+                  }}
                   className={
                     "ch-thread-row" +
                     (isThreadActive ? " active" : "") +
@@ -699,7 +779,12 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                     data-sidebar-option="true"
                     aria-selected={isThreadActive}
                     className="ch-thread-main"
-                    title={pill?.text}
+                    onDoubleClick={() => setRenameSession(s)}
+                    onAuxClick={(e) => {
+                      if (e.button !== 1) return;
+                      e.preventDefault();
+                      popOutSession(props.link, props.dir, ch.id, s, props.onNotice);
+                    }}
                     onClick={() => props.onOpenThread({ kind: "live", name: s.name }, ch.id)}
                     onContextMenu={(e) => {
                       e.preventDefault();
@@ -718,9 +803,10 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                   >
                     <span className="ch-thread-top">
                       <LiveThreadMark session={s} />
-                      <span className="ch-thread-title" title={item.title}>
+                      <span className="ch-thread-title">
                         {item.title}
                       </span>
+                      <DraftMark id={sessionKey(props.link.key, s)} />
                     </span>
                     {isWaiting && (
                       <span className="ch-thread-wait" title={waitText}>
@@ -760,7 +846,9 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
         )}
       </div>
 
-      <div ref={listRef} className="ch-list">
+      {renameSession && <RenameSession link={props.link} session={renameSession} close={() => setRenameSession(null)} />}
+      {preview && previewSession && <SessionPreview key={preview.name} link={props.link} session={previewSession} rect={preview.rect} />}
+      <div ref={listRef} className="ch-list" onScroll={hidePreview}>
         <div className="ch-section-head">
           <span className="ch-section-label">Channels</span>
           <button
@@ -871,37 +959,44 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                   el.style.top = `${Math.max(4, Math.min(menu.y, innerHeight - el.offsetHeight - 4))}px`;
                 }}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  autoFocus
-                  disabled={!props.link.api}
-                  onClick={() => {
-                    const target = menu.channel;
-                    closeMenu(false);
-                    createReq.current += 1;
-                    renameReq.current += 1;
-                    createEsc.current = false;
-                    renameEsc.current = false;
-                    setCreating(false);
-                    setCreatingBusy(false);
-                    setRenaming({ channel: target, value: target.name, error: "", busy: false });
-                  }}
-                >
-                  Rename…
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={!props.link.api}
-                  onClick={() => {
-                    const target = menu.channel;
-                    closeMenu(false);
-                    setDeleting({ channel: target, error: "", busy: false });
-                  }}
-                >
-                  Delete…
-                </button>
+                <button type="button" role="menuitem" autoFocus disabled={!props.link.api} onClick={() => {
+                  closeMenu(false);
+                  void markChannelRead(menu.channel.id).catch(report);
+                }}>Mark all as read</button>
+                {menu.channel.id !== GENERAL_CHANNEL_ID && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!props.link.api}
+                      onClick={() => {
+                        const target = menu.channel;
+                        closeMenu(false);
+                        createReq.current += 1;
+                        renameReq.current += 1;
+                        createEsc.current = false;
+                        renameEsc.current = false;
+                        setCreating(false);
+                        setCreatingBusy(false);
+                        setRenaming({ channel: target, value: target.name, error: "", busy: false });
+                      }}
+                    >
+                      Rename…
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!props.link.api}
+                      onClick={() => {
+                        const target = menu.channel;
+                        closeMenu(false);
+                        setDeleting({ channel: target, error: "", busy: false });
+                      }}
+                    >
+                      Delete…
+                    </button>
+                  </>
+                )}
               </div>
             ) : (
               (() => {
@@ -909,6 +1004,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                   orderedChannels
                     .flatMap((c) => liveByChannel.get(c.id) ?? [])
                     .find((x) => x.session.name === menu.item.session.name) ?? menu.item;
+                const session = currentItem.session;
                 const moveTargets = orderedChannels.filter((dest) => dest.id !== currentItem.channelId);
                 return (
                   <div
@@ -935,6 +1031,8 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                     >
                       {currentItem.pinned ? "Unpin thread" : "Pin thread"}
                     </button>
+                    <SessionMenuItems link={props.link} session={session} close={() => closeMenu(false)}
+                      rename={setRenameSession} notice={props.onNotice} />
                     {orderedChannels.length > 1 && moveTargets.length > 0 && (
                       <>
                         <div className="menu-sep" role="separator" />

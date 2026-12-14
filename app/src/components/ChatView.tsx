@@ -22,6 +22,9 @@ import {
 import { sessionTitle } from "../lib/sessions";
 import { money } from "../lib/usage";
 import { ChatActivity, ChatJobs } from "./ChatActivity";
+import { ConversationFind } from "./ConversationFind";
+import { draftText, useDraft } from "./DraftMark";
+import { sessionKey as liveDraftKey } from "../lib/sessionLocal";
 import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCards";
 import { ChatMention, buildMentionItems, type MentionItem } from "./ChatMention";
 import { ChatSlashMenu } from "./ChatSlashMenu";
@@ -408,9 +411,11 @@ export function ChatView(props: {
 
   // The message box. What's typed and attached stays while the socket reconnects, and while the terminal shows.
   const box = useRef<HTMLTextAreaElement>(null);
-  const [text, setText] = useState("");
+  const draftId = liveDraftKey(props.link.key, session);
+  const [text, setText] = useState(() => draftText(draftId));
   const [caretPos, setCaretPos] = useState(0);
   const [files, setFiles] = useState<string[]>([]);
+  useDraft(draftId, text, files.length > 0);
   const [uploading, setUploading] = useState(0);
   // Files attached or on their way up, against MAX_FILES.
   const held = useRef(0);
@@ -794,6 +799,7 @@ export function ChatView(props: {
             </button>
           </div>
         )}
+        {props.visible && <ConversationFind list={scroller} messages={state.messages} />}
         <div className="chat-scroll">
           <div className="chat-list" ref={scroller} onScroll={onScroll}>
             <div className="chat-items" ref={items}>

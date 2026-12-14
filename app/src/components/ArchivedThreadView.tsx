@@ -1,3 +1,5 @@
+import { ConversationFind } from "./ConversationFind";
+import { clearDraft, draftText, useDraft } from "./DraftMark";
 import {
   Fragment,
   useCallback,
@@ -11,7 +13,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import type { Api, Channel, Conversation, Harness, Pill } from "../lib/api";
+import { RenameSession } from "./SessionDetails";
+import type { Api, Channel, Conversation, Harness, Pill, Session } from "../lib/api";
 import type { ChatMessage } from "../lib/chat";
 import { chatModelName, dayLabel, sameDay, turnMeta } from "../lib/chatdoc";
 import { rows } from "../lib/chatrows";
@@ -147,6 +150,7 @@ export function ThreadHeader(props: {
   channel: Channel;
   channels: Channel[];
   title: string;
+  live?: { link: ServerLink; session: Session };
   pill: Pill | null;
   archived?: boolean;
   pinned: boolean;
@@ -157,6 +161,7 @@ export function ThreadHeader(props: {
   viewSwitch?: ReactNode;
   workbenchControls?: ReactNode;
 }) {
+  const [renaming, setRenaming] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const moveAnchorRef = useRef<HTMLDivElement>(null);
   const moveBtnRef = useRef<HTMLButtonElement>(null);
@@ -196,7 +201,8 @@ export function ThreadHeader(props: {
     <header className="thread-head">
       <div className="thread-crumb">
         <ThreadBackButton channelName={props.channel.name} onClick={props.onBack} />
-        <span className="thread-crumb-title" title={props.title}>
+        {renaming && props.live && <RenameSession {...props.live} close={() => setRenaming(false)} />}
+        <span className="thread-crumb-title" title={props.title} onDoubleClick={props.live ? () => setRenaming(true) : undefined}>
           {props.title}
         </span>
         {props.pill && <ThreadPill pill={props.pill} />}
@@ -305,8 +311,9 @@ export function ArchivedThreadView(props: {
   });
   const [retryTick, setRetryTick] = useState(0);
 
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => draftText(threadKey));
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  useDraft(threadKey, text, attachments.length > 0);
   const [dragOver, setDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -369,7 +376,7 @@ export function ArchivedThreadView(props: {
       setError(null);
 
       const saved = draftsRef.current.get(threadKey);
-      const nextText = saved?.text ?? "";
+      const nextText = saved?.text ?? draftText(threadKey);
       const nextAtts = saved?.attachments ?? [];
       textRef.current = nextText;
       attachmentsRef.current = nextAtts;
@@ -630,6 +637,7 @@ export function ArchivedThreadView(props: {
       });
       if (isStale()) return;
 
+      clearDraft(reqThread);
       draftsRef.current.delete(reqThread);
       textRef.current = "";
       attachmentsRef.current = [];
@@ -702,6 +710,7 @@ export function ArchivedThreadView(props: {
           </div>
         ) : (
           <LinksContext value={DISABLED_LINKS}>
+            {props.front && <ConversationFind list={listRef} messages={messages} />}
             <div className="chat-scroll">
               <div className="chat-list" ref={listRef}>
                 <div className="chat-items">

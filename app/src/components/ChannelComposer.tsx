@@ -8,6 +8,8 @@ import {
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { channelKey } from "../lib/sessionLocal";
+import { draftText, useDraft } from "./DraftMark";
 import { ApiError, type Api, type Harness, type Kind, type Session, type SwitchModelGroup } from "../lib/api";
 import { buildModelMentions, parseChannelMention, type ChannelThreadItem, type ModelMention } from "../lib/channels";
 import { chatModelName } from "../lib/chatdoc";
@@ -504,9 +506,11 @@ export function ChannelComposer(props: {
   onOpenModels: () => void;
   onNotice: (msg: string) => void;
 }) {
-  const [text, setText] = useState("");
+  const contextKey = channelKey(props.link.key, props.dir, props.channelId);
+  const [text, setText] = useState(() => draftText(contextKey));
   const [caretPos, setCaretPos] = useState(0);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  useDraft(contextKey, text, attachments.length > 0);
   const [dragOver, setDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<ComposerError | null>(null);
@@ -535,7 +539,6 @@ export function ChannelComposer(props: {
   const submitReqRef = useRef(0);
   const submittingRef = useRef(false);
 
-  const contextKey = `${props.link.key}\n${props.dir}\n${props.channelId}`;
   const contextKeyRef = useRef(contextKey);
   contextKeyRef.current = contextKey;
 
@@ -576,7 +579,7 @@ export function ChannelComposer(props: {
       setMentionIndex(0);
 
       const saved = draftsRef.current.get(contextKey);
-      const nextText = saved?.text ?? "";
+      const nextText = saved?.text ?? draftText(contextKey);
       const nextAtts = saved?.attachments ?? [];
       textRef.current = nextText;
       attachmentsRef.current = nextAtts;

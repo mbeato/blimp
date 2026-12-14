@@ -6,6 +6,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Api, type BotPost, type BrowserTab, type ChannelsState, type Conn, type Port, type ScheduledJob, type Session, type Visual } from "./api";
+import { withLocalSession } from "./sessionLocal";
 import { EventsSocket } from "./events";
 
 // name: what the app calls it (Manage servers); never part of the key.
@@ -158,6 +159,7 @@ export class ServerLink {
   name: string;
   status: LinkStatus = "connecting";
   error = "";
+  private rawSessions: Session[] | null = null;
   sessions: Session[] | null = null; // null until the first list arrives
   ports: Port[] = [];
   portsKnown = false; // the first port list has arrived
@@ -204,7 +206,18 @@ export class ServerLink {
     return this.conn?.version ?? "";
   }
 
+  refreshLocalSessions() {
+    if (!this.rawSessions) return;
+    this.sessions = this.rawSessions.map((s) => withLocalSession(this.key, s));
+    this.onChange(this);
+  }
+
+  private localChanged = (e: StorageEvent) => {
+    if (e.key?.startsWith("blimp.title.") || e.key?.startsWith("blimp.unread.")) this.refreshLocalSessions();
+  };
+
   start() {
+    if (typeof window !== "undefined") window.addEventListener("storage", this.localChanged);
     void this.open();
   }
 
@@ -222,7 +235,8 @@ export class ServerLink {
       this.events?.close();
       this.events = new EventsSocket(this.api, {
         onSessions: (s) => {
-          this.sessions = s;
+          this.rawSessions = s;
+          this.sessions = s.map((item) => withLocalSession(this.key, item));
           this.attempt = 0;
           this.error = "";
           this.set("connected");
@@ -327,6 +341,7 @@ export class ServerLink {
 
   // Also during a connect: disconnect cancels a tunnel that is still starting.
   stop() {
+    if (typeof window !== "undefined") window.removeEventListener("storage", this.localChanged);
     this.stopped = true;
     clearTimeout(this.timer);
     this.events?.close();

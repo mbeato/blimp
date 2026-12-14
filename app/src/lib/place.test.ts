@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { layoutFor, placeFromQuery, placeQuery, restoreVisit, sameVisit, setOwnership } from "./place";
+import { parseSessionLink, sessionLink } from "./sessionLocal";
 import { closeTab, moveTab, openTab, openThread, selectChannel, setBrowserMode } from "./tabs";
 import { addRecent, dropRecent } from "./recent";
 
@@ -16,6 +17,17 @@ test("a place round-trips through a query and keeps the browser build's own keys
   expect(placeFromQuery(q)).toEqual({ server: "s" });
   expect(new URLSearchParams(q).get("token")).toBe("t");
   expect(new URLSearchParams(q).get("blimpd")).toBe("http://127.0.0.1:9");
+});
+
+test("session links carry only the server and session and pop-outs drop the old layout", () => {
+  const url = sessionLink("dev@my-server:22", "checkout-a");
+  expect(parseSessionLink(url)).toEqual({ server: "dev@my-server:22", session: "checkout-a" });
+  expect(parseSessionLink("blimp://pair?server=s&session=a")).toBeNull();
+  expect(parseSessionLink("blimp://session?server=s")).toBeNull();
+  expect(parseSessionLink(url + "&dir=/ignored&token=private")).toEqual(parseSessionLink(url));
+  const q = new URLSearchParams(placeQuery({ session: "b" }, "layout=old&token=t"));
+  expect(q.get("layout")).toBeNull();
+  expect(q.get("token")).toBe("t");
 });
 
 test("a place opens as Home plus the folder's tab, with the session shown", () => {

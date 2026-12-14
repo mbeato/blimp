@@ -19,6 +19,7 @@ fn main() {
                 "set_shown",
                 "focus_session",
                 "take_session",
+                "take_session_link",
                 "save_window_layout",
                 "restore_windows",
                 "download",
