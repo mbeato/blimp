@@ -23,7 +23,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
-import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravityRootId, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
+import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravityRootId, antigravityStreamId, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
 import { channelsFile, promoteBindings, readChannels, resolveBinding, type SessionObservation } from "./channels";
 import { parseCoordinatorName, workspaceHash } from "./coordinator";
@@ -375,6 +375,11 @@ function findTranscript(dir: string, sessionId: string): string | undefined {
 // Which kind each session was started with, by zmx name (only sessions that were live at the last start).
 export const kindsMemoFile = () => join(blimpDir(), "session-kinds.json");
 
+export function startedAsAntigravity(name: string, home: string): boolean {
+  const kind = readJson(join(home, "session-kinds.json"))?.[name];
+  return kind === "antigravity" || (typeof kind === "string" && isAntigravityKind(kind, readKindsFile(join(home, "kinds.json")).kinds));
+}
+
 // An empty live list is more likely a zmx list that failed than no sessions at all, so then nothing is dropped.
 export function rememberKind(name: string, kind: string, live: string[], file = kindsMemoFile()) {
   const memo = readJson(file);
@@ -592,6 +597,18 @@ function agyTrustFor(name: string, dir: string, created: number): Prompt | undef
   return prompt;
 }
 
+// A nested CLI could overwrite agy's hook status in older versions. By the time a tool
+// finishes or a turn stops, agy has logged its conversation. A first prompt can still
+// be waiting for that log, so always let it name a new conversation.
+function resolveAgy(z: ZmxSession, id: string | undefined, event: string | undefined, memo: string | undefined, dir: string) {
+  let raw = id ?? memo;
+  if (id && (event === "PostToolUse" || event === "Stop") && !agyTranscriptPath(id, dir) && !antigravitySummary(id, dir)) {
+    raw = antigravityStreamId(z.pid, z.created, dir) ?? memo ?? id;
+  }
+  const sessionId = raw ? antigravityRootId(raw, dir) : undefined;
+  return { sessionId, ignoreHook: !!id && id !== sessionId };
+}
+
 // Pre-fetches screens concurrently via async zmxOutput("history", name) for sessions whose next
 // listSessions() call would otherwise block on Bun.spawnSync (Claude trust prompt, waiting Claude
 // permission prompt, or waiting Antigravity prompt).
@@ -688,11 +705,8 @@ export async function warmSessionScreens(
     }
 
     if (isAgy) {
-      const agyHookRoot = hookSessionId ? antigravityRootId(hookSessionId, agyDir) : undefined;
-      const hookFromAgySubagent = !!hookSessionId && agyHookRoot !== hookSessionId;
-      const effectiveHookFresh = hookFresh && !hookFromAgySubagent;
-      const rawSessionId = agyHookRoot ?? convMemo[z.name];
-      const sessionId = rawSessionId ? antigravityRootId(rawSessionId, agyDir) : undefined;
+      const { sessionId, ignoreHook } = resolveAgy(z, hookSessionId, hook.event, convMemo[z.name], agyDir);
+      const effectiveHookFresh = hookFresh && !ignoreHook;
       const agy = sessionId ? antigravitySummary(sessionId, agyDir) : undefined;
       const agyPast = effectiveHookFresh || (agy?.updatedAt ?? 0) > z.created * 1000;
       const agyTrust = !agyPast && !!z.dir && antigravityTrusts(z.dir, agyDir) === false;
@@ -812,14 +826,12 @@ export function listSessions(
     const isCodex = harness === "codex" && kind !== "codex-login";
     const hookFresh = typeof hook.at === "number" && hook.at >= z.created * 1000;
     const hookSessionId = hookFresh && typeof hook.sessionId === "string" && hook.sessionId ? (hook.sessionId as string) : undefined;
-    const agyHookRoot = isAgy && hookSessionId ? antigravityRootId(hookSessionId, agyDir) : undefined;
-    const hookFromAgySubagent = isAgy && !!hookSessionId && agyHookRoot !== hookSessionId;
-    const effectiveHook = hookFromAgySubagent ? {} : hook;
-    const effectiveHookFresh = hookFresh && !hookFromAgySubagent;
+    const resolvedAgy = isAgy ? resolveAgy(z, hookSessionId, hook.event, convMemo[z.name], agyDir) : undefined;
+    const effectiveHook = resolvedAgy?.ignoreHook ? {} : hook;
+    const effectiveHookFresh = hookFresh && !resolvedAgy?.ignoreHook;
     const codexResolved = isCodex ? resolveCodex(z, hookSessionId, convMemo, codexDataDir) : undefined;
-    const rawAgySessionId = isAgy ? (agyHookRoot ?? convMemo[z.name]) : undefined;
-    const sessionId: string | undefined = isAgy
-      ? (rawAgySessionId ? antigravityRootId(rawAgySessionId, agyDir) : undefined)
+    const sessionId: string | undefined = resolvedAgy
+      ? resolvedAgy.sessionId
       : isCodex
         ? codexResolved?.sessionId
         : (info.sessionId ?? hookSessionId ?? convMemo[z.name]);
