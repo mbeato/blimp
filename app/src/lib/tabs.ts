@@ -21,10 +21,10 @@ export type Tab = Panes & {
   activeThread?: ThreadRef;
 };
 // The buttons at the top right (and ⌘B, ⌥⌘J, ⌘J, ⌘⌥B).
-export type Show = { files: boolean; editor: boolean; term: boolean; sessions: boolean; desk: boolean };
+export type Show = { files: boolean; editor: boolean; term: boolean; sessions: boolean };
 export type Layout = { tabs: Tab[]; active: number; show: Show };
 
-const SHOW_ALL: Show = { files: true, editor: true, term: true, sessions: true, desk: true };
+const SHOW_ALL: Show = { files: true, editor: true, term: true, sessions: true };
 
 export const homeTab = (server: string): Tab => ({ server, dir: null, panes: [], focus: 0, groups: [] });
 export const newLayout = (server: string): Layout => ({ tabs: [homeTab(server)], active: 0, show: SHOW_ALL });
@@ -339,7 +339,6 @@ export function decodeLayout(text: string): Layout | null {
     editor: s.editor !== false || s.term === false,
     term: s.term !== false,
     sessions: s.sessions !== false,
-    desk: s.desk !== false,
   };
   return { tabs: out, active: Math.max(0, out.indexOf(front)), show };
 }

@@ -15,12 +15,15 @@ import {
   coordinatorModelFor,
   findChannelCoordinator,
   formatScheduleSummary,
+  liveSessionsByChannel,
   parseChannelMention,
   sameDir,
   schedulesForChannel,
   sessionChannelId,
   sessionPinned,
+  waitingSummary,
   workspaceSessions,
+  type ChannelLiveSession,
   type ChannelThreadItem,
 } from "./channels";
 
@@ -239,6 +242,8 @@ describe("channelBadges", () => {
     expect(channelBadges("ch_12345678", [waiting, working, otherChannel], [archived], state, "/w/repo")).toEqual({
       waiting: true,
       unread: true,
+      channelWaiting: false,
+      channelUnread: true,
       activeCount: 2,
       pinnedCount: 2,
     });
@@ -246,6 +251,8 @@ describe("channelBadges", () => {
     expect(channelBadges("general", [waiting, working, otherChannel], [archived], state, "/w/repo")).toEqual({
       waiting: true,
       unread: false,
+      channelWaiting: false,
+      channelUnread: false,
       activeCount: 1,
       pinnedCount: 1,
     });
@@ -282,15 +289,275 @@ describe("channelBadges", () => {
     expect(channelBadges("ch_12345678", [coordBugs, coordGeneral, coordOtherWs], [], state, "/w/repo")).toEqual({
       waiting: true,
       unread: true,
+      channelWaiting: true,
+      channelUnread: true,
       activeCount: 0,
       pinnedCount: 0,
     });
     expect(channelBadges("general", [coordBugs, coordGeneral, coordOtherWs], [], state, "/w/repo")).toEqual({
       waiting: false,
       unread: false,
+      channelWaiting: false,
+      channelUnread: false,
       activeCount: 0,
       pinnedCount: 0,
     });
+  });
+
+  test("keeps channelWaiting and channelUnread scoped to channel-level sources, never live child sessions", () => {
+    const state: ChannelsState = {
+      workspaces: { "/w/repo": { channels: [{ id: "ch_12345678", name: "bugs", createdAt: 1 }] } },
+      bindings: {},
+    };
+
+    // Only live child sessions waiting/unread -> rolled-up waiting/unread true, channelWaiting/channelUnread false
+    const liveWaiting = mkSession({ name: "s-wait", channelId: "ch_12345678", state: "waiting" });
+    const liveUnread = mkSession({ name: "s-unread", channelId: "ch_12345678", state: "done", unread: true });
+    expect(channelBadges("ch_12345678", [liveWaiting, liveUnread], [], state, "/w/repo")).toEqual({
+      waiting: true,
+      unread: true,
+      channelWaiting: false,
+      channelUnread: false,
+      activeCount: 2,
+      pinnedCount: 0,
+    });
+
+    // Coordinator waiting only -> channelWaiting true, channelUnread false
+    const coordWaiting = mkSession({
+      name: "coord-111111111111-ch_12345678",
+      dir: "/home/max/.blimp/coordinators/111111111111/ch_12345678",
+      coordinator: { workspace: "/w/repo", channelId: "ch_12345678" },
+      state: "waiting",
+      unread: false,
+    });
+    expect(channelBadges("ch_12345678", [coordWaiting], [], state, "/w/repo")).toEqual({
+      waiting: true,
+      unread: false,
+      channelWaiting: true,
+      channelUnread: false,
+      activeCount: 0,
+      pinnedCount: 0,
+    });
+
+    // Coordinator unread only -> channelUnread true, channelWaiting false
+    const coordUnread = mkSession({
+      name: "coord-111111111111-ch_12345678",
+      dir: "/home/max/.blimp/coordinators/111111111111/ch_12345678",
+      coordinator: { workspace: "/w/repo", channelId: "ch_12345678" },
+      state: "done",
+      unread: true,
+    });
+    expect(channelBadges("ch_12345678", [coordUnread], [], state, "/w/repo")).toEqual({
+      waiting: false,
+      unread: true,
+      channelWaiting: false,
+      channelUnread: true,
+      activeCount: 0,
+      pinnedCount: 0,
+    });
+
+    // Unread attention/error bot post -> channelUnread true + botAlert
+    const attnPost = mkBotPost({ id: "post_attn_ch", channelId: "ch_12345678", status: "attention", unread: true });
+    expect(channelBadges("ch_12345678", [], [], state, "/w/repo", [attnPost])).toEqual({
+      waiting: false,
+      unread: true,
+      channelWaiting: false,
+      channelUnread: true,
+      activeCount: 0,
+      pinnedCount: 0,
+      botAlert: true,
+    });
+
+    // Unread non-bot-owned archived thread -> channelUnread true
+    const regularArchived = mkConv({
+      sessionId: "66666666-6666-6666-6666-666666666666",
+      channelId: "ch_12345678",
+      unread: true,
+    });
+    expect(channelBadges("ch_12345678", [], [regularArchived], state, "/w/repo")).toEqual({
+      waiting: false,
+      unread: true,
+      channelWaiting: false,
+      channelUnread: true,
+      activeCount: 0,
+      pinnedCount: 0,
+    });
+
+    // Unread unpinned bot-owned archived thread -> channelUnread false
+    const botOwnedId = "77777777-7777-7777-7777-777777777777";
+    const okBotPost = mkBotPost({
+      id: "post_ok_ch",
+      channelId: "ch_12345678",
+      actionKind: "prompt",
+      status: "ok",
+      threadSessionId: botOwnedId,
+    });
+    const botArchived = mkConv({ sessionId: botOwnedId, channelId: "ch_12345678", unread: true });
+    expect(channelBadges("ch_12345678", [], [botArchived], state, "/w/repo", [okBotPost])).toEqual({
+      waiting: false,
+      unread: false,
+      channelWaiting: false,
+      channelUnread: false,
+      activeCount: 0,
+      pinnedCount: 0,
+    });
+  });
+});
+
+describe("liveSessionsByChannel", () => {
+  test("excludes coordinators, Assistant, and other workspaces, resolves deleted/unknown bindings to general, and preserves metadata", () => {
+    const state: ChannelsState = {
+      workspaces: {
+        "/w/repo": { channels: [{ id: "ch_bugs", name: "bugs", createdAt: 1 }] },
+      },
+      bindings: {
+        "name:s-moved": { workspace: "/w/repo", channelId: "ch_bugs", pinned: true, updatedAt: 10 },
+        "name:s-deleted": { workspace: "/w/repo", channelId: "ch_gone", updatedAt: 10 },
+      },
+    };
+
+    const moved = mkSession({
+      name: "s-moved",
+      title: "Fix login",
+      created: 50,
+      updatedAt: 90_000,
+      channelId: "general",
+      state: "working",
+    });
+    const deletedBinding = mkSession({
+      name: "s-deleted",
+      title: "Orphaned channel",
+      created: 40,
+      stateSince: 45_000,
+      state: "done",
+    });
+    const unknownRawChannel = mkSession({
+      name: "s-unknown-ch",
+      kind: "shell",
+      harness: "shell",
+      title: "ignored shell title",
+      created: 60,
+      channelId: "ch_missing",
+      state: "unknown",
+    });
+    const worktree = mkSession({
+      name: "s-wt",
+      dir: "/w/repo/.claude/worktrees/wt1",
+      workspaceDir: "/w/repo",
+      channelId: "ch_bugs",
+      title: "Worktree fix",
+      created: 20,
+      updatedAt: 25_000,
+      state: "done",
+    });
+    const assistant = mkSession({ name: "assistant", dir: "/w/repo", assistant: true });
+    const coord = mkSession({
+      name: "coord-111111111111-general",
+      dir: "/home/max/.blimp/coordinators/111111111111/general",
+      coordinator: { workspace: "/w/repo", channelId: "general" },
+    });
+    const otherWs = mkSession({ name: "other-repo", dir: "/w/other", channelId: "general" });
+
+    const grouped = liveSessionsByChannel(
+      [moved, deletedBinding, unknownRawChannel, worktree, assistant, coord, otherWs],
+      state,
+      "/w/repo",
+    );
+
+    expect([...grouped.keys()].sort()).toEqual(["ch_bugs", "general"]);
+
+    const bugs = grouped.get("ch_bugs")!;
+    expect(bugs.map((x) => x.session.name)).toEqual(["s-moved", "s-wt"]);
+    expect(bugs[0]).toEqual<ChannelLiveSession>({
+      session: moved,
+      channelId: "ch_bugs",
+      pinned: true,
+      title: "Fix login",
+      createdAt: 50_000,
+      updatedAt: 90_000,
+    });
+    expect(bugs[1]).toEqual<ChannelLiveSession>({
+      session: worktree,
+      channelId: "ch_bugs",
+      pinned: false,
+      title: "Worktree fix",
+      createdAt: 20_000,
+      updatedAt: 25_000,
+    });
+
+    const general = grouped.get("general")!;
+    expect(general.map((x) => x.session.name)).toEqual(["s-unknown-ch", "s-deleted"]);
+    expect(general[0]).toEqual<ChannelLiveSession>({
+      session: unknownRawChannel,
+      channelId: "general",
+      pinned: false,
+      title: "s-unknown-ch",
+      createdAt: 60_000,
+      updatedAt: 60_000,
+    });
+    expect(general[1]).toEqual<ChannelLiveSession>({
+      session: deletedBinding,
+      channelId: "general",
+      pinned: false,
+      title: "Orphaned channel",
+      createdAt: 40_000,
+      updatedAt: 45_000,
+    });
+  });
+
+  test("pins waiting sessions ascending by updatedAt (tie-break name) and sorts non-waiting descending by created (tie-break name)", () => {
+    const wOldest = mkSession({ name: "w-old", state: "waiting", created: 500, updatedAt: 10_000 });
+    const wTieB = mkSession({ name: "w-b", state: "waiting", created: 100, updatedAt: 20_000 });
+    const wTieA = mkSession({ name: "w-a", state: "waiting", created: 900, updatedAt: 20_000 });
+    const doneNewest = mkSession({ name: "d-new", state: "done", created: 400, updatedAt: 400_000 });
+    const workingMid = mkSession({ name: "r-mid", state: "working", created: 300, updatedAt: 999_000 });
+    const unreadTieB = mkSession({ name: "u-b", state: "done", unread: true, created: 200, updatedAt: 999_999 });
+    const unreadTieA = mkSession({ name: "u-a", state: "working", unread: true, created: 200, updatedAt: 1_000 });
+    const doneOldest = mkSession({ name: "d-old", state: "unknown", created: 100, updatedAt: 900_000 });
+
+    const grouped = liveSessionsByChannel(
+      [doneOldest, unreadTieB, wTieB, workingMid, wOldest, doneNewest, unreadTieA, wTieA],
+      null,
+      "/w/repo",
+    );
+
+    expect(grouped.get("general")?.map((x) => x.session.name)).toEqual([
+      "w-old",
+      "w-a",
+      "w-b",
+      "d-new",
+      "r-mid",
+      "u-a",
+      "u-b",
+      "d-old",
+    ]);
+  });
+});
+
+describe("waitingSummary", () => {
+  test("prefers trimmed waitingFor, falls back to trimmed prompt.summary, then Waiting for answer", () => {
+    expect(
+      waitingSummary({
+        waitingFor: "  Approve running git push  ",
+        prompt: { kind: "permission", summary: "Run command" },
+      }),
+    ).toBe("Approve running git push");
+
+    expect(
+      waitingSummary({
+        waitingFor: "   ",
+        prompt: { kind: "permission", summary: "  Edit package.json  " },
+      }),
+    ).toBe("Edit package.json");
+
+    expect(
+      waitingSummary({
+        waitingFor: "",
+        prompt: { kind: "question", summary: "   " },
+      }),
+    ).toBe("Waiting for answer");
+
+    expect(waitingSummary({})).toBe("Waiting for answer");
   });
 });
 
@@ -745,6 +1012,8 @@ describe("channelBadges quiet-when-green bot post rollup", () => {
     expect(withAttn).toEqual({
       waiting: false,
       unread: true,
+      channelWaiting: false,
+      channelUnread: true,
       activeCount: 0,
       pinnedCount: 0,
       botAlert: true,
@@ -755,6 +1024,8 @@ describe("channelBadges quiet-when-green bot post rollup", () => {
     expect(withErr).toEqual({
       waiting: false,
       unread: true,
+      channelWaiting: false,
+      channelUnread: true,
       activeCount: 0,
       pinnedCount: 0,
       botAlert: true,
@@ -781,6 +1052,8 @@ describe("channelBadges quiet-when-green bot post rollup", () => {
     ).toEqual({
       waiting: false,
       unread: false,
+      channelWaiting: false,
+      channelUnread: false,
       activeCount: 0,
       pinnedCount: 0,
     });
@@ -797,6 +1070,8 @@ describe("channelBadges quiet-when-green bot post rollup", () => {
     ).toEqual({
       waiting: false,
       unread: true,
+      channelWaiting: false,
+      channelUnread: true,
       activeCount: 0,
       pinnedCount: 1,
     });
@@ -818,6 +1093,8 @@ describe("channelBadges quiet-when-green bot post rollup", () => {
     ).toEqual({
       waiting: false,
       unread: true,
+      channelWaiting: false,
+      channelUnread: true,
       activeCount: 0,
       pinnedCount: 0,
       botAlert: true,

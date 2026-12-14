@@ -69,18 +69,21 @@ describe("closeTab", () => {
 
 describe("encode and decode", () => {
   test("round trip", () => {
-    const l = { ...openTab(two(), "s1", "/h/b", "x"), show: { files: false, editor: false, term: true, sessions: false, desk: false } };
+    const l = { ...openTab(two(), "s1", "/h/b", "x"), show: { files: false, editor: false, term: true, sessions: false } };
     expect(decodeLayout(encodeLayout(l))).toEqual(l);
   });
-  test("missing show.desk defaults to true and legacy show.browsers is ignored", () => {
+  test("legacy show.desk and show.browsers are ignored and newLayout omits desk", () => {
     const legacy = JSON.stringify({
       tabs: [{ server: "s1", dir: null, panes: [], focus: 0 }],
       active: 0,
-      show: { files: true, editor: true, term: true, sessions: true, browsers: false },
+      show: { files: true, editor: true, term: true, sessions: true, desk: false, browsers: false },
     });
     const decoded = decodeLayout(legacy);
-    expect(decoded?.show).toEqual({ files: true, editor: true, term: true, sessions: true, desk: true });
-    expect(newLayout("s1").show.desk).toBe(true);
+    expect(decoded?.show).toEqual({ files: true, editor: true, term: true, sessions: true });
+    expect("desk" in (decoded?.show ?? {})).toBe(false);
+    expect("browsers" in (decoded?.show ?? {})).toBe(false);
+    expect(newLayout("s1").show).toEqual({ files: true, editor: true, term: true, sessions: true });
+    expect("desk" in newLayout("s1").show).toBe(false);
   });
   test("anything malformed is null, and bad parts are dropped", () => {
     expect(decodeLayout("nope")).toBeNull();
@@ -94,7 +97,7 @@ describe("encode and decode", () => {
         { server: "s", dir: "/x", panes: [], focus: 0, groups: [] },
       ],
       active: 1,
-      show: { files: true, editor: true, term: true, sessions: true, desk: true },
+      show: { files: true, editor: true, term: true, sessions: true },
     });
   });
   test("kept split groups load, minus bad ones; layouts saved before them load with none", () => {

@@ -71,9 +71,20 @@ export type ChannelThreadItem =
       conversation: Conversation;
     };
 
+export type ChannelLiveSession = {
+  session: Session;
+  channelId: string;
+  pinned: boolean;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
 export type ChannelBadges = {
   waiting: boolean;
   unread: boolean;
+  channelWaiting: boolean;
+  channelUnread: boolean;
   activeCount: number;
   pinnedCount: number;
   botAlert?: boolean;
@@ -187,6 +198,48 @@ export function convPinned(c: Conversation, state: ChannelsState | null, workspa
   const b = bindingFor(state, workspaceDir, [c.sessionId]);
   if (b) return b.pinned;
   return !!c.pinned;
+}
+
+/** Groups live workspace sessions by resolved channelId: waiting oldest-first, then all others newest-created first. */
+export function liveSessionsByChannel(
+  sessions: Session[],
+  state: ChannelsState | null,
+  workspaceDir: string,
+): Map<string, ChannelLiveSession[]> {
+  const byChannel = new Map<string, ChannelLiveSession[]>();
+  for (const s of workspaceSessions(sessions, workspaceDir)) {
+    const channelId = sessionChannelId(s, state, workspaceDir);
+    const entry: ChannelLiveSession = {
+      session: s,
+      channelId,
+      pinned: sessionPinned(s, state, workspaceDir),
+      title: sessionTitle(s),
+      createdAt: s.created * 1000,
+      updatedAt: lastActivity(s),
+    };
+    const list = byChannel.get(channelId);
+    if (list) list.push(entry);
+    else byChannel.set(channelId, [entry]);
+  }
+  for (const list of byChannel.values()) {
+    list.sort((a, b) => {
+      const aw = a.session.state === "waiting";
+      const bw = b.session.state === "waiting";
+      if (aw !== bw) return aw ? -1 : 1;
+      if (aw) return a.updatedAt - b.updatedAt || a.session.name.localeCompare(b.session.name);
+      return b.session.created - a.session.created || a.session.name.localeCompare(b.session.name);
+    });
+  }
+  return byChannel;
+}
+
+/** Concise detail line for a session waiting on user input. */
+export function waitingSummary(s: Pick<Session, "waitingFor" | "prompt">): string {
+  const wf = s.waitingFor?.trim();
+  if (wf) return wf;
+  const ps = s.prompt?.summary?.trim();
+  if (ps) return ps;
+  return "Waiting for answer";
 }
 
 /** Deduplicated, chronologically ascending feed items for a workspace channel. */
@@ -360,6 +413,8 @@ export function channelBadges(
   );
   let waiting = false;
   let unread = false;
+  let channelWaiting = false;
+  let channelUnread = false;
   let activeCount = 0;
   let pinnedCount = 0;
   for (const item of items) {
@@ -370,21 +425,37 @@ export function channelBadges(
       if (item.session.unread) unread = true;
     } else if (item.conversation.unread && (item.pinned || !botOwnedSessionIds.has(item.conversation.sessionId))) {
       unread = true;
+      channelUnread = true;
     }
   }
   const coord = findChannelCoordinator(sessions, workspaceDir, channelId);
   if (coord) {
-    if (coord.state === "waiting") waiting = true;
-    if (coord.unread) unread = true;
+    if (coord.state === "waiting") {
+      waiting = true;
+      channelWaiting = true;
+    }
+    if (coord.unread) {
+      unread = true;
+      channelUnread = true;
+    }
   }
   let botAlert = false;
   for (const p of channelBotPosts) {
     if (p.unread && (p.status === "attention" || p.status === "error")) {
       unread = true;
+      channelUnread = true;
       botAlert = true;
     }
   }
-  return { waiting, unread, activeCount, pinnedCount, ...(botAlert ? { botAlert: true } : {}) };
+  return {
+    waiting,
+    unread,
+    channelWaiting,
+    channelUnread,
+    activeCount,
+    pinnedCount,
+    ...(botAlert ? { botAlert: true } : {}),
+  };
 }
 
 function harnessForKindId(id: string): Harness {
