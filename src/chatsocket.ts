@@ -46,6 +46,7 @@ export type ChatData = {
   handling?: Set<Promise<void>>; // messages being handled: closeChat waits for them
   // The live preview of a reply (draft.ts), for a socket that asked for it (?draft=1): the Mac's, not the phone's.
   drafts?: boolean;
+  unfocused?: boolean; // client hid this mounted chat: skip screen polls and tick at 1 s until active again
   draft?: string; // the text last sent, "" or undefined for none
   logged?: string; // the text of the current turn's latest assistant message
   lastReplyAt?: number; // timestamp (ms) of the latest assistant message in the active segment
@@ -321,6 +322,7 @@ async function attached(t: Typist, before: Set<string>): Promise<Set<string>> {
 const send = (ws: ServerWebSocket<ChatData>, m: object) => ws.data.closed || ws.send(JSON.stringify(m));
 
 const find = findSession;
+const findFast = (d: ChatData) => (d.find ? d.find(d.name) : findSession(d.name, { maxAgeMs: 400 }));
 
 // A session whose conversation the socket serves: Claude's (or GLM's) transcript, agy's log, or Codex's rollout.
 const isChat = (s: Session) =>
@@ -345,6 +347,23 @@ const asking = (s?: Session) =>
 const served = (s: Session) => isChat(s) && (!!s.sessionId || isAgy(s) || isCodex(s));
 
 const SUBAGENT_CHUNK = 4 << 20;
+const SUBAGENT_CACHE_MAX = 48;
+const subagentCache = new Map<string, Map<string, SubagentScan>>();
+
+function cachedSubagentMap(transcriptFile: string): Map<string, SubagentScan> {
+  const hit = subagentCache.get(transcriptFile);
+  if (hit) {
+    subagentCache.delete(transcriptFile);
+    subagentCache.set(transcriptFile, hit);
+    return hit;
+  }
+  const map = new Map<string, SubagentScan>();
+  if (subagentCache.size >= SUBAGENT_CACHE_MAX) {
+    subagentCache.delete(subagentCache.keys().next().value!);
+  }
+  subagentCache.set(transcriptFile, map);
+  return map;
+}
 
 // Cumulative USD cost across a Claude session's subagent transcripts (<transcriptBase>/subagents/agent-*.jsonl),
 // incrementally scanning new bytes per subagent file. Returns undefined until at least one priced reply is seen.
@@ -430,7 +449,7 @@ function sendMeta(ws: ServerWebSocket<ChatData>, scanSubagents = true) {
   let subCost = d.subCost;
   if (d.scan && d.file && !(d.session && (isAgy(d.session) || isCodex(d.session)))) {
     if (scanSubagents) {
-      subCost = subagentsCost(d.file, d.scan, (d.subagents ??= new Map()));
+      subCost = subagentsCost(d.file, d.scan, (d.subagents ??= cachedSubagentMap(d.file)));
       d.subCost = subCost;
     }
   } else {
@@ -504,15 +523,17 @@ function loadHistory(ws: ServerWebSocket<ChatData>): Promise<void> {
 }
 
 // Every 250 ms: new transcript lines. Every 4th: is the session still there, still the same conversation?
-function tick(ws: ServerWebSocket<ChatData>) {
+function tick(ws: ServerWebSocket<ChatData>, force = false) {
   const d = ws.data;
   if (d.busy || d.promoting || d.closed) return;
+  const slowTick = d.ticks++ % 4 === 0;
+  // Hidden mounted chats tick once a second and skip screen reads until active again.
+  if (d.unfocused && !slowTick && !force) return;
   d.busy = true;
   const run = (async () => {
     try {
-      const slowTick = d.ticks++ % 4 === 0;
       if (slowTick) {
-        const s = await (d.find ?? find)(d.name);
+        const s = await findFast(d);
         if (d.closed) return;
         if (!s) {
           if (isSwapping(d.name)) return;
@@ -550,7 +571,7 @@ function tick(ws: ServerWebSocket<ChatData>) {
       } else if (d.fresh && !isSwapping(d.name)) {
         sendMeta(ws, false);
       }
-      if (!isSwapping(d.name)) await sendScreen(ws);
+      if (!d.unfocused && !isSwapping(d.name)) await sendScreen(ws);
     } catch {
     }
   })().finally(() => {
@@ -592,7 +613,7 @@ export function openChat(ws: ServerWebSocket<ChatData>) {
 async function start(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
   try {
-    d.session = await (d.find ?? find)(d.name);
+    d.session = await findFast(d);
     if (d.closed) return;
     if (!d.session) {
       if (isSwapping(d.name)) {
@@ -630,10 +651,16 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
   } catch {
     return;
   }
+  const d = ws.data;
+  if (m?.type === "focus" && typeof m.active === "boolean") {
+    const wasUnfocused = !!d.unfocused;
+    d.unfocused = !m.active;
+    if (m.active && wasUnfocused && !d.closed && d.timer) void tick(ws, true);
+    return;
+  }
   const id = m?.id;
   if (typeof id !== "string" || !id || id.length > 100) return;
   const fail = (error: string) => send(ws, { type: "error", id, error });
-  const d = ws.data;
   try {
     await d.opened;
     if (isSwitching(d.name) && (m.type === "input" || m.type === "answer")) {

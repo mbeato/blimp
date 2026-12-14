@@ -30,6 +30,24 @@ import { onPickerMenuKeyDown } from "./usePickerMenu";
 
 const MAX_FILES = 10;
 const UPLOADS_SUBDIR = ".blimp/uploads";
+const MAX_ARCHIVED_CACHE = 24;
+const archivedMessagesCache = new Map<string, ChatMessage[]>();
+
+function readArchivedCache(key: string): ChatMessage[] | undefined {
+  const hit = archivedMessagesCache.get(key);
+  if (!hit) return undefined;
+  archivedMessagesCache.delete(key);
+  archivedMessagesCache.set(key, hit);
+  return hit;
+}
+
+function writeArchivedCache(key: string, messages: ChatMessage[]) {
+  if (archivedMessagesCache.has(key)) archivedMessagesCache.delete(key);
+  else if (archivedMessagesCache.size >= MAX_ARCHIVED_CACHE) {
+    archivedMessagesCache.delete(archivedMessagesCache.keys().next().value!);
+  }
+  archivedMessagesCache.set(key, messages);
+}
 
 const DISABLED_LINKS: ChatLinks = {
   names: [],
@@ -278,9 +296,13 @@ export function ArchivedThreadView(props: {
 }) {
   const { terminalFontSize } = useSettings();
   const fetchKey = `${props.link.id}\n${props.dir}\n${props.conversation.sessionId}`;
+  const cacheKey = `${fetchKey}\n${props.conversation.updatedAt}`;
   const threadKey = `${props.link.key}\n${props.dir}\n${props.conversation.sessionId}`;
 
-  const [loadState, setLoadState] = useState<LoadState>(() => ({ key: fetchKey, status: "loading" }));
+  const [loadState, setLoadState] = useState<LoadState>(() => {
+    const cached = readArchivedCache(cacheKey);
+    return cached ? { key: fetchKey, status: "ready", messages: cached } : { key: fetchKey, status: "loading" };
+  });
   const [retryTick, setRetryTick] = useState(0);
 
   const [text, setText] = useState("");
@@ -359,9 +381,18 @@ export function ArchivedThreadView(props: {
   // Fetch past messages cleanly without flashing empty chat.
   const connected = props.link.status === "connected" && !!props.link.api;
   useEffect(() => {
+    if (retryTick === 0) {
+      const cached = readArchivedCache(cacheKey);
+      if (cached) {
+        loadedSuccessRef.current = { key: cacheKey, retry: retryTick };
+        setLoadState({ key: fetchKey, status: "ready", messages: cached });
+        return;
+      }
+    }
+
     const api = props.link.api;
     if (!connected || !api) {
-      if (loadedSuccessRef.current?.key !== fetchKey) {
+      if (loadedSuccessRef.current?.key !== cacheKey) {
         setLoadState(
           props.link.status === "offline"
             ? { key: fetchKey, status: "error", error: "Not connected to server." }
@@ -371,7 +402,7 @@ export function ArchivedThreadView(props: {
       return;
     }
 
-    if (loadedSuccessRef.current?.key === fetchKey && loadedSuccessRef.current.retry === retryTick) {
+    if (loadedSuccessRef.current?.key === cacheKey && loadedSuccessRef.current.retry === retryTick) {
       return;
     }
 
@@ -384,7 +415,8 @@ export function ArchivedThreadView(props: {
         if (cancelled || !mountedRef.current || fetchReqRef.current !== reqId || fetchKeyRef.current !== fetchKey) {
           return;
         }
-        loadedSuccessRef.current = { key: fetchKey, retry: retryTick };
+        writeArchivedCache(cacheKey, messages);
+        loadedSuccessRef.current = { key: cacheKey, retry: retryTick };
         setLoadState({ key: fetchKey, status: "ready", messages });
       },
       (e) => {
@@ -399,7 +431,7 @@ export function ArchivedThreadView(props: {
     return () => {
       cancelled = true;
     };
-  }, [fetchKey, connected, props.link.api, props.link.status, props.dir, props.conversation.sessionId, retryTick]);
+  }, [fetchKey, cacheKey, connected, props.link.api, props.link.status, props.dir, props.conversation.sessionId, retryTick]);
 
   const effectiveState: LoadState =
     loadState.key === fetchKey && (loadState.status !== "loading" || props.link.status !== "offline")

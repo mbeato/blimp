@@ -504,4 +504,53 @@ describe("chat polish: diffs, durations, model, effort, cost, agent metadata", (
     ) as any[];
     expect(taskRes.agent).toEqual({ id: "b999" });
   });
+
+  test("readLast caches incremental scan state, isolates caller scans, and rescans when truncated", async () => {
+    const file = join(tmp, "cached-inc.jsonl");
+    const firstLines = [
+      user("u1", "start"),
+      assistant("a1", [{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "/home/u/p/a.ts" } }]),
+    ];
+    writeFileSync(file, firstLines.join("\n") + "\n");
+
+    let parses = 0;
+    const countingParse = (l: string, scan: ReturnType<typeof newScan>) => {
+      parses++;
+      return messagesFromLine(l, scan);
+    };
+
+    const s1 = { ...newScan("/home/u/p"), parse: countingParse };
+    const m1 = await readLast(file, s1, 50);
+    expect(m1.map((m) => m.id)).toEqual(["u1", "a1#0"]);
+    expect(parses).toBe(2);
+    const offsetAfterFirst = s1.offset;
+
+    // Exact cache hit: zero lines re-parsed, caller gets an independent scan copy.
+    const s2 = { ...newScan("/home/u/p"), parse: countingParse };
+    const m2 = await readLast(file, s2, 50);
+    expect(m2.map((m) => m.id)).toEqual(["u1", "a1#0"]);
+    expect(parses).toBe(2);
+    expect(s2.offset).toBe(offsetAfterFirst);
+    expect(s2.tools).not.toBe(s1.tools);
+
+    // Append tool_result + reply: only the 2 newly appended lines are parsed, matching tool_use from cached scan.
+    const appended = [
+      user("u2", [{ type: "tool_result", tool_use_id: "t1", content: "file contents" }]),
+      assistant("a2", [{ type: "text", text: "all set" }]),
+    ];
+    writeFileSync(file, [...firstLines, ...appended].join("\n") + "\n");
+
+    const s3 = { ...newScan("/home/u/p"), parse: countingParse };
+    const m3 = await readLast(file, s3, 50);
+    expect(parses).toBe(4);
+    expect(m3.map((m) => m.id)).toEqual(["u1", "a1#0", "a2#0"]);
+    expect((m3[1] as any).output).toBe("file contents");
+
+    // Truncated/rewritten shorter file invalidates cache and rescans from byte 0.
+    writeFileSync(file, user("u-reset", "fresh") + "\n");
+    const s4 = { ...newScan("/home/u/p"), parse: countingParse };
+    const m4 = await readLast(file, s4, 50);
+    expect(m4.map((m) => m.id)).toEqual(["u-reset"]);
+    expect(parses).toBe(5);
+  });
 });

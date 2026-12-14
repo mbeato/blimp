@@ -515,6 +515,7 @@ export function ChannelView(props: {
   items: ChannelThreadItem[];
   loadingConvs: boolean;
   front?: boolean;
+  hidden?: boolean;
   workspaceThreads?: ChannelThreadItem[];
   botPosts?: BotPost[];
   schedules?: ScheduledJob[];
@@ -534,6 +535,8 @@ export function ChannelView(props: {
   workbenchControls?: ReactNode;
 }) {
   const front = props.front ?? true;
+  const frontRef = useRef(front);
+  frontRef.current = front;
   const channelKey = `${props.link.key}\n${props.dir}\n${props.channel.id}`;
   const fetchKey = `${props.link.id}\n${props.dir}\n${props.channel.id}`;
   const connected = props.link.status === "connected" && !!props.link.api;
@@ -716,9 +719,9 @@ export function ChannelView(props: {
     }
   }, [fetchKey, activeCoordName, chatSlice]);
 
-  // Live ChatClient socket when coordinator is awake and this tab is front-most.
+  // Keep the coordinator ChatClient alive while mounted (pause screen polling when hidden behind a thread).
   useEffect(() => {
-    if (!front || !activeCoordName) return;
+    if (!activeCoordName) return;
     const reqKey = fetchKey;
     const targetName = activeCoordName;
     let prevPhase: ChatState["phase"] = initial.phase;
@@ -745,14 +748,23 @@ export function ChannelView(props: {
           }
         }
       },
+      { active: frontRef.current },
     );
     clientRef.current = c;
-    setChatSlice({ key: reqKey, state: c.state });
+    setChatSlice((prev) =>
+      prev.key === reqKey && prev.state.messages.length > 0
+        ? prev
+        : { key: reqKey, state: c.state },
+    );
     return () => {
       c.close();
       if (clientRef.current === c) clientRef.current = null;
     };
-  }, [front, activeCoordName, fetchKey, socketSeq]);
+  }, [activeCoordName, fetchKey, socketSeq]);
+
+  useEffect(() => {
+    clientRef.current?.setActive(front);
+  }, [front]);
 
   // Retry a reconnecting coordinator socket immediately when the server link comes back up.
   useEffect(() => {
@@ -1096,7 +1108,8 @@ export function ChannelView(props: {
   // Auto-scroll to bottom on channel switch, initial load completion, and while pinned near the bottom.
   const lookScroll = () => {
     const el = feedRef.current;
-    if (el) lastScrollRef.current = { top: el.scrollTop, height: el.scrollHeight, view: el.clientHeight };
+    if (!el || !el.clientHeight) return;
+    lastScrollRef.current = { top: el.scrollTop, height: el.scrollHeight, view: el.clientHeight };
   };
 
   useLayoutEffect(() => {
@@ -1105,6 +1118,7 @@ export function ChannelView(props: {
     const inner = feedInnerRef.current;
     if (!scroller || !inner) return;
     const ro = new ResizeObserver(() => {
+      if (!scroller.clientHeight) return;
       if (stickRef.current || needsBottomScrollRef.current) {
         scroller.scrollTop = scroller.scrollHeight;
       }
@@ -1114,6 +1128,19 @@ export function ChannelView(props: {
     ro.observe(inner);
     return () => ro.disconnect();
   }, []);
+
+  // display:none ([hidden]) resets scrollTop in Chromium/WebKit; restore position when returning from a thread or tab.
+  useLayoutEffect(() => {
+    if (props.hidden || !front) return;
+    const el = feedRef.current;
+    if (!el || !el.clientHeight) return;
+    if (stickRef.current || needsBottomScrollRef.current) {
+      el.scrollTop = el.scrollHeight;
+    } else if (lastScrollRef.current.top > 0) {
+      el.scrollTop = lastScrollRef.current.top;
+    }
+    lookScroll();
+  }, [props.hidden, front]);
 
   useLayoutEffect(() => {
     const el = feedRef.current;
@@ -1397,7 +1424,7 @@ export function ChannelView(props: {
   let lastDayAt = 0;
 
   return (
-    <section className="ch-view" aria-label={`#${props.channel.name}`}>
+    <section className="ch-view" hidden={props.hidden} aria-label={`#${props.channel.name}`}>
       <header className="ch-topbar">
         <div className="ch-topbar-title">
           <span className="ch-hash" aria-hidden>

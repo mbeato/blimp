@@ -1,6 +1,6 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatCommand, Job, Session, SessionCommands } from "../lib/api";
-import { ChatClient, initial, type ChatState } from "../lib/chat";
+import { ChatClient, initial, type ChatMessage, type ChatState } from "../lib/chat";
 import { errorText, type ServerLink } from "../lib/connection";
 import { useSettings } from "../lib/settings";
 import { baseName } from "../lib/files";
@@ -37,6 +37,40 @@ const NEAR_END = 24;
 const MAX_FILES = 10;
 const EMPTY_JOBS = new Map<string, Job>();
 const rowAt = (r: Row) => (r.kind === "steps" ? r.tools[0].at : r.m.at);
+
+type ChatSnapshot = { messages: ChatMessage[]; effort?: string; cost?: number };
+const MAX_CHAT_CACHE = 32;
+const chatCache = new Map<string, ChatSnapshot>();
+const MAX_CMD_CACHE = 64;
+const sessionCmdsCache = new Map<string, SessionCommands>();
+
+function readChatCache(key: string): ChatSnapshot | undefined {
+  const hit = chatCache.get(key);
+  if (!hit) return undefined;
+  chatCache.delete(key);
+  chatCache.set(key, hit);
+  return hit;
+}
+
+function writeChatCache(key: string, snap: ChatSnapshot) {
+  if (chatCache.has(key)) chatCache.delete(key);
+  else if (chatCache.size >= MAX_CHAT_CACHE) chatCache.delete(chatCache.keys().next().value!);
+  chatCache.set(key, snap);
+}
+
+function readCmdsCache(key: string): SessionCommands | undefined {
+  const hit = sessionCmdsCache.get(key);
+  if (!hit) return undefined;
+  sessionCmdsCache.delete(key);
+  sessionCmdsCache.set(key, hit);
+  return hit;
+}
+
+function writeCmdsCache(key: string, info: SessionCommands) {
+  if (sessionCmdsCache.has(key)) sessionCmdsCache.delete(key);
+  else if (sessionCmdsCache.size >= MAX_CMD_CACHE) sessionCmdsCache.delete(sessionCmdsCache.keys().next().value!);
+  sessionCmdsCache.set(key, info);
+}
 
 // The rendered message list, isolated from composer/clock state so typing, caret moves, mention navigation,
 // and the 1s activity clock never re-render the conversation rows.
@@ -119,23 +153,58 @@ export function ChatView(props: {
   const { session } = props;
   // The chat's text follows the terminal's size, one step bigger: at the same size its letters look smaller than the terminal's.
   const { terminalFontSize } = useSettings();
-  const [state, setState] = useState<ChatState>(initial);
+  const chatCacheKey = `${props.link.id}\n${session.name}`;
+  const [state, setState] = useState<ChatState>(() => {
+    const cached = readChatCache(chatCacheKey);
+    return cached
+      ? {
+          ...initial,
+          messages: cached.messages,
+          ...(cached.effort !== undefined && { effort: cached.effort }),
+          ...(cached.cost !== undefined && { cost: cached.cost }),
+        }
+      : initial;
+  });
   const client = useRef<ChatClient | null>(null);
   const linkRef = useRef(props.link);
   linkRef.current = props.link;
+  const visibleRef = useRef(props.visible);
+  visibleRef.current = props.visible;
 
-  // The queued messages Edit took back (lib/chat.ts unqueue) go in the message box: set below, once the box is.
+  // Keep the chat socket alive while mounted (even when hidden behind another session or terminal) so
+  // switching back is instant; tell blimpd when hidden so it pauses screen polling.
   const unqueued = useRef<(text: string) => void>(() => {});
   useEffect(() => {
-    if (!props.visible) return;
-    const c = new ChatClient(() => linkRef.current.api?.chatUrl(session.name) ?? null, setState, { onUnqueued: (t) => unqueued.current(t) });
+    const seed = readChatCache(chatCacheKey);
+    const c = new ChatClient(
+      () => linkRef.current.api?.chatUrl(session.name) ?? null,
+      (next) => {
+        if (next.phase === "live" && (next.messages.length > 0 || next.effort !== undefined || next.cost !== undefined)) {
+          writeChatCache(chatCacheKey, {
+            messages: next.messages,
+            ...(next.effort !== undefined && { effort: next.effort }),
+            ...(next.cost !== undefined && { cost: next.cost }),
+          });
+        }
+        setState(next);
+      },
+      {
+        onUnqueued: (t) => unqueued.current(t),
+        active: visibleRef.current,
+        ...(seed && { seed }),
+      },
+    );
     client.current = c;
     setState(c.state);
     return () => {
       c.close();
       if (client.current === c) client.current = null;
     };
-  }, [props.visible, session.name]);
+  }, [chatCacheKey, session.name]);
+
+  useEffect(() => {
+    client.current?.setActive(props.visible);
+  }, [props.visible]);
 
   // When the server link comes back up, retry a reconnecting chat socket right away instead of waiting out backoff.
   useEffect(() => {
@@ -165,12 +234,15 @@ export function ChatView(props: {
   // Where the list was, and how tall it and its text were, when last looked at (after a change of height, or a scroll).
   const last = useRef({ top: 0, height: 0, view: 0 });
   const look = () => {
-    const el = scroller.current!;
+    const el = scroller.current;
+    if (!el || !el.clientHeight) return;
     last.current = { top: el.scrollTop, height: el.scrollHeight, view: el.clientHeight };
   };
   useLayoutEffect(() => {
     // Anything that changes the height (a new message, Markdown that's ready, the box growing) keeps the end in view.
     const ro = new ResizeObserver(() => {
+      const el = scroller.current;
+      if (!el || !el.clientHeight) return;
       if (stick.current) toEnd();
       look();
     });
@@ -178,6 +250,18 @@ export function ChatView(props: {
     ro.observe(items.current!);
     return () => ro.disconnect();
   }, []);
+  // display:none ([hidden]) resets scrollTop in Chromium/WebKit; restore exact position when shown again.
+  useLayoutEffect(() => {
+    if (!props.visible) return;
+    const el = scroller.current;
+    if (!el || !el.clientHeight) return;
+    if (stick.current) {
+      toEnd();
+    } else if (last.current.top > 0) {
+      el.scrollTop = last.current.top;
+      look();
+    }
+  }, [props.visible]);
   const onScroll = () => {
     const el = scroller.current!;
     // A hidden list has no height: that isn't scrolling up.
@@ -364,7 +448,11 @@ export function ChatView(props: {
   // Slash commands and "!" shell mode capabilities (lazily fetched per session/harness/cwd; 404 on older servers).
   const linkConnected = props.link.status === "connected";
   const cmdKey = `${session.name}:${session.harness ?? ""}:${session.git?.cwd ?? session.dir}`;
-  const [cmdState, setCmdState] = useState<{ key: string; session: string; info: SessionCommands } | null>(null);
+  const cmdCacheKey = `${props.link.id}\n${cmdKey}`;
+  const [cmdState, setCmdState] = useState<{ key: string; session: string; info: SessionCommands } | null>(() => {
+    const cached = readCmdsCache(cmdCacheKey);
+    return cached ? { key: cmdKey, session: session.name, info: cached } : null;
+  });
   const [loadingCmds, setLoadingCmds] = useState(false);
   useEffect(() => {
     if (!linkConnected) setCmdState(null);
@@ -372,12 +460,18 @@ export function ChatView(props: {
   useEffect(() => {
     if (!props.visible || !linkConnected || !props.link.api) return;
     if (cmdState?.key === cmdKey) return;
+    const cached = readCmdsCache(cmdCacheKey);
+    if (cached) {
+      setCmdState({ key: cmdKey, session: session.name, info: cached });
+      return;
+    }
     let cancelled = false;
     setLoadingCmds(true);
     void props.link.api
       .sessionCommands(session.name)
       .then(
         (info) => {
+          writeCmdsCache(cmdCacheKey, info);
           if (!cancelled) setCmdState({ key: cmdKey, session: session.name, info });
         },
         () => {
@@ -391,7 +485,7 @@ export function ChatView(props: {
       cancelled = true;
       setLoadingCmds(false);
     };
-  }, [props.visible, linkConnected, props.link.api, session.name, cmdKey, cmdState?.key]);
+  }, [props.visible, linkConnected, props.link.api, session.name, cmdKey, cmdCacheKey, cmdState?.key]);
   const cmdInfo = cmdState && cmdState.session === session.name ? cmdState.info : null;
   const supportsSlash = cmdInfo?.slash ?? false;
   const supportsBang = cmdInfo?.bang ?? false;

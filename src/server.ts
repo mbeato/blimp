@@ -585,7 +585,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   const attach = path.match(/^\/sessions\/([^/]+)\/attach$/);
   if (attach && get) {
     const name = decodeURIComponent(attach[1]);
-    // `zmx attach` would create a missing session, so check first (or hold open while swapping).
+    // `zmx attach` would create a missing session, so check fresh first (or hold open while swapping).
     if (!isSafeName(name) || (!isSwapping(name) && !(await sessionExists(name)))) throw new HttpError(404, `no session named ${name}`);
     const data: AttachData = { kind: "attach", name, ...termSize(q.get("cols"), q.get("rows")) };
     if (upgrade(data)) return;
@@ -595,7 +595,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   const chat = path.match(/^\/sessions\/([^/]+)\/chat$/);
   if (chat && get) {
     const name = decodeURIComponent(chat[1]);
-    if (!isSafeName(name) || (!isSwapping(name) && !(await sessionExists(name)))) throw new HttpError(404, `no session named ${name}`);
+    if (!isSafeName(name) || (!isSwapping(name) && !(await sessionExists(name, { maxAgeMs: 400 })))) throw new HttpError(404, `no session named ${name}`);
     // ?draft=1: the Mac's chat, which shows the reply as it's written (chatsocket.ts).
     if (upgrade(chatData(name, q.get("draft") === "1"))) return;
     throw new HttpError(400, "expected a WebSocket");

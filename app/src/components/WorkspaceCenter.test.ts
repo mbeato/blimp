@@ -4,7 +4,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { Api, type ChannelsState, type Conversation, type Session } from "../lib/api";
 import type { ServerLink } from "../lib/connection";
 import { noActions, type PaneActions } from "./TerminalPane";
-import { buildWorkspaceThreads, isArchiveConfirmRequired, resolveLiveThreadStatus, WorkspaceCenter } from "./WorkspaceCenter";
+import {
+  buildWorkspaceThreads,
+  isArchiveConfirmRequired,
+  resolveLiveThreadStatus,
+  updateMountedSessions,
+  WorkspaceCenter,
+} from "./WorkspaceCenter";
 
 const channelsState: ChannelsState = {
   workspaces: {
@@ -97,6 +103,29 @@ describe("WorkspaceCenter helpers", () => {
       remainingMs: 0,
     });
     expect(s.name).toBe("repo-1");
+  });
+
+  test("updateMountedSessions keeps stable DOM order, evicts LRU inactive sessions over max, and prunes ended ones", () => {
+    const live = new Set(["s1", "s2", "s3", "s4"]);
+    let state = updateMountedSessions({ mounted: [], recent: [], activeName: "s1", liveNames: live, loaded: true, max: 3 });
+    expect(state).toEqual({ mounted: ["s1"], recent: ["s1"] });
+
+    state = updateMountedSessions({ ...state, activeName: "s2", liveNames: live, loaded: true, max: 3 });
+    state = updateMountedSessions({ ...state, activeName: "s3", liveNames: live, loaded: true, max: 3 });
+    expect(state).toEqual({ mounted: ["s1", "s2", "s3"], recent: ["s1", "s2", "s3"] });
+
+    // Revisiting s1 updates recency without reordering mounted DOM order.
+    state = updateMountedSessions({ ...state, activeName: "s1", liveNames: live, loaded: true, max: 3 });
+    expect(state).toEqual({ mounted: ["s1", "s2", "s3"], recent: ["s2", "s3", "s1"] });
+
+    // Opening s4 evicts s2 (least recently used), keeping s1 and s3 in their original order.
+    state = updateMountedSessions({ ...state, activeName: "s4", liveNames: live, loaded: true, max: 3 });
+    expect(state).toEqual({ mounted: ["s1", "s3", "s4"], recent: ["s3", "s1", "s4"] });
+
+    // Leaving to #channel (activeName: null) keeps mounted sessions warm; ended sessions are pruned once loaded.
+    const liveAfterEnd = new Set(["s1", "s4"]);
+    state = updateMountedSessions({ ...state, activeName: null, liveNames: liveAfterEnd, loaded: true, max: 3 });
+    expect(state).toEqual({ mounted: ["s1", "s4"], recent: ["s1", "s4"] });
   });
 });
 

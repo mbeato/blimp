@@ -1068,3 +1068,68 @@ test("handle waits for an in-flight tick-triggered loadHistory before proceeding
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("focus frames pause screen polling while hidden and flush immediately when focused again", async () => {
+  const root = mkdtempSync(join(tmpdir(), "blimp-focus-"));
+  const claude = join(root, "claude");
+  const prevClaude = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = claude;
+
+  const sid = "33333333-3333-4333-8333-333333333333";
+  const proj = join(claude, "projects", "p");
+  mkdirSync(proj, { recursive: true });
+  const tFile = join(proj, `${sid}.jsonl`);
+  writeFileSync(
+    tFile,
+    JSON.stringify({ type: "user", uuid: "u1", timestamp: "2026-12-14T00:00:00Z", message: { role: "user", content: "hello" } }) + "\n",
+  );
+
+  const name = `blimpunit-focus-${process.pid}`;
+  let screenCalls = 0;
+  let screenText = "";
+  const sent: any[] = [];
+  const ws: any = { data: chatData(name, true), send: (raw: string) => sent.push(JSON.parse(raw)), close() {} };
+  ws.data.find = async () => ({
+    name,
+    pid: 1,
+    clients: 0,
+    created: 1,
+    dir: "/tmp/p",
+    cmd: "claude",
+    kind: "claude",
+    harness: "claude",
+    chat: true,
+    sessionId: sid,
+    title: "Focus test",
+    status: "working",
+    state: "working",
+    unread: false,
+  });
+  ws.data.threadsFile = join(root, "no-threads.json");
+  ws.data.screen = async () => {
+    screenCalls++;
+    return screenText;
+  };
+
+  try {
+    await openChat(ws);
+    expect(sent.map((m) => m.type)).toEqual(["history"]);
+
+    // Mark socket unfocused: subsequent ticks must not poll the terminal screen.
+    await chatMessage(ws, JSON.stringify({ type: "focus", active: false }));
+    const callsWhileHiddenStart = screenCalls;
+    await Bun.sleep(600);
+    expect(screenCalls).toBe(callsWhileHiddenStart);
+
+    // Re-focusing immediately triggers a tick and sends the screen draft without waiting for the next interval.
+    screenText = fixture("stream-start.txt");
+    await chatMessage(ws, JSON.stringify({ type: "focus", active: true }));
+    await until(() => sent.some((m) => m.type === "draft" && m.text.includes("How Ocean Tides Work")), "draft flushed on focus");
+    expect(screenCalls).toBeGreaterThan(callsWhileHiddenStart);
+  } finally {
+    await closeChat(ws);
+    if (prevClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prevClaude;
+    rmSync(root, { recursive: true, force: true });
+  }
+});

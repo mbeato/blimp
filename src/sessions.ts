@@ -1124,7 +1124,12 @@ export async function zmxOutput(...args: string[]): Promise<string> {
 
 // zmx lists a session it can't reach as `err=… status=unreachable`, with no pid. That's either one that
 // just ended (that same list cleans up its socket) or one too busy to answer in time. Asking again tells which.
-export async function sessionExists(name: string): Promise<boolean> {
+// When maxAgeMs > 0, a recent cached list can confirm a live session without spawning zmx; a miss always re-checks fresh.
+export async function sessionExists(name: string, opts?: { maxAgeMs?: number }): Promise<boolean> {
+  if (opts?.maxAgeMs) {
+    const hit = parseZmxList(await zmxListAsync({ maxAgeMs: opts.maxAgeMs })).find((s) => s.name === name);
+    if (hit && hit.pid > 0) return true;
+  }
   for (let i = 0; i < 3; i++) {
     const s = parseZmxList(await zmxListAsync()).find((s) => s.name === name);
     if (!s) return false;

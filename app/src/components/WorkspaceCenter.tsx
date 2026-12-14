@@ -35,6 +35,36 @@ import { ViewSwitch } from "./ViewSwitch";
 const UPLOADS_SUBDIR = ".blimp/uploads";
 const PENDING_START_TIMEOUT_MS = 3000;
 const PENDING_PRUNE_GRACE_MS = 15_000;
+export const MAX_MOUNTED_LIVE = 8;
+
+/** Maintains a bounded LRU set of mounted live session names in stable DOM order so switching back is instant. */
+export function updateMountedSessions(opts: {
+  mounted: string[];
+  recent: string[];
+  activeName: string | null;
+  liveNames: Set<string>;
+  loaded: boolean;
+  max?: number;
+}): { mounted: string[]; recent: string[] } {
+  const max = opts.max ?? MAX_MOUNTED_LIVE;
+  let mounted = opts.loaded
+    ? opts.mounted.filter((n) => opts.liveNames.has(n) || n === opts.activeName)
+    : opts.mounted.slice();
+  let recent = opts.recent.filter((n) => mounted.includes(n));
+
+  const activeLive = opts.activeName && opts.liveNames.has(opts.activeName) ? opts.activeName : null;
+  if (activeLive) {
+    if (!mounted.includes(activeLive)) mounted = [...mounted, activeLive];
+    recent = [...recent.filter((n) => n !== activeLive), activeLive];
+    while (mounted.length > max) {
+      const victim = recent.find((n) => n !== activeLive) ?? mounted.find((n) => n !== activeLive);
+      if (!victim) break;
+      mounted = mounted.filter((n) => n !== victim);
+      recent = recent.filter((n) => n !== victim);
+    }
+  }
+  return { mounted, recent };
+}
 
 type ThreadTarget = {
   key: string;
@@ -167,6 +197,11 @@ export function WorkspaceCenter(props: {
   const [dismissedOverlaps, setDismissedOverlaps] = useState<Record<string, string>>({});
   const [dismissedPings, setDismissedPings] = useState<Set<string>>(() => new Set());
   const [, setPendingTick] = useState(0);
+  // Recently visited live sessions stay mounted (hidden) so switching back is instant and preserves drafts/scroll.
+  const [mountedNames, setMountedNames] = useState<string[]>([]);
+  const recentNamesRef = useRef<string[]>([]);
+  // Keep ChannelView mounted once visited so returning to #channel preserves scroll, composer draft, and coordinator chat.
+  const [channelMounted, setChannelMounted] = useState(() => !activeThread);
 
   const mountedRef = useRef(true);
   const workspaceKeyRef = useRef(workspaceKey);
@@ -218,6 +253,9 @@ export function WorkspaceCenter(props: {
     setHiddenRuns([]);
     setDismissedOverlaps({});
     setDismissedPings(new Set());
+    setMountedNames([]);
+    recentNamesRef.current = [];
+    setChannelMounted(!activeThreadRef.current);
     chattedRef.current.clear();
     endedRef.current.clear();
     pendingStartsRef.current.clear();
@@ -237,6 +275,8 @@ export function WorkspaceCenter(props: {
   useEffect(() => {
     if (hasActiveThread) {
       setFocusComposerTick(0);
+    } else {
+      setChannelMounted(true);
     }
   }, [hasActiveThread]);
 
@@ -333,6 +373,30 @@ export function WorkspaceCenter(props: {
   const pendingRemainingMs = liveStatus.remainingMs;
   const liveAwaitingServer = !!activeLiveName && liveStatus.status === "wait";
   const liveGone = !!activeLiveName && liveStatus.status === "fallback";
+
+  // Keep recently opened live sessions mounted (up to MAX_MOUNTED_LIVE) and prune ended ones.
+  const wsLiveNamesKey = wsSessions
+    .filter((s) => !endedRef.current.has(s.name))
+    .map((s) => s.name)
+    .join("\n");
+  useEffect(() => {
+    const liveSet = new Set(wsLiveNamesKey ? wsLiveNamesKey.split("\n") : []);
+    setMountedNames((prev) => {
+      const next = updateMountedSessions({
+        mounted: prev,
+        recent: recentNamesRef.current,
+        activeName: activeLiveName,
+        liveNames: liveSet,
+        loaded,
+      });
+      recentNamesRef.current = next.recent;
+      for (const n of chattedRef.current) {
+        if (!next.mounted.includes(n) && n !== activeLiveName) chattedRef.current.delete(n);
+      }
+      if (next.mounted.length === prev.length && next.mounted.every((n, i) => n === prev[i])) return prev;
+      return next.mounted;
+    });
+  }, [activeLiveName, wsLiveNamesKey, loaded]);
 
   useEffect(() => {
     if (!activeLiveName || activeLiveSession || !loaded || pendingRemainingMs <= 0) return;
@@ -624,6 +688,8 @@ export function WorkspaceCenter(props: {
     release: (name) => {
       pendingStartsRef.current.delete(name);
       chattedRef.current.delete(name);
+      recentNamesRef.current = recentNamesRef.current.filter((n) => n !== name);
+      setMountedNames((prev) => (prev.includes(name) ? prev.filter((n) => n !== name) : prev));
     },
     dropFiles: (name, dropped) => (chatDrops.has(name) ? chatDrops.get(name)!(dropped) : void uploadIntoTerminal(name, dropped)),
     targets: () => {
@@ -671,57 +737,24 @@ export function WorkspaceCenter(props: {
     },
   };
 
-  let body: ReactNode;
+  const showChannel = !activeThread;
+  const renderChannel = showChannel || channelMounted;
 
-  if (!activeThread) {
-    body = (
-      <ChannelView
-        link={link}
-        dir={dir}
-        channel={channel}
-        channels={channels}
-        items={items}
-        workspaceThreads={workspaceThreads}
-        loadingConvs={props.loadingConvs}
-        front={props.front}
-        focusComposerTick={focusComposerTick}
-        onComposerFocused={() => setFocusComposerTick(0)}
-        onOpenThread={(ref, initialView) => {
-          if (ref.kind === "live" && initialView === "terminal") {
-            setView(ref.name, "terminal");
-          }
-          const target = ref.kind === "live" ? wsSessionsRef.current.find((x) => x.name === ref.name) : undefined;
-          const conv =
-            ref.kind === "archived"
-              ? conversationsRef.current.find((c) => c.sessionId === ref.sessionId)
-              : undefined;
-          const targetCh = target
-            ? sessionChannelId(target, linkRef.current.channels, dirRef.current)
-            : conv
-              ? convChannelId(conv, linkRef.current.channels, dirRef.current)
-              : channel.id;
-          props.onOpenThread(ref, targetCh);
-        }}
-        onStarted={(sessionName, initialView) => {
-          pendingStartsRef.current.set(sessionName, Date.now());
-          if (initialView === "terminal") {
-            setView(sessionName, "terminal");
-          }
-          props.onOpenThread({ kind: "live", name: sessionName }, channel.id);
-        }}
-        onArchive={requestArchive}
-        onPin={(item, pinned) => void handlePinTarget(targetFromItem(item), pinned)}
-        onMoveChannel={(item, targetChannelId) => void handleMoveTarget(targetFromItem(item), targetChannelId)}
-        onOpenModels={props.onModels}
-        onOpenPath={(p) => props.onOpenPath(p)}
-        onOpenVisual={(id, title, session) =>
-          link.openVisual?.({ id, title, session, dir, source: id, at: Date.now() })
-        }
-        onNotice={props.onNotice}
-        workbenchControls={props.workbenchControls}
-      />
-    );
-  } else if (activeThread.kind === "archived") {
+  const liveByName = new Map<string, Session>();
+  for (const s of wsSessions) {
+    if (!endedRef.current.has(s.name)) liveByName.set(s.name, s);
+  }
+  const mountedLiveOrder =
+    activeLiveSession && !mountedNames.includes(activeLiveSession.name)
+      ? [...mountedNames, activeLiveSession.name]
+      : mountedNames;
+  const mountedLiveSessions = mountedLiveOrder
+    .map((n) => liveByName.get(n))
+    .filter((s): s is Session => !!s);
+
+  let extraBody: ReactNode = null;
+
+  if (activeThread?.kind === "archived") {
     const botFallbackPost = !props.conversations.some((c) => c.sessionId === activeThread.sessionId)
       ? link.botPosts?.find((p) => p.threadSessionId === activeThread.sessionId && sameDir(p.workspace, dir))
       : undefined;
@@ -741,7 +774,7 @@ export function WorkspaceCenter(props: {
       const convChannel = channels.find((c) => c.id === convChannelId(conv, link.channels, dir)) ?? channel;
       const pinned = convPinned(conv, link.channels, dir);
       const target: ThreadTarget = { key: conv.sessionId, channelId: convChannel.id };
-      body = (
+      extraBody = (
         <ArchivedThreadView
           key={`${dir}\n${conv.sessionId}`}
           link={link}
@@ -776,7 +809,7 @@ export function WorkspaceCenter(props: {
         />
       );
     } else if (props.loadingConvs) {
-      body = (
+      extraBody = (
         <section className="thread-shell" aria-label="Loading thread">
           <header className="thread-head">
             <div className="thread-crumb">
@@ -794,7 +827,7 @@ export function WorkspaceCenter(props: {
         </section>
       );
     } else {
-      body = (
+      extraBody = (
         <section className="thread-shell" aria-label="Thread not found">
           <header className="thread-head">
             <div className="thread-crumb">
@@ -812,144 +845,38 @@ export function WorkspaceCenter(props: {
         </section>
       );
     }
-  } else if (activeLiveSession) {
-    const s = activeLiveSession;
-    const view = viewOf(s);
-    const chatShown = view === "chat";
-    if (chatShown) chattedRef.current.add(s.name);
-    const bar = runBar(s, link.sessions ?? wsSessions, hiddenRuns);
-    const switcher = hasSwitch(s) ? (
-      <ViewSwitch view={view} off={whyNoChat(s)} onPick={(v) => v !== view && setView(s.name, v)} />
-    ) : null;
-    const pinned = sessionPinned(s, link.channels, dir);
-    const target: ThreadTarget = {
-      key: s.sessionId || `name:${s.name}`,
-      channelId: sessionChannelId(s, link.channels, dir),
-      sessionName: s.name,
-    };
-    const liveChannel = channels.find((c) => c.id === target.channelId) ?? channel;
-
-    body = (
-      <section key={s.name} className="thread-shell tsplit" data-split={s.name} aria-label={sessionTitle(s)}>
-        <ThreadHeader
-          channel={liveChannel}
-          channels={channels}
-          title={sessionTitle(s)}
-          pill={sessionPillOf(s)}
-          pinned={pinned}
-          onBack={() => (liveChannel.id !== props.channelId ? props.onSelectChannel(liveChannel.id) : props.onBackToChannel())}
-          onPin={(nextPinned) => void handlePinTarget(target, nextPinned)}
-          onMoveChannel={(targetChannelId) => void handleMoveTarget(target, targetChannelId)}
-          onArchive={() => requestArchive(s)}
-          viewSwitch={switcher}
-          workbenchControls={props.workbenchControls}
-        />
-
-        {s.overlaps?.length ? (
-          <OverlapBanner
-            key={`ov-${s.name}`}
-            overlaps={s.overlaps}
-            dismissedSig={dismissedOverlaps[s.name]}
-            onDismiss={(sig) => setDismissedOverlaps((d) => ({ ...d, [s.name]: sig }))}
-            onSwitch={(name) => openLiveSession(name)}
-          />
-        ) : null}
-
-        {s.pings?.length ? (
-          <RelevanceBanner
-            key={`pg-${s.name}`}
-            pings={s.pings}
-            dismissedIds={dismissedPings}
-            liveSessions={new Set((link.sessions ?? []).map((x) => x.name))}
-            onDismiss={handleDismissPing}
-            onSwitch={(name) => openLiveSession(name)}
-          />
-        ) : null}
-
-        <div
-          className={"thread-body tsplit-body" + (chatShown ? " chat-on" : "") + (bar ? " has-runbar" : "")}
-          onPasteCapture={(e) => {
-            if (chatShown) return;
-            const pasted = pastedImages([...e.clipboardData.files], e.clipboardData.types.includes("text/plain"));
-            if (!pasted.length) return;
-            e.preventDefault();
-            e.stopPropagation();
-            void uploadIntoTerminal(s.name, pasted);
-          }}
-        >
-          {bar && (
-            <RunBar
-              bar={bar}
-              onRun={(command) => void runCommand(s.name, command)}
-              onShow={(run) => openLiveSession(run.name)}
-              onSend={sendRunResult}
-              onHide={() => setHiddenRuns((h) => [...h.slice(-50), bar.key])}
-            />
-          )}
-
-          <TerminalView
-            key={`term:${s.name}`}
-            link={link}
-            name={s.name}
-            dir={s.git?.cwd ?? s.dir}
-            visible={true}
-            focused={props.front && !chatShown}
-            onOpenPath={props.onOpenPath}
-            onOpenUrl={props.onOpenUrl}
-            pastes={termPastes}
-            onClose={() => handleTerminalClose(s)}
-          />
-
-          {chattedRef.current.has(s.name) && (
-            <ChatView
-              key={`chat:${s.name}`}
-              link={link}
-              session={s}
-              visible={chatShown}
-              focused={props.front && chatShown}
-              onTerminal={() => setView(s.name, "terminal")}
-              onOpenVisual={(id, title) => link.openVisual({ id, title, session: s.name, dir, source: id, at: Date.now() })}
-              onOpenPath={props.onOpenPath}
-              upload={uploadAll}
-              drops={chatDrops}
-              pastes={chatPastes}
-              sessions={wsSessions}
-              onOpenSession={(name) => openLiveSession(name)}
-              initialSend={pendingSends.get(s.name)}
-              onInitialSent={(id) => clearPendingSend(s.name, id)}
-            />
-          )}
-        </div>
-      </section>
-    );
-  } else if (liveAwaitingServer) {
-    body = (
-      <section className="thread-shell" aria-label={`Starting ${activeThread.name}`}>
-        <header className="thread-head">
-          <div className="thread-crumb">
-            <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
-            <span className="thread-crumb-title">{activeThread.name}</span>
+  } else if (activeThread?.kind === "live" && !activeLiveSession) {
+    if (liveAwaitingServer) {
+      extraBody = (
+        <section className="thread-shell" aria-label={`Starting ${activeThread.name}`}>
+          <header className="thread-head">
+            <div className="thread-crumb">
+              <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
+              <span className="thread-crumb-title">{activeThread.name}</span>
+            </div>
+            <div className="thread-actions">{props.workbenchControls}</div>
+          </header>
+          <div className="archived-skeleton" aria-label="Starting thread">
+            <div className="archived-skeleton-line" style={{ width: "62%" }} />
+            <div className="archived-skeleton-line" style={{ width: "84%" }} />
+            <div className="archived-skeleton-line" style={{ width: "48%" }} />
           </div>
-          <div className="thread-actions">{props.workbenchControls}</div>
-        </header>
-        <div className="archived-skeleton" aria-label="Starting thread">
-          <div className="archived-skeleton-line" style={{ width: "62%" }} />
-          <div className="archived-skeleton-line" style={{ width: "84%" }} />
-          <div className="archived-skeleton-line" style={{ width: "48%" }} />
-        </div>
-      </section>
-    );
-  } else {
-    body = (
-      <section className="thread-shell" aria-label="Returning to channel">
-        <div className="archived-skeleton" aria-label="Returning to channel">
-          <div className="archived-skeleton-line" style={{ width: "62%" }} />
-          <div className="archived-skeleton-line" style={{ width: "84%" }} />
-          <div className="archived-skeleton-line" style={{ width: "48%" }} />
-        </div>
-      </section>
-    );
+        </section>
+      );
+    } else {
+      extraBody = (
+        <section className="thread-shell" aria-label="Returning to channel">
+          <div className="archived-skeleton" aria-label="Returning to channel">
+            <div className="archived-skeleton-line" style={{ width: "62%" }} />
+            <div className="archived-skeleton-line" style={{ width: "84%" }} />
+            <div className="archived-skeleton-line" style={{ width: "48%" }} />
+          </div>
+        </section>
+      );
+    }
   }
+
+  const liveSessionSet = new Set((link.sessions ?? []).map((x) => x.name));
 
   const confirmTarget = confirmArchive ? (wsSessions.find((s) => s.name === confirmArchive.name) ?? confirmArchive) : null;
   const confirmChannelName = confirmTarget
@@ -962,7 +889,174 @@ export function WorkspaceCenter(props: {
     <>
       <div className="ws-center-split">
         <div className="ws-center-main">
-          {body}
+          {renderChannel && (
+            <ChannelView
+              link={link}
+              dir={dir}
+              channel={channel}
+              channels={channels}
+              items={items}
+              workspaceThreads={workspaceThreads}
+              loadingConvs={props.loadingConvs}
+              front={props.front && showChannel}
+              hidden={!showChannel}
+              focusComposerTick={focusComposerTick}
+              onComposerFocused={() => setFocusComposerTick(0)}
+              onOpenThread={(ref, initialView) => {
+                if (ref.kind === "live" && initialView === "terminal") {
+                  setView(ref.name, "terminal");
+                }
+                const target = ref.kind === "live" ? wsSessionsRef.current.find((x) => x.name === ref.name) : undefined;
+                const conv =
+                  ref.kind === "archived"
+                    ? conversationsRef.current.find((c) => c.sessionId === ref.sessionId)
+                    : undefined;
+                const targetCh = target
+                  ? sessionChannelId(target, linkRef.current.channels, dirRef.current)
+                  : conv
+                    ? convChannelId(conv, linkRef.current.channels, dirRef.current)
+                    : channel.id;
+                props.onOpenThread(ref, targetCh);
+              }}
+              onStarted={(sessionName, initialView) => {
+                pendingStartsRef.current.set(sessionName, Date.now());
+                if (initialView === "terminal") {
+                  setView(sessionName, "terminal");
+                }
+                props.onOpenThread({ kind: "live", name: sessionName }, channel.id);
+              }}
+              onArchive={requestArchive}
+              onPin={(item, pinned) => void handlePinTarget(targetFromItem(item), pinned)}
+              onMoveChannel={(item, targetChannelId) => void handleMoveTarget(targetFromItem(item), targetChannelId)}
+              onOpenModels={props.onModels}
+              onOpenPath={(p) => props.onOpenPath(p)}
+              onOpenVisual={(id, title, session) =>
+                link.openVisual?.({ id, title, session, dir, source: id, at: Date.now() })
+              }
+              onNotice={props.onNotice}
+              workbenchControls={props.workbenchControls}
+            />
+          )}
+
+          {mountedLiveSessions.map((s) => {
+            const isActive = activeLiveSession?.name === s.name;
+            const view = viewOf(s);
+            const chatShown = view === "chat";
+            if (chatShown) chattedRef.current.add(s.name);
+            const bar = runBar(s, link.sessions ?? wsSessions, hiddenRuns);
+            const switcher = hasSwitch(s) ? (
+              <ViewSwitch view={view} off={whyNoChat(s)} onPick={(v) => v !== view && setView(s.name, v)} />
+            ) : null;
+            const pinned = sessionPinned(s, link.channels, dir);
+            const target: ThreadTarget = {
+              key: s.sessionId || `name:${s.name}`,
+              channelId: sessionChannelId(s, link.channels, dir),
+              sessionName: s.name,
+            };
+            const liveChannel = channels.find((c) => c.id === target.channelId) ?? channel;
+
+            return (
+              <section
+                key={s.name}
+                className="thread-shell tsplit"
+                data-split={s.name}
+                aria-label={sessionTitle(s)}
+                hidden={!isActive}
+              >
+                <ThreadHeader
+                  channel={liveChannel}
+                  channels={channels}
+                  title={sessionTitle(s)}
+                  pill={sessionPillOf(s)}
+                  pinned={pinned}
+                  onBack={() => (liveChannel.id !== props.channelId ? props.onSelectChannel(liveChannel.id) : props.onBackToChannel())}
+                  onPin={(nextPinned) => void handlePinTarget(target, nextPinned)}
+                  onMoveChannel={(targetChannelId) => void handleMoveTarget(target, targetChannelId)}
+                  onArchive={() => requestArchive(s)}
+                  viewSwitch={switcher}
+                  workbenchControls={props.workbenchControls}
+                />
+
+                {s.overlaps?.length ? (
+                  <OverlapBanner
+                    key={`ov-${s.name}`}
+                    overlaps={s.overlaps}
+                    dismissedSig={dismissedOverlaps[s.name]}
+                    onDismiss={(sig) => setDismissedOverlaps((d) => ({ ...d, [s.name]: sig }))}
+                    onSwitch={(name) => openLiveSession(name)}
+                  />
+                ) : null}
+
+                {s.pings?.length ? (
+                  <RelevanceBanner
+                    key={`pg-${s.name}`}
+                    pings={s.pings}
+                    dismissedIds={dismissedPings}
+                    liveSessions={liveSessionSet}
+                    onDismiss={handleDismissPing}
+                    onSwitch={(name) => openLiveSession(name)}
+                  />
+                ) : null}
+
+                <div
+                  className={"thread-body tsplit-body" + (chatShown ? " chat-on" : "") + (bar ? " has-runbar" : "")}
+                  onPasteCapture={(e) => {
+                    if (!isActive || chatShown) return;
+                    const pasted = pastedImages([...e.clipboardData.files], e.clipboardData.types.includes("text/plain"));
+                    if (!pasted.length) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void uploadIntoTerminal(s.name, pasted);
+                  }}
+                >
+                  {bar && (
+                    <RunBar
+                      bar={bar}
+                      onRun={(command) => void runCommand(s.name, command)}
+                      onShow={(run) => openLiveSession(run.name)}
+                      onSend={sendRunResult}
+                      onHide={() => setHiddenRuns((h) => [...h.slice(-50), bar.key])}
+                    />
+                  )}
+
+                  <TerminalView
+                    key={`term:${s.name}`}
+                    link={link}
+                    name={s.name}
+                    dir={s.git?.cwd ?? s.dir}
+                    visible={isActive && !chatShown}
+                    focused={isActive && props.front && !chatShown}
+                    onOpenPath={props.onOpenPath}
+                    onOpenUrl={props.onOpenUrl}
+                    pastes={termPastes}
+                    onClose={() => handleTerminalClose(s)}
+                  />
+
+                  {chattedRef.current.has(s.name) && (
+                    <ChatView
+                      key={`chat:${s.name}`}
+                      link={link}
+                      session={s}
+                      visible={isActive && props.front && chatShown}
+                      focused={isActive && props.front && chatShown}
+                      onTerminal={() => setView(s.name, "terminal")}
+                      onOpenVisual={(id, title) => link.openVisual({ id, title, session: s.name, dir, source: id, at: Date.now() })}
+                      onOpenPath={props.onOpenPath}
+                      upload={uploadAll}
+                      drops={chatDrops}
+                      pastes={chatPastes}
+                      sessions={wsSessions}
+                      onOpenSession={(name) => openLiveSession(name)}
+                      initialSend={pendingSends.get(s.name)}
+                      onInitialSent={(id) => clearPendingSend(s.name, id)}
+                    />
+                  )}
+                </div>
+              </section>
+            );
+          })}
+
+          {extraBody}
         </div>
 
         {showDesk && (

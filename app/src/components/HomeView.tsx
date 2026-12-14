@@ -102,6 +102,9 @@ function HomeAssistantView(props: {
 
   const view: View = viewFor(s, settings.sessionView, views);
   const chatShown = view === "chat";
+  const chattedRef = useRef(new Set<string>());
+  const assistantKey = `${link.key}/${s.name}`;
+  if (chatShown) chattedRef.current.add(assistantKey);
 
   const setView = (nextView: View) => {
     const next = pickView(savedViews(link.key), s.name, nextView);
@@ -163,13 +166,25 @@ function HomeAssistantView(props: {
         </div>
       </header>
       <div className="thread-body">
-        {chatShown ? (
+        <TerminalView
+          key={`term:${link.key}/${s.name}`}
+          link={link}
+          name={s.name}
+          dir={s.dir}
+          visible={props.shown && !chatShown}
+          focused={props.shown && !chatShown}
+          onOpenPath={props.onOpenPath}
+          onOpenUrl={props.onOpenUrl}
+          pastes={termPastes}
+          onClose={props.onBackToActivity}
+        />
+        {chattedRef.current.has(assistantKey) && (
           <ChatView
-            key={`chat:${link.key}/${s.name}`}
+            key={`chat:${assistantKey}`}
             link={link}
             session={s}
-            visible={props.shown}
-            focused={props.shown}
+            visible={props.shown && chatShown}
+            focused={props.shown && chatShown}
             onTerminal={() => setView("terminal")}
             onOpenVisual={() => props.onNotice("Visuals open inside a workspace tab.")}
             onOpenPath={props.onOpenPath}
@@ -178,19 +193,6 @@ function HomeAssistantView(props: {
             pastes={chatPastes}
             sessions={link.sessions ?? []}
             onOpenSession={(name) => props.onPickSession(link, name)}
-          />
-        ) : (
-          <TerminalView
-            key={`term:${link.key}/${s.name}`}
-            link={link}
-            name={s.name}
-            dir={s.dir}
-            visible={props.shown}
-            focused={props.shown}
-            onOpenPath={props.onOpenPath}
-            onOpenUrl={props.onOpenUrl}
-            pastes={termPastes}
-            onClose={props.onBackToActivity}
           />
         )}
       </div>

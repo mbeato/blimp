@@ -362,17 +362,191 @@ export function readAppended(file: string, s: ChatScan, max = Infinity): ChatMes
   }
 }
 
+const TRANSCRIPT_CACHE_MAX = 48;
+const TRANSCRIPT_MIN_CAP = 200;
+
+type TranscriptCacheEntry = {
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  cap: number;
+  scan: ChatScan;
+  messages: ChatMessage[];
+};
+
+const transcriptCache = new Map<string, TranscriptCacheEntry>();
+const parserIds = new WeakMap<Function, number>();
+let nextParserId = 1;
+
+function parserIdOf(fn: Function): number {
+  let id = parserIds.get(fn);
+  if (id === undefined) {
+    id = nextParserId++;
+    parserIds.set(fn, id);
+  }
+  return id;
+}
+
+function cloneScan(src: ChatScan): ChatScan {
+  const tools = new Map<string, ToolMessage>();
+  for (const [k, v] of src.tools) {
+    tools.set(k, {
+      ...v,
+      ...(v.diff && { diff: { ...v.diff, lines: v.diff.lines.slice() } }),
+      ...(v.agent && { agent: { ...v.agent } }),
+    });
+  }
+  const shells = new Map<string, ShellMessage>();
+  for (const [k, v] of src.shells) shells.set(k, { ...v });
+  return {
+    offset: src.offset,
+    dir: src.dir,
+    tools,
+    shells,
+    ...(src.parse && { parse: src.parse }),
+    ...(src.notice !== undefined && { notice: src.notice }),
+    ...(src.effort !== undefined && { effort: src.effort }),
+    ...(src.cost !== undefined && { cost: src.cost }),
+    ...(src.seenUsage && { seenUsage: new Set(src.seenUsage) }),
+    ...(src.lastAssistant && { lastAssistant: { ...src.lastAssistant } }),
+    ...(src.agyModel !== undefined && { agyModel: src.agyModel }),
+    ...(src.codexModel !== undefined && { codexModel: src.codexModel }),
+    ...(src.codexTotals && { codexTotals: { ...src.codexTotals } }),
+    ...(src.prices && { prices: src.prices }),
+  };
+}
+
+function assignScan(target: ChatScan, src: ChatScan) {
+  const c = cloneScan(src);
+  target.offset = c.offset;
+  target.dir = c.dir;
+  target.tools = c.tools;
+  target.shells = c.shells;
+  target.parse = c.parse;
+  target.notice = c.notice;
+  target.effort = c.effort;
+  target.cost = c.cost;
+  target.seenUsage = c.seenUsage;
+  target.lastAssistant = c.lastAssistant;
+  target.agyModel = c.agyModel;
+  target.codexModel = c.codexModel;
+  target.codexTotals = c.codexTotals;
+  target.prices = c.prices;
+}
+
+function refreshGone(list: ChatMessage[]): ChatMessage[] {
+  let changed = false;
+  const out = list.map((m) => {
+    if (m.role === "file") {
+      const gone = !existsSync(m.file);
+      if (Boolean(m.gone) !== gone) {
+        changed = true;
+        if (gone) return { ...m, gone: true as const };
+        const { gone: _, ...rest } = m;
+        return rest;
+      }
+    } else if (m.role === "visual") {
+      const gone = !isKept(m.visual);
+      if (Boolean(m.gone) !== gone) {
+        changed = true;
+        if (gone) return { ...m, gone: true as const };
+        const { gone: _, ...rest } = m;
+        return rest;
+      }
+    }
+    return m;
+  });
+  return changed ? out : list.slice();
+}
+
+function setTranscriptCache(key: string, entry: TranscriptCacheEntry) {
+  if (transcriptCache.has(key)) transcriptCache.delete(key);
+  else if (transcriptCache.size >= TRANSCRIPT_CACHE_MAX) {
+    transcriptCache.delete(transcriptCache.keys().next().value!);
+  }
+  transcriptCache.set(key, entry);
+}
+
+export function clearTranscriptCache(): void {
+  transcriptCache.clear();
+}
+
 // The last n messages of a whole transcript (50-100 MB is common). Read a chunk at a time, with a
 // turn of the event loop between chunks, so terminals on the same thread keep streaming; only n
 // messages are kept. From the start, so tool results still find their calls. Stops early if gone().
+// Caches the incremental ChatScan + tail messages per file so re-opens read only newly appended bytes.
 export async function readLast(file: string, s: ChatScan, n: number, chunk = 4 << 20, gone = () => false): Promise<ChatMessage[]> {
-  let list: ChatMessage[] = [];
+  if (s.offset !== 0) {
+    let list: ChatMessage[] = [];
+    for (;;) {
+      const from = s.offset;
+      list = mergeById(list, readAppended(file, s, chunk)).slice(-n);
+      if (s.offset === from || gone()) return list;
+      await Bun.sleep(0);
+    }
+  }
+
+  const st = statSync(file);
+  const key = `${parserIdOf(s.parse ?? messagesFromLine)}\0${file}\0${s.dir}`;
+  const hit = transcriptCache.get(key);
+
+  if (hit && hit.ino === st.ino && hit.cap >= n && st.size === hit.size && st.mtimeMs === hit.mtimeMs) {
+    transcriptCache.delete(key);
+    transcriptCache.set(key, hit);
+    assignScan(s, hit.scan);
+    return refreshGone(hit.messages.slice(-n));
+  }
+
+  let cap = Math.max(n, TRANSCRIPT_MIN_CAP);
+  let workScan: ChatScan;
+  let list: ChatMessage[];
+
+  if (hit && hit.ino === st.ino && hit.cap >= n && st.size > hit.size && st.size >= hit.scan.offset) {
+    cap = hit.cap;
+    workScan = cloneScan(hit.scan);
+    if (s.prices) workScan.prices = s.prices;
+    list = hit.messages.slice();
+  } else {
+    workScan = cloneScan(s);
+    list = [];
+  }
+
+  const startOffset = workScan.offset;
+  let truncatedMidScan = false;
   for (;;) {
-    const from = s.offset;
-    list = mergeById(list, readAppended(file, s, chunk)).slice(-n);
-    if (s.offset === from || gone()) return list;
+    const from = workScan.offset;
+    const batch = readAppended(file, workScan, chunk);
+    if (workScan.offset < from) {
+      truncatedMidScan = true;
+      list = batch.slice(-cap);
+    } else {
+      list = mergeById(list, batch).slice(-cap);
+    }
+    if (workScan.offset === from || gone()) break;
     await Bun.sleep(0);
   }
+
+  assignScan(s, workScan);
+  if (!gone() && !truncatedMidScan && workScan.offset >= startOffset) {
+    try {
+      const endStat = statSync(file);
+      const cur = transcriptCache.get(key);
+      if (endStat.ino === st.ino && (!cur || cur.ino !== endStat.ino || cur.cap < cap || workScan.offset >= cur.scan.offset)) {
+        setTranscriptCache(key, {
+          ino: endStat.ino,
+          // Record the exact parsed byte offset as size so any bytes appended after readAppended
+          // (or an unfinished trailing line) take the incremental branch on the next call.
+          size: workScan.offset,
+          mtimeMs: endStat.mtimeMs,
+          cap,
+          scan: cloneScan(workScan),
+          messages: list.slice(),
+        });
+      }
+    } catch {}
+  }
+
+  return refreshGone(list.slice(-n));
 }
 
 export function mergeById(list: ChatMessage[], add: ChatMessage[]): ChatMessage[] {

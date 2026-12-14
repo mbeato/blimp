@@ -196,6 +196,7 @@ export class ChatClient {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private attempt = 0;
   private closed = false;
+  private active = true;
   private Socket: typeof WebSocket;
   private newId: () => string;
   private onUnqueued: (text: string) => void;
@@ -204,11 +205,26 @@ export class ChatClient {
     private url: () => string | null,
     private onChange: (s: ChatState) => void,
     // onUnqueued: the text of the queued messages unqueue took back, for the message box.
-    deps: { WebSocket?: typeof WebSocket; id?: () => string; onUnqueued?: (text: string) => void } = {},
+    deps: {
+      WebSocket?: typeof WebSocket;
+      id?: () => string;
+      onUnqueued?: (text: string) => void;
+      active?: boolean;
+      seed?: Partial<Pick<ChatState, "messages" | "effort" | "cost">>;
+    } = {},
   ) {
     this.Socket = deps.WebSocket ?? WebSocket;
     this.newId = deps.id ?? (() => crypto.randomUUID());
     this.onUnqueued = deps.onUnqueued ?? (() => {});
+    this.active = deps.active ?? true;
+    if (deps.seed) {
+      this.s = {
+        ...initial,
+        ...(deps.seed.messages && { messages: deps.seed.messages }),
+        ...(deps.seed.effort !== undefined && { effort: deps.seed.effort }),
+        ...(deps.seed.cost !== undefined && { cost: deps.seed.cost }),
+      };
+    }
     this.connect();
   }
 
@@ -235,6 +251,7 @@ export class ChatClient {
       if (ws !== this.ws) return;
       this.attempt = 0;
       this.set(noRetry(this.s));
+      if (!this.active) this.write({ type: "focus", active: false });
       // blimpd types an id at most once, so what may or may not have gone before the drop goes again.
       for (const o of this.s.outgoing) if (o.state === "sending") this.write({ type: "input", ...this.input(o) });
     };
@@ -325,6 +342,13 @@ export class ChatClient {
     if (this.s.notice === undefined) return;
     const { notice: _, ...rest } = this.s;
     this.set(rest);
+  }
+
+  // Tells blimpd whether this mounted chat is currently visible, so hidden sockets can skip screen polling.
+  setActive(active: boolean) {
+    if (this.active === active) return;
+    this.active = active;
+    this.write({ type: "focus", active });
   }
 
   close() {

@@ -86,7 +86,15 @@ export function TerminalView(props: {
   const session = props.link.sessions?.find((s) => s.name === props.name);
   claudeRef.current = !!session && isClaude(session);
 
+  // Lazy-boot xterm, WebGL, and the /attach PTY socket only when this terminal is first shown, then keep it warm.
+  const [activatedFor, setActivatedFor] = useState<string | null>(() => (props.visible ? props.name : null));
+  const activated = activatedFor === props.name || props.visible;
   useEffect(() => {
+    if (props.visible && activatedFor !== props.name) setActivatedFor(props.name);
+  }, [props.visible, props.name, activatedFor]);
+
+  useEffect(() => {
+    if (!activated) return;
     const rows = (r: IBufferRange) => {
       let s = "";
       for (let y = r.start.y; y <= r.end.y; y++) s += t.buffer.active.getLine(y - 1)?.translateToString(true) ?? "";
@@ -340,7 +348,7 @@ export function TerminalView(props: {
       el.removeEventListener("copy", onCopy, true);
       t.dispose();
     };
-  }, [props.name]);
+  }, [props.name, activated]);
 
   useEffect(() => {
     if (props.link.status === "connected") reconnectNow.current();

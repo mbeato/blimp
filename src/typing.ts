@@ -26,7 +26,11 @@ export class Asking extends Error {
   }
 }
 
-export async function findSession(name: string): Promise<Session | undefined> {
+export async function findSession(name: string, opts?: { maxAgeMs?: number }): Promise<Session | undefined> {
+  if (opts?.maxAgeMs) {
+    const cached = listSessionsLite(claudeDir(), await zmxListAsync({ maxAgeMs: opts.maxAgeMs })).find((s) => s.name === name);
+    if (cached) return cached;
+  }
   return listSessionsLite(claudeDir(), await zmxListAsync()).find((s) => s.name === name);
 }
 

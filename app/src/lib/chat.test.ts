@@ -331,3 +331,34 @@ test("ChatClient reads meta frames off the socket", () => {
   expect(c.state.cost).toBeUndefined();
   c.close();
 });
+
+test("ChatClient seeds cached messages while connecting and sends deduped focus frames", () => {
+  FakeSocket.all = [];
+  const seedMsg: ChatMessage = { id: "u1", at: 1, role: "user", text: "cached prompt" };
+  const c = new ChatClient(() => "ws://x/chat", () => {}, {
+    WebSocket: FakeSocket as any,
+    id: () => "f1",
+    active: false,
+    seed: { messages: [seedMsg], effort: "high", cost: 0.5 },
+  });
+  expect(c.state.phase).toBe("connecting");
+  expect(c.state.messages).toEqual([seedMsg]);
+  expect(c.state.effort).toBe("high");
+  expect(c.state.cost).toBe(0.5);
+
+  const ws = FakeSocket.all[0];
+  ws.open();
+  // Opened while inactive -> notifies server immediately so it pauses screen polling.
+  expect(ws.sent).toEqual([{ type: "focus", active: false }]);
+
+  // Repeated setActive(false) is a no-op; toggling to true sends focus:true once.
+  c.setActive(false);
+  expect(ws.sent).toHaveLength(1);
+  c.setActive(true);
+  c.setActive(true);
+  expect(ws.sent).toEqual([
+    { type: "focus", active: false },
+    { type: "focus", active: true },
+  ]);
+  c.close();
+});

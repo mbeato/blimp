@@ -13,6 +13,28 @@ import { COPY_SVG, Icon, toolIcon } from "./ChatIcons";
 // Each Markdown parse is a worker of its own (lib/markdown.ts); a history of 200 messages would start 100 at once.
 const parsing = limiter(4);
 
+const MAX_MD_CACHE = 400;
+const MAX_MD_CACHE_CHARS = 65_536;
+type MdCacheEntry = { sanitized: string; framed?: string };
+const mdCache = new Map<string, MdCacheEntry>();
+
+function readMdCache(text: string): MdCacheEntry | undefined {
+  const hit = mdCache.get(text);
+  if (!hit) return undefined;
+  mdCache.delete(text);
+  mdCache.set(text, hit);
+  return hit;
+}
+
+function writeMdCache(text: string, sanitized: string): MdCacheEntry | undefined {
+  if (text.length > MAX_MD_CACHE_CHARS) return undefined;
+  if (mdCache.has(text)) mdCache.delete(text);
+  else if (mdCache.size >= MAX_MD_CACHE) mdCache.delete(mdCache.keys().next().value!);
+  const entry: MdCacheEntry = { sanitized };
+  mdCache.set(text, entry);
+  return entry;
+}
+
 type Tool = Extract<ChatMessage, { role: "tool" }>;
 
 // The sessions in the app's list, for the session chips in Claude's text and in a peer message's line: their names,
@@ -273,19 +295,35 @@ export function decorateLinks(html: string, names: string[], links: ChatLinks): 
 // Markdown (Claude's text, a plan to approve): the plain text until it's ready (or if it can't be rendered), then
 // the sanitized HTML. chat: with the chat's code frames (decorateCode) and session chips (decorateLinks).
 export function MarkdownText(props: { className: string; id?: string; text: string; chat?: boolean; ref?: Ref<HTMLDivElement> }) {
-  const [html, setHtml] = useState<string | null>(null);
+  const cached = readMdCache(props.text);
+  const [parsed, setParsed] = useState<{ text: string; html: string } | null>(() =>
+    cached ? { text: props.text, html: cached.sanitized } : null,
+  );
+  const html = cached ? cached.sanitized : parsed?.text === props.text ? parsed.html : null;
   const links = useContext(LinksContext);
   useEffect(() => {
+    if (readMdCache(props.text)) return;
     const ac = new AbortController();
     parsing(() => (ac.signal.aborted ? Promise.reject(new DOMException("Aborted", "AbortError")) : parseMarkdown(props.text, ac.signal)))
       .then((raw) => DOMPurify.sanitize(raw, PURIFY))
       .then(
-        (h) => !ac.signal.aborted && setHtml(h),
-        () => !ac.signal.aborted && setHtml(null),
+        (h) => {
+          if (ac.signal.aborted) return;
+          writeMdCache(props.text, h);
+          setParsed({ text: props.text, html: h });
+        },
+        () => !ac.signal.aborted && setParsed(null),
       );
     return () => ac.abort();
   }, [props.text]);
-  const framedHtml = useMemo(() => (html !== null && props.chat ? decorateCode(html) : html), [html, props.chat]);
+  const framedHtml = useMemo(() => {
+    if (html === null || !props.chat) return html;
+    const entry = mdCache.get(props.text);
+    if (entry?.framed !== undefined) return entry.framed;
+    const framed = decorateCode(html);
+    if (entry) entry.framed = framed;
+    return framed;
+  }, [html, props.chat, props.text]);
   const matchedNames = useMemo(() => {
     if (framedHtml === null || !props.chat || !links.names.length) return [];
     return links.names.filter((name) => framedHtml.includes(name));
