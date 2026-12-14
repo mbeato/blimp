@@ -36,7 +36,7 @@ const web = (name: string, port: number) => [
   `Bun.serve({ hostname: "127.0.0.1", port: ${port}, fetch: (r) => new Response("<title>${name} " + new URL(r.url).pathname + "</title><h1>${name}</h1>", { headers: { "content-type": "text/html" } }) }); setInterval(() => {}, 1e9)`,
 ];
 
-test("a session's port is listed, a new one is announced, and either opens in a browser tab", async ({ page }) => {
+test("a session's port is listed and opens in a browser tab without a floating port banner", async ({ page }) => {
   const dir = e2e().fixtures;
   const [p1, p2] = [await freePort(), await freePort()];
   startSession(first, dir, web("first", p1));
@@ -45,9 +45,8 @@ test("a session's port is listed, a new one is announced, and either opens in a 
   const list = frontTab(page).locator(".slist");
   const row1 = list.locator(".port-row", { hasText: `localhost:${p1}` });
   await expect(row1).toBeVisible({ timeout: 10_000 });
-  // Already open when the pane loaded: listed, not announced.
   await expect(frontTab(page).locator(".port-notice")).toHaveCount(0);
-  // A reload takes a fresh initial snapshot, even if the ports arrive just after the sessions.
+  // A reload keeps the open port listed and still renders no floating banner.
   await page.reload();
   await expect(row1).toBeVisible({ timeout: 10_000 });
   await expect(frontTab(page).locator(".port-notice")).toHaveCount(0);
@@ -73,12 +72,12 @@ test("a session's port is listed, a new one is announced, and either opens in a 
   await row1.click();
   await expect(tabs).toHaveCount(1);
 
-  // A port that opens later is announced; Open shows it in a second tab.
+  // A port that opens later joins the list without popping a floating banner, and opens in a second tab.
   startSession(second, dir, web("second", p2));
-  const notice = frontTab(page).locator(".port-notice");
-  await expect(notice).toContainText(`Port ${p2} is open`, { timeout: 10_000 });
-  await notice.getByRole("button", { name: "Open" }).click();
-  await expect(notice).toHaveCount(0);
+  const row2 = list.locator(".port-row", { hasText: `localhost:${p2}` });
+  await expect(row2).toBeVisible({ timeout: 10_000 });
+  await expect(frontTab(page).locator(".port-notice")).toHaveCount(0);
+  await row2.click();
   await expect(tabs).toHaveCount(2, { timeout: 10_000 });
   await expect(frontTab(page).locator(".ftabs .tab.active")).toHaveText(/second \//, { timeout: 10_000 });
 
