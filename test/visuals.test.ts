@@ -210,8 +210,8 @@ test("over the cap in all, the oldest copies go first, never the one just made",
   expect(made.map((v) => isKept(v.id))).toEqual([false, true, false]);
 });
 
-test("the visual key: HMAC-SHA256 of the token with the text 'blimp visuals'; none without a token", () => {
-  expect(visualKey("beef".repeat(16))).toBe(new Bun.CryptoHasher("sha256", "beef".repeat(16)).update("blimp visuals").digest("hex"));
+test("the visual key versions cached pages with their media policy; none without a token", () => {
+  expect(visualKey("beef".repeat(16))).toBe(new Bun.CryptoHasher("sha256", "beef".repeat(16)).update("blimp visuals v2").digest("hex"));
   expect(visualKey("beef".repeat(16))).toMatch(/^[0-9a-f]{64}$/);
   expect(visualKey("a")).not.toBe(visualKey("b"));
   expect(visualKey("")).toBe("");
@@ -222,7 +222,7 @@ test("the page's policy names its own folder and the kit at the host asked, in b
   const own = `http://mac.tail.ts.net:4873/visuals/${key}/0123456789ab/ https://mac.tail.ts.net:4873/visuals/${key}/0123456789ab/`;
   const kit = `http://mac.tail.ts.net:4873/visuals/${key}/kit/ https://mac.tail.ts.net:4873/visuals/${key}/kit/`;
   expect(pageCsp("mac.tail.ts.net:4873", key, "0123456789ab")).toBe(
-    `default-src 'none'; script-src 'unsafe-inline' ${own} ${kit}; style-src 'self' 'unsafe-inline'; img-src data: blob: ${own}; font-src data:; connect-src ${own} blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts`,
+    `default-src 'none'; script-src 'unsafe-inline' ${own} ${kit}; style-src 'self' 'unsafe-inline'; img-src data: blob: ${own}; media-src ${own}; font-src data:; connect-src ${own} blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts`,
   );
   expect(PAGE_CSP).toBe(
     "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts",

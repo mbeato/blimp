@@ -177,5 +177,5 @@ export function cleanVisuals(now = Date.now()) {
   trimVisuals();
 }
 
-// HMAC-SHA256 of a token (the Mac's or the phone's) with the text "blimp visuals", hex. No token: none.
-export const visualKey = (token: string) => (token ? createHmac("sha256", token).update("blimp visuals").digest("hex") : "");
+// The apps ask for the key on each open. Version it so cached pages with the old media policy get a fresh URL.
+export const visualKey = (token: string) => (token ? createHmac("sha256", token).update("blimp visuals v2").digest("hex") : "");

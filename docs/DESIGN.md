@@ -521,17 +521,18 @@ A session can show you a page it wrote, a chart, a diagram, a small report or a 
   visual could be a folder), `GET /visuals/<key>/<id>/<path>` (a file of the copy; 404 for a path that leaves it) and
   `GET /visuals/<key>/kit/<file>` (the kit), and nothing else. `GET /visuals/<key>/<id>/kit/<file>`, where a page's
   relative `kit/` paths land, is a 307 to the kit, so every visual shares one cached kit. The key is in the path, not
-  a header, so the page's relative paths carry it, and a wrong one is a 401. It is HMAC-SHA256 of a token with the text `blimp visuals`, hex: the Mac's and the phone's each have one, from
+  a header, so the page's relative paths carry it, and a wrong one is a 401. It is HMAC-SHA256 of a token with the text `blimp visuals v2`, hex.
+  The version gives cached pages a fresh URL for the new media policy. The Mac and phone each get a key from
   `GET /visuals/key` → `{ key }`, which each app asks for every time a page opens. A new phone token (`blimpd pair
   --revoke`, `blimpd pair`) changes the phone's.
 - **The page's headers** (`src/visuals/http.ts`): `Content-Security-Policy: default-src 'none'; script-src
-  'unsafe-inline' <own> <kit>; style-src 'self' 'unsafe-inline'; img-src data: blob: <own>; font-src data:;
+  'unsafe-inline' <own> <kit>; style-src 'self' 'unsafe-inline'; img-src data: blob: <own>; media-src <own>; font-src data:;
   connect-src <own> blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox
   allow-scripts`, nosniff, `Referrer-Policy: no-referrer`, cached 30 days (a copy never changes). `<own>` is the
   page's own folder, `http://<host>/visuals/<key>/<id>/` and the same with `https://`, and `<kit>` is
   `/visuals/<key>/kit/` written the same way, with `<host>` from the request's `Host` header: WebKit matches no source
-  without a scheme under `sandbox`, and blimpd can't tell whether a proxy added TLS. So a page reads its own files
-  and runs the kit's scripts and its own, and reaches no other visual, no other route and no website. (`blob:` is how
+  without a scheme under `sandbox`, and blimpd can't tell whether a proxy added TLS. A page can play its own MP4s and run
+  its own scripts and the kit's. It cannot reach another visual, another route or a website. (`blob:` is how
   three.js reads the textures inside a model.) A `Host` that isn't a plain host and port names nothing: the policy is
   then `script-src 'self' 'unsafe-inline'`, `img-src data: blob:` and `connect-src 'none'`, as before folders. A
   copy's files get the same policy, so an HTML file beside the page gets no more than the page. The kit's files: an

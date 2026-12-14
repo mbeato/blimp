@@ -312,7 +312,7 @@ describe("visuals", () => {
     // The page: at <id>/, which both apps load, and at <id>, which an app from before visuals could be folders does.
     const csp = (host: string) => {
       const both = (path: string) => `http://${host}/visuals/${key}/${path} https://${host}/visuals/${key}/${path}`;
-      return `default-src 'none'; script-src 'unsafe-inline' ${both(`${id}/`)} ${both("kit/")}; style-src 'self' 'unsafe-inline'; img-src data: blob: ${both(`${id}/`)}; font-src data:; connect-src ${both(`${id}/`)} blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts`;
+      return `default-src 'none'; script-src 'unsafe-inline' ${both(`${id}/`)} ${both("kit/")}; style-src 'self' 'unsafe-inline'; img-src data: blob: ${both(`${id}/`)}; media-src ${both(`${id}/`)}; font-src data:; connect-src ${both(`${id}/`)} blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts`;
     };
     for (const path of [`/visuals/${key}/${id}/`, `/visuals/${key}/${id}`]) {
       const r = await raw(path);
@@ -377,6 +377,7 @@ describe("visuals", () => {
     const glb = Buffer.from([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0xff, 0x80]);
     writeFileSync(join(dir, "models", "couch one.glb"), glb);
     writeFileSync(join(dir, "wall.JPG"), "jpg");
+    writeFileSync(join(dir, "demo.mp4"), "video");
     writeFileSync(join(dir, "scene.js"), "export const a = 1;");
     writeFileSync(join(dir, "data.xyz"), "?");
     writeFileSync(join(dir, "other.html"), "<p>other</p>");
@@ -396,6 +397,7 @@ describe("visuals", () => {
     expect(r.headers.get("cache-control")).toBe("private, max-age=2592000, immutable");
     const type = async (path: string) => (await raw(`/visuals/${key}/${id}/${path}`)).headers.get("content-type");
     expect(await type("wall.JPG")).toBe("image/jpeg");
+    expect(await type("demo.mp4")).toBe("video/mp4");
     expect(await type("scene.js")).toBe("text/javascript; charset=utf-8");
     expect(await type("data.xyz")).toBe("application/octet-stream");
     // An HTML file beside the page gets no more than the page does.
