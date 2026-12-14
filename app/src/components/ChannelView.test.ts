@@ -12,7 +12,9 @@ import {
   canMarkBotPostsSeen,
   coordinatorStatusLabel,
   filterTimelineEntries,
+  isAwaitingCoordinatorStartup,
   isChannelContextStale,
+  isCoordinatorReadyForSend,
   isCoordinatorRouteMissing,
   matchesChannelSearch,
   planCoordinatorSend,
@@ -607,6 +609,7 @@ describe("coordinatorStatusLabel", () => {
   test("returns Waking…, Needs you, Working, Ready, and Asleep cleanly", () => {
     expect(coordinatorStatusLabel(undefined, true)).toBe("Waking…");
     expect(coordinatorStatusLabel(mkSession({ state: "done" }), true)).toBe("Waking…");
+    expect(coordinatorStatusLabel(mkSession({ state: "waiting" }), true)).toBe("Needs you");
     expect(coordinatorStatusLabel(mkSession({ state: "waiting" }), false)).toBe("Needs you");
     expect(coordinatorStatusLabel(mkSession({ state: "working" }), false)).toBe("Working");
     expect(coordinatorStatusLabel(mkSession({ state: "done" }), false)).toBe("Ready");
@@ -785,6 +788,172 @@ describe("coordinator state helpers", () => {
         chatSliceEnded: false,
       }),
     ).toEqual({ kind: "wake", resetEndedSocket: false });
+
+    // While startup/folder trust is pending (no sessionId yet or trust prompt active), queue instead of direct send or duplicate wake.
+    expect(
+      planCoordinatorSend({
+        activeCoordName: "coord-123-general",
+        clientPhase: "live",
+        hasPendingForChannel: false,
+        chatSliceEnded: false,
+        awaitingStartup: true,
+      }),
+    ).toEqual({ kind: "queue", coordName: "coord-123-general" });
+
+    expect(
+      planCoordinatorSend({
+        activeCoordName: "coord-123-general",
+        clientPhase: "unreadable",
+        hasPendingForChannel: false,
+        chatSliceEnded: false,
+        awaitingStartup: true,
+      }),
+    ).toEqual({ kind: "queue", coordName: "coord-123-general" });
+  });
+
+  test("isCoordinatorReadyForSend handles Antigravity/Codex without sessionId and Claude requiring sessionId, blocking on wait/trust", () => {
+    expect(isCoordinatorReadyForSend(undefined)).toBe(false);
+    expect(isCoordinatorReadyForSend(null)).toBe(false);
+
+    // Claude requires sessionId and must not be waiting or on a folder-trust prompt
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "claude", sessionId: undefined, state: "unknown" }))).toBe(false);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "claude", sessionId: undefined, state: "done" }))).toBe(false);
+    expect(
+      isCoordinatorReadyForSend(
+        mkSession({
+          harness: "claude",
+          sessionId: undefined,
+          state: "waiting",
+          prompt: {
+            kind: "trust",
+            at: 1,
+            folder: "/home/u/.blimp/coordinators/abc/general",
+            options: ["Yes, I trust this folder", "No, continue without these permissions"],
+            answerable: true,
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isCoordinatorReadyForSend(
+        mkSession({
+          harness: "claude",
+          sessionId: "sid-1",
+          state: "waiting",
+          prompt: {
+            kind: "trust",
+            at: 1,
+            folder: "/home/u/.blimp/coordinators/abc/general",
+            options: ["Yes, I trust this folder", "No, exit"],
+            answerable: true,
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isCoordinatorReadyForSend(
+        mkSession({
+          harness: "claude",
+          sessionId: "sid-1",
+          state: "waiting",
+          prompt: { kind: "permission", at: 1, summary: "Run test?", options: ["Yes", "No"], answerable: true },
+        }),
+      ),
+    ).toBe(false);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "claude", sessionId: "sid-1", state: "done" }))).toBe(true);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "claude", sessionId: "sid-1", state: "working" }))).toBe(true);
+
+    // Antigravity & Codex create their conversation ID on first message, so they're ready without sessionId unless waiting/trust
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "antigravity", sessionId: undefined, state: "done" }))).toBe(true);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "antigravity", sessionId: undefined, state: "working" }))).toBe(true);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "antigravity", sessionId: undefined, state: "unknown" }))).toBe(true);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "antigravity", sessionId: undefined, state: "waiting" }))).toBe(false);
+    expect(
+      isCoordinatorReadyForSend(
+        mkSession({
+          harness: "antigravity",
+          sessionId: undefined,
+          state: "waiting",
+          prompt: { kind: "trust", at: 1, folder: "/home/u/.blimp/coordinators/abc/general", answerable: false },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isCoordinatorReadyForSend(
+        mkSession({
+          harness: "antigravity",
+          sessionId: "conv-1",
+          state: "waiting",
+          prompt: { kind: "permission", at: 1, summary: "Approve tool", answerable: false },
+        }),
+      ),
+    ).toBe(false);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "antigravity", sessionId: "conv-1", state: "done" }))).toBe(true);
+
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "codex", sessionId: undefined, state: "done" }))).toBe(true);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "codex", sessionId: undefined, state: "waiting" }))).toBe(false);
+  });
+
+  test("isAwaitingCoordinatorStartup tracks startup and trust prompts for Antigravity, Codex, and Claude", () => {
+    expect(isAwaitingCoordinatorStartup(null, undefined, undefined)).toBe(false);
+    expect(isAwaitingCoordinatorStartup(null, mkSession({ sessionId: undefined }), undefined)).toBe(false);
+    expect(isAwaitingCoordinatorStartup("coord-1", undefined, undefined)).toBe(true);
+
+    // Trust prompts always await startup, even if a sessionId is already populated
+    expect(
+      isAwaitingCoordinatorStartup(
+        "coord-1",
+        mkSession({ harness: "antigravity", sessionId: "conv-1", state: "waiting" }),
+        { kind: "trust" },
+      ),
+    ).toBe(true);
+    expect(
+      isAwaitingCoordinatorStartup(
+        "coord-1",
+        mkSession({ harness: "claude", sessionId: "sid-1", state: "waiting" }),
+        { kind: "trust" },
+      ),
+    ).toBe(true);
+
+    // Antigravity & Codex await startup only when waiting without sessionId (untrusted folder before trust card renders)
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "antigravity", sessionId: undefined, state: "waiting" }), undefined),
+    ).toBe(true);
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "codex", sessionId: undefined, state: "waiting" }), undefined),
+    ).toBe(true);
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "antigravity", sessionId: undefined, state: "done" }), undefined),
+    ).toBe(false);
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "antigravity", sessionId: undefined, state: "working" }), undefined),
+    ).toBe(false);
+    // Mid-chat approvals with a sessionId do not await startup so direct send still works
+    expect(
+      isAwaitingCoordinatorStartup(
+        "coord-1",
+        mkSession({ harness: "antigravity", sessionId: "conv-1", state: "waiting" }),
+        { kind: "permission" },
+      ),
+    ).toBe(false);
+
+    // Claude awaits startup whenever sessionId is missing
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "claude", sessionId: undefined, state: "done" }), undefined),
+    ).toBe(true);
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "claude", sessionId: undefined, state: "unknown" }), undefined),
+    ).toBe(true);
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "claude", sessionId: "sid-1", state: "done" }), undefined),
+    ).toBe(false);
+    expect(
+      isAwaitingCoordinatorStartup(
+        "coord-1",
+        mkSession({ harness: "claude", sessionId: "sid-1", state: "waiting" }),
+        { kind: "permission" },
+      ),
+    ).toBe(false);
   });
 
   test("isChannelContextStale preserves concurrent wakes in same channel and invalidates switches or unmount", () => {

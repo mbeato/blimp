@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { ApiError, type BotPost, type Channel, type Job, type ScheduledJob, type Session } from "../lib/api";
+import { ApiError, type BotPost, type Channel, type Job, type Prompt, type ScheduledJob, type Session } from "../lib/api";
 import {
   botPostsForChannel,
   buildChannelTimeline,
@@ -103,21 +103,48 @@ export function resolveEffectiveCoordinatorModel(opts: {
   return opts.persistedModel ?? opts.sessionModel ?? opts.asleepModel;
 }
 
+/** True once a live coordinator is past startup/trust prompts and ready to accept a message. */
+export function isCoordinatorReadyForSend(
+  coordSession: Pick<Session, "harness" | "sessionId" | "prompt" | "state"> | null | undefined,
+): boolean {
+  if (!coordSession) return false;
+  if (coordSession.prompt?.kind === "trust" || coordSession.state === "waiting") return false;
+  if (coordSession.harness === "antigravity" || coordSession.harness === "codex") return true;
+  return Boolean(coordSession.sessionId);
+}
+
+/** True while a woken coordinator is still starting up or blocked on an initial folder-trust prompt. */
+export function isAwaitingCoordinatorStartup(
+  activeCoordName: string | null | undefined,
+  coordSession: Pick<Session, "harness" | "sessionId" | "prompt" | "state"> | null | undefined,
+  coordPrompt?: Pick<Prompt, "kind"> | null,
+): boolean {
+  if (!activeCoordName) return false;
+  if (!coordSession) return true;
+  if (coordPrompt?.kind === "trust" || coordSession.prompt?.kind === "trust") return true;
+  if (coordSession.harness === "antigravity" || coordSession.harness === "codex") {
+    return !coordSession.sessionId && coordSession.state === "waiting";
+  }
+  return !coordSession.sessionId;
+}
+
 /** Plans whether a coordinator message sends directly on a live socket, queues for a connecting socket, or wakes. */
 export function planCoordinatorSend(opts: {
   activeCoordName: string | null;
   clientPhase?: ChatState["phase"];
   hasPendingForChannel: boolean;
   chatSliceEnded: boolean;
+  awaitingStartup?: boolean;
 }): CoordinatorSendPlan {
-  if (opts.activeCoordName && opts.clientPhase === "live" && !opts.hasPendingForChannel) {
+  if (opts.activeCoordName && opts.clientPhase === "live" && !opts.hasPendingForChannel && !opts.awaitingStartup) {
     return { kind: "direct" };
   }
   if (
     opts.activeCoordName &&
     (opts.clientPhase === "connecting" ||
       opts.clientPhase === "reconnecting" ||
-      (opts.clientPhase === "live" && opts.hasPendingForChannel))
+      (opts.clientPhase === "unreadable" && !!opts.awaitingStartup) ||
+      (opts.clientPhase === "live" && (opts.hasPendingForChannel || !!opts.awaitingStartup)))
   ) {
     return { kind: "queue", coordName: opts.activeCoordName };
   }
@@ -145,9 +172,9 @@ export function coordinatorStatusLabel(
   coordSession: Pick<Session, "state"> | null | undefined,
   waking = false,
 ): CoordinatorStatus {
+  if (coordSession?.state === "waiting") return "Needs you";
   if (waking) return "Waking…";
   if (!coordSession) return "Asleep";
-  if (coordSession.state === "waiting") return "Needs you";
   if (coordSession.state === "working") return "Working";
   return "Ready";
 }
@@ -520,6 +547,8 @@ export function ChannelView(props: {
     () => findChannelCoordinator(props.link.sessions ?? [], props.dir, props.channel.id),
     [props.link.sessions, props.dir, props.channel.id],
   );
+  const coordPrompt = coordSession ? chatPrompt(coordSession) : undefined;
+  const coordReadyForSend = isCoordinatorReadyForSend(coordSession);
   const activeWokenName = wokenCoord && wokenCoord.key === fetchKey ? wokenCoord.name : null;
   const activeCoordName = coordSession?.name ?? activeWokenName;
 
@@ -607,6 +636,13 @@ export function ChannelView(props: {
         }));
       }
       setChatSlice({ key: fetchKey, state: initial });
+      if (inFlightWakesRef.current === 0) {
+        setWakingKey((cur) => (cur === fetchKey ? null : cur));
+        if (pendingCoordSendsRef.current.some((p) => p.key === fetchKey)) {
+          setPendingCoordSends((cur) => cur.filter((p) => p.key !== fetchKey));
+          onNoticeRef.current("Coordinator ended before receiving your message.");
+        }
+      }
     }
   }, [fetchKey, activeCoordName, chatSlice]);
 
@@ -710,11 +746,13 @@ export function ChannelView(props: {
     props.dir,
   ]);
 
-  // Dispatch queued one-shot coordinator sends once ChatClient reaches phase === "live".
+  // Dispatch queued one-shot coordinator sends once ChatClient reaches phase === "live"
+  // and the coordinator is ready for send (past startup/trust prompts; sessionId present for Claude).
   useEffect(() => {
     if (!front || chatSlice.key !== fetchKey || chatSlice.state.phase !== "live") return;
     const client = clientRef.current;
     if (!client || client.state.phase !== "live") return;
+    if (!coordReadyForSend || coordPrompt) return;
     const matching = pendingCoordSends.filter((p) => p.key === fetchKey && p.coordName === activeCoordName);
     if (matching.length === 0) return;
 
@@ -728,7 +766,7 @@ export function ChannelView(props: {
     setPendingCoordSends((prev) => prev.filter((p) => !sentIds.has(p.id)));
     setWakingKey((prev) => (prev === fetchKey ? null : prev));
     stickRef.current = true;
-  }, [front, fetchKey, activeCoordName, chatSlice, pendingCoordSends]);
+  }, [front, fetchKey, activeCoordName, chatSlice, pendingCoordSends, coordReadyForSend, coordPrompt]);
 
   // Escape closes card context menu and restores focus to the source card.
   useEffect(() => {
@@ -750,7 +788,6 @@ export function ChannelView(props: {
   );
 
   const coordWorking = coordSession?.state === "working";
-  const coordPrompt = coordSession ? chatPrompt(coordSession) : undefined;
   const asked = !!coordPrompt;
   const coordPendingTools = useMemo(
     () => pendingTools(coordMessages, coordWorking && !asked),
@@ -1050,11 +1087,13 @@ export function ChannelView(props: {
     const reqChannelId = props.channel.id;
     const reqDir = props.dir;
 
+    const awaitingStartup = isAwaitingCoordinatorStartup(activeCoordName, coordSession, coordPrompt);
     const plan = planCoordinatorSend({
       activeCoordName,
       clientPhase: clientRef.current?.state.phase,
       hasPendingForChannel: pendingCoordSendsRef.current.some((p) => p.key === reqKey),
       chatSliceEnded: chatSliceRef.current.key === reqKey && chatSliceRef.current.state.phase === "ended",
+      awaitingStartup,
     });
 
     if (plan.kind === "direct") {
@@ -1065,6 +1104,7 @@ export function ChannelView(props: {
     }
 
     if (plan.kind === "queue") {
+      if (awaitingStartup) setWakingKey(reqKey);
       setPendingCoordSends((prev) => [
         ...prev,
         { id: crypto.randomUUID(), key: reqKey, coordName: plan.coordName, text, files },
@@ -1772,7 +1812,7 @@ export function ChannelView(props: {
                       </div>
                     </article>
                   ))}
-                  {waking && (
+                  {waking && !coordPrompt && (
                     <div className="ch-coord-sub">
                       <div className="chat-r">
                         <div className="ch-coord-waking" role="status">
@@ -1898,7 +1938,7 @@ export function ChannelView(props: {
         coordinatorEnabled={coordinatorEnabled}
         coordinatorModel={effectiveCoordModel}
         coordinatorWorking={coordWorking}
-        coordinatorWaking={waking}
+        coordinatorWaking={waking && !coordPrompt}
         workspaceThreads={props.workspaceThreads ?? props.items}
         onSendCoordinator={handleSendCoordinator}
         onCoordinatorModelChange={handleCoordinatorModelChange}

@@ -30,14 +30,18 @@ const TAKES_MODEL_KINDS = new Set(["claude", "antigravity", "codex"]);
 export type CoordinatorModelOption = {
   id: string | null;
   label: string;
+  harness: "antigravity" | "claude";
 };
 
 export const COORDINATOR_MODELS: CoordinatorModelOption[] = [
-  { id: null, label: "Claude" },
-  { id: "fable", label: "Fable" },
-  { id: "opus", label: "Opus" },
-  { id: "sonnet", label: "Sonnet" },
-  { id: "haiku", label: "Haiku" },
+  { id: null, label: "Neon", harness: "antigravity" },
+  { id: "gemini-4-neon-xhigh", label: "Neon (XHigh)", harness: "antigravity" },
+  { id: "gemini-4-carbon-high", label: "Carbon", harness: "antigravity" },
+  { id: "gemini-4-hydrogen-high", label: "Hydrogen", harness: "antigravity" },
+  { id: "fable", label: "Fable", harness: "claude" },
+  { id: "opus", label: "Opus", harness: "claude" },
+  { id: "sonnet", label: "Sonnet", harness: "claude" },
+  { id: "haiku", label: "Haiku", harness: "claude" },
 ];
 
 export type SessionRefItem = {
@@ -351,14 +355,19 @@ export function filterLeadingMentions(mentions: ModelMention[], query: string): 
   return out;
 }
 
-/** Resolves a channel coordinator model override (or default null) to its chip option and display label. */
-export function resolveCoordinatorModel(model?: string): { id: string | null; label: string; activeId: string | null } {
+/** Resolves a channel coordinator model override (or default null) to its chip option, display label, and harness. */
+export function resolveCoordinatorModel(
+  model?: string,
+): { id: string | null; label: string; activeId: string | null; harness: "antigravity" | "claude" } {
   const trimmed = model?.trim();
-  if (!trimmed) return { id: null, label: "Claude", activeId: null };
-  const norm = trimmed.toLowerCase();
+  const norm = trimmed?.toLowerCase();
+  if (!norm || norm === "gemini-4-neon" || norm === "gemini-4-neon-high") {
+    return { id: null, label: "Neon", activeId: null, harness: "antigravity" };
+  }
   const exact = COORDINATOR_MODELS.find((m) => m.id === norm);
-  if (exact) return { id: exact.id, label: exact.label, activeId: exact.id };
-  return { id: trimmed, label: chatModelName(trimmed), activeId: trimmed };
+  if (exact) return { id: exact.id, label: exact.label, activeId: exact.id, harness: exact.harness };
+  const harness = /^(?:claude[-_]|(?:fable|opus|sonnet|haiku)(?:\[1m\])?$)/i.test(norm) ? "claude" : "antigravity";
+  return { id: trimmed!, label: chatModelName(trimmed!), activeId: trimmed!, harness };
 }
 
 /** Filters and ranks workspace threads for `^session` autocomplete: excludes coordinators, puts active first. */
@@ -844,8 +853,7 @@ export function ChannelComposer(props: {
     setModelMenuOpen(false);
     setError(null);
     textareaRef.current?.focus();
-    const curNorm = props.coordinatorModel?.trim().toLowerCase() || null;
-    if (curNorm === model) return;
+    if (selectedCoord.activeId === model) return;
     const reqContext = contextKey;
     void Promise.resolve()
       .then(() => props.onCoordinatorModelChange?.(model))
@@ -1225,7 +1233,7 @@ export function ChannelComposer(props: {
                   disabled={submitting}
                   onClick={() => setModelMenuOpen((o) => !o)}
                 >
-                  <HarnessLogo harness="claude" size={12} />
+                  <HarnessLogo harness={selectedCoord.harness} size={12} />
                   <span className="ch-model-prefix">Coordinator:</span>
                   <span>{selectedCoord.label}</span>
                   <PickerChevron />
@@ -1247,7 +1255,7 @@ export function ChannelComposer(props: {
                           <span className="ch-model-check" aria-hidden>
                             {active && <Icon name="check" />}
                           </span>
-                          <HarnessLogo harness="claude" size={12} />
+                          <HarnessLogo harness={opt.harness} size={12} />
                           <span>{opt.label}</span>
                         </button>
                       );
