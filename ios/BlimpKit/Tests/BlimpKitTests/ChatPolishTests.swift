@@ -314,6 +314,45 @@ private func assertValidTokens(_ code: String, language: String) -> [CodeToken] 
     #expect(SessionLinks.sessionName(from: try #require(URL(string: "blimp-session:"))) == nil)
 }
 
+@Test func sessionLinksExactMatchesWholeTokenAndRejectsCommandsOrMultiMatches() {
+    let uuid = "66bbb378-8c7d-45cc-ac77-41d3bfa10bf0"
+    let names = ["api", "blimp", "blimp-1", "blimp-2", uuid]
+
+    #expect(SessionLinks.exact(in: "^blimp-1", names: names) == ExactSessionMatch(name: "blimp-1", hadCaret: true))
+    #expect(SessionLinks.exact(in: "blimp-1", names: names) == ExactSessionMatch(name: "blimp-1", hadCaret: false))
+    #expect(SessionLinks.exact(in: "  ^blimp-1 \n", names: names) == ExactSessionMatch(name: "blimp-1", hadCaret: true))
+    #expect(SessionLinks.exact(in: "\tblimp-1  ", names: names) == ExactSessionMatch(name: "blimp-1", hadCaret: false))
+    #expect(SessionLinks.exact(in: uuid, names: names) == ExactSessionMatch(name: uuid, hadCaret: false))
+    #expect(SessionLinks.exact(in: "^\(uuid)", names: names) == ExactSessionMatch(name: uuid, hadCaret: true))
+
+    #expect(SessionLinks.exact(in: "", names: names) == nil)
+    #expect(SessionLinks.exact(in: "   \n\t ", names: names) == nil)
+    #expect(SessionLinks.exact(in: "^api", names: names) == nil)
+    #expect(SessionLinks.exact(in: "zmx attach blimp-1", names: names) == nil)
+    #expect(SessionLinks.exact(in: "^blimp-1 --status", names: names) == nil)
+    #expect(SessionLinks.exact(in: "blimp-1.", names: names) == nil)
+    #expect(SessionLinks.exact(in: "^^blimp-1", names: names) == nil)
+    #expect(SessionLinks.exact(in: "blimp-1 blimp-2", names: names) == nil)
+    #expect(SessionLinks.exact(in: "^blimp-1 and ^blimp-2", names: names) == nil)
+    #expect(SessionLinks.exact(in: "unknown-session", names: names) == nil)
+}
+
+@Test func sessionLinksHasTrailingStandaloneCaretChecksBoundary() {
+    #expect(!SessionLinks.hasTrailingStandaloneCaret(in: ""))
+    #expect(!SessionLinks.hasTrailingStandaloneCaret(in: "see blimp"))
+    #expect(!SessionLinks.hasTrailingStandaloneCaret(in: "see ^ "))
+    #expect(SessionLinks.hasTrailingStandaloneCaret(in: "^"))
+    #expect(SessionLinks.hasTrailingStandaloneCaret(in: "see ^"))
+    #expect(SessionLinks.hasTrailingStandaloneCaret(in: "see (^"))
+    #expect(SessionLinks.hasTrailingStandaloneCaret(in: "line\n^"))
+    #expect(!SessionLinks.hasTrailingStandaloneCaret(in: "foo^"))
+    #expect(!SessionLinks.hasTrailingStandaloneCaret(in: "1^"))
+    #expect(!SessionLinks.hasTrailingStandaloneCaret(in: "a-^"))
+    #expect(!SessionLinks.hasTrailingStandaloneCaret(in: "a_^"))
+    #expect(!SessionLinks.hasTrailingStandaloneCaret(in: "a/^"))
+    #expect(!SessionLinks.hasTrailingStandaloneCaret(in: "a.^"))
+}
+
 // MARK: - ChatDates
 
 private func makeUTCCalendar() -> Calendar {

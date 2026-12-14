@@ -12,6 +12,16 @@ public struct SessionMatch: Sendable, Equatable {
     }
 }
 
+public struct ExactSessionMatch: Sendable, Equatable {
+    public let name: String
+    public let hadCaret: Bool
+
+    public init(name: String, hadCaret: Bool) {
+        self.name = name
+        self.hadCaret = hadCaret
+    }
+}
+
 public enum SessionLinks {
     private static let minNameLength = 4
     private static let scheme = "blimp-session"
@@ -78,6 +88,26 @@ public enum SessionLinks {
             }
         }
         return out
+    }
+
+    /// Matches a string whose trimmed contents are solely a whole-word session name (with an optional leading `^`).
+    public static func exact(in raw: String, names: [String]) -> ExactSessionMatch? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let matches = find(in: trimmed, names: names)
+        guard matches.count == 1,
+              let match = matches.first,
+              match.range.lowerBound == trimmed.startIndex,
+              match.range.upperBound == trimmed.endIndex else {
+            return nil
+        }
+        return ExactSessionMatch(name: match.name, hadCaret: trimmed.hasPrefix("^"))
+    }
+
+    /// True when `text` ends with a standalone `^` that can serve as a session-reference prefix before a code span.
+    public static func hasTrailingStandaloneCaret(in text: String) -> Bool {
+        guard text.hasSuffix("^") else { return false }
+        return isValidBefore(in: text, at: text.index(before: text.endIndex))
     }
 
     /// Encodes a session name as a `blimp-session:<percent-encoded>` URL that round-trips losslessly.

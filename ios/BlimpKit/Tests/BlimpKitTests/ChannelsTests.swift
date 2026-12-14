@@ -592,3 +592,144 @@ private func mkSchedule(
     #expect(!Channels.isSupportedPromptKind(SessionKind(id: "kinds.json", label: "Kinds", available: false)))
     #expect(!Channels.isSupportedPromptKind(SessionKind(id: "aider", label: "Aider", available: true, harness: "custom")))
 }
+
+@Test func coordinatorModelPresetsLabelsAndSelection() {
+    #expect(Channels.coordinatorModelPresets.map(\.id) == [
+        "default",
+        "neon-medium",
+        "neon-high",
+        "carbon-low",
+        "haiku",
+        "sonnet",
+        "fable",
+        "opus",
+    ])
+    #expect(Channels.coordinatorModelLabel(nil) == "Neon (Low)")
+    #expect(Channels.coordinatorModelLabel("   \n ") == "Neon (Low)")
+    #expect(Channels.coordinatorModelLabel("gemini-4-neon-low") == "Neon (Low)")
+    #expect(Channels.coordinatorModelLabel("GEMINI-4-NEON-LOW") == "Neon (Low)")
+    #expect(Channels.coordinatorModelLabel("gemini-4-neon-medium") == "Neon (Medium)")
+    #expect(Channels.coordinatorModelLabel("GEMINI-4-NEON-HIGH") == "Neon (High)")
+    #expect(Channels.coordinatorModelLabel("gemini-4-carbon-low") == "Carbon (Low)")
+    #expect(Channels.coordinatorModelLabel("haiku") == "Haiku")
+    #expect(Channels.coordinatorModelLabel("sonnet") == "Sonnet")
+    #expect(Channels.coordinatorModelLabel("fable") == "Fable")
+    #expect(Channels.coordinatorModelLabel("OPUS") == "Opus")
+    #expect(Channels.coordinatorModelLabel("claude-opus-5-5") == "Opus 5.5")
+    #expect(Channels.coordinatorModelLabel("gemini-4-hydrogen") == "Gemini 4 Hydrogen")
+
+    let defaultPreset = Channels.coordinatorModelPresets[0]
+    let mediumPreset = Channels.coordinatorModelPresets[1]
+    let opusPreset = Channels.coordinatorModelPresets[7]
+
+    #expect(Channels.isCoordinatorPresetSelected(defaultPreset, activeModel: nil))
+    #expect(Channels.isCoordinatorPresetSelected(defaultPreset, activeModel: "  "))
+    #expect(Channels.isCoordinatorPresetSelected(defaultPreset, activeModel: "gemini-4-neon-low"))
+    #expect(Channels.isCoordinatorPresetSelected(defaultPreset, activeModel: " GEMINI-4-NEON-LOW "))
+    #expect(!Channels.isCoordinatorPresetSelected(defaultPreset, activeModel: "gemini-4-neon-medium"))
+
+    #expect(Channels.isCoordinatorPresetSelected(mediumPreset, activeModel: "GEMINI-4-NEON-MEDIUM"))
+    #expect(!Channels.isCoordinatorPresetSelected(mediumPreset, activeModel: nil))
+    #expect(Channels.isCoordinatorPresetSelected(opusPreset, activeModel: "opus"))
+    #expect(!Channels.isCoordinatorPresetSelected(opusPreset, activeModel: "claude-opus-5-5"))
+}
+
+@Test func groupDeskSessionsScopesBucketsSortingAndExclusions() {
+    let state = ChannelsState(
+        workspaces: [
+            "/w/repo": WorkspaceChannels(channels: [Channel(id: "ch_bugs", name: "bugs", createdAt: 1)])
+        ]
+    )
+
+    let waitOld = mkSession(name: "w-old", created: 1, title: "Old wait", updatedAt: 10_000, state: .waiting, channelId: "ch_bugs")
+    let waitTieB = mkSession(name: "w-b", created: 1, title: "Wait B", updatedAt: 20_000, state: .waiting, channelId: "general")
+    let waitTieA = mkSession(name: "w-a", created: 1, title: "Wait A", updatedAt: 20_000, state: .waiting, channelId: "ch_bugs")
+
+    let workOld = mkSession(name: "wk-old", created: 1, title: "Work old", updatedAt: 30_000, state: .working, channelId: "ch_bugs")
+    let workNew = mkSession(name: "wk-new", created: 1, title: "Work new", updatedAt: 50_000, state: .working, channelId: "general")
+    let workTieA = mkSession(name: "wk-a", created: 1, title: "Work A", updatedAt: 40_000, state: .working, channelId: "ch_bugs")
+    let workTieB = mkSession(name: "wk-b", created: 1, title: "Work B", updatedAt: 40_000, state: .working, channelId: "ch_bugs")
+
+    let readyUnreadOld = mkSession(name: "r-unread-old", created: 1, title: "Unread old", updatedAt: 10_000, state: .done, unread: true, channelId: "general")
+    let readyUnreadNew = mkSession(name: "r-unread-new", created: 1, title: "Unread new", updatedAt: 60_000, state: .unknown, unread: true, channelId: "ch_bugs")
+    let readyReadNew = mkSession(name: "r-read-new", created: 1, title: "Read new", updatedAt: 90_000, state: .done, unread: false, channelId: "ch_bugs")
+    let readyReadOld = mkSession(name: "r-read-old", created: 1, title: "   ", updatedAt: 20_000, state: .done, unread: nil, channelId: "general")
+
+    let coord = mkSession(
+        name: "coord-111111111111-ch_bugs",
+        created: 1,
+        dir: "/home/u/.blimp/coordinators/111111111111/ch_bugs",
+        state: .waiting,
+        coordinator: SessionCoordinator(workspace: "/w/repo", channelId: "ch_bugs")
+    )
+    let assistant = mkSession(name: "assistant", created: 1, dir: "/w/repo", state: .waiting, assistant: true)
+    let otherRepo = mkSession(name: "other", created: 1, dir: "/w/other", state: .waiting)
+
+    let allSessions = [
+        waitTieB, waitOld, waitTieA,
+        workOld, workTieB, workNew, workTieA,
+        readyReadOld, readyUnreadOld, readyReadNew, readyUnreadNew,
+        coord, assistant, otherRepo,
+    ]
+
+    let allGroups = Channels.groupDeskSessions(allSessions, state: state, workspace: "/w/repo/", scope: .all, activeChannelId: "ch_bugs")
+    #expect(allGroups.total == 11)
+    #expect(allGroups.needsYou.map(\.id) == ["w-old", "w-a", "w-b"])
+    #expect(allGroups.working.map(\.id) == ["wk-new", "wk-a", "wk-b", "wk-old"])
+    #expect(allGroups.ready.map(\.id) == ["r-unread-new", "r-unread-old", "r-read-new", "r-read-old"])
+    #expect(allGroups.ready.last?.title == "r-read-old")
+
+    let bugsGroups = Channels.groupDeskSessions(allSessions, state: state, workspace: "/w/repo", scope: .channel, activeChannelId: "ch_bugs")
+    #expect(bugsGroups.total == 7)
+    #expect(bugsGroups.needsYou.map(\.id) == ["w-old", "w-a"])
+    #expect(bugsGroups.working.map(\.id) == ["wk-a", "wk-b", "wk-old"])
+    #expect(bugsGroups.ready.map(\.id) == ["r-unread-new", "r-read-new"])
+}
+
+@Test func buildChannelLinkTargetsMapsLiveAliasesArchivedAndLivePrecedence() {
+    let livePrimary = mkSession(
+        name: "blimp-1",
+        dir: "/w/repo",
+        sessionId: "sess-live-2",
+        title: "Live thread",
+        segmentIds: ["sess-seg-1", ""]
+    )
+    let liveEmptyTitle = mkSession(
+        name: "blimp-2",
+        dir: "/w/repo",
+        sessionId: "",
+        title: "   "
+    )
+    let coord = mkSession(
+        name: "coord-111111111111-general",
+        dir: "/home/u/.blimp/coordinators/111111111111/general",
+        sessionId: "sess-coord",
+        title: "Coordinator",
+        coordinator: SessionCoordinator(workspace: "/w/repo", channelId: "general")
+    )
+    let assistant = mkSession(name: "assistant", dir: "/w/repo", sessionId: "sess-assist", assistant: true)
+    let otherWs = mkSession(name: "other-1", dir: "/w/other", sessionId: "sess-other")
+
+    let archivedShadowedBySessionId = mkConv(sessionId: "sess-live-2", title: "Stale live")
+    let archivedShadowedBySegment = mkConv(sessionId: "sess-seg-1", title: "Stale segment")
+    let archivedOnly = mkConv(sessionId: "sess-arch-1", title: "Past PR fix")
+    let archivedEmptyTitle = mkConv(sessionId: "sess-arch-2", title: "  ")
+
+    let targets = Channels.buildChannelLinkTargets(
+        sessions: [livePrimary, liveEmptyTitle, coord, assistant, otherWs],
+        earlier: [archivedShadowedBySessionId, archivedShadowedBySegment, archivedOnly, archivedEmptyTitle],
+        workspace: "/w/repo/"
+    )
+
+    #expect(targets["blimp-1"] == ChannelLinkTarget(id: "blimp-1", title: "Live thread", ref: .live("blimp-1")))
+    #expect(targets["sess-live-2"] == ChannelLinkTarget(id: "blimp-1", title: "Live thread", ref: .live("blimp-1")))
+    #expect(targets["sess-seg-1"] == ChannelLinkTarget(id: "blimp-1", title: "Live thread", ref: .live("blimp-1")))
+    #expect(targets["blimp-2"] == ChannelLinkTarget(id: "blimp-2", title: "blimp-2", ref: .live("blimp-2")))
+    #expect(targets[""] == nil)
+    #expect(targets["coord-111111111111-general"] == nil)
+    #expect(targets["sess-coord"] == nil)
+    #expect(targets["assistant"] == nil)
+    #expect(targets["other-1"] == nil)
+    #expect(targets["sess-arch-1"] == ChannelLinkTarget(id: "sess-arch-1", title: "Past PR fix", ref: .archived(archivedOnly)))
+    #expect(targets["sess-arch-2"] == ChannelLinkTarget(id: "sess-arch-2", title: "sess-arch-2", ref: .archived(archivedEmptyTitle)))
+}

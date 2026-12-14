@@ -148,12 +148,12 @@ struct ChannelView: View {
         return coordModel.working || coordModel.waitingUnknown
     }
 
+    private var channelLinkTargets: [String: ChannelLinkTarget] {
+        Channels.buildChannelLinkTargets(sessions: store.sessions, earlier: earlier, workspace: dir)
+    }
+
     private var sessionLinks: [String: String] {
-        let ws = Channels.workspaceSessions(store.sessions, workspace: dir)
-        return Dictionary(
-            ws.map { ($0.name, $0.title.isEmpty ? $0.name : $0.title) },
-            uniquingKeysWith: { a, _ in a }
-        )
+        channelLinkTargets.mapValues(\.title)
     }
 
     private var hasCoordinatorMeta: Bool {
@@ -178,15 +178,7 @@ struct ChannelView: View {
     }
 
     private var coordinatorModelChipLabel: String {
-        guard let raw = effectiveCoordModelName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return "Claude"
-        }
-        switch raw.lowercased() {
-        case "opus": return "Opus"
-        case "sonnet": return "Sonnet"
-        case "haiku": return "Haiku"
-        default: return ChatFormat.modelName(raw)
-        }
+        Channels.coordinatorModelLabel(effectiveCoordModelName)
     }
 
     private var modelOptions: [ModelMentionOption] {
@@ -224,7 +216,16 @@ struct ChannelView: View {
             .environment(\.sessionLinks, sessionLinks)
             .environment(\.openURL, OpenURLAction { url in
                 if let target = SessionLinks.sessionName(from: url) {
-                    onOpenSession(target)
+                    if let resolved = channelLinkTargets[target] {
+                        switch resolved.ref {
+                        case .live(let name):
+                            onOpenSession(name)
+                        case .archived(let conv):
+                            onOpenPast(conv)
+                        }
+                    } else {
+                        onOpenSession(target)
+                    }
                     return .handled
                 }
                 return Inline.safe(url) ? .systemAction : .discarded
@@ -1118,8 +1119,10 @@ struct ChannelView: View {
             let baseline = coordBaselineHistories
             Task {
                 defer {
-                    sending = false
-                    sendingFiles = false
+                    if channelKey == reqKey {
+                        sending = false
+                        sendingFiles = false
+                    }
                 }
                 let files: [String]
                 if let attachments, !attachments.isEmpty {
@@ -1129,10 +1132,15 @@ struct ChannelView: View {
                     files = []
                 }
                 guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
-                if existing.histories <= baseline {
-                    let ready = await waitForCoordinatorSocket(existing, baselineHistories: baseline)
+                if existing.histories <= baseline || existing.starting {
+                    let status = await waitForCoordinatorSocket(existing, baselineHistories: baseline)
                     guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
-                    guard ready else {
+                    switch status {
+                    case .ready:
+                        break
+                    case .blockedOnPrompt:
+                        return
+                    case .failed:
                         if sendError == nil && existing.lastError == nil {
                             sendError = ChatModel.notSent
                         }
@@ -1153,8 +1161,10 @@ struct ChannelView: View {
         sendingFiles = hasFiles
         Task {
             defer {
-                waking = false
-                sendingFiles = false
+                if channelKey == reqKey {
+                    waking = false
+                    sendingFiles = false
+                }
             }
             let files: [String]
             if let attachments, !attachments.isEmpty {
@@ -1170,9 +1180,14 @@ struct ChannelView: View {
                 wokenCoordName = res.name
                 let model = attachCoordinatorModel(name: res.name)
                 let baseline = coordBaselineHistories
-                let ready = await waitForCoordinatorSocket(model, baselineHistories: baseline)
+                let status = await waitForCoordinatorSocket(model, baselineHistories: baseline)
                 guard !Task.isCancelled, isVisible, channelKey == reqKey else { return }
-                guard ready else {
+                switch status {
+                case .ready:
+                    break
+                case .blockedOnPrompt:
+                    return
+                case .failed:
                     if sendError == nil && model.lastError == nil {
                         sendError = ChatModel.notSent
                     }
@@ -1226,13 +1241,28 @@ struct ChannelView: View {
         }
     }
 
-    private func waitForCoordinatorSocket(_ model: ChatModel, baselineHistories: Int) async -> Bool {
+    private enum CoordinatorSocketWaitResult {
+        case ready
+        case blockedOnPrompt
+        case failed
+    }
+
+    private func waitForCoordinatorSocket(_ model: ChatModel, baselineHistories: Int) async -> CoordinatorSocketWaitResult {
         let deadline = Date.now.addingTimeInterval(12)
-        while model.histories <= baselineHistories && !model.ended && !model.noChat && Date.now < deadline {
-            if Task.isCancelled || !isVisible { return false }
+        while (model.histories <= baselineHistories || model.starting)
+            && model.prompt == nil
+            && !model.ended
+            && !model.noChat
+            && Date.now < deadline {
+            if Task.isCancelled || !isVisible { return .failed }
             try? await Task.sleep(for: .milliseconds(50))
         }
-        return model.histories > baselineHistories && !model.ended && !model.noChat
+        if model.ended || model.noChat { return .failed }
+        if model.prompt != nil { return .blockedOnPrompt }
+        if model.histories > baselineHistories && !model.starting {
+            return .ready
+        }
+        return .failed
     }
 
     private func clearSentDraft(_ sent: String, expectedChannelKey: String, draftKey: String) {

@@ -199,9 +199,85 @@ public struct ModelMentionOption: Sendable, Equatable, Identifiable {
     }
 }
 
+public struct CoordinatorModelPreset: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let label: String
+    public let model: String?
+
+    public init(id: String, label: String, model: String?) {
+        self.id = id
+        self.label = label
+        self.model = model
+    }
+}
+
+public enum DeskScope: String, CaseIterable, Sendable, Equatable, Hashable {
+    case all, channel
+}
+
+public struct DeskSessionItem: Identifiable, Sendable, Equatable {
+    public let session: Session
+    public let channelId: String
+    public let title: String
+    public let updatedAt: Double
+    public var id: String { session.name }
+
+    public init(session: Session, channelId: String, title: String, updatedAt: Double) {
+        self.session = session
+        self.channelId = channelId
+        self.title = title
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct DeskSessionGroups: Sendable, Equatable {
+    public let needsYou: [DeskSessionItem]
+    public let working: [DeskSessionItem]
+    public let ready: [DeskSessionItem]
+    public var total: Int { needsYou.count + working.count + ready.count }
+
+    public init(
+        needsYou: [DeskSessionItem] = [],
+        working: [DeskSessionItem] = [],
+        ready: [DeskSessionItem] = []
+    ) {
+        self.needsYou = needsYou
+        self.working = working
+        self.ready = ready
+    }
+}
+
+public enum ChannelLinkRef: Sendable, Equatable {
+    case live(String)
+    case archived(Conversation)
+}
+
+public struct ChannelLinkTarget: Sendable, Equatable {
+    public let id: String
+    public let title: String
+    public let ref: ChannelLinkRef
+
+    public init(id: String, title: String, ref: ChannelLinkRef) {
+        self.id = id
+        self.title = title
+        self.ref = ref
+    }
+}
+
 public enum Channels {
     public static let generalId = "general"
     public static let generalChannel = Channel(id: "general", name: "general", createdAt: 0)
+    public static let defaultCoordinatorModelId = "gemini-4-neon-low"
+    public static let coordinatorModelPresets: [CoordinatorModelPreset] = [
+        CoordinatorModelPreset(id: "default", label: "Neon (Low)", model: nil),
+        CoordinatorModelPreset(id: "neon-medium", label: "Neon (Medium)", model: "gemini-4-neon-medium"),
+        CoordinatorModelPreset(id: "neon-high", label: "Neon (High)", model: "gemini-4-neon-high"),
+        CoordinatorModelPreset(id: "carbon-low", label: "Carbon (Low)", model: "gemini-4-carbon-low"),
+        CoordinatorModelPreset(id: "haiku", label: "Haiku", model: "haiku"),
+        CoordinatorModelPreset(id: "sonnet", label: "Sonnet", model: "sonnet"),
+        CoordinatorModelPreset(id: "fable", label: "Fable", model: "fable"),
+        CoordinatorModelPreset(id: "opus", label: "Opus", model: "opus"),
+    ]
 
     private static let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     private static let maxEveryMinutes = 43_200
@@ -306,6 +382,29 @@ public enum Channels {
             return model
         }
         return nil
+    }
+
+    public static func coordinatorModelLabel(_ raw: String?) -> String {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return "Neon (Low)"
+        }
+        let lower = trimmed.lowercased()
+        if lower == defaultCoordinatorModelId {
+            return "Neon (Low)"
+        }
+        if let preset = coordinatorModelPresets.first(where: { $0.model?.lowercased() == lower }) {
+            return preset.label
+        }
+        return ChatFormat.modelName(trimmed)
+    }
+
+    public static func isCoordinatorPresetSelected(_ preset: CoordinatorModelPreset, activeModel: String?) -> Bool {
+        let trimmed = activeModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let norm = (trimmed?.isEmpty == false) ? trimmed?.lowercased() : nil
+        if let presetModel = preset.model {
+            return norm == presetModel.lowercased()
+        }
+        return norm == nil || norm == defaultCoordinatorModelId
     }
 
     public static func sessionChannelId(_ s: Session, state: ChannelsState?, workspace: String) -> String {
@@ -536,6 +635,98 @@ public enum Channels {
         case .working: return "Working"
         case .done, .unknown: return "Ready"
         }
+    }
+
+    // MARK: - Desk Active Threads & Link Targets
+
+    public static func groupDeskSessions(
+        _ sessions: [Session],
+        state: ChannelsState?,
+        workspace: String,
+        scope: DeskScope,
+        activeChannelId: String
+    ) -> DeskSessionGroups {
+        var needsYou: [DeskSessionItem] = []
+        var working: [DeskSessionItem] = []
+        var ready: [DeskSessionItem] = []
+
+        for s in workspaceSessions(sessions, workspace: workspace) {
+            let channelId = sessionChannelId(s, state: state, workspace: workspace)
+            if scope == .channel && channelId != activeChannelId { continue }
+            let trimmedTitle = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let item = DeskSessionItem(
+                session: s,
+                channelId: channelId,
+                title: trimmedTitle.isEmpty ? s.name : s.title,
+                updatedAt: s.activity
+            )
+            switch s.state {
+            case .waiting:
+                needsYou.append(item)
+            case .working:
+                working.append(item)
+            case .done, .unknown:
+                ready.append(item)
+            }
+        }
+
+        needsYou.sort { a, b in
+            if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
+            return a.id < b.id
+        }
+        working.sort { a, b in
+            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            return a.id < b.id
+        }
+        ready.sort { a, b in
+            let au = a.session.unread == true
+            let bu = b.session.unread == true
+            if au != bu { return au && !bu }
+            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            return a.id < b.id
+        }
+
+        return DeskSessionGroups(needsYou: needsYou, working: working, ready: ready)
+    }
+
+    public static func buildChannelLinkTargets(
+        sessions: [Session],
+        earlier: [Conversation],
+        workspace: String
+    ) -> [String: ChannelLinkTarget] {
+        var out: [String: ChannelLinkTarget] = [:]
+        let wsLive = workspaceSessions(sessions, workspace: workspace)
+
+        let targets: [(session: Session, target: ChannelLinkTarget)] = wsLive.map { s in
+            let trimmed = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = trimmed.isEmpty ? s.name : s.title
+            return (s, ChannelLinkTarget(id: s.name, title: title, ref: .live(s.name)))
+        }
+
+        for (s, target) in targets where !s.name.isEmpty {
+            if out[s.name] == nil {
+                out[s.name] = target
+            }
+        }
+        for (s, target) in targets {
+            if let sid = s.sessionId, !sid.isEmpty, out[sid] == nil {
+                out[sid] = target
+            }
+            for seg in s.segmentIds ?? [] where !seg.isEmpty {
+                if out[seg] == nil {
+                    out[seg] = target
+                }
+            }
+        }
+
+        for c in earlier where !c.sessionId.isEmpty {
+            guard out[c.sessionId] == nil else { continue }
+            let trimmed = c.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = trimmed.isEmpty ? c.sessionId : c.title
+            out[c.sessionId] = ChannelLinkTarget(id: c.sessionId, title: title, ref: .archived(c))
+        }
+
+        return out
     }
 
     // MARK: - Schedule Formatting & Form Helpers
