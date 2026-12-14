@@ -8,7 +8,7 @@
 
 import type { Subprocess } from "bun";
 import { cleanText } from "./prompt";
-import { claudeDir, listSessionsLite, type Session, sessionExists, zmxEnv, zmxListAsync, zmxPath } from "./sessions";
+import { cachedZmxList, claudeDir, listSessionsLite, type Session, sessionExists, zmxEnv, zmxListAsync, zmxPath } from "./sessions";
 import { followSize, lastSize } from "./terminal";
 
 // A session's zmx client, started on the first write. queue: the last thing this typist typed. typed: its
@@ -27,8 +27,9 @@ export class Asking extends Error {
 }
 
 export async function findSession(name: string, opts?: { maxAgeMs?: number }): Promise<Session | undefined> {
-  if (opts?.maxAgeMs) {
-    const cached = listSessionsLite(claudeDir(), await zmxListAsync({ maxAgeMs: opts.maxAgeMs })).find((s) => s.name === name);
+  const list = opts?.maxAgeMs ? cachedZmxList(opts.maxAgeMs) : undefined;
+  if (list) {
+    const cached = listSessionsLite(claudeDir(), list).find((s) => s.name === name);
     if (cached) return cached;
   }
   return listSessionsLite(claudeDir(), await zmxListAsync()).find((s) => s.name === name);

@@ -1089,15 +1089,20 @@ async function zmxRun(...args: string[]): Promise<{ ok: boolean; out: string }> 
   return { ok: code === 0, out };
 }
 
+// Peek without starting a list. A cached miss needs a fresh check, a fresh miss does not.
+export function cachedZmxList(maxAgeMs: number): string | undefined {
+  const hit = zmxListCache.get(zmxCacheKey());
+  if (hit && Date.now() - hit.at < maxAgeMs) return hit.out;
+}
+
 // The server's version: doesn't block terminals streaming on the same thread while zmx answers.
 // Coalesces simultaneous in-flight calls; only reuses a completed cached result when maxAgeMs > 0.
 export function zmxListAsync(opts?: { maxAgeMs?: number }): Promise<string> {
-  const key = zmxCacheKey();
-  const maxAgeMs = opts?.maxAgeMs ?? 0;
-  if (maxAgeMs > 0) {
-    const hit = zmxListCache.get(key);
-    if (hit && Date.now() - hit.at < maxAgeMs) return Promise.resolve(hit.out);
+  if (opts?.maxAgeMs) {
+    const cached = cachedZmxList(opts.maxAgeMs);
+    if (cached !== undefined) return Promise.resolve(cached);
   }
+  const key = zmxCacheKey();
   const inflight = zmxListInFlight.get(key);
   if (inflight) return inflight;
   const gen = zmxListGen;
@@ -1127,7 +1132,7 @@ export async function zmxOutput(...args: string[]): Promise<string> {
 // When maxAgeMs > 0, a recent cached list can confirm a live session without spawning zmx; a miss always re-checks fresh.
 export async function sessionExists(name: string, opts?: { maxAgeMs?: number }): Promise<boolean> {
   if (opts?.maxAgeMs) {
-    const hit = parseZmxList(await zmxListAsync({ maxAgeMs: opts.maxAgeMs })).find((s) => s.name === name);
+    const hit = parseZmxList(cachedZmxList(opts.maxAgeMs) ?? "").find((s) => s.name === name);
     if (hit && hit.pid > 0) return true;
   }
   for (let i = 0; i < 3; i++) {

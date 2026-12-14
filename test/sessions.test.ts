@@ -26,6 +26,7 @@ import {
   zmxEnv,
   zmxListAsync,
 } from "../src/sessions";
+import { findSession } from "../src/typing";
 import { readMarkers, setMarker } from "../src/markers";
 
 describe("zmx's socket folder", () => {
@@ -1713,6 +1714,23 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
     });
     return { stdout, exited, signalCode: signal } as any;
   }
+
+  test("a session lookup refreshes a cached miss but never retries a fresh miss", async () => {
+    invalidateZmxListCache();
+    const spawn = spyOn(Bun, "spawn").mockImplementation(() => fakeProc(""));
+    try {
+      const opts = { maxAgeMs: 400 };
+      expect(await findSession("new-chat", opts)).toBeUndefined();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      spawn.mockImplementation(() => fakeProc("  name=new-chat\tpid=10\tclients=0\tcreated=1\tcwd=/tmp\tcmd=sh"));
+      expect((await findSession("new-chat", opts))?.name).toBe("new-chat");
+      expect((await findSession("new-chat", opts))?.name).toBe("new-chat");
+      expect(spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      spawn.mockRestore();
+      invalidateZmxListCache();
+    }
+  });
 
   test("coalesces simultaneous calls, refreshes sequentially by default, caches when maxAgeMs is set, isolates by ZMX_DIR, invalidates, and skips caching failures", async () => {
     const dirA = mkdtempSync(join(tmpdir(), "blimp-zmx-a-"));
