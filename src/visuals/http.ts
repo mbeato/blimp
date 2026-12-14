@@ -12,15 +12,15 @@ import { visualFile, visualPage } from "./store";
 export const PAGE_CSP =
   "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts";
 
-// The policy for the visual `id` asked for at `host` with `key`: scripts from its own folder and the kit, images and
-// requests from its own folder (and blob:, which three.js reads a model's textures through). Each is written with
-// both schemes: WebKit matches no source without one under `sandbox`, and blimpd can't tell whether a proxy added
-// TLS. A Host that isn't a plain host and port names nothing, so the page gets the policy above.
+// Scripts can come from the visual's own folder and the kit. Media can only come from its own folder.
+// Images and requests also allow blob: for three.js textures. Each URL needs both schemes because WebKit
+// matches no source without one under `sandbox`, and blimpd can't tell whether a proxy added TLS.
+// A Host that isn't a plain host and port names nothing, so the page gets the policy above.
 export function pageCsp(host: string | null, key: string, id: string): string {
   if (!host || !/^[A-Za-z0-9.:\[\]-]+$/.test(host)) return PAGE_CSP;
   const both = (path: string) => `http://${host}/visuals/${key}/${path} https://${host}/visuals/${key}/${path}`;
   const own = both(`${id}/`);
-  return `default-src 'none'; script-src 'unsafe-inline' ${own} ${both("kit/")}; style-src 'self' 'unsafe-inline'; img-src data: blob: ${own}; font-src data:; connect-src ${own} blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts`;
+  return `default-src 'none'; script-src 'unsafe-inline' ${own} ${both("kit/")}; style-src 'self' 'unsafe-inline'; img-src data: blob: ${own}; media-src ${own}; font-src data:; connect-src ${own} blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts`;
 }
 
 const SAME = { "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
@@ -41,6 +41,7 @@ const TYPES: Record<string, string> = {
   ".json": "application/json",
   ".gltf": "model/gltf+json",
   ".glb": "model/gltf-binary",
+  ".mp4": "video/mp4",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
