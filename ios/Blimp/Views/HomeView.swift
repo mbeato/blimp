@@ -20,12 +20,21 @@ enum Opened: Equatable {
     case past(Conversation)
 }
 
+/// Which drawer an active horizontal swipe is pulling open (or `.ignored` once rejected for this drag).
+private enum DrawerPull {
+    case left
+    case right
+    case ignored
+}
+
 struct HomeView: View {
     @Environment(Store.self) private var store
     @Environment(\.covered) private var covered
     @Environment(\.scenePhase) private var scenePhase
     @State private var opened: Opened = .inbox
     @State private var drawer = false
+    /// Active sessions drawer pulled from the right edge (swipe left anywhere).
+    @State private var rightDrawer = false
     /// The server browser tab open over the chat (BrowserView), by id.
     @State private var browserTab: String?
     /// The feed, full screen over everything (FeedView), from the drawer's Feed button.
@@ -34,10 +43,12 @@ struct HomeView: View {
     @State private var openVisual = OpenVisual()
     /// The drawer's New session was tapped: the inbox's box takes the keyboard, and sets this back.
     @State private var newSession = false
-    /// A swipe right that's pulling the drawer out: how far it has gone; nil while there's none.
+    /// A swipe right that's pulling the left drawer out: how far it has gone; nil while there's none.
     @State private var pull: CGFloat?
-    /// Whether the swipe going on pulls the drawer (sideways and right, decided once at its start).
-    @State private var pulling: Bool?
+    /// A swipe left that's pulling the right drawer out (<= 0); nil while there's none.
+    @State private var rightPull: CGFloat?
+    /// Whether the swipe going on pulls the left or right drawer (decided once at its start).
+    @State private var pulling: DrawerPull?
     /// Where the chat's sideways scrollers are, so a swipe that starts in one scrolls it and pulls no drawer.
     @State private var sideScrollers = SideScrollers()
     @State private var folders: [RecentFolder] = []
@@ -64,8 +75,6 @@ struct HomeView: View {
     @State private var fromAssistant = false
     /// Active channel sheet presented from the top bar, composer chip, or thread context menus.
     @State private var channelSheet: ChannelSheetKind?
-    /// Live thread waiting for `.endConfirmation` after `ActiveThreadsSheet` finishes dismissing.
-    @State private var pendingArchiveSession: Session?
     /// Set as soon as a push notification or widget deep link arrives so cold-launch `KeepsPlace` won't hijack it.
     @State private var deepLinked = Push.shared.open != nil
 
@@ -83,30 +92,59 @@ struct HomeView: View {
                 }
                 .animation(.snappy, value: banner)
         }
-        // A swipe right anywhere pulls the drawer out, following the finger: one that starts mostly sideways, so
-        // scrolling the chat never does. Let go past 120 points, or flung right: it opens; else back closed. While
-        // the drawer is open this does nothing: a swipe on it closes it (DrawerView). Nor does one that starts in
-        // something that scrolls sideways (a code box, the reply chips): it scrolls that instead, as this runs
-        // while a scroll view in the chat scrolls too. Nor one in the message box: a hold and drag there moves the
-        // caret. The keyboard goes as the drawer starts to come out.
+        // A swipe right anywhere pulls the left drawer out; a swipe left anywhere pulls the Active Sessions right
+        // drawer out (when a workspace with channels is active). Swipes that start mostly vertical, or inside sideways
+        // scrollers (code blocks, reply chips, input box) latch `.ignored` for the drag so they never hijack mid-scroll.
         .simultaneousGesture(
             DragGesture(minimumDistance: 10, coordinateSpace: .global)
                 .onChanged { v in
-                    if drawer { return }
+                    if drawer || rightDrawer { return }
                     if pulling == nil {
                         let free = !sideScrollers.contain(v.startLocation)
-                        pulling = free && v.translation.width > 0 && abs(v.translation.width) > abs(v.translation.height) * 1.5
-                        if pulling == true { hideKeyboard() }
+                        let sideways = abs(v.translation.width) > abs(v.translation.height) * 1.5
+                        if free && sideways {
+                            if v.translation.width > 0 {
+                                pulling = .left
+                                hideKeyboard()
+                            } else if v.translation.width < 0 && store.dir != nil && store.channels != nil {
+                                pulling = .right
+                                hideKeyboard()
+                            } else {
+                                pulling = .ignored
+                            }
+                        } else {
+                            pulling = .ignored
+                        }
                     }
-                    if pulling == true { pull = max(0, v.translation.width) }
+                    switch pulling {
+                    case .left:
+                        pull = max(0, v.translation.width)
+                    case .right:
+                        rightPull = min(0, v.translation.width)
+                    case .ignored, nil:
+                        break
+                    }
                 }
                 .onEnded { v in
-                    defer { pulling = nil }
-                    guard pulling == true, !drawer else { return }
-                    let open = v.translation.width > 120 || v.predictedEndTranslation.width > 260
+                    let active = pulling
+                    pulling = nil
                     withAnimation(.snappy) {
-                        if open { drawer = true }
+                        if let active, !drawer, !rightDrawer {
+                            switch active {
+                            case .left:
+                                if v.translation.width > 120 || v.predictedEndTranslation.width > 260 {
+                                    drawer = true
+                                }
+                            case .right:
+                                if v.translation.width < -120 || v.predictedEndTranslation.width < -260 {
+                                    rightDrawer = true
+                                }
+                            case .ignored:
+                                break
+                            }
+                        }
                         pull = nil
+                        rightPull = nil
                     }
                 }
         )
@@ -128,6 +166,22 @@ struct HomeView: View {
                        onCreateChannel: createChannel,
                        onRenameChannel: renameChannel,
                        onDeleteChannel: deleteChannel)
+        }
+        .overlay {
+            if store.channels != nil, let dir = store.dir {
+                ActiveSessionsDrawerView(
+                    open: $rightDrawer,
+                    pull: rightPull,
+                    dir: dir,
+                    channel: activeChannel(for: dir),
+                    activeSessionName: onScreen,
+                    onOpenSession: { show(.session($0)) },
+                    onArchive: { session in
+                        actions.pendingEnd = session
+                    },
+                    onNewSession: startNew
+                )
+            }
         }
         .overlay {
             if !covered, let browserTab, let tab = store.browserTabs.first(where: { $0.id == browserTab }) {
@@ -156,12 +210,12 @@ struct HomeView: View {
                 ContentUnavailableView("Can't reach the server", systemImage: "wifi.slash")
             }
         }
-        .sheet(item: $channelSheet, onDismiss: presentPendingArchive) { kind in
+        .sheet(item: $channelSheet) { kind in
             if let dir = store.dir {
                 channelSheetContent(for: kind, dir: dir)
             }
         }
-        .modifier(KeepsPlace(opened: $opened, drawer: drawer, suppressReopen: deepLinked))
+        .modifier(KeepsPlace(opened: $opened, drawer: drawer || rightDrawer, suppressReopen: deepLinked))
         .endConfirmation(Binding(get: { actions.pendingEnd }, set: { actions.pendingEnd = $0 }), store: store)
         .plainAlert("Couldn't do that", message: Binding(get: { actions.failure }, set: { actions.failure = $0 }))
         .sensoryFeedback(.warning, trigger: waitingTicks)
@@ -174,9 +228,22 @@ struct HomeView: View {
         }
         // The drawer opens: the keyboard goes (☰ on the inbox), and available session kinds refresh for handoff menus.
         .onChange(of: drawer) { _, open in
+            pull = nil
+            pulling = nil
             if open {
+                rightDrawer = false
+                rightPull = nil
                 hideKeyboard()
                 store.refreshKinds()
+            }
+        }
+        .onChange(of: rightDrawer) { _, open in
+            rightPull = nil
+            pulling = nil
+            if open {
+                drawer = false
+                pull = nil
+                hideKeyboard()
             }
         }
         // The lock's cover is an overlay, and a sheet sits above it: close the folder browser as the cover goes on,
@@ -185,7 +252,12 @@ struct HomeView: View {
             guard c else { return }
             var t = Transaction()
             t.disablesAnimations = true
-            withTransaction(t) { showFolders = false }
+            withTransaction(t) {
+                showFolders = false
+                pull = nil
+                rightPull = nil
+                pulling = nil
+            }
         }
         .task(id: drawer) {
             guard drawer, let api = store.api else { return }
@@ -280,6 +352,11 @@ struct HomeView: View {
         }
         .onReturnFromBackground(cameBack)
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active {
+                pull = nil
+                rightPull = nil
+                pulling = nil
+            }
             if phase == .background { leftAt = Self.now() }
         }
     }
@@ -300,12 +377,12 @@ struct HomeView: View {
                         onOpenSession: { show(.session($0)) },
                         onOpenPast: { show(.past($0)) },
                         onJumpChannel: jumpToChannel,
-                        onShowThreadsSheet: { channelSheet = .threads },
                         onShowPinsSheet: { channelSheet = .pins },
                         onShowJobsSheet: { channelSheet = .jobs },
                         onShowCoordinatorModelSheet: { channelSheet = .coordinatorModel },
                         onMoveThread: { channelSheet = .moveThread($0) },
-                        onTogglePin: { togglePin($0, dir: dir) }
+                        onTogglePin: { togglePin($0, dir: dir) },
+                        takeFocus: $newSession
                     )
                     .id("\(dir)\0\(channel.id)")
                 } else {
@@ -410,20 +487,6 @@ struct HomeView: View {
         ToolbarItem(placement: .principal) { title }
         if opened == .inbox, let counts = activeChannelCounts {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { channelSheet = .threads } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "text.bubble")
-                        if counts.liveThreads > 0 {
-                            Text("\(counts.liveThreads)")
-                                .font(.caption2.weight(.semibold))
-                                .monospacedDigit()
-                        }
-                    }
-                }
-                .accessibilityLabel("Threads, \(counts.liveThreads) active")
-                .accessibilityIdentifier("threadsButton")
-                .accessibilityHidden(covered)
-
                 Button { channelSheet = .pins } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "pin")
@@ -504,6 +567,11 @@ struct HomeView: View {
             }
         }
         .accessibilityElement(children: isChannelTitle ? .contain : .combine)
+        .accessibilityAction(named: "Active Sessions") {
+            if store.channels != nil, store.dir != nil {
+                rightDrawer = true
+            }
+        }
         .accessibilityIdentifier("screenTitle")
         .accessibilityHidden(covered)
     }
@@ -718,12 +786,12 @@ struct HomeView: View {
 
     private func closeOverlaysForDeepLink() {
         drawer = false
+        rightDrawer = false
         browserTab = nil
         showFeed = false
         openVisual.message = nil
         showSettings = false
         showFolders = false
-        pendingArchiveSession = nil
         channelSheet = nil
     }
 
@@ -938,6 +1006,7 @@ struct HomeView: View {
                     self.fromAssistant = false
                     opened = .inbox
                     drawer = false
+                    rightDrawer = false
                     return
                 }
                 if s.assistant != true {
@@ -965,6 +1034,7 @@ struct HomeView: View {
         self.fromAssistant = fromAssistant
         opened = o
         drawer = false
+        rightDrawer = false
     }
 
     /// A new session list: the titles kept, a banner and a haptic for what started waiting or finished (only while
@@ -993,17 +1063,6 @@ struct HomeView: View {
     private func channelSheetContent(for kind: ChannelSheetKind, dir: String) -> some View {
         let channel = activeChannel(for: dir)
         switch kind {
-        case .threads:
-            ActiveThreadsSheet(
-                dir: dir,
-                channel: channel,
-                earlier: earlier,
-                onOpenSession: { show(.session($0)) },
-                onArchive: { session in
-                    pendingArchiveSession = session
-                    channelSheet = nil
-                }
-            )
         case .pins:
             PinnedThreadsSheet(
                 dir: dir,
@@ -1042,12 +1101,6 @@ struct HomeView: View {
         }
     }
 
-    private func presentPendingArchive() {
-        guard let session = pendingArchiveSession else { return }
-        pendingArchiveSession = nil
-        actions.pendingEnd = session
-    }
-
     private static func now() -> Double { Date().timeIntervalSince1970 * 1000 }
 }
 
@@ -1072,7 +1125,6 @@ private struct ActivePushClearKey: Equatable {
 }
 
 enum ChannelSheetKind: Identifiable, Equatable {
-    case threads
     case pins
     case jobs
     case moveThread(ChannelThreadItem)
@@ -1080,7 +1132,6 @@ enum ChannelSheetKind: Identifiable, Equatable {
 
     var id: String {
         switch self {
-        case .threads: "threads"
         case .pins: "pins"
         case .jobs: "jobs"
         case .moveThread(let item): "move:\(item.id)"
@@ -1127,7 +1178,7 @@ private struct HomeBanner: Equatable {
     let text: String
 }
 
-/// "<title> is waiting", sliding in at the top; a tap opens that session.
+/// "<title> is waiting", sliding in at the top as a crisp opaque notification pill; a tap opens that session.
 private struct HomeBannerView: View {
     let banner: HomeBanner
     let onTap: () -> Void
@@ -1135,15 +1186,18 @@ private struct HomeBannerView: View {
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 8) {
-                Circle().fill(.orange).frame(width: 8, height: 8)
-                Text(banner.text).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Circle().fill(Brand.waiting).frame(width: 8, height: 8)
+                Text(banner.text).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(.regularMaterial, in: Capsule())
-            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            .background(Brand.panel, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(Color(.separator).opacity(0.6), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
         .padding(.horizontal)

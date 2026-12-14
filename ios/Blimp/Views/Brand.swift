@@ -5,6 +5,7 @@ enum Brand {
     // Match the Mac workspace in both appearances.
     static let workspace = color(0xffffff, 0x202124)
     static let sidebar = color(0xf3f4f6, 0x18191c)
+    static let panel = color(0xf4f5f7, 0x292b30)
     static let selection = color(0xe0e3e9, 0x303136)
     static let composer = color(0xffffff, 0x2b2c30)
     static let waiting = color(0x985900, 0xf2b84b)

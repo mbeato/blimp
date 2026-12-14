@@ -37,7 +37,7 @@ struct JobsBar: View {
                 }
                 Divider()
             }
-            .background(.bar)
+            .background(Brand.sidebar)
         }
     }
 

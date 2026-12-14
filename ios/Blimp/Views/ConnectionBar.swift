@@ -31,7 +31,8 @@ struct ConnectionBar: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
-            .background(.bar)
+            .background(Brand.sidebar)
+            .overlay(alignment: .bottom) { Divider() }
         }
     }
 

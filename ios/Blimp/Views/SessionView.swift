@@ -396,31 +396,30 @@ private struct ChatContent: View {
         if !typable { workingRow }
     }
 
-    /// Over the top of the chat: Reconnecting, live sibling overlap/conflict strip, and smart cross-session heads-ups.
+    /// Over the top of the chat: Reconnecting bar and compact opaque chips for sibling overlap or heads-ups.
     @ViewBuilder private var top: some View {
+        let overlap = model.ended
+            ? nil
+            : OverlapText.banner(model.session?.overlaps, dismissedSignature: store.dismissedOverlaps[model.name])
+        let ping = model.ended
+            ? nil
+            : PingText.banner(
+                model.session?.pings,
+                dismissed: dismissedPings,
+                liveSessions: Set(store.sessions.map(\.name))
+            )
         VStack(spacing: 0) {
             if model.reconnecting && !model.ended {
                 ReconnectingBar(retryAt: model.retryAt) { model.reconnectNow() }
             }
-            if !model.ended, let overlap = OverlapText.banner(model.session?.overlaps, dismissedSignature: store.dismissedOverlaps[model.name]) {
-                SessionOverlapBanner(
-                    banner: overlap,
-                    onSwitch: { onResumed(overlap.target) },
-                    onDismiss: { store.dismissedOverlaps[model.name] = overlap.signature }
-                )
-            }
-            if !model.ended,
-               let ping = PingText.banner(
-                   model.session?.pings,
-                   dismissed: dismissedPings,
-                   liveSessions: Set(store.sessions.map(\.name))
-               ) {
-                SessionPingBanner(
-                    banner: ping,
-                    onSwitch: { onResumed(ping.ping.from) },
-                    onDismiss: { dismissPing(ping.ping.id) }
-                )
-            }
+            SessionStatusChipsBar(
+                overlap: overlap,
+                onSwitchOverlap: overlap.map { b in { onResumed(b.target) } },
+                onDismissOverlap: overlap.map { b in { store.dismissedOverlaps[model.name] = b.signature } },
+                ping: ping,
+                onSwitchPing: ping.map { p in { onResumed(p.ping.from) } },
+                onDismissPing: ping.map { p in { dismissPing(p.ping.id) } }
+            )
         }
     }
 
@@ -1052,7 +1051,8 @@ private struct ReconnectingBar: View {
             .padding(.horizontal)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
-            .background(.bar)
+            .background(Brand.sidebar)
+            .overlay(alignment: .bottom) { Divider() }
         }
     }
 }
@@ -1165,7 +1165,7 @@ private struct Banner: Equatable, Hashable {
     let waiting: Bool
 }
 
-/// Slides in at the top; a tap opens that session.
+/// Slides in at the top as a crisp opaque notification pill; a tap opens that session.
 private struct BannerView: View {
     let banner: Banner
     let onTap: () -> Void
@@ -1173,15 +1173,18 @@ private struct BannerView: View {
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 8) {
-                if banner.waiting { Circle().fill(.orange).frame(width: 8, height: 8) }
-                Text(banner.text).font(.subheadline.weight(.semibold)).lineLimit(1)
+                if banner.waiting { Circle().fill(Brand.waiting).frame(width: 8, height: 8) }
+                Text(banner.text).font(.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(.regularMaterial, in: Capsule())
-            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            .background(Brand.panel, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(Color(.separator).opacity(0.6), lineWidth: 0.5)
+            }
+            .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
         }
         .buttonStyle(.plain)
         .padding(.horizontal)

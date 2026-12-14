@@ -15,12 +15,12 @@ struct ChannelView: View {
     let onOpenSession: (String) -> Void
     let onOpenPast: (Conversation) -> Void
     let onJumpChannel: (String, String) -> Void
-    let onShowThreadsSheet: () -> Void
     let onShowPinsSheet: () -> Void
     let onShowJobsSheet: () -> Void
     let onShowCoordinatorModelSheet: () -> Void
     let onMoveThread: (ChannelThreadItem) -> Void
     let onTogglePin: (ChannelThreadItem) -> Void
+    var takeFocus: Binding<Bool>? = nil
 
     @Environment(Store.self) private var store
     @Environment(Lock.self) private var lock
@@ -606,57 +606,69 @@ struct ChannelView: View {
 
     private func urgentStrip(now: Double) -> some View {
         let total = urgentNeeds.count + urgentBotAlerts.count
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.snappy) { urgentExpanded.toggle() }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "questionmark.circle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(Brand.waiting)
-                    Text(urgentHeaderText(total: total))
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if total > 1 || !urgentExpanded {
-                        Text("\(total)")
-                            .font(.caption2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(Brand.waiting)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Brand.waiting.opacity(0.16), in: Capsule())
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Button {
+                    withAnimation(.snappy) { urgentExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Brand.waiting)
+                            .frame(width: 7, height: 7)
+                        Text(urgentHeaderText(total: total))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if total > 1 {
+                            Text("\(total)")
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Image(systemName: urgentExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
                     }
-                    Image(systemName: urgentExpanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(Brand.panel, in: Capsule())
+                    .overlay {
+                        Capsule().strokeBorder(Color(.separator).opacity(0.6), lineWidth: 0.5)
+                    }
+                    .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
                 }
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("channelUrgentHeader")
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("channelUrgentHeader")
 
             if urgentExpanded {
-                Divider().opacity(0.5)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(urgentNeeds) { line in
-                            urgentNeedRow(line, now: now)
-                        }
-                        ForEach(urgentBotAlerts) { post in
-                            urgentBotRow(post, now: now)
-                        }
+                let rows = VStack(alignment: .leading, spacing: 6) {
+                    ForEach(urgentNeeds) { line in
+                        urgentNeedRow(line, now: now)
                     }
-                    .padding(.horizontal)
-                    .padding(.vertical, 8)
+                    ForEach(urgentBotAlerts) { post in
+                        urgentBotRow(post, now: now)
+                    }
                 }
-                .frame(maxHeight: 210)
+                .padding(10)
+
+                Group {
+                    if total > 3 {
+                        ScrollView { rows }
+                            .frame(maxHeight: 220)
+                    } else {
+                        rows
+                    }
+                }
+                .background(Brand.panel, in: RoundedRectangle(cornerRadius: 12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator).opacity(0.6), lineWidth: 0.5)
+                }
+                .shadow(color: .black.opacity(0.22), radius: 8, y: 3)
             }
         }
-        .background(Brand.waiting.opacity(0.10))
-        .overlay(alignment: .bottom) { Divider() }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("channelUrgentStrip")
     }
@@ -716,7 +728,7 @@ struct ChannelView: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Brand.workspace.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
+            .background(Brand.workspace, in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("urgentNeed-\(line.id)")
@@ -763,7 +775,7 @@ struct ChannelView: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Brand.workspace.opacity(0.8), in: RoundedRectangle(cornerRadius: 8))
+            .background(Brand.workspace, in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("urgentBot-\(post.id)")
@@ -881,6 +893,7 @@ struct ChannelView: View {
                 onMicDown: { dictation.down(text: draft, vocabulary: vocabulary) },
                 onMicUp: { _ in micUp() },
                 placeholder: placeholderText,
+                takeFocus: takeFocus,
                 attachments: activeAttachments,
                 mentionDir: dir,
                 mentionSessions: Channels.workspaceSessions(store.sessions, workspace: dir),
@@ -1341,6 +1354,7 @@ private struct ChannelThreadCard: View {
     let onOpenPast: (Conversation) -> Void
     let onMoveThread: (ChannelThreadItem) -> Void
     let onTogglePin: (ChannelThreadItem) -> Void
+    var takeFocus: Binding<Bool>? = nil
 
     @Environment(Store.self) private var store
 
@@ -1764,7 +1778,8 @@ private struct CoordinatorReconnectingBar: View {
             .padding(.horizontal)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
-            .background(.bar)
+            .background(Brand.sidebar)
+            .overlay(alignment: .bottom) { Divider() }
         }
     }
 }
