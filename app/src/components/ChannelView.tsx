@@ -1091,6 +1091,19 @@ export function ChannelView(props: {
 
   const queued = chatState.queued ?? [];
   const pendingOutgoing = chatState.outgoing.filter((o) => !(o.state === "sent" && isQueued(o.text, queued)));
+  // An ack only confirms the terminal write. Keep listening for a late transcript
+  // entry, and offer a manual resend only while the coordinator is idle.
+  const awaitingEcho = chatState.phase === "live" && !coordWorking && !asked && !chatState.draft
+    ? pendingOutgoing.find((o) => o.state === "sent")?.id
+    : undefined;
+  const [unconfirmedId, setUnconfirmedId] = useState<string>();
+  useEffect(() => {
+    setUnconfirmedId(undefined);
+    if (!awaitingEcho) return;
+    const timer = setTimeout(() => setUnconfirmedId(awaitingEcho), 15_000);
+    return () => clearTimeout(timer);
+  }, [awaitingEcho]);
+
   const pendingPreSocket = pendingCoordSends.filter(
     (p) => p.key === fetchKey && (!activeCoordName || p.coordName === activeCoordName),
   );
@@ -1874,13 +1887,13 @@ export function ChannelView(props: {
                       <div className="ch-msg-body">
                         <div className="ch-msg-head">
                           <span className="ch-msg-author">You</span>
-                          <span className="ch-msg-time">{o.state === "failed" ? "Failed" : "Sending…"}</span>
+                          <span className="ch-msg-time">{o.state === "failed" ? "Failed" : o.id === unconfirmedId ? "Unconfirmed" : "Sending…"}</span>
                         </div>
                         <div className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>
                           {o.text ? <LinkedText text={o.text} /> : o.files.map(baseName).join(", ")}
-                          {o.state === "failed" && (
+                          {(o.state === "failed" || o.id === unconfirmedId) && (
                             <div className="chat-error">
-                              <span>{o.error}</span>
+                              <span>{o.error ?? "Delivery unconfirmed. Check the conversation before sending again."}</span>
                               <span className="chat-error-actions">
                                 <button type="button" onClick={() => clientRef.current?.retry(o.id)}>
                                   Send again
