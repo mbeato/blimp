@@ -290,7 +290,12 @@ export function TerminalView(props: {
       setPhase(everOpened ? "reconnecting" : "connecting");
       retryTimer = setTimeout(connect, backoff(attempt++));
     };
-    connect();
+    // Defer initial connect by one animation frame so xterm's viewport finishes layout and FitAddon
+    // measures the true column width before sending ?cols=&rows= on /attach (avoids 1-col redraw mismatch).
+    let initFrame = requestAnimationFrame(() => {
+      initFrame = 0;
+      if (!disposed) connect();
+    });
     // Called when the server link comes back, so the tab doesn't wait out its own backoff.
     reconnectNow.current = () => {
       if (disposed || ws || !retryTimer) return;
@@ -300,6 +305,8 @@ export function TerminalView(props: {
     };
     reattach.current = () => {
       if (disposed || ws || retryTimer) return;
+      cancelAnimationFrame(initFrame);
+      initFrame = 0;
       attempt = 0;
       connect();
     };
@@ -324,6 +331,7 @@ export function TerminalView(props: {
     return () => {
       props.pastes.delete(props.name);
       disposed = true;
+      cancelAnimationFrame(initFrame);
       clearTimeout(retryTimer);
       cancelAnimationFrame(fitFrame);
       ws?.close();

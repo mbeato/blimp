@@ -208,7 +208,7 @@ test("ChannelComposer starts @claude thread and archived thread card views and r
 
     await expect(wb.locator(".thread-head")).toBeVisible({ timeout: 10_000 });
     await wb.locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
-    await expect.poll(() => screenText(frontTerm(page)).then((t) => t.replace(/\s+/g, " "))).toContain("Inspect auth flow");
+    await expect.poll(() => screenText(frontTerm(page)).then((t) => t.replace(/\n/g, ""))).toContain("Inspect auth flow");
   } finally {
     rmSync(convFile, { force: true });
     for (const s of zmxNames()) {
