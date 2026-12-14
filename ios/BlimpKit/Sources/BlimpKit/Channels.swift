@@ -83,6 +83,8 @@ public enum ChannelTimelineEntry: Sendable, Equatable, Identifiable {
 public struct ChannelBadges: Sendable, Equatable {
     public let waiting: Bool
     public let unread: Bool
+    public let channelWaiting: Bool
+    public let channelUnread: Bool
     public let botAlert: Bool
     public let activeCount: Int
     public let pinnedCount: Int
@@ -90,12 +92,16 @@ public struct ChannelBadges: Sendable, Equatable {
     public init(
         waiting: Bool = false,
         unread: Bool = false,
+        channelWaiting: Bool = false,
+        channelUnread: Bool = false,
         botAlert: Bool = false,
         activeCount: Int = 0,
         pinnedCount: Int = 0
     ) {
         self.waiting = waiting
         self.unread = unread
+        self.channelWaiting = channelWaiting
+        self.channelUnread = channelUnread
         self.botAlert = botAlert
         self.activeCount = activeCount
         self.pinnedCount = pinnedCount
@@ -211,39 +217,29 @@ public struct CoordinatorModelPreset: Identifiable, Sendable, Equatable {
     }
 }
 
-public enum DeskScope: String, CaseIterable, Sendable, Equatable, Hashable {
-    case all, channel
-}
-
-public struct DeskSessionItem: Identifiable, Sendable, Equatable {
+public struct ChannelLiveSession: Identifiable, Sendable, Equatable {
     public let session: Session
     public let channelId: String
+    public let pinned: Bool
     public let title: String
+    public let createdAt: Double
     public let updatedAt: Double
     public var id: String { session.name }
 
-    public init(session: Session, channelId: String, title: String, updatedAt: Double) {
+    public init(
+        session: Session,
+        channelId: String,
+        pinned: Bool,
+        title: String,
+        createdAt: Double,
+        updatedAt: Double
+    ) {
         self.session = session
         self.channelId = channelId
+        self.pinned = pinned
         self.title = title
+        self.createdAt = createdAt
         self.updatedAt = updatedAt
-    }
-}
-
-public struct DeskSessionGroups: Sendable, Equatable {
-    public let needsYou: [DeskSessionItem]
-    public let working: [DeskSessionItem]
-    public let ready: [DeskSessionItem]
-    public var total: Int { needsYou.count + working.count + ready.count }
-
-    public init(
-        needsYou: [DeskSessionItem] = [],
-        working: [DeskSessionItem] = [],
-        ready: [DeskSessionItem] = []
-    ) {
-        self.needsYou = needsYou
-        self.working = working
-        self.ready = ready
     }
 }
 
@@ -590,6 +586,8 @@ public enum Channels {
 
         var waiting = false
         var unread = false
+        var channelWaiting = false
+        var channelUnread = false
         var activeCount = 0
         var pinnedCount = 0
 
@@ -603,24 +601,34 @@ public enum Channels {
             case .archived(let c):
                 if c.unread == true && (item.pinned || !botOwnedSessionIds.contains(c.sessionId)) {
                     unread = true
+                    channelUnread = true
                 }
             }
         }
 
         if let coord = findChannelCoordinator(sessions, workspace: workspace, channelId: channelId) {
-            if coord.state == .waiting { waiting = true }
-            if coord.unread == true { unread = true }
+            if coord.state == .waiting {
+                waiting = true
+                channelWaiting = true
+            }
+            if coord.unread == true {
+                unread = true
+                channelUnread = true
+            }
         }
 
         var botAlert = false
         for post in channelBotPosts where isBotAlert(post) {
             unread = true
+            channelUnread = true
             botAlert = true
         }
 
         return ChannelBadges(
             waiting: waiting,
             unread: unread,
+            channelWaiting: channelWaiting,
+            channelUnread: channelUnread,
             botAlert: botAlert,
             activeCount: activeCount,
             pinnedCount: pinnedCount
@@ -637,56 +645,67 @@ public enum Channels {
         }
     }
 
-    // MARK: - Desk Active Threads & Link Targets
+    // MARK: - Nested Channel Live Sessions & Link Targets
 
-    public static func groupDeskSessions(
+    public static func liveSessionsByChannel(
         _ sessions: [Session],
         state: ChannelsState?,
-        workspace: String,
-        scope: DeskScope,
-        activeChannelId: String
-    ) -> DeskSessionGroups {
-        var needsYou: [DeskSessionItem] = []
-        var working: [DeskSessionItem] = []
-        var ready: [DeskSessionItem] = []
-
+        workspace: String
+    ) -> [String: [ChannelLiveSession]] {
+        var byChannel: [String: [ChannelLiveSession]] = [:]
         for s in workspaceSessions(sessions, workspace: workspace) {
             let channelId = sessionChannelId(s, state: state, workspace: workspace)
-            if scope == .channel && channelId != activeChannelId { continue }
             let trimmedTitle = s.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            let item = DeskSessionItem(
+            let item = ChannelLiveSession(
                 session: s,
                 channelId: channelId,
-                title: trimmedTitle.isEmpty ? s.name : s.title,
+                pinned: sessionPinned(s, state: state, workspace: workspace),
+                title: trimmedTitle.isEmpty ? s.name : trimmedTitle,
+                createdAt: s.created * 1000,
                 updatedAt: s.activity
             )
-            switch s.state {
-            case .waiting:
-                needsYou.append(item)
-            case .working:
-                working.append(item)
-            case .done, .unknown:
-                ready.append(item)
+            byChannel[channelId, default: []].append(item)
+        }
+        for key in byChannel.keys {
+            byChannel[key]?.sort { a, b in
+                let aw = a.session.state == .waiting
+                let bw = b.session.state == .waiting
+                if aw != bw { return aw }
+                if aw {
+                    if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
+                    return a.session.name < b.session.name
+                }
+                if a.session.created != b.session.created { return a.session.created > b.session.created }
+                return a.session.name < b.session.name
             }
         }
+        return byChannel
+    }
 
-        needsYou.sort { a, b in
-            if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
-            return a.id < b.id
+    public static func waitingSummary(_ session: Session) -> String {
+        if let asked = Inbox.asked(session.prompt)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !asked.isEmpty {
+            return asked
         }
-        working.sort { a, b in
-            if a.session.created != b.session.created { return a.session.created > b.session.created }
-            return a.id < b.id
+        if let prompt = session.prompt, prompt.kind == .trust {
+            if let folder = prompt.folder?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !folder.isEmpty {
+                let name = Drawer.name(of: folder)
+                if !name.isEmpty {
+                    return "Trust \(name)?"
+                }
+            }
+            return "Trust folder?"
         }
-        ready.sort { a, b in
-            let au = a.session.unread == true
-            let bu = b.session.unread == true
-            if au != bu { return au && !bu }
-            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
-            return a.id < b.id
+        if let summary = session.prompt?.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !summary.isEmpty {
+            return summary
         }
-
-        return DeskSessionGroups(needsYou: needsYou, working: working, ready: ready)
+        if let noteText = session.note?.text.trimmingCharacters(in: .whitespacesAndNewlines),
+           !noteText.isEmpty {
+            return noteText
+        }
+        return "Waiting for answer"
     }
 
     public static func buildChannelLinkTargets(

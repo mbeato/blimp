@@ -22,7 +22,10 @@ private func mkSession(
     title: String = "Fix auth",
     updatedAt: Double? = nil,
     state: SessionState = .done,
+    stateSince: Double? = nil,
+    prompt: Prompt? = nil,
     unread: Bool? = nil,
+    note: Note? = nil,
     workspaceDir: String? = nil,
     channelId: String? = nil,
     pinned: Bool? = nil,
@@ -40,7 +43,10 @@ private func mkSession(
         title: title,
         updatedAt: updatedAt,
         state: state,
+        stateSince: stateSince,
+        prompt: prompt,
         unread: unread,
+        note: note,
         assistant: assistant,
         model: model,
         workspaceDir: workspaceDir,
@@ -350,7 +356,7 @@ private func mkSchedule(
         workspace: "/w/repo",
         botPosts: [okPost, runningPost, seenError]
     )
-    #expect(quiet == ChannelBadges(waiting: false, unread: false, botAlert: false, activeCount: 0, pinnedCount: 0))
+    #expect(quiet == ChannelBadges(waiting: false, unread: false, channelWaiting: false, channelUnread: false, botAlert: false, activeCount: 0, pinnedCount: 0))
 
     let pinnedBotConv = mkConv(sessionId: pinnedOwnedId, unread: true)
     let pinnedOwnedPost = mkBotPost(id: "post_ok2", status: .ok, threadSessionId: pinnedOwnedId)
@@ -362,7 +368,7 @@ private func mkSchedule(
         workspace: "/w/repo",
         botPosts: [pinnedOwnedPost]
     )
-    #expect(pinnedBadges == ChannelBadges(waiting: false, unread: true, botAlert: false, activeCount: 0, pinnedCount: 1))
+    #expect(pinnedBadges == ChannelBadges(waiting: false, unread: true, channelWaiting: false, channelUnread: true, botAlert: false, activeCount: 0, pinnedCount: 1))
 
     let coordBugs = mkSession(
         name: "coord-111111111111-ch_12345678",
@@ -381,7 +387,152 @@ private func mkSchedule(
         workspace: "/w/repo",
         botPosts: [attnPost]
     )
-    #expect(bugsBadges == ChannelBadges(waiting: true, unread: true, botAlert: true, activeCount: 0, pinnedCount: 0))
+    #expect(bugsBadges == ChannelBadges(waiting: true, unread: true, channelWaiting: true, channelUnread: true, botAlert: true, activeCount: 0, pinnedCount: 0))
+}
+
+@Test func channelBadgesDistinguishesChannelOwnFromLiveSessions() {
+    let state = ChannelsState(
+        workspaces: [
+            "/w/repo": WorkspaceChannels(channels: [Channel(id: "ch_12345678", name: "bugs", createdAt: 1)])
+        ]
+    )
+
+    // Live child sessions set rolled-up waiting/unread only, never channelWaiting/channelUnread.
+    let liveWaiting = mkSession(name: "s-wait", state: .waiting, channelId: "ch_12345678", pinned: true)
+    let liveUnread = mkSession(name: "s-unread", state: .done, unread: true, channelId: "ch_12345678")
+    #expect(
+        Channels.channelBadges(
+            channelId: "ch_12345678",
+            sessions: [liveWaiting, liveUnread],
+            conversations: [],
+            state: state,
+            workspace: "/w/repo"
+        ) == ChannelBadges(
+            waiting: true,
+            unread: true,
+            channelWaiting: false,
+            channelUnread: false,
+            botAlert: false,
+            activeCount: 2,
+            pinnedCount: 1
+        )
+    )
+
+    // Coordinator waiting only -> channelWaiting true, channelUnread false.
+    let coordWaiting = mkSession(
+        name: "coord-111111111111-ch_12345678",
+        dir: "/home/u/.blimp/coordinators/111111111111/ch_12345678",
+        state: .waiting,
+        unread: false,
+        coordinator: SessionCoordinator(workspace: "/w/repo", channelId: "ch_12345678")
+    )
+    #expect(
+        Channels.channelBadges(
+            channelId: "ch_12345678",
+            sessions: [coordWaiting],
+            conversations: [],
+            state: state,
+            workspace: "/w/repo"
+        ) == ChannelBadges(
+            waiting: true,
+            unread: false,
+            channelWaiting: true,
+            channelUnread: false,
+            botAlert: false,
+            activeCount: 0,
+            pinnedCount: 0
+        )
+    )
+
+    // Coordinator unread only -> channelUnread true, channelWaiting false.
+    let coordUnread = mkSession(
+        name: "coord-111111111111-ch_12345678",
+        dir: "/home/u/.blimp/coordinators/111111111111/ch_12345678",
+        state: .done,
+        unread: true,
+        coordinator: SessionCoordinator(workspace: "/w/repo", channelId: "ch_12345678")
+    )
+    #expect(
+        Channels.channelBadges(
+            channelId: "ch_12345678",
+            sessions: [coordUnread],
+            conversations: [],
+            state: state,
+            workspace: "/w/repo"
+        ) == ChannelBadges(
+            waiting: false,
+            unread: true,
+            channelWaiting: false,
+            channelUnread: true,
+            botAlert: false,
+            activeCount: 0,
+            pinnedCount: 0
+        )
+    )
+
+    // Unread attention/error bot post -> channelUnread true and botAlert true.
+    let errPost = mkBotPost(id: "post_err_ch", channelId: "ch_12345678", status: .error, unread: true)
+    #expect(
+        Channels.channelBadges(
+            channelId: "ch_12345678",
+            sessions: [],
+            conversations: [],
+            state: state,
+            workspace: "/w/repo",
+            botPosts: [errPost]
+        ) == ChannelBadges(
+            waiting: false,
+            unread: true,
+            channelWaiting: false,
+            channelUnread: true,
+            botAlert: true,
+            activeCount: 0,
+            pinnedCount: 0
+        )
+    )
+
+    // Unread non-bot-owned archived conversation -> channelUnread true.
+    let archivedUnread = mkConv(sessionId: "66666666-6666-6666-6666-666666666666", channelId: "ch_12345678", unread: true)
+    #expect(
+        Channels.channelBadges(
+            channelId: "ch_12345678",
+            sessions: [],
+            conversations: [archivedUnread],
+            state: state,
+            workspace: "/w/repo"
+        ) == ChannelBadges(
+            waiting: false,
+            unread: true,
+            channelWaiting: false,
+            channelUnread: true,
+            botAlert: false,
+            activeCount: 0,
+            pinnedCount: 0
+        )
+    )
+
+    // Unread unpinned bot-owned archived conversation -> stays quiet (channelUnread false).
+    let botOwnedId = "77777777-7777-7777-7777-777777777777"
+    let okBotPost = mkBotPost(id: "post_ok_ch", channelId: "ch_12345678", status: .ok, threadSessionId: botOwnedId)
+    let botArchived = mkConv(sessionId: botOwnedId, channelId: "ch_12345678", unread: true)
+    #expect(
+        Channels.channelBadges(
+            channelId: "ch_12345678",
+            sessions: [],
+            conversations: [botArchived],
+            state: state,
+            workspace: "/w/repo",
+            botPosts: [okBotPost]
+        ) == ChannelBadges(
+            waiting: false,
+            unread: false,
+            channelWaiting: false,
+            channelUnread: false,
+            botAlert: false,
+            activeCount: 0,
+            pinnedCount: 0
+        )
+    )
 }
 
 @Test func coordinatorStatusLabelAndBotFilteringHelpers() {
@@ -634,26 +785,51 @@ private func mkSchedule(
     #expect(!Channels.isCoordinatorPresetSelected(opusPreset, activeModel: "claude-opus-5-5"))
 }
 
-@Test func groupDeskSessionsScopesBucketsSortingAndExclusions() {
+@Test func liveSessionsByChannelGroupsSortsAndExcludes() throws {
     let state = ChannelsState(
         workspaces: [
             "/w/repo": WorkspaceChannels(channels: [Channel(id: "ch_bugs", name: "bugs", createdAt: 1)])
+        ],
+        bindings: [
+            "name:s-moved": ThreadBinding(workspace: "/w/repo", channelId: "ch_bugs", pinned: true, updatedAt: 10),
+            "name:s-deleted": ThreadBinding(workspace: "/w/repo", channelId: "ch_gone", updatedAt: 10),
         ]
     )
 
-    let waitOld = mkSession(name: "w-old", created: 1, title: "Old wait", updatedAt: 10_000, state: .waiting, channelId: "ch_bugs")
-    let waitTieB = mkSession(name: "w-b", created: 1, title: "Wait B", updatedAt: 20_000, state: .waiting, channelId: "general")
-    let waitTieA = mkSession(name: "w-a", created: 1, title: "Wait A", updatedAt: 20_000, state: .waiting, channelId: "ch_bugs")
-
-    let workOld = mkSession(name: "wk-old", created: 1, title: "Work old", updatedAt: 90_000, state: .working, channelId: "ch_bugs")
-    let workNew = mkSession(name: "wk-new", created: 3, title: "Work new", updatedAt: 10_000, state: .working, channelId: "general")
-    let workTieA = mkSession(name: "wk-a", created: 2, title: "Work A", updatedAt: 40_000, state: .working, channelId: "ch_bugs")
-    let workTieB = mkSession(name: "wk-b", created: 2, title: "Work B", updatedAt: 50_000, state: .working, channelId: "ch_bugs")
-
-    let readyUnreadOld = mkSession(name: "r-unread-old", created: 1, title: "Unread old", updatedAt: 10_000, state: .done, unread: true, channelId: "general")
-    let readyUnreadNew = mkSession(name: "r-unread-new", created: 1, title: "Unread new", updatedAt: 60_000, state: .unknown, unread: true, channelId: "ch_bugs")
-    let readyReadNew = mkSession(name: "r-read-new", created: 1, title: "Read new", updatedAt: 90_000, state: .done, unread: false, channelId: "ch_bugs")
-    let readyReadOld = mkSession(name: "r-read-old", created: 1, title: "   ", updatedAt: 20_000, state: .done, unread: nil, channelId: "general")
+    let moved = mkSession(
+        name: "s-moved",
+        created: 50,
+        title: "  Fix login  ",
+        updatedAt: 90_000,
+        state: .working,
+        channelId: "general"
+    )
+    let worktree = mkSession(
+        name: "s-wt",
+        created: 20,
+        dir: "/w/repo/.claude/worktrees/wt1",
+        title: "Worktree fix",
+        updatedAt: 25_000,
+        state: .done,
+        workspaceDir: "/w/repo",
+        channelId: "ch_bugs",
+        pinned: false
+    )
+    let deletedBinding = mkSession(
+        name: "s-deleted",
+        created: 40,
+        title: "Orphaned channel",
+        state: .done,
+        stateSince: 45_000
+    )
+    let emptyTitle = mkSession(
+        name: "s-empty-title",
+        created: 60,
+        title: "   ",
+        state: .unknown,
+        channelId: "ch_missing",
+        pinned: true
+    )
 
     let coord = mkSession(
         name: "coord-111111111111-ch_bugs",
@@ -665,25 +841,180 @@ private func mkSchedule(
     let assistant = mkSession(name: "assistant", created: 1, dir: "/w/repo", state: .waiting, assistant: true)
     let otherRepo = mkSession(name: "other", created: 1, dir: "/w/other", state: .waiting)
 
-    let allSessions = [
-        waitTieB, waitOld, waitTieA,
-        workOld, workTieB, workNew, workTieA,
-        readyReadOld, readyUnreadOld, readyReadNew, readyUnreadNew,
-        coord, assistant, otherRepo,
-    ]
+    let grouped = Channels.liveSessionsByChannel(
+        [worktree, deletedBinding, moved, emptyTitle, coord, assistant, otherRepo],
+        state: state,
+        workspace: "/w/repo/"
+    )
+    #expect(Set(grouped.keys) == ["ch_bugs", "general"])
 
-    let allGroups = Channels.groupDeskSessions(allSessions, state: state, workspace: "/w/repo/", scope: .all, activeChannelId: "ch_bugs")
-    #expect(allGroups.total == 11)
-    #expect(allGroups.needsYou.map(\.id) == ["w-old", "w-a", "w-b"])
-    #expect(allGroups.working.map(\.id) == ["wk-new", "wk-a", "wk-b", "wk-old"])
-    #expect(allGroups.ready.map(\.id) == ["r-unread-new", "r-unread-old", "r-read-new", "r-read-old"])
-    #expect(allGroups.ready.last?.title == "r-read-old")
+    let bugs = try #require(grouped["ch_bugs"])
+    #expect(bugs == [
+        ChannelLiveSession(
+            session: moved,
+            channelId: "ch_bugs",
+            pinned: true,
+            title: "Fix login",
+            createdAt: 50_000,
+            updatedAt: 90_000
+        ),
+        ChannelLiveSession(
+            session: worktree,
+            channelId: "ch_bugs",
+            pinned: false,
+            title: "Worktree fix",
+            createdAt: 20_000,
+            updatedAt: 25_000
+        ),
+    ])
 
-    let bugsGroups = Channels.groupDeskSessions(allSessions, state: state, workspace: "/w/repo", scope: .channel, activeChannelId: "ch_bugs")
-    #expect(bugsGroups.total == 7)
-    #expect(bugsGroups.needsYou.map(\.id) == ["w-old", "w-a"])
-    #expect(bugsGroups.working.map(\.id) == ["wk-a", "wk-b", "wk-old"])
-    #expect(bugsGroups.ready.map(\.id) == ["r-unread-new", "r-read-new"])
+    let general = try #require(grouped["general"])
+    #expect(general == [
+        ChannelLiveSession(
+            session: emptyTitle,
+            channelId: "general",
+            pinned: true,
+            title: "s-empty-title",
+            createdAt: 60_000,
+            updatedAt: 60_000
+        ),
+        ChannelLiveSession(
+            session: deletedBinding,
+            channelId: "general",
+            pinned: false,
+            title: "Orphaned channel",
+            createdAt: 40_000,
+            updatedAt: 45_000
+        ),
+    ])
+
+    // Ordering within a channel: waiting oldest-activity-first (tie-break name), then non-waiting newest-created-first (tie-break name) regardless of state/unread.
+    let wOld = mkSession(name: "w-old", created: 5, updatedAt: 10_000, state: .waiting)
+    let wTieB = mkSession(name: "w-b", created: 1, updatedAt: 20_000, state: .waiting)
+    let wTieA = mkSession(name: "w-a", created: 9, updatedAt: 20_000, state: .waiting)
+    let doneNewest = mkSession(name: "d-new", created: 400, updatedAt: 400_000, state: .done, unread: false)
+    let workingMid = mkSession(name: "r-mid", created: 300, updatedAt: 999_000, state: .working, unread: false)
+    let unreadTieB = mkSession(name: "u-b", created: 200, updatedAt: 999_999, state: .done, unread: true)
+    let unreadTieA = mkSession(name: "u-a", created: 200, updatedAt: 201_000, state: .working, unread: true)
+    let unknownOldest = mkSession(name: "z-old", created: 100, updatedAt: 900_000, state: .unknown, unread: true)
+
+    let ordered = Channels.liveSessionsByChannel(
+        [unknownOldest, unreadTieB, wTieB, workingMid, wOld, doneNewest, unreadTieA, wTieA],
+        state: nil,
+        workspace: "/w/repo"
+    )
+    #expect(ordered["general"]?.map(\.id) == [
+        "w-old",
+        "w-a",
+        "w-b",
+        "d-new",
+        "r-mid",
+        "u-a",
+        "u-b",
+        "z-old",
+    ])
+}
+
+@Test func waitingSummaryFallsBackCleanly() {
+    let permPrompt = Prompt(
+        kind: .permission,
+        at: 1,
+        answerable: true,
+        tool: "Bash",
+        summary: "  Ran `bun test`  ",
+        options: ["Yes", "No"],
+        questions: nil
+    )
+    #expect(
+        Channels.waitingSummary(mkSession(state: .waiting, prompt: permPrompt, note: Note(status: .question, text: "Old note", at: 1)))
+            == "Ran `bun test`"
+    )
+
+    let questionPrompt = Prompt(
+        kind: .question,
+        at: 1,
+        answerable: true,
+        tool: nil,
+        summary: "Fallback summary",
+        options: nil,
+        questions: [Question(question: "  Which branch?  ", multiSelect: false, options: [])]
+    )
+    #expect(
+        Channels.waitingSummary(mkSession(state: .waiting, prompt: questionPrompt, note: Note(status: .question, text: "Old note", at: 1)))
+            == "Which branch?"
+    )
+
+    let trustWithFolder = Prompt(
+        kind: .trust,
+        at: 1,
+        answerable: true,
+        tool: nil,
+        summary: nil,
+        options: ["Yes", "No"],
+        questions: nil,
+        folder: " /Users/max/blimp/ "
+    )
+    #expect(Channels.waitingSummary(mkSession(state: .waiting, prompt: trustWithFolder)) == "Trust blimp?")
+
+    let trustNoFolder = Prompt(
+        kind: .trust,
+        at: 1,
+        answerable: true,
+        tool: nil,
+        summary: "Should not win over trust",
+        options: ["Yes", "No"],
+        questions: nil,
+        folder: "   "
+    )
+    #expect(
+        Channels.waitingSummary(mkSession(state: .waiting, prompt: trustNoFolder, note: Note(status: .question, text: "Old note", at: 1)))
+            == "Trust folder?"
+    )
+
+    let otherWithSummary = Prompt(
+        kind: .other,
+        at: 1,
+        answerable: false,
+        tool: nil,
+        summary: "  Approve deployment plan  ",
+        options: nil,
+        questions: nil
+    )
+    #expect(
+        Channels.waitingSummary(mkSession(state: .waiting, prompt: otherWithSummary, note: Note(status: .question, text: "Old note", at: 1)))
+            == "Approve deployment plan"
+    )
+
+    let blankQuestionWithSummary = Prompt(
+        kind: .question,
+        at: 1,
+        answerable: true,
+        tool: nil,
+        summary: "  Pick target env  ",
+        options: nil,
+        questions: [Question(question: "   ", multiSelect: false, options: [])]
+    )
+    #expect(Channels.waitingSummary(mkSession(state: .waiting, prompt: blankQuestionWithSummary)) == "Pick target env")
+
+    let blankSummary = Prompt(
+        kind: .permission,
+        at: 1,
+        answerable: true,
+        tool: "Bash",
+        summary: "  \n ",
+        options: ["Yes"],
+        questions: nil
+    )
+    #expect(
+        Channels.waitingSummary(mkSession(state: .waiting, prompt: blankSummary, note: Note(status: .question, text: "  Ship release?  ", at: 1)))
+            == "Ship release?"
+    )
+
+    #expect(
+        Channels.waitingSummary(mkSession(state: .waiting, prompt: blankSummary, note: Note(status: .question, text: "   ", at: 1)))
+            == "Waiting for answer"
+    )
+    #expect(Channels.waitingSummary(mkSession(state: .waiting)) == "Waiting for answer")
 }
 
 @Test func buildChannelLinkTargetsMapsLiveAliasesArchivedAndLivePrecedence() {
