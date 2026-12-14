@@ -596,6 +596,40 @@ function makeAgyFixture(agyDir: string, rows: { id: string; title?: string; stat
 }
 
 describe("live Antigravity sessions, harness/pill, and markers", () => {
+  test("a Claude child already on disk recovers only the conversation streamed by this agy process", async () => {
+    const home = mkdtempSync(join(tmpdir(), "blimp-agy-child-"));
+    try {
+      const agy = join(home, "antigravity");
+      const status = join(home, "status");
+      const root = "11111111-0000-0000-0000-000000000001";
+      const other = "22222222-0000-0000-0000-000000000002";
+      makeAgyFixture(agy, [
+        { id: root, dir: home, title: "Original", status: "CASCADE_RUN_STATUS_IDLE", model: "gemini-4-neon-high" },
+        { id: other, dir: home, title: "Another chat", status: "CASCADE_RUN_STATUS_RUNNING", model: "gemini-4-neon-high" },
+      ]);
+      mkdirSync(join(agy, "log"));
+      const stream = (id: string) => `I1214 20:26:37.876163    1051 conversation_manager.go:1811] Streaming conversation ${id}`;
+      writeFileSync(join(agy, "log", "cli-20261214_202635.log"), logText(agyLog.start(71), stream(other), stream(root), "noise\n".repeat(90000), "quoted " + stream(other)));
+      mkdirSync(join(home, "projects", "app"), { recursive: true });
+      writeFileSync(join(home, "projects", "app", "glm.jsonl"), "{}");
+      mkdirSync(status);
+      const file = join(status, "neon.json");
+      writeFileSync(file, JSON.stringify({ sessionId: "glm", state: "working", at: 20000, event: "PostToolUse" }));
+      const { listSessions } = await import("../src/sessions");
+      const read = (pid: number) => listSessions(home, `  name=neon\tpid=${pid}\tclients=1\tcreated=10\tcwd=${home}\tcmd=agy`,
+        status, join(home, "session-kinds.json"), {}, { since: 0, seen: {} }, {}, true, false, {}, {}, agy, join(home, "session-conversations.json"))[0];
+      expect(read(71)).toMatchObject({ sessionId: root, state: "done", title: "Original", model: "gemini-4-neon-high" });
+      // Without a matching process or saved resume ID, don't attach another session's history.
+      expect(read(72).sessionId).toBe("glm");
+      writeFileSync(join(home, "session-conversations.json"), JSON.stringify({ neon: other }));
+      expect(read(72)).toMatchObject({ sessionId: other, state: "working" });
+      writeFileSync(file, JSON.stringify({ sessionId: "just-started", state: "working", at: 30000, event: "UserPromptSubmit" }));
+      expect(read(71).sessionId).toBe("just-started");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("Antigravity sessions populate sessionId from fresh hook or session-conversations.json, title, model, updatedAt, pill, and DB state fallback", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-sess-")));
     try {

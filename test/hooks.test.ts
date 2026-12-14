@@ -648,6 +648,28 @@ describe("Codex hooks", () => {
 });
 
 describe("Antigravity subagent hooks", () => {
+  test("Claude and Codex children sharing a Neon terminal cannot replace its status", () => {
+    const home = mkdtempSync(join(tmp, "nested-"));
+    const status = join(home, "status");
+    writeFileSync(join(home, "session-kinds.json"), JSON.stringify({ direct: "antigravity", custom: "neon", normal: "claude" }));
+    writeFileSync(join(home, "kinds.json"), JSON.stringify({ kinds: [{ id: "neon", label: "Neon", command: ["agy"] }] }));
+    const child = JSON.stringify({ hook_event_name: "PostToolUse", session_id: "glm", transcript_path: "/home/.claude/projects/app/glm.jsonl" });
+    for (const name of ["direct", "custom"]) {
+      const file = join(status, name + ".json");
+      writeHookStatus(child, name, status);
+      expect(existsSync(file)).toBe(false);
+      writeHookStatus(JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "parent" }), name, status);
+      const before = readFileSync(file, "utf8");
+      writeHookStatus(child, name, status);
+      writeHookStatus(JSON.stringify({ hook_event_name: "Stop", session_id: "codex" }), name, status, true);
+      expect(readFileSync(file, "utf8")).toBe(before);
+      writeHookStatus(JSON.stringify({ hook_event_name: "Stop", session_id: "new-parent" }), name, status);
+      expect(JSON.parse(readFileSync(file, "utf8")).sessionId).toBe("new-parent");
+    }
+    writeHookStatus(child, "normal", status);
+    expect(JSON.parse(readFileSync(join(status, "normal.json"), "utf8")).sessionId).toBe("glm");
+  });
+
   test("ignores Antigravity subagent hooks without altering parent status, while top-level Antigravity and Claude hooks still write", () => {
     const statusDir = join(tmp, "agy-sub-status");
     const agyDir = join(tmp, "agy-sub-db");

@@ -14,7 +14,7 @@ import { antigravityDir, antigravityRootId } from "./antigravity";
 import { codexAutoApproves, codexDir } from "./codex";
 import { codexPromptFromHook } from "./codexprompt";
 import { promptFromHook } from "./prompt";
-import { blimpDir, claudeDir, isSafeName } from "./sessions";
+import { blimpDir, claudeDir, isSafeName, startedAsAntigravity } from "./sessions";
 import {
   ACTIVE_WINDOW_MS,
   extractEditedPaths,
@@ -206,6 +206,10 @@ export function writeHookStatus(
   // Codex has no Notification event or question tool to tell apart.
   if (!codex && ev.hook_event_name === "Notification" && !WAITING_NOTIFICATIONS.includes(ev.notification_type)) return;
   if (!codex && ev.hook_event_name === "PreToolUse" && ev.tool_name !== MATCHERS.PreToolUse) return;
+  // Claude (including GLM) and Codex launched inside agy inherit its ZMX_SESSION.
+  // Claude names its transcript after the session, agy uses transcript.jsonl.
+  const claude = typeof ev.transcript_path === "string" && ev.transcript_path.endsWith("/" + ev.session_id + ".jsonl");
+  if ((codex || claude) && startedAsAntigravity(session, dirname(statusDir))) return;
   // Antigravity subagents share ZMX_SESSION with their parent; ignore their hooks so they don't hijack sessionId or state.
   if (!codex && typeof ev.session_id === "string" && ev.session_id && antigravityRootId(ev.session_id, agyDir) !== ev.session_id) return;
   mkdirSync(statusDir, { recursive: true, mode: 0o700 });

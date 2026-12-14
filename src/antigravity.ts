@@ -23,6 +23,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { scanJsonlTail } from "./chat";
 import { blimpDir } from "./sessions";
 
 export type AntigravitySummary = {
@@ -517,6 +518,26 @@ export function antigravityLogFile(pid: number, createdSec: number, dir = antigr
   if (logFiles.size >= LOG_CACHE_MAX) logFiles.delete(logFiles.keys().next().value!);
   logFiles.set(key, { file: found, at: now });
   return found;
+}
+
+// A nested agent's hook may have displaced agy's ID. Read the last stream opened
+// by this process. It can be much farther back than the pending prompt.
+const streams = new Map<string, { size: number; mtimeMs: number; id?: string }>();
+
+export function antigravityStreamId(pid: number, createdSec: number, dir: string): string | undefined {
+  const file = antigravityLogFile(pid, createdSec, dir);
+  if (!file) return;
+  try {
+    const { size, mtimeMs } = statSync(file);
+    const known = streams.get(file);
+    if (known && known.size === size && known.mtimeMs === mtimeMs) return known.id;
+    const id = scanJsonlTail(file, size, (line) => GLOG.exec(line)?.[1].match(/^Streaming conversation ([\w-]+)$/)?.[1]);
+    if (streams.size >= LOG_CACHE_MAX) streams.delete(streams.keys().next().value!);
+    streams.set(file, { size, mtimeMs, id });
+    return id;
+  } catch {
+    return;
+  }
 }
 
 // The session list is rebuilt every second: a log is read again only when it changed, and then only its tail.
