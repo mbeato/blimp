@@ -3,6 +3,7 @@
 // harness configs via integrations/sync.ts, and never prints bearer tokens, header values, or env values.
 
 import { type IntegrationTestResult, testIntegration } from "./bridge";
+import { finishOAuthFlow, runLoopbackOAuth, startOAuthFlow } from "./oauth";
 import { checkIntegrationId, getIntegration, type IntegrationInput, type IntegrationView, listIntegrations, removeIntegration, saveIntegration, toggleIntegration, validateUrl } from "./store";
 import { syncIntegrations } from "./sync";
 
@@ -14,6 +15,9 @@ export type IntegrationCliOptions = {
   sync?: (opts?: { browser?: boolean; home?: string; file?: string }) => void;
   out?: (s: string) => void;
   err?: (s: string) => void;
+  fetchFn?: typeof fetch;
+  now?: () => number;
+  onAuthorizeUrl?: (url: string, redirectUri: string) => void;
 };
 
 const PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -26,6 +30,12 @@ const VALUE_FLAGS = new Set([
   "--header-stdin",
   "--bearer",
   "--remove-header",
+  "--oauth-client-id",
+  "--oauth-client-secret",
+  "--oauth-scope",
+  "--oauth-redirect-uri",
+  "--oauth-auth-url",
+  "--oauth-token-url",
   "--command",
   "--arg",
   "--env",
@@ -36,6 +46,8 @@ const VALUE_FLAGS = new Set([
 const BOOL_FLAGS = new Set([
   "--bearer-stdin",
   "--clear-bearer",
+  "--oauth-client-secret-stdin",
+  "--clear-oauth",
   "--clear-args",
   "--enabled",
   "--disabled",
@@ -43,37 +55,63 @@ const BOOL_FLAGS = new Set([
   "--json",
 ]);
 
+const AUTH_VALUE_FLAGS = new Set(["--redirect-uri", "--scope", "--finish", "--state", "--timeout"]);
+const AUTH_BOOL_FLAGS = new Set(["--start", "--finish-stdin", "--test", "--json"]);
+
 const HELP = `usage: blimpd integration <command> [options]
        blimpd integrations [--json]
 
 commands:
   list [--json]
   set <id> [options] [--enabled|--disabled] [--test] [--json]
+  auth <id> [--start | --finish <url-or-code> | --finish-stdin] [options]
   enable <id> [--json]
   disable <id> [--json]
   test <id> [--json]
   remove <id> [--json]
 
 http options (for set):
-  --url <url>               MCP Streamable HTTP endpoint (https:// or localhost http://)
-  --bearer <token>          Authorization: Bearer token
-  --bearer-stdin            read Bearer token from stdin
-  --clear-bearer            remove stored Bearer token
-  --header <NAME=VALUE>     set a custom HTTP header (repeatable)
-  --header-stdin <NAME>     read a custom HTTP header value from stdin
-  --remove-header <NAME>    remove a custom HTTP header (repeatable)
+  --url <url>                      MCP Streamable HTTP endpoint (https:// or localhost http://)
+  --bearer <token>                 Authorization: Bearer token
+  --bearer-stdin                   read Bearer token from stdin
+  --clear-bearer                   remove stored Bearer token
+  --header <NAME=VALUE>            set a custom HTTP header (repeatable)
+  --header-stdin <NAME>            read a custom HTTP header value from stdin
+  --remove-header <NAME>           remove a custom HTTP header (repeatable)
+  --oauth-client-id <id>           OAuth 2.1 client ID
+  --oauth-client-secret <secret>   OAuth 2.1 client secret
+  --oauth-client-secret-stdin      read OAuth 2.1 client secret from stdin
+  --oauth-scope <scope>            OAuth scope (repeatable, or space/comma-separated)
+  --oauth-redirect-uri <url>       OAuth redirect URI override
+  --oauth-auth-url <url>           OAuth authorization endpoint override
+  --oauth-token-url <url>          OAuth token endpoint override
+  --clear-oauth                    remove stored OAuth configuration and tokens
+
+oauth options (for auth):
+  --start                          start PKCE flow and print authorize URL without listening
+  --finish <url-or-code>           complete started flow from callback URL or code
+  --finish-stdin                   read callback URL or code from stdin
+  --state <state>                  expected OAuth state (optional with raw code)
+  --redirect-uri <url>             redirect URI override
+  --scope <scope>                  OAuth scope override (repeatable)
+  --timeout <sec>                  loopback callback timeout in seconds (default 300)
+  --test                           run live MCP test after authorizing
+  --json                           machine-readable JSON output
 
 stdio options (for set):
-  --command <cmd>           executable to run
-  --arg <val>               command argument (repeatable; replaces existing args)
-  --clear-args              clear existing args
-  --env <NAME=VALUE>        set a private env var (repeatable)
-  --env-stdin <NAME>        read a private env var value from stdin
-  --remove-env <NAME>       remove a private env var (repeatable)
+  --command <cmd>                  executable to run
+  --arg <val>                      command argument (repeatable; replaces existing args)
+  --clear-args                     clear existing args
+  --env <NAME=VALUE>               set a private env var (repeatable)
+  --env-stdin <NAME>               read a private env var value from stdin
+  --remove-env <NAME>              remove a private env var (repeatable)
 
 examples:
   printf '%s\\n' "$TOKEN" | blimpd integration set linear --url https://mcp.linear.app/mcp --bearer-stdin --test
-  printf '%s\\n' "$KEY" | blimpd integration set api --url https://mcp.example.com/mcp --header-stdin x-api-key
+  printf '%s\\n' "$SECRET" | blimpd integration set slack --url https://mcp.slack.com/mcp --oauth-client-id 123.456 --oauth-client-secret-stdin
+  blimpd integration auth slack --test
+  blimpd integration auth slack --start
+  printf '%s\\n' "$CALLBACK_URL" | blimpd integration auth slack --finish-stdin --test
   blimpd integration set fs --command npx --arg -y --arg @modelcontextprotocol/server-filesystem --arg /tmp
   blimpd integrations --json
   blimpd integration test linear
@@ -88,6 +126,11 @@ function formatView(view: IntegrationView): string {
   if (view.kind === "http") {
     target = view.url;
     if (view.hasBearerToken) meta.push("bearer");
+    if (view.oauth) {
+      if (!view.oauth.authorized) meta.push("oauth: needs auth");
+      else if (view.oauth.expiresAt !== undefined && view.oauth.expiresAt <= Date.now()) meta.push("oauth: expired");
+      else meta.push("oauth: authorized");
+    }
     if (view.headerNames.length) meta.push(`headers: ${view.headerNames.join(", ")}`);
   } else {
     target = [view.command, ...view.args].map(formatArg).join(" ");
@@ -228,8 +271,62 @@ export function runIntegrations(args: string[], opts?: IntegrationCliOptions): n
   return runList(args, opts, "usage: blimpd integrations [--json]");
 }
 
-async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<number> {
+function splitScopeTokens(raw: string, flag: string): string[] | { error: string } {
+  if (/[\0\r\n]/.test(raw)) return { error: `blimpd: invalid value for ${flag}` };
+  const parts = raw
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return { error: `blimpd integration: ${flag} cannot be empty` };
+  return parts;
+}
+
+async function finishSyncAndTest(
+  view: IntegrationView,
+  action: "saved" | "authorized",
+  runTest: boolean,
+  json: boolean,
+  opts?: IntegrationCliOptions,
+): Promise<number> {
   const out = opts?.out ?? console.log;
+  const err = opts?.err ?? console.error;
+  const syncErr = runSync(opts?.sync ?? syncIntegrations, opts, action, view.id);
+  if (syncErr) {
+    err(syncErr);
+    return 1;
+  }
+
+  if (!runTest) {
+    if (json) {
+      out(JSON.stringify(view, null, 2));
+    } else {
+      out(`${action} ${formatView(view)}`);
+      out("synced harness configs (new sessions pick it up automatically)");
+    }
+    return 0;
+  }
+
+  let result: IntegrationTestResult;
+  try {
+    result = await (opts?.test ?? ((id, file) => testIntegration(id, file)))(view.id, opts?.file);
+  } catch (e) {
+    result = { ok: false, error: (e as Error).message };
+  }
+
+  if (json) {
+    out(JSON.stringify({ integration: view, test: result }, null, 2));
+    return result.ok ? 0 : 1;
+  }
+  out(`${action} ${formatView(view)}`);
+  if (result.ok) {
+    out(formatTestOk(view.id, result));
+    return 0;
+  }
+  err(`blimpd: test failed for ${view.id}: ${result.error}`);
+  return 1;
+}
+
+async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<number> {
   const err = opts?.err ?? console.error;
   const fail = (msg: string) => {
     err(msg);
@@ -254,6 +351,16 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
   let bearerStdin = false;
   let clearBearer = false;
   const removeHeaders = new Set<string>();
+
+  let oauthClientId: string | undefined;
+  let oauthClientSecret: string | undefined;
+  let oauthClientSecretStdin = false;
+  const oauthScopes: string[] = [];
+  let hasOAuthScopes = false;
+  let oauthRedirectUri: string | undefined;
+  let oauthAuthUrl: string | undefined;
+  let oauthTokenUrl: string | undefined;
+  let clearOAuth = false;
 
   let command: string | undefined;
   const argsList: string[] = [];
@@ -287,7 +394,14 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
       if (i + 1 >= flagArgs.length) return fail(`blimpd integration: missing value for ${flag}`);
       val = flagArgs[++i];
       if (
-        (flag === "--header-stdin" || flag === "--remove-header" || flag === "--env-stdin" || flag === "--remove-env") &&
+        (flag === "--header-stdin" ||
+          flag === "--remove-header" ||
+          flag === "--env-stdin" ||
+          flag === "--remove-env" ||
+          flag === "--oauth-scope" ||
+          flag === "--oauth-redirect-uri" ||
+          flag === "--oauth-auth-url" ||
+          flag === "--oauth-token-url") &&
         (VALUE_FLAGS.has(val) || BOOL_FLAGS.has(val))
       ) {
         return fail(`blimpd integration: missing value for ${flag}`);
@@ -331,6 +445,40 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
         removeHeaders.add(name);
         break;
       }
+      case "--oauth-client-id":
+        if (oauthClientId !== undefined) return fail("blimpd integration: duplicate --oauth-client-id");
+        oauthClientId = val!;
+        break;
+      case "--oauth-client-secret":
+        if (oauthClientSecret !== undefined) return fail("blimpd integration: duplicate --oauth-client-secret");
+        oauthClientSecret = val!;
+        break;
+      case "--oauth-client-secret-stdin":
+        oauthClientSecretStdin = true;
+        stdinFlags++;
+        break;
+      case "--oauth-scope": {
+        const parts = splitScopeTokens(val!, "--oauth-scope");
+        if (!Array.isArray(parts)) return fail(parts.error);
+        hasOAuthScopes = true;
+        oauthScopes.push(...parts);
+        break;
+      }
+      case "--oauth-redirect-uri":
+        if (oauthRedirectUri !== undefined) return fail("blimpd integration: duplicate --oauth-redirect-uri");
+        oauthRedirectUri = val!;
+        break;
+      case "--oauth-auth-url":
+        if (oauthAuthUrl !== undefined) return fail("blimpd integration: duplicate --oauth-auth-url");
+        oauthAuthUrl = val!;
+        break;
+      case "--oauth-token-url":
+        if (oauthTokenUrl !== undefined) return fail("blimpd integration: duplicate --oauth-token-url");
+        oauthTokenUrl = val!;
+        break;
+      case "--clear-oauth":
+        clearOAuth = true;
+        break;
       case "--command":
         if (command !== undefined) return fail("blimpd integration: duplicate --command");
         command = val!;
@@ -381,9 +529,36 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
 
   const bearerOps = (bearer !== undefined ? 1 : 0) + (bearerStdin ? 1 : 0) + (clearBearer ? 1 : 0);
   if (bearerOps > 1) return fail("blimpd integration: pass at most one of --bearer, --bearer-stdin, --clear-bearer");
-  if (stdinFlags > 1) return fail("blimpd integration: at most one stdin flag (--bearer-stdin, --header-stdin, --env-stdin) is allowed");
+  if (oauthClientSecret !== undefined && oauthClientSecretStdin) {
+    return fail("blimpd integration: pass at most one of --oauth-client-secret, --oauth-client-secret-stdin");
+  }
+  const hasOAuthSetFlag =
+    oauthClientId !== undefined ||
+    oauthClientSecret !== undefined ||
+    oauthClientSecretStdin ||
+    hasOAuthScopes ||
+    oauthRedirectUri !== undefined ||
+    oauthAuthUrl !== undefined ||
+    oauthTokenUrl !== undefined;
+  if (clearOAuth && hasOAuthSetFlag) {
+    return fail("blimpd integration: cannot combine --clear-oauth with other --oauth-* flags");
+  }
+  if (stdinFlags > 1) {
+    return fail(
+      "blimpd integration: at most one stdin flag (--bearer-stdin, --header-stdin, --env-stdin, --oauth-client-secret-stdin) is allowed",
+    );
+  }
 
-  const hasHttpFlag = url !== undefined || headers.size > 0 || headerStdin !== undefined || bearer !== undefined || bearerStdin || clearBearer || removeHeaders.size > 0;
+  const hasHttpFlag =
+    url !== undefined ||
+    headers.size > 0 ||
+    headerStdin !== undefined ||
+    bearer !== undefined ||
+    bearerStdin ||
+    clearBearer ||
+    removeHeaders.size > 0 ||
+    hasOAuthSetFlag ||
+    clearOAuth;
   const hasStdioFlag = command !== undefined || hasArgs || clearArgs || env.size > 0 || envStdin !== undefined || removeEnv.size > 0;
   if (hasHttpFlag && hasStdioFlag) return fail("blimpd integration: cannot mix HTTP and stdio options");
 
@@ -403,6 +578,31 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
     if (!bearer.trim()) return fail("blimpd integration: --bearer cannot be empty (use --clear-bearer to remove it)");
     if (/[\0\r\n]/.test(bearer)) return fail("blimpd: bearerToken must be a single-line string");
   }
+  if (oauthClientId !== undefined) {
+    if (!oauthClientId.trim()) return fail("blimpd integration: --oauth-client-id cannot be empty");
+    if (/[\0\r\n]/.test(oauthClientId)) return fail("blimpd: oauth.clientId must be a single-line string");
+  }
+  if (oauthClientSecret !== undefined) {
+    if (!oauthClientSecret.trim()) return fail("blimpd integration: --oauth-client-secret cannot be empty");
+    if (/[\0\r\n]/.test(oauthClientSecret)) return fail("blimpd: oauth.clientSecret must be a single-line string");
+  }
+  for (const [label, rawUrl] of [
+    ["--oauth-redirect-uri", oauthRedirectUri],
+    ["--oauth-auth-url", oauthAuthUrl],
+    ["--oauth-token-url", oauthTokenUrl],
+  ] as const) {
+    if (rawUrl !== undefined) {
+      try {
+        validateUrl(rawUrl);
+      } catch (e) {
+        return fail(`blimpd: ${label}: ${(e as Error).message}`);
+      }
+    }
+  }
+  if (oauthRedirectUri !== undefined) oauthRedirectUri = oauthRedirectUri.trim();
+  if (oauthAuthUrl !== undefined) oauthAuthUrl = oauthAuthUrl.trim();
+  if (oauthTokenUrl !== undefined) oauthTokenUrl = oauthTokenUrl.trim();
+
   for (const [k, v] of headers) {
     if (/[\0\r\n]/.test(v)) return fail(`blimpd: invalid value for header "${k}"`);
   }
@@ -466,8 +666,11 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
       return fail(`blimpd: ${(e as Error).message}`);
     }
     const secret = raw.replace(/\r?\n$/, "");
-    if (secret === "" || (bearerStdin && !secret.trim())) return fail("blimpd integration: stdin was empty");
+    if (secret === "" || ((bearerStdin || oauthClientSecretStdin) && !secret.trim())) {
+      return fail("blimpd integration: stdin was empty");
+    }
     if (bearerStdin) bearer = secret;
+    else if (oauthClientSecretStdin) oauthClientSecret = secret;
     else if (headerStdin !== undefined) setHeaderCaseInsensitive(headers, headerStdin, secret);
     else if (envStdin !== undefined) env.set(envStdin, secret);
   }
@@ -490,6 +693,14 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
     }
   }
 
+  const hasOAuthPayload =
+    oauthClientId !== undefined ||
+    oauthClientSecret !== undefined ||
+    hasOAuthScopes ||
+    oauthRedirectUri !== undefined ||
+    oauthAuthUrl !== undefined ||
+    oauthTokenUrl !== undefined;
+
   const input: IntegrationInput =
     kind === "http"
       ? {
@@ -500,6 +711,19 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
           ...(clearBearer ? { clearBearerToken: true } : {}),
           ...(headers.size > 0 ? { headers: Object.fromEntries(headers) } : {}),
           ...(removeHeaders.size > 0 ? { removeHeaders: [...removeHeaders] } : {}),
+          ...(clearOAuth ? { clearOAuth: true } : {}),
+          ...(hasOAuthPayload
+            ? {
+                oauth: {
+                  ...(oauthClientId !== undefined ? { clientId: oauthClientId } : {}),
+                  ...(oauthClientSecret !== undefined ? { clientSecret: oauthClientSecret } : {}),
+                  ...(hasOAuthScopes ? { scopes: [...new Set(oauthScopes)] } : {}),
+                  ...(oauthRedirectUri !== undefined ? { redirectUri: oauthRedirectUri } : {}),
+                  ...(oauthAuthUrl !== undefined ? { authorizationEndpoint: oauthAuthUrl } : {}),
+                  ...(oauthTokenUrl !== undefined ? { tokenEndpoint: oauthTokenUrl } : {}),
+                },
+              }
+            : {}),
         }
       : {
           kind: "stdio",
@@ -516,37 +740,241 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
   } catch (e) {
     return fail(`blimpd: ${(e as Error).message}`);
   }
-  const syncErr = runSync(opts?.sync ?? syncIntegrations, opts, "saved", view.id);
-  if (syncErr) return fail(syncErr);
+  return await finishSyncAndTest(view, "saved", runTest, json, opts);
+}
 
-  if (!runTest) {
-    if (json) {
-      out(JSON.stringify(view, null, 2));
-    } else {
-      out(`saved ${formatView(view)}`);
-      out("synced harness configs (new sessions pick it up automatically)");
+async function runAuth(args: string[], opts?: IntegrationCliOptions): Promise<number> {
+  const out = opts?.out ?? console.log;
+  const err = opts?.err ?? console.error;
+  const fail = (msg: string) => {
+    err(msg);
+    return 1;
+  };
+
+  let rawId: string | undefined;
+  let start = false;
+  let finishVal: string | undefined;
+  let finishStdin = false;
+  let redirectUri: string | undefined;
+  const scopes: string[] = [];
+  let hasScopes = false;
+  let expectedState: string | undefined;
+  let timeoutSec: number | undefined;
+  let runTest = false;
+  let json = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const tok = args[i];
+    if (!tok.startsWith("-")) {
+      if (rawId === undefined) {
+        rawId = tok;
+        continue;
+      }
+      return fail('blimpd integration: unexpected positional argument (options must start with "-")');
     }
-    return 0;
+    const eq = tok.indexOf("=");
+    const flag = eq >= 0 ? tok.slice(0, eq) : tok;
+    let val: string | undefined;
+
+    if (eq >= 0) {
+      if (!AUTH_VALUE_FLAGS.has(flag)) {
+        return fail(AUTH_BOOL_FLAGS.has(flag) ? `blimpd integration auth: ${flag} does not take a value` : `blimpd integration auth: unknown option ${flag}`);
+      }
+      val = tok.slice(eq + 1);
+    } else if (AUTH_VALUE_FLAGS.has(flag)) {
+      if (i + 1 >= args.length) return fail(`blimpd integration auth: missing value for ${flag}`);
+      val = args[++i];
+      if (AUTH_VALUE_FLAGS.has(val) || AUTH_BOOL_FLAGS.has(val)) {
+        return fail(`blimpd integration auth: missing value for ${flag}`);
+      }
+    } else if (!AUTH_BOOL_FLAGS.has(flag)) {
+      return fail(`blimpd integration auth: unknown option ${flag}`);
+    }
+
+    switch (flag) {
+      case "--start":
+        start = true;
+        break;
+      case "--finish":
+        if (finishVal !== undefined) return fail("blimpd integration auth: duplicate --finish");
+        finishVal = val!;
+        break;
+      case "--finish-stdin":
+        finishStdin = true;
+        break;
+      case "--redirect-uri":
+        if (redirectUri !== undefined) return fail("blimpd integration auth: duplicate --redirect-uri");
+        redirectUri = val!;
+        break;
+      case "--scope": {
+        const parts = splitScopeTokens(val!, "--scope");
+        if (!Array.isArray(parts)) return fail(parts.error);
+        hasScopes = true;
+        scopes.push(...parts);
+        break;
+      }
+      case "--state":
+        if (expectedState !== undefined) return fail("blimpd integration auth: duplicate --state");
+        expectedState = val!;
+        break;
+      case "--timeout": {
+        if (timeoutSec !== undefined) return fail("blimpd integration auth: duplicate --timeout");
+        const parsed = Number(val!);
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+          return fail("blimpd integration auth: --timeout must be a positive number of seconds");
+        }
+        timeoutSec = parsed;
+        break;
+      }
+      case "--test":
+        runTest = true;
+        break;
+      case "--json":
+        json = true;
+        break;
+    }
   }
 
-  let result: IntegrationTestResult;
+  if (!rawId) {
+    return fail("usage: blimpd integration auth <id> [--start | --finish <url-or-code> | --finish-stdin] [options]");
+  }
+  let validId: string;
   try {
-    result = await (opts?.test ?? ((id, file) => testIntegration(id, file)))(view.id, opts?.file);
+    validId = checkIntegrationId(rawId);
   } catch (e) {
-    result = { ok: false, error: (e as Error).message };
+    return fail(`blimpd: ${(e as Error).message}`);
   }
 
-  if (json) {
-    out(JSON.stringify({ integration: view, test: result }, null, 2));
-    return result.ok ? 0 : 1;
+  const modeCount = (start ? 1 : 0) + (finishVal !== undefined ? 1 : 0) + (finishStdin ? 1 : 0);
+  if (modeCount > 1) {
+    return fail("blimpd integration auth: pass at most one of --start, --finish, --finish-stdin");
   }
-  out(`saved ${formatView(view)}`);
-  if (result.ok) {
-    out(formatTestOk(view.id, result));
-    return 0;
+
+  if (start) {
+    if (expectedState !== undefined) return fail("blimpd integration auth: --state cannot be used with --start");
+    if (timeoutSec !== undefined) return fail("blimpd integration auth: --timeout cannot be used with --start");
+    if (runTest) return fail("blimpd integration auth: --test cannot be used with --start");
+  } else if (finishVal !== undefined || finishStdin) {
+    if (redirectUri !== undefined) return fail("blimpd integration auth: --redirect-uri cannot be used with --finish or --finish-stdin");
+    if (hasScopes) return fail("blimpd integration auth: --scope cannot be used with --finish or --finish-stdin");
+    if (timeoutSec !== undefined) return fail("blimpd integration auth: --timeout cannot be used with --finish or --finish-stdin");
+  } else {
+    if (expectedState !== undefined) return fail("blimpd integration auth: --state can only be used with --finish or --finish-stdin");
   }
-  err(`blimpd: test failed for ${view.id}: ${result.error}`);
-  return 1;
+
+  if (redirectUri !== undefined) {
+    try {
+      redirectUri = validateUrl(redirectUri);
+    } catch (e) {
+      return fail(`blimpd: ${(e as Error).message}`);
+    }
+    if (!start) {
+      const u = new URL(redirectUri);
+      const host = u.hostname.toLowerCase();
+      if (u.protocol !== "http:" || (host !== "127.0.0.1" && host !== "localhost")) {
+        return fail("blimpd integration auth: loopback --redirect-uri must use http://127.0.0.1 or http://localhost");
+      }
+    }
+  }
+  if (finishVal !== undefined) {
+    if (!finishVal.trim()) return fail("blimpd integration auth: --finish cannot be empty");
+    if (/[\0\r\n]/.test(finishVal)) return fail("blimpd integration auth: callback value contains invalid characters");
+  }
+  if (expectedState !== undefined) {
+    if (!expectedState.trim() || /[\0\r\n]/.test(expectedState)) {
+      return fail("blimpd integration auth: invalid --state value");
+    }
+    expectedState = expectedState.trim();
+  }
+
+  let existing: ReturnType<typeof getIntegration>;
+  try {
+    existing = getIntegration(validId, opts?.file);
+  } catch (e) {
+    return fail(`blimpd: ${(e as Error).message}`);
+  }
+  if (!existing) return fail(`blimpd: no integration named ${validId}`);
+  if (existing.kind !== "http") return fail(`blimpd: integration "${validId}" is not an http integration`);
+
+  const scopeList = hasScopes ? [...new Set(scopes)] : undefined;
+
+  if (start) {
+    try {
+      const started = await startOAuthFlow(validId, {
+        file: opts?.file,
+        redirectUri,
+        scopes: scopeList,
+        fetchFn: opts?.fetchFn,
+        now: opts?.now,
+      });
+      if (json) {
+        out(
+          JSON.stringify(
+            {
+              authorizeUrl: started.authorizeUrl,
+              redirectUri: started.redirectUri,
+              scopes: started.scopes,
+              expiresAt: started.expiresAt,
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        out(`open this URL to authorize ${validId}:\n${started.authorizeUrl}`);
+        out(`after authorizing, finish with:\n  printf '%s\\n' '<callback-url-or-code>' | blimpd integration auth ${validId} --finish-stdin`);
+      }
+      return 0;
+    } catch (e) {
+      return fail(`blimpd: ${(e as Error).message}`);
+    }
+  }
+
+  let view: IntegrationView;
+  if (finishVal !== undefined || finishStdin) {
+    let callbackInput = finishVal;
+    if (finishStdin) {
+      let raw: string;
+      try {
+        raw = await (opts?.readStdin ?? (() => Bun.stdin.text()))();
+      } catch (e) {
+        return fail(`blimpd: ${(e as Error).message}`);
+      }
+      const trimmed = raw.replace(/\r?\n$/, "");
+      if (!trimmed.trim()) return fail("blimpd integration auth: stdin was empty");
+      callbackInput = trimmed;
+    }
+    try {
+      view = await finishOAuthFlow(validId, callbackInput!, {
+        file: opts?.file,
+        expectedState,
+        fetchFn: opts?.fetchFn,
+        now: opts?.now,
+      });
+    } catch (e) {
+      return fail(`blimpd: ${(e as Error).message}`);
+    }
+  } else {
+    try {
+      view = await runLoopbackOAuth(validId, {
+        file: opts?.file,
+        redirectUri,
+        scopes: scopeList,
+        timeoutMs: timeoutSec !== undefined ? Math.round(timeoutSec * 1000) : undefined,
+        fetchFn: opts?.fetchFn,
+        now: opts?.now,
+        onAuthorizeUrl: (url, rUri) => {
+          opts?.onAuthorizeUrl?.(url, rUri);
+          const target = json ? err : out;
+          target(`open this URL to authorize ${validId}:\n${url}`);
+        },
+      });
+    } catch (e) {
+      return fail(`blimpd: ${(e as Error).message}`);
+    }
+  }
+
+  return await finishSyncAndTest(view, "authorized", runTest, json, opts);
 }
 
 export async function runIntegration(args: string[], opts?: IntegrationCliOptions): Promise<number> {
@@ -567,6 +995,9 @@ export async function runIntegration(args: string[], opts?: IntegrationCliOption
   }
   if (sub === "set") {
     return await runSet(rest, opts);
+  }
+  if (sub === "auth") {
+    return await runAuth(rest, opts);
   }
   if (sub === "enable" || sub === "disable") {
     const parsed = parseIdAndJson(rest, `usage: blimpd integration ${sub} <id> [--json]`);
