@@ -1300,6 +1300,12 @@ export function App() {
                 onClick={() => toggle("editor")}
                 pane={<rect x="6" y="2.5" width="5" height="11" rx="1" />}
               />
+              <LayoutToggle
+                label="Desk"
+                on={show.desk}
+                onClick={() => toggle("desk")}
+                pane={<rect x="10.5" y="2.5" width="4" height="11" rx="1" />}
+              />
               <button
                 type="button"
                 className="icon-button small"
@@ -1364,6 +1370,7 @@ export function App() {
                   channelId={activeChannelId}
                   activeThread={t.activeThread}
                   front={isFront}
+                  showDesk={show.desk}
                   conversations={wsConvs}
                   loadingConvs={wsLoadingConvs}
                   onRefreshConvs={() => refreshConvs(l, r)}
@@ -1463,9 +1470,12 @@ export function App() {
 
 // A show/hide button at the top right, as in VS Code: a window outline with the pane drawn in
 // it, filled while the pane shows.
-function LayoutToggle(props: { label: string; keys: string; on: boolean; onClick: () => void; pane: ReactNode }) {
+function LayoutToggle(props: { label: string; keys?: string; on: boolean; onClick: () => void; pane: ReactNode }) {
+  const title = props.keys
+    ? `${props.on ? "Hide" : "Show"} ${props.label} (${props.keys})`
+    : `${props.on ? "Hide" : "Show"} ${props.label}`;
   return (
-    <button type="button" className="icon-button small" title={`${props.on ? "Hide" : "Show"} ${props.label} (${props.keys})`} aria-label={props.label} aria-pressed={props.on} onClick={props.onClick}>
+    <button type="button" className="icon-button small" title={title} aria-label={props.label} aria-pressed={props.on} onClick={props.onClick}>
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden fill="none" stroke="currentColor">
         <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
         <g fill={props.on ? "currentColor" : "none"}>{props.pane}</g>

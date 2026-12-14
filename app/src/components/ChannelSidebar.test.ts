@@ -96,12 +96,25 @@ test("ChannelSidebar workspace mode renders channels-only (#general first, custo
     }),
   );
 
-  // Header shows workspace name, server pill, and enabled + button
+  // Header shows workspace name and server pill; Channels section head + bottom row carry New channel affordances
   expect(html).toContain(">repo<");
   expect(html).toContain('class="ch-server-pill"');
   expect(html).toContain(">Lab<");
+  expect(html).toContain('class="ch-section-head"');
   expect(html).toContain('aria-label="New channel"');
+  expect(html).toContain('class="ch-add-row"');
+  expect(html).toContain("<span>New channel</span>");
   expect(html).not.toContain("Update blimpd to create channels");
+  const headHtml = html.slice(html.indexOf('class="ch-head"'), html.indexOf('class="ch-list"'));
+  expect(headHtml).not.toContain('aria-label="New channel"');
+  const listboxStart = html.indexOf('role="listbox"');
+  const listboxEnd = html.indexOf('class="ch-add-row"');
+  expect(listboxStart).toBeGreaterThan(-1);
+  expect(listboxEnd).toBeGreaterThan(listboxStart);
+  const listboxHtml = html.slice(listboxStart, listboxEnd);
+  expect(listboxHtml).not.toContain("ch-section-add");
+  expect(listboxHtml).not.toContain("ch-add-row");
+  expect(html.indexOf("ch-section-add")).toBeLessThan(listboxStart);
 
   // Channel order: #general first, then saved order (#ops before #bugs)
   const generalIdx = html.indexOf('data-channel-id="general"');
@@ -111,11 +124,11 @@ test("ChannelSidebar workspace mode renders channels-only (#general first, custo
   expect(opsIdx).toBeGreaterThan(generalIdx);
   expect(bugsIdx).toBeGreaterThan(opsIdx);
 
-  // Active row, unread row, waiting ?, unread dot, active count pill
+  // Active row, unread row, waiting and unread dots, active count
   expect(html).toContain('data-channel-id="ch_aaaaaaaa"');
   expect(html).toContain('aria-selected="true"');
   expect(html).toContain("ch-row unread");
-  expect(html).toContain('class="ask"');
+  expect(html).toContain('class="ch-state-dot waiting"');
   expect(html).toContain('class="unread-dot"');
   expect(html).toContain('class="ch-badge-count"');
 
@@ -143,6 +156,7 @@ test("ChannelSidebar workspace mode disables + with update tooltip when link.cha
   expect(html).not.toContain("ch-server-pill");
   expect(html).toContain('title="Update blimpd to create channels"');
   expect(html).toMatch(/aria-label="New channel"[^>]*disabled=""/);
+  expect(html).toMatch(/class="ch-add-row"[^>]*disabled=""/);
   expect(html).toContain('data-channel-id="general"');
 });
 
@@ -247,7 +261,7 @@ test("ChannelSidebar lights up unread dot for unread error/attention bot posts a
   // ch_err and ch_attn must have unread class and unread-dot, without waiting '?'
   expect(html).toMatch(/data-channel-id="ch_err"[^>]*class="ch-row unread"/);
   expect(html).toMatch(/data-channel-id="ch_attn"[^>]*class="ch-row unread"/);
-  expect(html).not.toContain('class="ask"');
+  expect(html).not.toContain('class="ch-state-dot waiting"');
 
   // ch_ok and general (seen) stay completely quiet
   expect(html).not.toMatch(/data-channel-id="ch_ok"[^>]*unread/);

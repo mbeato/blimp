@@ -30,14 +30,18 @@ const TAKES_MODEL_KINDS = new Set(["claude", "antigravity", "codex"]);
 export type CoordinatorModelOption = {
   id: string | null;
   label: string;
+  harness: "antigravity" | "claude";
 };
 
 export const COORDINATOR_MODELS: CoordinatorModelOption[] = [
-  { id: null, label: "Claude" },
-  { id: "fable", label: "Fable" },
-  { id: "opus", label: "Opus" },
-  { id: "sonnet", label: "Sonnet" },
-  { id: "haiku", label: "Haiku" },
+  { id: null, label: "Neon (Low)", harness: "antigravity" },
+  { id: "gemini-4-neon-medium", label: "Neon (Medium)", harness: "antigravity" },
+  { id: "gemini-4-neon-high", label: "Neon (High)", harness: "antigravity" },
+  { id: "gemini-4-carbon-low", label: "Carbon (Low)", harness: "antigravity" },
+  { id: "haiku", label: "Haiku", harness: "claude" },
+  { id: "sonnet", label: "Sonnet", harness: "claude" },
+  { id: "fable", label: "Fable", harness: "claude" },
+  { id: "opus", label: "Opus", harness: "claude" },
 ];
 
 export type SessionRefItem = {
@@ -351,14 +355,19 @@ export function filterLeadingMentions(mentions: ModelMention[], query: string): 
   return out;
 }
 
-/** Resolves a channel coordinator model override (or default null) to its chip option and display label. */
-export function resolveCoordinatorModel(model?: string): { id: string | null; label: string; activeId: string | null } {
+/** Resolves a channel coordinator model override (or default null) to its chip option, display label, and harness. */
+export function resolveCoordinatorModel(
+  model?: string,
+): { id: string | null; label: string; activeId: string | null; harness: "antigravity" | "claude" } {
   const trimmed = model?.trim();
-  if (!trimmed) return { id: null, label: "Claude", activeId: null };
-  const norm = trimmed.toLowerCase();
+  const norm = trimmed?.toLowerCase();
+  if (!norm || norm === "gemini-4-neon-low") {
+    return { id: null, label: "Neon (Low)", activeId: null, harness: "antigravity" };
+  }
   const exact = COORDINATOR_MODELS.find((m) => m.id === norm);
-  if (exact) return { id: exact.id, label: exact.label, activeId: exact.id };
-  return { id: trimmed, label: chatModelName(trimmed), activeId: trimmed };
+  if (exact) return { id: exact.id, label: exact.label, activeId: exact.id, harness: exact.harness };
+  const harness = /^(?:claude[-_]|(?:fable|opus|sonnet|haiku)(?:\[1m\])?$)/i.test(norm) ? "claude" : "antigravity";
+  return { id: trimmed!, label: chatModelName(trimmed!), activeId: trimmed!, harness };
 }
 
 /** Filters and ranks workspace threads for `^session` autocomplete: excludes coordinators, puts active first. */
@@ -472,12 +481,17 @@ export function resolveChannelSubmitRoute(opts: {
   };
 }
 
+export function shouldFocusComposer(focusTick: number | undefined, prevFocusTick: number): boolean {
+  return focusTick !== undefined && focusTick > 0 && focusTick !== prevFocusTick;
+}
+
 export function ChannelComposer(props: {
   link: ServerLink;
   dir: string;
   channelId: string;
   channelName: string;
   focusTick?: number;
+  onComposerFocused?: () => void;
   coordinatorEnabled?: boolean;
   coordinatorModel?: string;
   coordinatorWorking?: boolean;
@@ -634,11 +648,15 @@ export function ChannelComposer(props: {
     setModelMenuOpen(false);
   }, [props.coordinatorEnabled]);
 
-  // Focus textarea when parent increments focusTick (e.g. ⌘N).
+  // Focus textarea when parent increments focusTick (e.g. ⌘N or + New), then notify parent to consume it.
   useEffect(() => {
-    if (props.focusTick !== undefined && props.focusTick > 0 && props.focusTick !== prevFocusTickRef.current) {
-      prevFocusTickRef.current = props.focusTick;
+    const tick = props.focusTick ?? 0;
+    if (shouldFocusComposer(tick, prevFocusTickRef.current)) {
+      prevFocusTickRef.current = tick;
       textareaRef.current?.focus();
+      props.onComposerFocused?.();
+    } else {
+      prevFocusTickRef.current = tick;
     }
   }, [props.focusTick]);
 
@@ -835,8 +853,7 @@ export function ChannelComposer(props: {
     setModelMenuOpen(false);
     setError(null);
     textareaRef.current?.focus();
-    const curNorm = props.coordinatorModel?.trim().toLowerCase() || null;
-    if (curNorm === model) return;
+    if (selectedCoord.activeId === model) return;
     const reqContext = contextKey;
     void Promise.resolve()
       .then(() => props.onCoordinatorModelChange?.(model))
@@ -1055,7 +1072,7 @@ export function ChannelComposer(props: {
             </button>
           )}
           <button type="button" className="tab-close" aria-label="Dismiss error" onClick={() => setError(null)}>
-            ×
+            <Icon name="close" />
           </button>
         </div>
       )}
@@ -1148,7 +1165,7 @@ export function ChannelComposer(props: {
                   disabled={submitting}
                   onClick={() => removeAttachment(att.id)}
                 >
-                  ×
+                  <Icon name="close" />
                 </button>
               </span>
             ))}
@@ -1216,7 +1233,7 @@ export function ChannelComposer(props: {
                   disabled={submitting}
                   onClick={() => setModelMenuOpen((o) => !o)}
                 >
-                  <HarnessLogo harness="claude" size={12} />
+                  <HarnessLogo harness={selectedCoord.harness} size={12} />
                   <span className="ch-model-prefix">Coordinator:</span>
                   <span>{selectedCoord.label}</span>
                   <PickerChevron />
@@ -1236,9 +1253,9 @@ export function ChannelComposer(props: {
                           onClick={() => chooseCoordinatorModel(opt.id)}
                         >
                           <span className="ch-model-check" aria-hidden>
-                            {active ? "✓" : ""}
+                            {active && <Icon name="check" />}
                           </span>
-                          <HarnessLogo harness="claude" size={12} />
+                          <HarnessLogo harness={opt.harness} size={12} />
                           <span>{opt.label}</span>
                         </button>
                       );
@@ -1285,7 +1302,7 @@ export function ChannelComposer(props: {
                             onClick={() => chooseDefaultModel(opt)}
                           >
                             <span className="ch-model-check" aria-hidden>
-                              {active ? "✓" : ""}
+                              {active && <Icon name="check" />}
                             </span>
                             <HarnessLogo harness={opt.harness} size={12} />
                             <span>{opt.label}</span>

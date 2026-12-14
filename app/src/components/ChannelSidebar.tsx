@@ -8,6 +8,7 @@ import { home } from "../lib/home";
 import { byOrder, moved, startReorder } from "../lib/reorder";
 import { tildify } from "../lib/sessions";
 import { AssistantGroup } from "./AssistantGroup";
+import { Icon } from "./ChatIcons";
 import { Dialog } from "./Dialog";
 import { ServerDot, ServerSwitcher } from "./ServerSwitcher";
 
@@ -277,6 +278,25 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
 
   const workspaceName = baseName(props.dir) || props.dir;
   const canCreate = props.link.channels !== null && !!props.link.api;
+  const newChannelTitle =
+    props.link.channels === null
+      ? "Update blimpd to create channels"
+      : !props.link.api
+        ? "Not connected"
+        : "New channel";
+
+  const openCreate = () => {
+    createReq.current += 1;
+    renameReq.current += 1;
+    createEsc.current = false;
+    renameEsc.current = false;
+    setRenaming(null);
+    setCtx(null);
+    setCreatingBusy(false);
+    setCreateValue("");
+    setCreateError("");
+    setCreating(true);
+  };
 
   const submitCreate = async () => {
     if (creatingBusy) return;
@@ -519,9 +539,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
         {(badges.waiting || badges.unread || badges.activeCount > 0) && (
           <span className="ch-badges">
             {badges.waiting && (
-              <span className="ask" title="Waiting for you" aria-label="Waiting for you">
-                ?
-              </span>
+              <span className="ch-state-dot waiting" title="Waiting for you" aria-label="Waiting for you" />
             )}
             {badges.unread && (
               <span
@@ -552,39 +570,27 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
             {props.link.name}
           </span>
         )}
-        <button
-          type="button"
-          className="icon-button small"
-          aria-label="New channel"
-          disabled={!canCreate}
-          title={
-            props.link.channels === null
-              ? "Update blimpd to create channels"
-              : !props.link.api
-                ? "Not connected"
-                : "New channel"
-          }
-          onClick={() => {
-            createReq.current += 1;
-            renameReq.current += 1;
-            createEsc.current = false;
-            renameEsc.current = false;
-            setRenaming(null);
-            setCtx(null);
-            setCreatingBusy(false);
-            setCreateValue("");
-            setCreateError("");
-            setCreating(true);
-          }}
-        >
-          +
-        </button>
       </div>
 
-      <div ref={listRef} className="ch-list" role="listbox" aria-label="Channels" onKeyDown={onListKeyDown}>
-        <div className="ch-section-label">Channels</div>
-        {renderChannelRow(general)}
-        {creating && (
+      <div ref={listRef} className="ch-list">
+        <div className="ch-section-head">
+          <span className="ch-section-label">Channels</span>
+          <button
+            type="button"
+            className="icon-button small ch-section-add"
+            aria-label="New channel"
+            disabled={!canCreate}
+            title={newChannelTitle}
+            onClick={openCreate}
+          >
+            <Icon name="plus" />
+          </button>
+        </div>
+        <div className="ch-list-items" role="listbox" aria-label="Channels" onKeyDown={onListKeyDown}>
+          {renderChannelRow(general)}
+          {customChannels.map((ch) => renderChannelRow(ch))}
+        </div>
+        {creating ? (
           <form
             className="ch-inline-form"
             onSubmit={(e) => {
@@ -639,8 +645,18 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
               </div>
             )}
           </form>
+        ) : (
+          <button
+            type="button"
+            className="ch-add-row"
+            disabled={!canCreate}
+            title={newChannelTitle}
+            onClick={openCreate}
+          >
+            <Icon name="plus" />
+            <span>New channel</span>
+          </button>
         )}
-        {customChannels.map((ch) => renderChannelRow(ch))}
       </div>
 
       {ctx &&

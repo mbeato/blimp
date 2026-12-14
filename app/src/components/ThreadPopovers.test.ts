@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Conversation, Session } from "../lib/api";
 import type { ChannelThreadItem } from "../lib/channels";
-import { ActiveThreadsPopover, PinnedThreadsPopover, threadRefOf } from "./ThreadPopovers";
+import { ActiveThreadsPopover, liveThreadState, PinnedThreadsPopover, threadRefOf } from "./ThreadPopovers";
 
 const mkSession = (overrides: Partial<Session>): Session => ({
   name: "repo-1",
@@ -56,6 +56,12 @@ const mkArchivedItem = (overrides: Partial<Conversation>, pinned = false): Chann
   };
 };
 
+test("waiting and working take priority over unread in the feed and Desk", () => {
+  expect(liveThreadState(mkSession({ state: "waiting", unread: true }))).toBe("waiting");
+  expect(liveThreadState(mkSession({ state: "working", unread: true }))).toBe("working");
+  expect(liveThreadState(mkSession({ state: "done", unread: true }))).toBe("unread");
+});
+
 describe("ActiveThreadsPopover", () => {
   test("renders live threads only with StateMark, shortened pill, overlap badge, and Archive button", () => {
     const liveWaiting = mkLiveItem({
@@ -96,12 +102,12 @@ describe("ActiveThreadsPopover", () => {
     expect(html).toContain('role="dialog"');
     expect(html).toContain("Active threads in #bugs");
     expect(html).toContain("Approve migration");
-    expect(html).toContain('class="ask"');
+    expect(html).toContain('class="ch-state-dot waiting"');
     expect(html).toContain("harness-pill harness-antigravity");
     expect(html).toContain(">Neon<");
     expect(html).toContain("overlap-pill conflict");
     expect(html).toContain(">Conflict<");
-    expect(html).toContain("&gt;_</span>");
+    expect(html).toContain('aria-label="Shell"><svg');
     expect(html).toContain('aria-label="Archive Approve migration"');
     expect(html).not.toContain("Should not appear in active popover");
   });

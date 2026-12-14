@@ -6,12 +6,17 @@ import { buildChannelTimeline, type ChannelThreadItem } from "../lib/channels";
 import type { ChatMessage } from "../lib/chat";
 import type { Row } from "../lib/chatrows";
 import type { ServerLink } from "../lib/connection";
+import { LinksContext, type ChatLinks } from "./ChatMessageView";
 import {
   ChannelView,
+  CoordinatorTimelineRow,
   canMarkBotPostsSeen,
+  collectChannelLinkTargets,
   coordinatorStatusLabel,
   filterTimelineEntries,
+  isAwaitingCoordinatorStartup,
   isChannelContextStale,
+  isCoordinatorReadyForSend,
   isCoordinatorRouteMissing,
   matchesChannelSearch,
   planCoordinatorSend,
@@ -180,35 +185,48 @@ describe("ChannelView rendering", () => {
       }),
     );
 
-    // Top bar
+    // Top bar (no redundant Threads popover button; Pins, Filter, and workbenchControls stay)
     expect(html).toContain(">bugs<");
-    expect(html).toContain("🧵");
-    expect(html).toContain("Threads");
-    expect(html).toContain("📌");
+    expect(html).not.toContain('title="Active threads in #bugs"');
+    expect(html).not.toContain(">Threads<");
+    expect(html).toMatch(/aria-label="Pins"[^>]*><svg /);
+    expect(html).not.toMatch(/[📌🧵🤖✦]/);
     expect(html).toContain("Pins");
     expect(html).toContain('placeholder="Filter #bugs…"');
     expect(html).toContain('data-wb-toggle="files"');
 
-    // Day dividers
-    expect(html).toContain(">Yesterday<");
-    expect(html).toContain(">Today<");
+    // Channel intro block
+    expect(html).toContain('class="ch-intro"');
+    expect(html).toContain("># bugs<");
+    expect(html).toContain("Chat with the coordinator or use @model to start a thread. Follow active sessions in Desk.");
 
-    // Archived card
+    // Day dividers
+    expect(html).toContain('class="ch-day-pill">Yesterday<');
+    expect(html).toContain('class="ch-day-pill">Today<');
+
+    // Archived thread message (flush Slack style)
     expect(html).toContain("Fix flaky CI");
     expect(html).toContain("Investigate test flake in runner");
     expect(html).toContain("4 replies");
-    expect(html).toContain("ch-card unread");
+    expect(html).toContain("ch-msg ch-msg-thread clickable unread archived");
+    expect(html).toContain("ch-thread-bar archived");
+    expect(html).toContain(">Archived<");
+    expect(html).toMatch(/class="ch-thread-bar archived"><span class="ch-state"><svg /);
     expect(html).toContain(">Sonnet<");
     expect(html).toContain('aria-label="Unpin Fix flaky CI"');
 
-    // Live card
+    // Live waiting thread message (flush Slack style)
     expect(html).toContain("Migrate schema");
     expect(html).toContain("Run migration script?");
-    expect(html).toContain("ch-card waiting");
+    expect(html).toContain("ch-msg ch-msg-thread clickable waiting");
+    expect(html).toContain("ch-thread-bar waiting");
+    expect(html).toContain("ch-state-dot waiting");
+    expect(html).toContain("Needs you");
     expect(html).toContain("feat/channels");
     expect(html).toContain("PR #42 · checks pass");
     expect(html).toContain(">Overlap<");
     expect(html).toContain(">Opus<");
+    expect(html).toContain('class="ch-msg-hover-bar"');
     expect(html).toContain('aria-label="Archive Migrate schema"');
 
     // Composer & coordinator status
@@ -421,6 +439,7 @@ describe("ChannelView rendering", () => {
       }),
     );
     expect(loadingHtml).toContain("archived-skeleton");
+    expect(loadingHtml).not.toContain('class="ch-intro"');
 
     const emptyHtml = renderToStaticMarkup(
       createElement(ChannelView, {
@@ -439,7 +458,335 @@ describe("ChannelView rendering", () => {
         onNotice: () => {},
       }),
     );
+    expect(emptyHtml).toContain('class="ch-intro"');
     expect(emptyHtml).toContain("No threads in #general yet. Type a message or @model below to start one.");
+  });
+
+  test("renders live thread bar states (Working, New reply, Ready) and flush coordinator layout", () => {
+    const now = Date.now();
+    const workingItem: ChannelThreadItem = {
+      kind: "live",
+      key: "live:s-work",
+      channelId: "general",
+      pinned: false,
+      createdAt: now - 30_000,
+      updatedAt: now - 5_000,
+      title: "Polish dark mode",
+      session: mkSession({ name: "s-work", title: "Polish dark mode", state: "working" }),
+    };
+    const unreadItem: ChannelThreadItem = {
+      kind: "live",
+      key: "live:s-unread",
+      channelId: "general",
+      pinned: false,
+      createdAt: now - 20_000,
+      updatedAt: now - 2_000,
+      title: "Fix drawer edge-swipe",
+      session: mkSession({ name: "s-unread", title: "Fix drawer edge-swipe", state: "done", unread: true }),
+    };
+    const readyItem: ChannelThreadItem = {
+      kind: "live",
+      key: "live:s-ready",
+      channelId: "general",
+      pinned: false,
+      createdAt: now - 10_000,
+      updatedAt: now - 1_000,
+      title: "Audit cron DST",
+      session: mkSession({ name: "s-ready", title: "Audit cron DST", state: "done", unread: false }),
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(ChannelView, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channel: general,
+        channels: [general],
+        items: [workingItem, unreadItem, readyItem],
+        loadingConvs: false,
+        onOpenThread: () => {},
+        onStarted: () => {},
+        onArchive: () => {},
+        onPin: () => {},
+        onMoveChannel: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+
+    expect(html).toContain("ch-msg ch-msg-thread clickable working");
+    expect(html).toContain('class="ch-thread-bar working"');
+    expect(html).toContain('class="ch-state"><span class="ch-state-dot working"');
+    expect(html).toContain("Working");
+
+    expect(html).toContain("ch-msg ch-msg-thread clickable unread");
+    expect(html).toContain('class="ch-thread-bar unread"');
+    expect(html).toContain('class="ch-state-dot unread"');
+    expect(html).toContain("New reply");
+
+    expect(html).toContain("ch-msg ch-msg-thread clickable live-ready");
+    expect(html).toContain('class="ch-thread-bar live-ready"');
+    expect(html).toContain('class="ch-state-dot live-ready"');
+    expect(html).toContain("Active");
+
+    expect(html.match(/class="ch-thread-bar /g)).toHaveLength(3);
+    expect(html).toContain('class="ch-topbar-name"');
+    expect(html).toContain('class="ch-btn-label"');
+    expect(html).not.toContain('class="ch-card');
+  });
+
+  test("CoordinatorTimelineRow renders primary user/assistant messages in .ch-msg rows and indents steps/peer/shell rows in .ch-coord-sub", () => {
+    const emptyJobs = new Map();
+    const userHtml = renderToStaticMarkup(
+      createElement(CoordinatorTimelineRow, {
+        row: { kind: "message", m: { id: "u1", at: 1_700_000_000_000, role: "user", text: "What broke in deploy?" } },
+        jobsById: emptyJobs,
+        openVisual: () => {},
+        fileUrl: () => null,
+      }),
+    );
+    expect(userHtml).toContain('class="ch-msg ch-msg-user"');
+    expect(userHtml).toContain('class="ch-msg-av you"');
+    expect(userHtml).toContain(">You<");
+    expect(userHtml).toContain("What broke in deploy?");
+
+    const assistantHtml = renderToStaticMarkup(
+      createElement(CoordinatorTimelineRow, {
+        row: {
+          kind: "message",
+          m: { id: "a1", at: 1_700_000_010_000, role: "assistant", text: "The e2e runner collided.", model: "claude-opus-4-6" },
+        },
+        jobsById: emptyJobs,
+        openVisual: () => {},
+        fileUrl: () => null,
+      }),
+    );
+    expect(assistantHtml).toContain('class="ch-msg ch-msg-assistant"');
+    expect(assistantHtml).toContain('class="ch-msg-av coord"');
+    expect(assistantHtml).toMatch(/class="ch-msg-av coord"[^>]*><svg /);
+    expect(assistantHtml).toContain(">Coordinator<");
+    expect(assistantHtml).toContain("harness-pill harness-claude");
+    expect(assistantHtml).toContain(">Opus 4.6<");
+    expect(assistantHtml).toContain("The e2e runner collided.");
+
+    const stepsHtml = renderToStaticMarkup(
+      createElement(CoordinatorTimelineRow, {
+        row: {
+          kind: "steps",
+          id: "s1",
+          tools: [
+            { id: "t1", at: 100, role: "tool", name: "Read", summary: "Read a.ts", input: "a.ts", output: "ok" },
+            { id: "t2", at: 200, role: "tool", name: "Bash", summary: "Ran `bun test`", input: "bun test", output: "ok" },
+          ],
+        },
+        jobsById: emptyJobs,
+        openVisual: () => {},
+        fileUrl: () => null,
+      }),
+    );
+    expect(stepsHtml).toContain('class="ch-coord-entry ch-coord-sub"');
+    expect(stepsHtml).toContain("2 steps");
+
+    const peerHtml = renderToStaticMarkup(
+      createElement(CoordinatorTimelineRow, {
+        row: {
+          kind: "message",
+          m: {
+            id: "p1",
+            at: 300,
+            role: "user",
+            text: 'Another Claude session sent a message:\n<teammate-message teammate_id="worker-1">done</teammate-message>',
+          },
+        },
+        jobsById: emptyJobs,
+        openVisual: () => {},
+        fileUrl: () => null,
+      }),
+    );
+    expect(peerHtml).toContain('class="ch-coord-entry ch-coord-sub"');
+    expect(peerHtml).not.toContain("ch-msg ch-msg-user");
+  });
+
+  test("CoordinatorTimelineRow renders ^session and ^archived-uuid in user messages as titled .chat-sess chips", () => {
+    const archivedUuid = "11111111-1111-1111-1111-111111111111";
+    const liveSess = mkSession({ name: "repo-wait", title: "Migrate schema", state: "waiting" });
+    const archivedItem: ChannelThreadItem = {
+      kind: "archived",
+      key: `archived:${archivedUuid}`,
+      channelId: "ch_bugs",
+      pinned: false,
+      createdAt: 100,
+      updatedAt: 200,
+      title: "Fix flaky CI",
+      conversation: mkConv({ sessionId: archivedUuid, title: "Fix flaky CI", unread: true }),
+    };
+    const targets = collectChannelLinkTargets({
+      sessions: [liveSess],
+      dir: "/w/repo",
+      workspaceThreads: [archivedItem],
+      items: [],
+    });
+    const links: ChatLinks = {
+      names: [...targets.keys()],
+      mark: (n) => targets.get(n)?.mark ?? "idle",
+      title: (n) => targets.get(n)?.title ?? n,
+      open: () => {},
+    };
+
+    const userHtml = renderToStaticMarkup(
+      createElement(
+        LinksContext.Provider,
+        { value: links },
+        createElement(CoordinatorTimelineRow, {
+          row: {
+            kind: "message",
+            m: {
+              id: "u-ref",
+              at: 1_700_000_000_000,
+              role: "user",
+              text: `Compare ^repo-wait with ^${archivedUuid}`,
+            },
+          },
+          jobsById: new Map(),
+          openVisual: () => {},
+          fileUrl: () => null,
+        }),
+      ),
+    );
+
+    expect(userHtml).toContain('class="chat-sess"');
+    expect(userHtml).toContain('data-session="repo-wait"');
+    expect(userHtml).toContain('title="Open Migrate schema"');
+    expect(userHtml).toContain('<span class="chat-sess-label">Migrate schema</span>');
+    expect(userHtml).toContain(`data-session="${archivedUuid}"`);
+    expect(userHtml).toContain('title="Open Fix flaky CI"');
+    expect(userHtml).toContain('<span class="chat-sess-label">Fix flaky CI</span>');
+    expect(userHtml).not.toContain("^repo-wait");
+    expect(userHtml).not.toContain(`^${archivedUuid}`);
+  });
+});
+
+describe("collectChannelLinkTargets", () => {
+  test("collects live sessions, sessionId/segmentIds aliases, and archived threads, prioritizing live and excluding coordinators/assistants/other workspaces", () => {
+    const liveSid = "22222222-2222-4222-8222-222222222222";
+    const segSid = "33333333-3333-4333-8333-333333333333";
+    const archivedSid = "44444444-4444-4444-8444-444444444444";
+    const blankArchivedSid = "55555555-5555-4555-8555-555555555555";
+
+    const liveMain = mkSession({
+      name: "repo-wait",
+      title: "Migrate schema",
+      state: "waiting",
+      dir: "/w/repo/.worktrees/schema",
+      workspaceDir: "/w/repo",
+      sessionId: liveSid,
+      segmentIds: [segSid, "   ", ""],
+    });
+    const liveBlank = mkSession({
+      name: "repo-blank",
+      title: "   ",
+      state: "working",
+      dir: "/w/repo/",
+    });
+    const coord = mkSession({
+      name: "coord-1234567890ab-general",
+      dir: "/home/max/.blimp/coordinators/1234567890ab/general",
+      coordinator: { workspace: "/w/repo", channelId: "general" },
+      title: "Coordinator",
+    });
+    const assistant = mkSession({
+      name: "assistant",
+      dir: "/w/repo",
+      assistant: true,
+      title: "Assistant",
+    });
+    const otherWs = mkSession({
+      name: "other-repo-1",
+      dir: "/w/other-repo",
+      title: "Other repo",
+    });
+
+    const dupArchivedItem: ChannelThreadItem = {
+      kind: "archived",
+      key: `archived:${liveSid}`,
+      channelId: "general",
+      pinned: false,
+      createdAt: 10,
+      updatedAt: 20,
+      title: "Stale archived duplicate",
+      conversation: mkConv({ sessionId: liveSid, title: "Stale archived duplicate", unread: false }),
+    };
+    const archivedItem: ChannelThreadItem = {
+      kind: "archived",
+      key: `archived:${archivedSid}`,
+      channelId: "ch_bugs",
+      pinned: false,
+      createdAt: 10,
+      updatedAt: 30,
+      title: "Fix flaky CI",
+      conversation: mkConv({ sessionId: archivedSid, title: "Fix flaky CI", unread: true, harness: "codex" }),
+    };
+    const blankTitleArchivedItem: ChannelThreadItem = {
+      kind: "archived",
+      key: `archived:${blankArchivedSid}`,
+      channelId: "general",
+      pinned: false,
+      createdAt: 10,
+      updatedAt: 40,
+      title: "   ",
+      conversation: mkConv({ sessionId: blankArchivedSid, title: "", unread: false, harness: undefined }),
+    };
+
+    const targets = collectChannelLinkTargets({
+      sessions: [liveMain, liveBlank, coord, assistant, otherWs],
+      dir: "/w/repo",
+      workspaceThreads: [dupArchivedItem, archivedItem],
+      items: [blankTitleArchivedItem],
+    });
+
+    expect(targets.get("repo-wait")).toEqual({
+      id: "repo-wait",
+      title: "Migrate schema",
+      mark: "waiting",
+      ref: { kind: "live", name: "repo-wait" },
+    });
+    // Live sessionId and segmentIds alias to the same live ThreadRef
+    expect(targets.get(liveSid)).toEqual({
+      id: liveSid,
+      title: "Migrate schema",
+      mark: "waiting",
+      ref: { kind: "live", name: "repo-wait" },
+    });
+    expect(targets.get(segSid)).toEqual({
+      id: segSid,
+      title: "Migrate schema",
+      mark: "waiting",
+      ref: { kind: "live", name: "repo-wait" },
+    });
+    // Blank live title falls back to s.name
+    expect(targets.get("repo-blank")).toEqual({
+      id: "repo-blank",
+      title: "repo-blank",
+      mark: "working",
+      ref: { kind: "live", name: "repo-blank" },
+    });
+    // Archived item maps sessionId -> archived ThreadRef
+    expect(targets.get(archivedSid)).toEqual({
+      id: archivedSid,
+      title: "Fix flaky CI",
+      mark: "unread",
+      ref: { kind: "archived", sessionId: archivedSid, harness: "codex" },
+    });
+    // Blank archived title falls back to sessionId, harness falls back to claude
+    expect(targets.get(blankArchivedSid)).toEqual({
+      id: blankArchivedSid,
+      title: blankArchivedSid,
+      mark: "idle",
+      ref: { kind: "archived", sessionId: blankArchivedSid, harness: "claude" },
+    });
+    // Excludes coordinators, assistants, and other workspaces
+    expect(targets.has("coord-1234567890ab-general")).toBe(false);
+    expect(targets.has("assistant")).toBe(false);
+    expect(targets.has("other-repo-1")).toBe(false);
   });
 });
 
@@ -447,6 +794,7 @@ describe("coordinatorStatusLabel", () => {
   test("returns Waking…, Needs you, Working, Ready, and Asleep cleanly", () => {
     expect(coordinatorStatusLabel(undefined, true)).toBe("Waking…");
     expect(coordinatorStatusLabel(mkSession({ state: "done" }), true)).toBe("Waking…");
+    expect(coordinatorStatusLabel(mkSession({ state: "waiting" }), true)).toBe("Needs you");
     expect(coordinatorStatusLabel(mkSession({ state: "waiting" }), false)).toBe("Needs you");
     expect(coordinatorStatusLabel(mkSession({ state: "working" }), false)).toBe("Working");
     expect(coordinatorStatusLabel(mkSession({ state: "done" }), false)).toBe("Ready");
@@ -625,6 +973,172 @@ describe("coordinator state helpers", () => {
         chatSliceEnded: false,
       }),
     ).toEqual({ kind: "wake", resetEndedSocket: false });
+
+    // While startup/folder trust is pending (no sessionId yet or trust prompt active), queue instead of direct send or duplicate wake.
+    expect(
+      planCoordinatorSend({
+        activeCoordName: "coord-123-general",
+        clientPhase: "live",
+        hasPendingForChannel: false,
+        chatSliceEnded: false,
+        awaitingStartup: true,
+      }),
+    ).toEqual({ kind: "queue", coordName: "coord-123-general" });
+
+    expect(
+      planCoordinatorSend({
+        activeCoordName: "coord-123-general",
+        clientPhase: "unreadable",
+        hasPendingForChannel: false,
+        chatSliceEnded: false,
+        awaitingStartup: true,
+      }),
+    ).toEqual({ kind: "queue", coordName: "coord-123-general" });
+  });
+
+  test("isCoordinatorReadyForSend handles Antigravity/Codex without sessionId and Claude requiring sessionId, blocking on wait/trust", () => {
+    expect(isCoordinatorReadyForSend(undefined)).toBe(false);
+    expect(isCoordinatorReadyForSend(null)).toBe(false);
+
+    // Claude requires sessionId and must not be waiting or on a folder-trust prompt
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "claude", sessionId: undefined, state: "unknown" }))).toBe(false);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "claude", sessionId: undefined, state: "done" }))).toBe(false);
+    expect(
+      isCoordinatorReadyForSend(
+        mkSession({
+          harness: "claude",
+          sessionId: undefined,
+          state: "waiting",
+          prompt: {
+            kind: "trust",
+            at: 1,
+            folder: "/home/u/.blimp/coordinators/abc/general",
+            options: ["Yes, I trust this folder", "No, continue without these permissions"],
+            answerable: true,
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isCoordinatorReadyForSend(
+        mkSession({
+          harness: "claude",
+          sessionId: "sid-1",
+          state: "waiting",
+          prompt: {
+            kind: "trust",
+            at: 1,
+            folder: "/home/u/.blimp/coordinators/abc/general",
+            options: ["Yes, I trust this folder", "No, exit"],
+            answerable: true,
+          },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isCoordinatorReadyForSend(
+        mkSession({
+          harness: "claude",
+          sessionId: "sid-1",
+          state: "waiting",
+          prompt: { kind: "permission", at: 1, summary: "Run test?", options: ["Yes", "No"], answerable: true },
+        }),
+      ),
+    ).toBe(false);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "claude", sessionId: "sid-1", state: "done" }))).toBe(true);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "claude", sessionId: "sid-1", state: "working" }))).toBe(true);
+
+    // Antigravity & Codex create their conversation ID on first message, so they're ready without sessionId unless waiting/trust
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "antigravity", sessionId: undefined, state: "done" }))).toBe(true);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "antigravity", sessionId: undefined, state: "working" }))).toBe(true);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "antigravity", sessionId: undefined, state: "unknown" }))).toBe(true);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "antigravity", sessionId: undefined, state: "waiting" }))).toBe(false);
+    expect(
+      isCoordinatorReadyForSend(
+        mkSession({
+          harness: "antigravity",
+          sessionId: undefined,
+          state: "waiting",
+          prompt: { kind: "trust", at: 1, folder: "/home/u/.blimp/coordinators/abc/general", answerable: false },
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isCoordinatorReadyForSend(
+        mkSession({
+          harness: "antigravity",
+          sessionId: "conv-1",
+          state: "waiting",
+          prompt: { kind: "permission", at: 1, summary: "Approve tool", answerable: false },
+        }),
+      ),
+    ).toBe(false);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "antigravity", sessionId: "conv-1", state: "done" }))).toBe(true);
+
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "codex", sessionId: undefined, state: "done" }))).toBe(true);
+    expect(isCoordinatorReadyForSend(mkSession({ harness: "codex", sessionId: undefined, state: "waiting" }))).toBe(false);
+  });
+
+  test("isAwaitingCoordinatorStartup tracks startup and trust prompts for Antigravity, Codex, and Claude", () => {
+    expect(isAwaitingCoordinatorStartup(null, undefined, undefined)).toBe(false);
+    expect(isAwaitingCoordinatorStartup(null, mkSession({ sessionId: undefined }), undefined)).toBe(false);
+    expect(isAwaitingCoordinatorStartup("coord-1", undefined, undefined)).toBe(true);
+
+    // Trust prompts always await startup, even if a sessionId is already populated
+    expect(
+      isAwaitingCoordinatorStartup(
+        "coord-1",
+        mkSession({ harness: "antigravity", sessionId: "conv-1", state: "waiting" }),
+        { kind: "trust" },
+      ),
+    ).toBe(true);
+    expect(
+      isAwaitingCoordinatorStartup(
+        "coord-1",
+        mkSession({ harness: "claude", sessionId: "sid-1", state: "waiting" }),
+        { kind: "trust" },
+      ),
+    ).toBe(true);
+
+    // Antigravity & Codex await startup only when waiting without sessionId (untrusted folder before trust card renders)
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "antigravity", sessionId: undefined, state: "waiting" }), undefined),
+    ).toBe(true);
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "codex", sessionId: undefined, state: "waiting" }), undefined),
+    ).toBe(true);
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "antigravity", sessionId: undefined, state: "done" }), undefined),
+    ).toBe(false);
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "antigravity", sessionId: undefined, state: "working" }), undefined),
+    ).toBe(false);
+    // Mid-chat approvals with a sessionId do not await startup so direct send still works
+    expect(
+      isAwaitingCoordinatorStartup(
+        "coord-1",
+        mkSession({ harness: "antigravity", sessionId: "conv-1", state: "waiting" }),
+        { kind: "permission" },
+      ),
+    ).toBe(false);
+
+    // Claude awaits startup whenever sessionId is missing
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "claude", sessionId: undefined, state: "done" }), undefined),
+    ).toBe(true);
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "claude", sessionId: undefined, state: "unknown" }), undefined),
+    ).toBe(true);
+    expect(
+      isAwaitingCoordinatorStartup("coord-1", mkSession({ harness: "claude", sessionId: "sid-1", state: "done" }), undefined),
+    ).toBe(false);
+    expect(
+      isAwaitingCoordinatorStartup(
+        "coord-1",
+        mkSession({ harness: "claude", sessionId: "sid-1", state: "waiting" }),
+        { kind: "permission" },
+      ),
+    ).toBe(false);
   });
 
   test("isChannelContextStale preserves concurrent wakes in same channel and invalidates switches or unmount", () => {
@@ -902,32 +1416,38 @@ describe("ChannelView scheduled jobs & bot posts", () => {
       }),
     );
 
-    expect(html).toContain("ch-bot-card status-ok");
-    expect(html).not.toContain("ch-bot-card status-ok unread");
+    expect(html).toContain("ch-msg ch-msg-bot status-ok");
+    expect(html).not.toContain("ch-msg ch-msg-bot status-ok unread");
+    expect(html).toContain("ch-bot-stripe status-ok");
     expect(html).toContain("ch-bot-badge");
-    expect(html).toContain(">BOT<");
+    expect(html).toContain(">Bot<");
+    expect(html).toMatch(/class="ch-msg-av bot[^"]*"[^>]*><svg /);
     expect(html).toContain("Green lint");
     expect(html).toContain(">OK<");
     expect(html).toContain("0 lint warnings");
     expect(html).toContain("12s");
     expect(html).toContain("Show output");
 
-    expect(html).toContain("ch-bot-card status-attention unread");
+    expect(html).toContain("ch-msg ch-msg-bot status-attention unread");
+    expect(html).toContain("ch-bot-stripe status-attention");
     expect(html).toContain("Security review");
     expect(html).toContain(">Needs look<");
     expect(html).toContain("Found 2 outdated tokens");
     expect(html).toContain("View thread");
 
-    expect(html).toContain("ch-bot-card status-error unread");
+    expect(html).toContain("ch-msg ch-msg-bot status-error unread");
+    expect(html).toContain("ch-bot-stripe status-error");
     expect(html).toContain("Suite check");
     expect(html).toContain(">Failed<");
     expect(html).toContain("Exit 1 in unit suite");
 
-    expect(html).toContain("ch-bot-card status-running");
+    expect(html).toContain("ch-msg ch-msg-bot status-running");
+    expect(html).toContain("ch-bot-stripe status-running");
     expect(html).toContain(">Running<");
     expect(html).toContain("state-working");
     expect(html).toContain('aria-label="Dismiss Green lint"');
     expect(html).not.toContain("No threads in #bugs yet");
+    expect(html).not.toContain("ch-bot-card");
 
     // Quiet-when-green isolation: a channel with only an ok post (even with malformed unread) renders zero unread-dot
     const onlyOkHtml = renderToStaticMarkup(

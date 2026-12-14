@@ -227,6 +227,7 @@ export function Workbench(props: {
   const [rowDrag, setRowDrag] = useState<{ name: string; x: number; y: number } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const treeEl = useRef<HTMLElement>(null);
+  const centerEl = useRef<HTMLDivElement>(null);
   const panelEl = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
   const editorBox = useRef<HTMLDivElement>(null);
@@ -1594,7 +1595,7 @@ export function Workbench(props: {
       {props.sidebar}
       {props.center ? (
         <>
-          <div className="wb-center">{props.center}</div>
+          <div className="wb-center" ref={centerEl}>{props.center}</div>
           {rightOpen && (
             <Splitter
               axis="x"
@@ -1603,12 +1604,18 @@ export function Workbench(props: {
                 const r = panelEl.current?.getBoundingClientRect();
                 if (!r) return;
                 const w = r.right - x;
+                const wbRect = box.current?.getBoundingClientRect();
+                const centerRect = centerEl.current?.getBoundingClientRect();
+                const wbW = wbRect?.width ?? 1000;
+                const sidebarW = centerRect && wbRect ? Math.max(0, centerRect.left - wbRect.left) : 0;
+                const dockW = centerEl.current?.querySelector<HTMLElement>(".desk-dock")?.getBoundingClientRect().width ?? 0;
+                const centerFloor = dockW + 320;
                 if (showEditor) {
-                  const wbW = box.current?.getBoundingClientRect().width ?? 1000;
-                  const maxEd = Math.max(260, wbW - (treeOpen ? treeWidth + 1 : 0) - 320);
+                  const maxEd = Math.max(260, wbW - sidebarW - (treeOpen ? treeWidth + 1 : 0) - centerFloor - 1);
                   setEditorWidth(clamp(w - (treeOpen ? treeWidth + 1 : 0), 260, maxEd));
                 } else {
-                  setTreeWidth(clamp(w, 160, 520));
+                  const maxTree = Math.max(160, Math.min(520, wbW - sidebarW - centerFloor - 1));
+                  setTreeWidth(clamp(w, 160, maxTree));
                 }
               }}
             />

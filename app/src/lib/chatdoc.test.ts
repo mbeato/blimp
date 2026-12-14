@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { ChatMessage, DiffPreview, ToolMessage } from "./chat";
 import { rows } from "./chatrows";
-import { chatModelName, codeLabel, dayLabel, effortLabel, findSessionNames, formatDuration, modelSwatch, newMessages, sameDay, stepsWords, turnMeta } from "./chatdoc";
+import { chatModelName, codeLabel, dayLabel, effortLabel, exactSessionName, findSessionNames, formatDuration, hasTrailingStandaloneCaret, modelSwatch, newMessages, sameDay, stepsWords, turnMeta } from "./chatdoc";
 
 const names = (text: string, list: string[]) => findSessionNames(text, list).map((m) => [text.slice(m.start, m.end), m.name]);
 
@@ -60,6 +60,37 @@ test("findSessionNames consumes optional leading ^ while preserving session name
     ["^blimp-1", "blimp-1"],
   ]);
   expect(names("foo^blimp-1 and ^blimp-1.ts and ^blimp-1-extra", ["blimp-1"])).toEqual([]);
+});
+
+test("exactSessionName matches exact ^session, session, padded whitespace, and archived UUIDs while rejecting commands and multiples", () => {
+  const uuid = "11111111-1111-1111-1111-111111111111";
+  const list = ["blimp-235356", "blimp-1", uuid];
+  expect(exactSessionName("^blimp-235356", list)).toEqual({ name: "blimp-235356", hadCaret: true });
+  expect(exactSessionName("blimp-235356", list)).toEqual({ name: "blimp-235356", hadCaret: false });
+  expect(exactSessionName("  ^blimp-235356 \n", list)).toEqual({ name: "blimp-235356", hadCaret: true });
+  expect(exactSessionName("  blimp-235356  ", list)).toEqual({ name: "blimp-235356", hadCaret: false });
+  expect(exactSessionName(`^${uuid}`, list)).toEqual({ name: uuid, hadCaret: true });
+  expect(exactSessionName(uuid, list)).toEqual({ name: uuid, hadCaret: false });
+  expect(exactSessionName('blimpd send blimp-235356 "hi"', list)).toBeNull();
+  expect(exactSessionName("blimp-235356 blimp-1", list)).toBeNull();
+  expect(exactSessionName("^^blimp-235356", list)).toBeNull();
+  expect(exactSessionName("   ", list)).toBeNull();
+  expect(exactSessionName("^unknown-1", list)).toBeNull();
+});
+
+test("hasTrailingStandaloneCaret detects standalone trailing ^ without matching wordish or dot prefixes", () => {
+  expect(hasTrailingStandaloneCaret("^")).toBe(true);
+  expect(hasTrailingStandaloneCaret("see ^")).toBe(true);
+  expect(hasTrailingStandaloneCaret("(^")).toBe(true);
+  expect(hasTrailingStandaloneCaret("check\n^")).toBe(true);
+  expect(hasTrailingStandaloneCaret("foo^")).toBe(false);
+  expect(hasTrailingStandaloneCaret("1^")).toBe(false);
+  expect(hasTrailingStandaloneCaret("a_^")).toBe(false);
+  expect(hasTrailingStandaloneCaret("a-^")).toBe(false);
+  expect(hasTrailingStandaloneCaret("a/^")).toBe(false);
+  expect(hasTrailingStandaloneCaret("a.^")).toBe(false);
+  expect(hasTrailingStandaloneCaret("see ^foo")).toBe(false);
+  expect(hasTrailingStandaloneCaret("")).toBe(false);
 });
 
 const tool = (name: string, error = false) => ({ id: name, at: 1, role: "tool", name, summary: name, input: "", output: "", ...(error && { error }) }) as Extract<ChatMessage, { role: "tool" }>;

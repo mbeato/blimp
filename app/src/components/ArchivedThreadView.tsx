@@ -93,6 +93,38 @@ export function conversationPill(c: Pick<Conversation, "pill" | "harness" | "mod
   return null;
 }
 
+/** Top-left back-to-channel pill button rendered in ThreadHeader and thread fallback shells. */
+export function ThreadBackButton(props: { channelName: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className="thread-crumb-back"
+      title={`Back to #${props.channelName} (⌘[)`}
+      aria-label={`Back to #${props.channelName}`}
+      onClick={props.onClick}
+    >
+      <svg
+        className="thread-crumb-back-icon"
+        width="14"
+        height="14"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden
+      >
+        <path d="M12.5 8H3.5M7 4.5L3.5 8 7 11.5" />
+      </svg>
+      <span className="ch-hash" aria-hidden>
+        #
+      </span>
+      <span className="thread-crumb-channel">{props.channelName}</span>
+    </button>
+  );
+}
+
 export function ThreadHeader(props: {
   channel: Channel;
   channels: Channel[];
@@ -145,20 +177,7 @@ export function ThreadHeader(props: {
   return (
     <header className="thread-head">
       <div className="thread-crumb">
-        <button
-          type="button"
-          className="thread-crumb-back"
-          title={`Back to #${props.channel.name} (⌘[)`}
-          onClick={props.onBack}
-        >
-          <span className="ch-hash" aria-hidden>
-            #
-          </span>
-          <span>{props.channel.name}</span>
-        </button>
-        <span className="thread-crumb-sep" aria-hidden>
-          ›
-        </span>
+        <ThreadBackButton channelName={props.channel.name} onClick={props.onBack} />
         <span className="thread-crumb-title" title={props.title}>
           {props.title}
         </span>
@@ -172,9 +191,11 @@ export function ThreadHeader(props: {
           className={"ch-topbar-btn" + (props.pinned ? " active" : "")}
           aria-pressed={props.pinned}
           title={props.pinned ? "Unpin thread" : "Pin thread"}
+          aria-label={props.pinned ? "Unpin" : "Pin"}
           onClick={() => props.onPin(!props.pinned)}
         >
-          {props.pinned ? "Unpin" : "Pin"}
+          <Icon name="pin" />
+          <span className="ch-btn-label">{props.pinned ? "Unpin" : "Pin"}</span>
         </button>
 
         {props.channels.length > 1 && otherChannels.length > 0 && (
@@ -186,9 +207,11 @@ export function ThreadHeader(props: {
               aria-haspopup="menu"
               aria-expanded={moveOpen}
               title="Move to channel…"
+              aria-label="Move to channel"
               onClick={() => setMoveOpen((o) => !o)}
             >
-              <span>Move</span>
+              <Icon name="move" />
+              <span className="ch-btn-label">Move</span>
               <PickerChevron />
             </button>
             {moveOpen && (
@@ -220,9 +243,11 @@ export function ThreadHeader(props: {
             type="button"
             className="ch-topbar-btn danger"
             title="Archive / Close thread"
+            aria-label="Archive"
             onClick={props.onArchive}
           >
-            Archive
+            <Icon name="archive" />
+            <span className="ch-btn-label">Archive</span>
           </button>
         )}
 
@@ -694,7 +719,7 @@ export function ArchivedThreadView(props: {
             <div className="ch-composer-error" role="alert">
               <span className="ch-composer-error-msg">{error}</span>
               <button type="button" className="tab-close" aria-label="Dismiss error" onClick={() => setError(null)}>
-                ×
+                <Icon name="close" />
               </button>
             </div>
           )}
@@ -716,7 +741,7 @@ export function ArchivedThreadView(props: {
                       disabled={submitting}
                       onClick={() => removeAttachment(att.id)}
                     >
-                      ×
+                      <Icon name="close" />
                     </button>
                   </span>
                 ))}

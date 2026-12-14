@@ -9,20 +9,20 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { ApiError, type BotPost, type Channel, type Job, type ScheduledJob, type Session } from "../lib/api";
+import { ApiError, type BotPost, type Channel, type Job, type Prompt, type ScheduledJob, type Session } from "../lib/api";
 import {
   botPostsForChannel,
   buildChannelTimeline,
   coordinatorModelFor,
   findChannelCoordinator,
+  sameDir,
   schedulesForChannel,
-  workspaceSessions,
   type ChannelThreadItem,
   type ChannelTimelineEntry,
 } from "../lib/channels";
 import { ChatClient, initial, type ChatMessage, type ChatState } from "../lib/chat";
-import { dayLabel, formatDuration, sameDay, turnMeta } from "../lib/chatdoc";
-import { activity, didWords, pendingTools, rows, type Row } from "../lib/chatrows";
+import { chatModelName, clockTime, dayLabel, formatDuration, modelSwatch, sameDay, turnMeta, type ModelChange, type ModelSwatch, type TurnEnd } from "../lib/chatdoc";
+import { activity, didWords, peerMessage, pendingTools, rows, type Row } from "../lib/chatrows";
 import { chatPrompt, isQueued } from "../lib/chatview";
 import { errorText, type ServerLink } from "../lib/connection";
 import { baseName } from "../lib/files";
@@ -34,20 +34,19 @@ import { ChannelComposer, fetchServerCatalog, type CatalogSnapshot } from "./Cha
 import { ChatActivity, ChatJobs } from "./ChatActivity";
 import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCards";
 import { Icon } from "./ChatIcons";
-import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
+import { ChatMessageView, LinkedText, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { ChannelJobsPopover, JobEditorDialog, type JobEditorPayload } from "./JobsManager";
 import { PromptCard } from "./PromptCard";
 import {
-  ActiveThreadsPopover,
-  LiveThreadMark,
+  liveThreadState,
   PinnedThreadsPopover,
+  threadStateLabel,
   ThreadPill,
   threadPillOf,
   threadRefOf,
 } from "./ThreadPopovers";
 
 type PopoverState =
-  | { kind: "threads"; rect: DOMRect | null }
   | { kind: "pins"; rect: DOMRect | null }
   | { kind: "jobs"; rect: DOMRect | null };
 
@@ -74,6 +73,76 @@ const EMPTY_JOBS = new Map<string, Job>();
 
 const markOf = (s: Session): Mark =>
   s.state === "waiting" ? "waiting" : s.unread ? "unread" : s.state === "working" ? "working" : "idle";
+
+export type ChannelLinkTarget = {
+  id: string;
+  title: string;
+  mark: Mark;
+  ref: ThreadRef;
+};
+
+/** Collects clickable live session names/IDs and archived thread UUIDs for a workspace channel feed. */
+export function collectChannelLinkTargets(opts: {
+  sessions?: Session[] | null;
+  dir: string;
+  workspaceThreads?: ChannelThreadItem[];
+  items?: ChannelThreadItem[];
+}): Map<string, ChannelLinkTarget> {
+  const targets = new Map<string, ChannelLinkTarget>();
+  const liveByName = new Map<string, Session>();
+
+  for (const s of opts.sessions ?? []) {
+    if (!s.name || s.coordinator || s.assistant || !sameDir(s.workspaceDir ?? s.dir, opts.dir)) continue;
+    if (!liveByName.has(s.name)) liveByName.set(s.name, s);
+  }
+  for (const list of [opts.workspaceThreads, opts.items]) {
+    for (const item of list ?? []) {
+      if (item.kind !== "live") continue;
+      const s = item.session;
+      if (!s.name || s.coordinator || s.assistant || liveByName.has(s.name)) continue;
+      liveByName.set(s.name, s);
+    }
+  }
+
+  const liveEntries: ChannelLinkTarget[] = [];
+  for (const s of liveByName.values()) {
+    const entry: ChannelLinkTarget = {
+      id: s.name,
+      title: sessionTitle(s).trim() || s.name,
+      mark: markOf(s),
+      ref: { kind: "live", name: s.name },
+    };
+    targets.set(s.name, entry);
+    liveEntries.push(entry);
+  }
+
+  let idx = 0;
+  for (const s of liveByName.values()) {
+    const entry = liveEntries[idx++];
+    for (const rawId of [s.sessionId, ...(s.segmentIds ?? [])]) {
+      const id = rawId?.trim();
+      if (!id || targets.has(id)) continue;
+      targets.set(id, { ...entry, id });
+    }
+  }
+
+  for (const list of [opts.workspaceThreads, opts.items]) {
+    for (const item of list ?? []) {
+      if (item.kind !== "archived") continue;
+      const c = item.conversation;
+      const id = c.sessionId?.trim();
+      if (!id || targets.has(id)) continue;
+      targets.set(id, {
+        id,
+        title: item.title?.trim() || c.title?.trim() || id,
+        mark: c.unread ? "unread" : "idle",
+        ref: { kind: "archived", sessionId: id, harness: c.harness ?? "claude" },
+      });
+    }
+  }
+
+  return targets;
+}
 
 export type CoordinatorSendPlan =
   | { kind: "direct" }
@@ -104,21 +173,48 @@ export function resolveEffectiveCoordinatorModel(opts: {
   return opts.persistedModel ?? opts.sessionModel ?? opts.asleepModel;
 }
 
+/** True once a live coordinator is past startup/trust prompts and ready to accept a message. */
+export function isCoordinatorReadyForSend(
+  coordSession: Pick<Session, "harness" | "sessionId" | "prompt" | "state"> | null | undefined,
+): boolean {
+  if (!coordSession) return false;
+  if (coordSession.prompt?.kind === "trust" || coordSession.state === "waiting") return false;
+  if (coordSession.harness === "antigravity" || coordSession.harness === "codex") return true;
+  return Boolean(coordSession.sessionId);
+}
+
+/** True while a woken coordinator is still starting up or blocked on an initial folder-trust prompt. */
+export function isAwaitingCoordinatorStartup(
+  activeCoordName: string | null | undefined,
+  coordSession: Pick<Session, "harness" | "sessionId" | "prompt" | "state"> | null | undefined,
+  coordPrompt?: Pick<Prompt, "kind"> | null,
+): boolean {
+  if (!activeCoordName) return false;
+  if (!coordSession) return true;
+  if (coordPrompt?.kind === "trust" || coordSession.prompt?.kind === "trust") return true;
+  if (coordSession.harness === "antigravity" || coordSession.harness === "codex") {
+    return !coordSession.sessionId && coordSession.state === "waiting";
+  }
+  return !coordSession.sessionId;
+}
+
 /** Plans whether a coordinator message sends directly on a live socket, queues for a connecting socket, or wakes. */
 export function planCoordinatorSend(opts: {
   activeCoordName: string | null;
   clientPhase?: ChatState["phase"];
   hasPendingForChannel: boolean;
   chatSliceEnded: boolean;
+  awaitingStartup?: boolean;
 }): CoordinatorSendPlan {
-  if (opts.activeCoordName && opts.clientPhase === "live" && !opts.hasPendingForChannel) {
+  if (opts.activeCoordName && opts.clientPhase === "live" && !opts.hasPendingForChannel && !opts.awaitingStartup) {
     return { kind: "direct" };
   }
   if (
     opts.activeCoordName &&
     (opts.clientPhase === "connecting" ||
       opts.clientPhase === "reconnecting" ||
-      (opts.clientPhase === "live" && opts.hasPendingForChannel))
+      (opts.clientPhase === "unreadable" && !!opts.awaitingStartup) ||
+      (opts.clientPhase === "live" && (opts.hasPendingForChannel || !!opts.awaitingStartup)))
   ) {
     return { kind: "queue", coordName: opts.activeCoordName };
   }
@@ -146,9 +242,9 @@ export function coordinatorStatusLabel(
   coordSession: Pick<Session, "state"> | null | undefined,
   waking = false,
 ): CoordinatorStatus {
+  if (coordSession?.state === "waiting") return "Needs you";
   if (waking) return "Waking…";
   if (!coordSession) return "Asleep";
-  if (coordSession.state === "waiting") return "Needs you";
   if (coordSession.state === "working") return "Working";
   return "Ready";
 }
@@ -298,12 +394,116 @@ export function threadPreviewText(item: ChannelThreadItem): string {
   return c.note?.text || c.openingPrompt || "";
 }
 
-function PinGlyph() {
+const SWATCH_PILL_CLASS: Record<ModelSwatch, string> = {
+  claude: "harness-claude",
+  glm: "harness-glm",
+  codex: "harness-codex",
+  agy: "harness-antigravity",
+  other: "",
+};
+
+function YouAvatar() {
   return (
-    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5.5 2.5h5l-.7 3.8 1.9 2.2v1.2H4.3V8.5l1.9-2.2z" />
-      <path d="M8 9.7v4.3" />
-    </svg>
+    <div className="ch-msg-av you" aria-hidden="true">
+      <Icon name="person" />
+    </div>
+  );
+}
+
+function CoordAvatar() {
+  return (
+    <div className="ch-msg-av coord" aria-hidden="true">
+      <Icon name="agent" />
+    </div>
+  );
+}
+
+export function CoordinatorTimelineRow(props: {
+  row: Row;
+  change?: ModelChange;
+  end?: TurnEnd;
+  effectiveCoordModel?: string;
+  jobsById: Map<string, Job>;
+  openPath?: (path: string) => void;
+  openVisual: (id: string, title: string) => void;
+  fileUrl: (path: string) => string | null;
+}) {
+  const { row: r, change, end } = props;
+  const isUserMsg = r.kind === "message" && r.m.role === "user" && !peerMessage(r.m.text);
+  const isAssistantMsg = r.kind === "message" && r.m.role === "assistant";
+
+  if (isUserMsg) {
+    return (
+      <>
+        {change && (
+          <div className="ch-coord-sub">
+            <ModelChangeRow change={change} />
+          </div>
+        )}
+        <article className="ch-msg ch-msg-user">
+          <YouAvatar />
+          <div className="ch-msg-body">
+            <div className="ch-msg-head">
+              <span className="ch-msg-author">You</span>
+              {r.m.at > 0 && <time className="ch-msg-time">{clockTime(r.m.at)}</time>}
+            </div>
+            <ChatMessageView m={r.m} onOpenVisual={props.openVisual} onOpenPath={props.openPath} fileUrl={props.fileUrl} />
+            {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={props.openPath} />}
+            {end && end.footer && <TurnFooter footer={end.footer} />}
+          </div>
+        </article>
+      </>
+    );
+  }
+
+  if (isAssistantMsg) {
+    const assistantMsg = r.m as Extract<ChatMessage, { role: "assistant" }>;
+    const modelId = assistantMsg.model ?? props.effectiveCoordModel;
+    const modelLabel = modelId ? chatModelName(modelId) : undefined;
+    const swatchClass = modelId ? SWATCH_PILL_CLASS[modelSwatch(modelId)] : "";
+    return (
+      <>
+        {change && (
+          <div className="ch-coord-sub">
+            <ModelChangeRow change={change} />
+          </div>
+        )}
+        <article className="ch-msg ch-msg-assistant">
+          <CoordAvatar />
+          <div className="ch-msg-body">
+            <div className="ch-msg-head">
+              <span className="ch-msg-author">Coordinator</span>
+              {modelLabel && (
+                <span className={"harness-pill" + (swatchClass ? " " + swatchClass : "")}>
+                  {modelLabel}
+                </span>
+              )}
+              {assistantMsg.at > 0 && <time className="ch-msg-time">{clockTime(assistantMsg.at)}</time>}
+            </div>
+            <ChatMessageView m={r.m} onOpenVisual={props.openVisual} onOpenPath={props.openPath} fileUrl={props.fileUrl} />
+            {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={props.openPath} />}
+            {end?.footer && (
+              <TurnFooter footer={modelLabel ? { steps: end.footer.steps, durationMs: end.footer.durationMs } : end.footer} />
+            )}
+          </div>
+        </article>
+      </>
+    );
+  }
+
+  return (
+    <div className="ch-coord-entry ch-coord-sub">
+      {change && <ModelChangeRow change={change} />}
+      {r.kind === "steps" ? (
+        <StepsRow tools={r.tools} onOpenPath={props.openPath} />
+      ) : r.kind === "agent" ? (
+        <AgentCard m={r.m} job={r.m.agent?.id ? props.jobsById.get(r.m.agent.id) : undefined} />
+      ) : (
+        <ChatMessageView m={r.m} onOpenVisual={props.openVisual} onOpenPath={props.openPath} fileUrl={props.fileUrl} />
+      )}
+      {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={props.openPath} />}
+      {end && end.footer && <TurnFooter footer={end.footer} />}
+    </div>
   );
 }
 
@@ -321,6 +521,7 @@ export function ChannelView(props: {
   runningScheduleIds?: string[];
   schedulesSupported?: boolean;
   focusComposerTick?: number;
+  onComposerFocused?: () => void;
   onOpenThread: (ref: ThreadRef, initialView?: "chat" | "terminal") => void;
   onStarted: (sessionName: string, initialView: "chat" | "terminal") => void;
   onArchive: (s: Session) => void;
@@ -416,6 +617,8 @@ export function ChannelView(props: {
     () => findChannelCoordinator(props.link.sessions ?? [], props.dir, props.channel.id),
     [props.link.sessions, props.dir, props.channel.id],
   );
+  const coordPrompt = coordSession ? chatPrompt(coordSession) : undefined;
+  const coordReadyForSend = isCoordinatorReadyForSend(coordSession);
   const activeWokenName = wokenCoord && wokenCoord.key === fetchKey ? wokenCoord.name : null;
   const activeCoordName = coordSession?.name ?? activeWokenName;
 
@@ -503,6 +706,13 @@ export function ChannelView(props: {
         }));
       }
       setChatSlice({ key: fetchKey, state: initial });
+      if (inFlightWakesRef.current === 0) {
+        setWakingKey((cur) => (cur === fetchKey ? null : cur));
+        if (pendingCoordSendsRef.current.some((p) => p.key === fetchKey)) {
+          setPendingCoordSends((cur) => cur.filter((p) => p.key !== fetchKey));
+          onNoticeRef.current("Coordinator ended before receiving your message.");
+        }
+      }
     }
   }, [fetchKey, activeCoordName, chatSlice]);
 
@@ -606,11 +816,13 @@ export function ChannelView(props: {
     props.dir,
   ]);
 
-  // Dispatch queued one-shot coordinator sends once ChatClient reaches phase === "live".
+  // Dispatch queued one-shot coordinator sends once ChatClient reaches phase === "live"
+  // and the coordinator is ready for send (past startup/trust prompts; sessionId present for Claude).
   useEffect(() => {
     if (!front || chatSlice.key !== fetchKey || chatSlice.state.phase !== "live") return;
     const client = clientRef.current;
     if (!client || client.state.phase !== "live") return;
+    if (!coordReadyForSend || coordPrompt) return;
     const matching = pendingCoordSends.filter((p) => p.key === fetchKey && p.coordName === activeCoordName);
     if (matching.length === 0) return;
 
@@ -624,7 +836,7 @@ export function ChannelView(props: {
     setPendingCoordSends((prev) => prev.filter((p) => !sentIds.has(p.id)));
     setWakingKey((prev) => (prev === fetchKey ? null : prev));
     stickRef.current = true;
-  }, [front, fetchKey, activeCoordName, chatSlice, pendingCoordSends]);
+  }, [front, fetchKey, activeCoordName, chatSlice, pendingCoordSends, coordReadyForSend, coordPrompt]);
 
   // Escape closes card context menu and restores focus to the source card.
   useEffect(() => {
@@ -646,7 +858,6 @@ export function ChannelView(props: {
   );
 
   const coordWorking = coordSession?.state === "working";
-  const coordPrompt = coordSession ? chatPrompt(coordSession) : undefined;
   const asked = !!coordPrompt;
   const coordPendingTools = useMemo(
     () => pendingTools(coordMessages, coordWorking && !asked),
@@ -683,34 +894,34 @@ export function ChannelView(props: {
   }, [fastTick]);
   const retrySecs = reconnecting && chatState.retryAt ? Math.max(0, Math.ceil((chatState.retryAt - now) / 1000)) : 0;
 
-  // Map every non-coordinator workspace session for clickable ^session chips in coordinator replies.
-  const wsLinkSessions = useMemo(() => {
-    const byName = new Map<string, Session>();
-    for (const s of workspaceSessions(props.link.sessions ?? [], props.dir)) {
-      byName.set(s.name, s);
-    }
-    for (const list of [props.workspaceThreads, props.items]) {
-      for (const item of list ?? []) {
-        if (item.kind !== "live") continue;
-        const s = item.session;
-        if (!s.name || s.coordinator || s.assistant || byName.has(s.name)) continue;
-        byName.set(s.name, s);
-      }
-    }
-    return [...byName.values()];
-  }, [props.link.sessions, props.dir, props.workspaceThreads, props.items]);
-
-  const linkKey = wsLinkSessions.map((s) => `${s.name}:${markOf(s)}:${sessionTitle(s)}`).join("\n");
-  const links = useMemo<ChatLinks>(() => {
-    const marks = new Map(wsLinkSessions.map((s) => [s.name, markOf(s)]));
-    const titles = new Map(wsLinkSessions.map((s) => [s.name, sessionTitle(s)]));
-    return {
-      names: [...marks.keys()],
-      mark: (n) => marks.get(n) ?? "idle",
-      title: (n) => titles.get(n) ?? n,
-      open: (n) => openThreadRef.current({ kind: "live", name: n }),
-    };
-  }, [linkKey]);
+  // Map every live session name/ID and archived thread UUID in this workspace for clickable ^thread chips.
+  const linkTargets = useMemo(
+    () =>
+      collectChannelLinkTargets({
+        sessions: props.link.sessions,
+        dir: props.dir,
+        workspaceThreads: props.workspaceThreads,
+        items: props.items,
+      }),
+    [props.link.sessions, props.dir, props.workspaceThreads, props.items],
+  );
+  const linkTargetsRef = useRef(linkTargets);
+  linkTargetsRef.current = linkTargets;
+  const linkKey = [...linkTargets.values()]
+    .map((t) => `${t.id}\0${t.mark}\0${t.title}\0${t.ref.kind}\0${t.ref.kind === "live" ? t.ref.name : t.ref.sessionId}`)
+    .join("\n");
+  const links = useMemo<ChatLinks>(
+    () => ({
+      names: [...linkTargets.keys()],
+      mark: (n) => linkTargetsRef.current.get(n)?.mark ?? "idle",
+      title: (n) => linkTargetsRef.current.get(n)?.title ?? n,
+      open: (n) => {
+        const target = linkTargetsRef.current.get(n);
+        if (target) openThreadRef.current(target.ref);
+      },
+    }),
+    [linkKey],
+  );
 
   const hasOpenPath = !!props.onOpenPath;
   const openPath = useMemo(
@@ -946,11 +1157,13 @@ export function ChannelView(props: {
     const reqChannelId = props.channel.id;
     const reqDir = props.dir;
 
+    const awaitingStartup = isAwaitingCoordinatorStartup(activeCoordName, coordSession, coordPrompt);
     const plan = planCoordinatorSend({
       activeCoordName,
       clientPhase: clientRef.current?.state.phase,
       hasPendingForChannel: pendingCoordSendsRef.current.some((p) => p.key === reqKey),
       chatSliceEnded: chatSliceRef.current.key === reqKey && chatSliceRef.current.state.phase === "ended",
+      awaitingStartup,
     });
 
     if (plan.kind === "direct") {
@@ -961,6 +1174,7 @@ export function ChannelView(props: {
     }
 
     if (plan.kind === "queue") {
+      if (awaitingStartup) setWakingKey(reqKey);
       setPendingCoordSends((prev) => [
         ...prev,
         { id: crypto.randomUUID(), key: reqKey, coordName: plan.coordName, text, files },
@@ -1058,10 +1272,6 @@ export function ChannelView(props: {
     }
   };
 
-  const liveCount = useMemo(
-    () => props.items.reduce((n, item) => (item.kind === "live" && !item.session.coordinator ? n + 1 : n), 0),
-    [props.items],
-  );
   const pinnedCount = useMemo(
     () => props.items.reduce((n, item) => (item.pinned ? n + 1 : n), 0),
     [props.items],
@@ -1076,7 +1286,7 @@ export function ChannelView(props: {
     [props.channels, props.channel.id],
   );
 
-  const togglePopover = (kind: "threads" | "pins" | "jobs", el: HTMLElement) => {
+  const togglePopover = (kind: "pins" | "jobs", el: HTMLElement) => {
     setCtx(null);
     setPopover((prev) => (prev?.kind === kind ? null : { kind, rect: el.getBoundingClientRect() }));
   };
@@ -1193,7 +1403,7 @@ export function ChannelView(props: {
           <span className="ch-hash" aria-hidden>
             #
           </span>
-          <span>{props.channel.name}</span>
+          <span className="ch-topbar-name">{props.channel.name}</span>
           {coordinatorEnabled && (
             <span
               className={
@@ -1214,9 +1424,7 @@ export function ChannelView(props: {
               }
             >
               {coordStatus === "Needs you" ? (
-                <span className="ask" aria-hidden>
-                  ?
-                </span>
+                <span className="ch-state-dot waiting" aria-hidden />
               ) : coordStatus === "Working" || coordStatus === "Waking…" ? (
                 <span className="state-working" aria-hidden>
                   <span className="state-dot" />
@@ -1234,25 +1442,13 @@ export function ChannelView(props: {
             type="button"
             className="ch-topbar-btn"
             aria-haspopup="dialog"
-            aria-expanded={popover?.kind === "threads"}
-            title={`Active threads in #${props.channel.name}`}
-            onClick={(e) => togglePopover("threads", e.currentTarget)}
-          >
-            <span aria-hidden>🧵</span>
-            <span>Threads</span>
-            <span className="ch-badge-count">{liveCount}</span>
-          </button>
-
-          <button
-            type="button"
-            className="ch-topbar-btn"
-            aria-haspopup="dialog"
             aria-expanded={popover?.kind === "pins"}
+            aria-label="Pins"
             title={`Pinned threads in #${props.channel.name}`}
             onClick={(e) => togglePopover("pins", e.currentTarget)}
           >
-            <span aria-hidden>📌</span>
-            <span>Pins</span>
+            <Icon name="pin" />
+            <span className="ch-btn-label">Pins</span>
             <span className="ch-badge-count">{pinnedCount}</span>
           </button>
 
@@ -1262,11 +1458,12 @@ export function ChannelView(props: {
               className="ch-topbar-btn"
               aria-haspopup="dialog"
               aria-expanded={popover?.kind === "jobs"}
+              aria-label="Jobs"
               title={`Scheduled jobs in #${props.channel.name}`}
               onClick={(e) => togglePopover("jobs", e.currentTarget)}
             >
               <Icon name="clock" />
-              <span>Jobs</span>
+              <span className="ch-btn-label">Jobs</span>
               {anyChannelJobRunning && <span className="ch-job-dot running" aria-label="Job running" />}
               <span className="ch-badge-count">{enabledJobCount}</span>
             </button>
@@ -1329,13 +1526,31 @@ export function ChannelView(props: {
               <div className="archived-skeleton-line" style={{ width: "48%" }} />
             </div>
           ) : !hasAnyTimelineContent ? (
-            <div className="ch-feed-empty">
-              No threads in #{props.channel.name} yet. Type a message or @model below to start one.
-            </div>
+            <>
+              {!query.trim() && (
+                <div className="ch-intro">
+                  <h3># {props.channel.name}</h3>
+                  <p>
+                    Chat with the coordinator or use @model to start a thread. Follow active sessions in Desk.
+                  </p>
+                </div>
+              )}
+              <div className="ch-feed-empty">
+                No threads in #{props.channel.name} yet. Type a message or @model below to start one.
+              </div>
+            </>
           ) : filteredEntries.length === 0 && query.trim() ? (
             <div className="ch-feed-empty">No threads or messages match &ldquo;{query.trim()}&rdquo;.</div>
           ) : (
             <>
+              {!query.trim() && (
+                <div className="ch-intro">
+                  <h3># {props.channel.name}</h3>
+                  <p>
+                    Chat with the coordinator or use @model to start a thread. Follow active sessions in Desk.
+                  </p>
+                </div>
+              )}
               {filteredEntries.map((entry) => {
                 if (entry.kind === "row") {
                   const r = entry.row;
@@ -1348,19 +1563,21 @@ export function ChannelView(props: {
 
                   return (
                     <Fragment key={entry.key}>
-                      {showDay && <div className="ch-day">{dayLabel(stamp, now)}</div>}
-                      <div className="ch-coord-entry">
-                        {change && <ModelChangeRow change={change} />}
-                        {r.kind === "steps" ? (
-                          <StepsRow tools={r.tools} onOpenPath={openPath} />
-                        ) : r.kind === "agent" ? (
-                          <AgentCard m={r.m} job={r.m.agent?.id ? jobsById.get(r.m.agent.id) : undefined} />
-                        ) : (
-                          <ChatMessageView m={r.m} onOpenVisual={openVisual} onOpenPath={openPath} fileUrl={fileUrl} />
-                        )}
-                        {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={openPath} />}
-                        {end && end.footer && <TurnFooter footer={end.footer} />}
-                      </div>
+                      {showDay && (
+                        <div className="ch-day">
+                          <span className="ch-day-pill">{dayLabel(stamp, now)}</span>
+                        </div>
+                      )}
+                      <CoordinatorTimelineRow
+                        row={r}
+                        change={change}
+                        end={end}
+                        effectiveCoordModel={effectiveCoordModel}
+                        jobsById={jobsById}
+                        openPath={openPath}
+                        openVisual={openVisual}
+                        fileUrl={fileUrl}
+                      />
                     </Fragment>
                   );
                 }
@@ -1386,34 +1603,85 @@ export function ChannelView(props: {
 
                   return (
                     <Fragment key={entry.key}>
-                      {showDay && <div className="ch-day">{dayLabel(stamp, now)}</div>}
+                      {showDay && (
+                        <div className="ch-day">
+                          <span className="ch-day-pill">{dayLabel(stamp, now)}</span>
+                        </div>
+                      )}
                       <article
                         data-bot-post-id={post.id}
-                        className={`ch-bot-card status-${post.status}${isUnread ? " unread" : ""}`}
+                        className={`ch-msg ch-msg-bot status-${post.status}${isUnread ? " unread" : ""}`}
                       >
-                        <div className="ch-bot-head">
-                          <span className="ch-bot-badge">BOT</span>
-                          <span className="ch-bot-name" title={post.jobName}>
-                            {post.jobName}
-                          </span>
-                          <span className={`ch-bot-status status-${post.status}`}>
-                            {isRunningLive ? (
-                              <span className="state-working" aria-hidden>
-                                <span className="state-dot" />
+                        <div className="ch-msg-av bot" aria-hidden>
+                          <Icon name="bot" />
+                        </div>
+                        <div className="ch-msg-body">
+                          <div className="ch-msg-head">
+                            <span className="ch-msg-author" title={post.jobName}>
+                              {post.jobName}
+                            </span>
+                            <span className="ch-bot-badge">Bot</span>
+                            <time className="ch-msg-time">
+                              {relTime(post.endedAt ?? post.startedAt, now)}
+                              {durationText ? ` · ${durationText}` : ""}
+                            </time>
+                            {isUnread && <span className="unread-dot" title="Unread" aria-label="Unread" />}
+                          </div>
+
+                          <div className={`ch-bot-stripe status-${post.status}`}>
+                            <div className="ch-bot-stripe-line">
+                              <span className={`ch-bot-stripe-status status-${post.status}`}>
+                                {isRunningLive && (
+                                  <span className="state-working" aria-hidden>
+                                    <span className="state-dot" />
+                                  </span>
+                                )}
+                                <span>{statusLabel}</span>
                               </span>
-                            ) : (
-                              <span
-                                className={`ch-bot-dot ${post.status === "running" ? "idle" : post.status}`}
-                                aria-hidden
-                              />
+                              {post.summary && (
+                                <>
+                                  <span className="ch-bot-stripe-sep" aria-hidden>
+                                    ·
+                                  </span>
+                                  <span className="ch-bot-summary">{post.summary}</span>
+                                </>
+                              )}
+                              {hasShellOutput && (
+                                <button
+                                  type="button"
+                                  className="ch-inline-link"
+                                  aria-expanded={outputOpen}
+                                  onClick={() => toggleBotOutput(post.id)}
+                                >
+                                  {outputOpen ? "Hide output" : "Show output"}
+                                </button>
+                              )}
+                              {threadRef && (
+                                <button
+                                  type="button"
+                                  className="ch-inline-link"
+                                  onClick={() => props.onOpenThread(threadRef)}
+                                >
+                                  View thread
+                                </button>
+                              )}
+                            </div>
+
+                            {outputOpen && (
+                              <pre className="ch-bot-output">
+                                {[
+                                  post.command ? `$ ${post.command}` : "",
+                                  post.exitCode !== undefined ? `exit ${post.exitCode}` : "",
+                                  post.output ?? "",
+                                ]
+                                  .filter(Boolean)
+                                  .join("\n")}
+                              </pre>
                             )}
-                            <span>{statusLabel}</span>
-                          </span>
-                          {isUnread && <span className="unread-dot" title="Unread" aria-label="Unread" />}
-                          <span className="ch-bot-time">
-                            {relTime(post.endedAt ?? post.startedAt, now)}
-                            {durationText ? ` · ${durationText}` : ""}
-                          </span>
+                          </div>
+                        </div>
+
+                        <div className="ch-msg-hover-bar">
                           <button
                             type="button"
                             className="ch-bot-dismiss"
@@ -1425,47 +1693,9 @@ export function ChannelView(props: {
                               void handleDeleteBotPost(post);
                             }}
                           >
-                            ×
+                            <Icon name="close" />
                           </button>
                         </div>
-
-                        {post.summary && <p className="ch-bot-summary">{post.summary}</p>}
-
-                        {(hasShellOutput || threadRef) && (
-                          <div className="ch-bot-foot">
-                            {hasShellOutput && (
-                              <button
-                                type="button"
-                                className="ch-card-act"
-                                aria-expanded={outputOpen}
-                                onClick={() => toggleBotOutput(post.id)}
-                              >
-                                {outputOpen ? "Hide output" : "Show output"}
-                              </button>
-                            )}
-                            {threadRef && (
-                              <button
-                                type="button"
-                                className="ch-card-act"
-                                onClick={() => props.onOpenThread(threadRef)}
-                              >
-                                View thread
-                              </button>
-                            )}
-                          </div>
-                        )}
-
-                        {outputOpen && (
-                          <pre className="ch-bot-output">
-                            {[
-                              post.command ? `$ ${post.command}` : "",
-                              post.exitCode !== undefined ? `exit ${post.exitCode}` : "",
-                              post.output ?? "",
-                            ]
-                              .filter(Boolean)
-                              .join("\n")}
-                          </pre>
-                        )}
                       </article>
                     </Fragment>
                   );
@@ -1477,8 +1707,8 @@ export function ChannelView(props: {
                 if (stamp > 0) lastDayAt = stamp;
 
                 const isLive = item.kind === "live";
-                const waiting = isLive && item.session.state === "waiting";
-                const unread = isLive ? !!item.session.unread : !!item.conversation.unread;
+                const state = isLive ? liveThreadState(item.session) : "archived";
+                const extraUnread = state !== "unread" && (isLive ? item.session.unread : item.conversation.unread);
                 const pill = threadPillOf(item);
                 const preview = threadPreviewText(item);
                 const branch = isLive ? (item.session.work?.branch ?? item.session.git?.branch) : undefined;
@@ -1494,12 +1724,16 @@ export function ChannelView(props: {
 
                 return (
                   <Fragment key={item.key}>
-                    {showDay && <div className="ch-day">{dayLabel(stamp, now)}</div>}
+                    {showDay && (
+                      <div className="ch-day">
+                        <span className="ch-day-pill">{dayLabel(stamp, now)}</span>
+                      </div>
+                    )}
                     <div
                       role="button"
                       tabIndex={0}
                       data-thread-key={item.key}
-                      className={"ch-card" + (waiting ? " waiting" : "") + (unread ? " unread" : "")}
+                      className={`ch-msg ch-msg-thread clickable${extraUnread ? " unread" : ""} ${state}`}
                       onClick={openCard}
                       onKeyDown={(e) => {
                         if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -1522,71 +1756,83 @@ export function ChannelView(props: {
                         setCtx({ item, x: e.clientX, y: e.clientY });
                       }}
                     >
-                      <div className="ch-card-head">
-                        {isLive ? (
-                          <LiveThreadMark session={item.session} />
-                        ) : (
-                          <span className="ch-card-archived-mark" title="Archived thread" aria-label="Archived" />
-                        )}
-                        <span className="ch-card-title">{item.title}</span>
-                        {item.pinned && (
-                          <span className="ch-card-pin" title="Pinned" aria-label="Pinned">
-                            <PinGlyph />
+                      <div className="ch-msg-av" aria-hidden>
+                        <Icon name="msg" />
+                      </div>
+                      <div className="ch-msg-body">
+                        <div className="ch-msg-head">
+                          <p className="ch-msg-text" title={`Started ${relTime(stamp, now)}`}>{item.title}</p>
+                          {item.pinned && (
+                            <span className="ch-msg-pin" title="Pinned" aria-label="Pinned">
+                              <Icon name="pin" />
+                            </span>
+                          )}
+                          {extraUnread && <span className="unread-dot" title="Unread" aria-label="Unread" />}
+                          <span className="ch-thread-meta">
+                            {pill && <ThreadPill pill={pill} />}
+                            <time className="ch-msg-time">{relTime(item.updatedAt, now)}</time>
                           </span>
+                        </div>
+                        {state !== "waiting" && preview && preview !== item.title && (
+                          <p className="ch-msg-subtext">{preview}</p>
                         )}
-                        {pill && <ThreadPill pill={pill} />}
-                        <div className="ch-card-actions">
-                          <button
-                            type="button"
-                            className="ch-card-act"
-                            title={item.pinned ? "Unpin thread" : "Pin thread"}
-                            aria-label={item.pinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              props.onPin(item, !item.pinned);
-                            }}
-                          >
-                            {item.pinned ? "Unpin" : "Pin"}
-                          </button>
-                          {isLive && (
-                            <button
-                              type="button"
-                              className="ch-card-act danger"
-                              title="Archive / Close thread"
-                              aria-label={`Archive ${item.title}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                props.onArchive(item.session);
-                              }}
-                            >
-                              Archive
-                            </button>
+
+                        <div className={`ch-thread-bar ${state}`}>
+                          <span className="ch-state">
+                            {state === "archived" ? (
+                              <Icon name="archive" />
+                            ) : (
+                              <span className={`ch-state-dot ${state}`} aria-hidden />
+                            )}
+                            {state === "archived" ? "Archived" : threadStateLabel[state]}
+                          </span>
+                          {state === "waiting" && preview && <span className="ch-thread-bar-detail">{preview}</span>}
+                          {replies !== undefined && replies > 0 && (
+                            <span>{replies} {replies === 1 ? "reply" : "replies"}</span>
+                          )}
+                          {isLive && branch && (
+                            <span className="ch-branch" title={branchLine(item.session)}>
+                              <Icon name="branch" />
+                              <span>{branch}</span>
+                            </span>
+                          )}
+                          {pr && <span>{pr}</span>}
+                          {ov && (
+                            <span className={"ch-overlap" + (ov === "Conflict" ? " conflict" : "")} title={ovTip}>
+                              {ov}
+                            </span>
                           )}
                         </div>
                       </div>
 
-                      {preview && <p className={"ch-card-preview" + (waiting ? " waiting" : "")}>{preview}</p>}
-
-                      <div className="ch-card-meta">
-                        {!isLive && <span className="ch-chip">Archived</span>}
-                        {branch && (
-                          <span className="ch-chip" title={isLive ? branchLine(item.session) : undefined}>
-                            {branch}
-                          </span>
+                      <div className="ch-msg-hover-bar">
+                        <button
+                          type="button"
+                          className="ch-msg-act"
+                          aria-pressed={item.pinned}
+                          title={item.pinned ? "Unpin thread" : "Pin thread"}
+                          aria-label={item.pinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            props.onPin(item, !item.pinned);
+                          }}
+                        >
+                          <Icon name="pin" />
+                        </button>
+                        {isLive && (
+                          <button
+                            type="button"
+                            className="ch-msg-act danger"
+                            title="Archive / Close thread"
+                            aria-label={`Archive ${item.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              props.onArchive(item.session);
+                            }}
+                          >
+                            <Icon name="archive" />
+                          </button>
                         )}
-                        {pr && <span className="ch-chip">{pr}</span>}
-                        {ov && (
-                          <span className={"overlap-pill" + (ov === "Conflict" ? " conflict" : "")} title={ovTip}>
-                            {ov}
-                          </span>
-                        )}
-                        {replies !== undefined && replies > 0 && (
-                          <span>
-                            {replies} {replies === 1 ? "reply" : "replies"}
-                          </span>
-                        )}
-                        <span>{relTime(item.updatedAt, now)}</span>
-                        {unread && <span className="unread-dot" title="Unread" aria-label="Unread" />}
                       </div>
                     </div>
                   </Fragment>
@@ -1596,89 +1842,129 @@ export function ChannelView(props: {
               {!query.trim() && hasLiveCoordActivity && (
                 <div className="ch-coord-tail">
                   {pendingOutgoing.map((o) => (
-                    <div key={o.id} className="chat-r chat-turn">
-                      <div className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>
-                        {o.text || o.files.map(baseName).join(", ")}
-                        {o.state === "failed" && (
-                          <div className="chat-error">
-                            <span>{o.error}</span>
-                            <span className="chat-error-actions">
-                              <button type="button" onClick={() => clientRef.current?.retry(o.id)}>
-                                Send again
-                              </button>
-                              <button type="button" onClick={() => clientRef.current?.discard(o.id)}>
-                                Remove
-                              </button>
-                            </span>
-                          </div>
-                        )}
+                    <article key={o.id} className="ch-msg ch-msg-user">
+                      <YouAvatar />
+                      <div className="ch-msg-body">
+                        <div className="ch-msg-head">
+                          <span className="ch-msg-author">You</span>
+                          <span className="ch-msg-time">{o.state === "failed" ? "Failed" : "Sending…"}</span>
+                        </div>
+                        <div className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>
+                          {o.text ? <LinkedText text={o.text} /> : o.files.map(baseName).join(", ")}
+                          {o.state === "failed" && (
+                            <div className="chat-error">
+                              <span>{o.error}</span>
+                              <span className="chat-error-actions">
+                                <button type="button" onClick={() => clientRef.current?.retry(o.id)}>
+                                  Send again
+                                </button>
+                                <button type="button" onClick={() => clientRef.current?.discard(o.id)}>
+                                  Remove
+                                </button>
+                              </span>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
+                    </article>
                   ))}
                   {pendingPreSocket.map((p) => (
-                    <div key={p.id} className="chat-r chat-turn">
-                      <div className="chat-msg user pending">
-                        {p.text || p.files.map(baseName).join(", ")}
+                    <article key={p.id} className="ch-msg ch-msg-user">
+                      <YouAvatar />
+                      <div className="ch-msg-body">
+                        <div className="ch-msg-head">
+                          <span className="ch-msg-author">You</span>
+                          <span className="ch-msg-time">Sending…</span>
+                        </div>
+                        <div className="chat-msg user pending">
+                          {p.text ? <LinkedText text={p.text} /> : p.files.map(baseName).join(", ")}
+                        </div>
                       </div>
-                    </div>
+                    </article>
                   ))}
-                  {waking && (
-                    <div className="chat-r">
-                      <div className="ch-coord-waking" role="status">
-                        <span className="state-working" aria-hidden>
-                          <span className="state-dot" />
-                        </span>
-                        <span>Waking coordinator…</span>
+                  {waking && !coordPrompt && (
+                    <div className="ch-coord-sub">
+                      <div className="chat-r">
+                        <div className="ch-coord-waking" role="status">
+                          <span className="state-working" aria-hidden>
+                            <span className="state-dot" />
+                          </span>
+                          <span>Waking coordinator…</span>
+                        </div>
                       </div>
                     </div>
                   )}
                   {chatState.draft && (
-                    <div className="chat-r chat-reply">
-                      <div className="chat-msg assistant draft">{chatState.draft}</div>
-                      <span className="chat-c3 chat-writing">Writing</span>
-                    </div>
+                    <article className="ch-msg ch-msg-assistant">
+                      <CoordAvatar />
+                      <div className="ch-msg-body">
+                        <div className="ch-msg-head">
+                          <span className="ch-msg-author">Coordinator</span>
+                          {effectiveCoordModel && (
+                            <span
+                              className={
+                                "harness-pill" +
+                                (SWATCH_PILL_CLASS[modelSwatch(effectiveCoordModel)]
+                                  ? " " + SWATCH_PILL_CLASS[modelSwatch(effectiveCoordModel)]
+                                  : "")
+                              }
+                            >
+                              {chatModelName(effectiveCoordModel)}
+                            </span>
+                          )}
+                          <span className="ch-msg-time">Writing…</span>
+                        </div>
+                        <div className="chat-msg assistant draft">{chatState.draft}</div>
+                      </div>
+                    </article>
                   )}
                   {coordPrompt && (
-                    <div className="chat-r chat-asks">
-                      <span className="chat-rail chat-node">
-                        <span className="ask" aria-hidden>
-                          ?
+                    <div className="ch-coord-sub">
+                      <div className="chat-r chat-asks">
+                        <span className="chat-rail chat-node">
+                          <span className="ch-state-dot waiting" aria-hidden />
                         </span>
-                      </span>
-                      <PromptCard
-                        key={JSON.stringify(coordPrompt)}
-                        prompt={coordPrompt}
-                        ready={chatState.phase === "live"}
-                        active={front}
-                        notice={chatState.notice}
-                        onAnswer={(a) => {
-                          clientRef.current?.clearNotice();
-                          clientRef.current?.answer(a);
-                        }}
-                        onDismiss={(at) => {
-                          clientRef.current?.clearNotice();
-                          clientRef.current?.dismiss(at);
-                        }}
-                        onDeny={(at, why) => {
-                          clientRef.current?.clearNotice();
-                          clientRef.current?.deny(at, why);
-                        }}
-                      />
+                        <PromptCard
+                          key={JSON.stringify(coordPrompt)}
+                          prompt={coordPrompt}
+                          ready={chatState.phase === "live"}
+                          active={front}
+                          notice={chatState.notice}
+                          onAnswer={(a) => {
+                            clientRef.current?.clearNotice();
+                            clientRef.current?.answer(a);
+                          }}
+                          onDismiss={(at) => {
+                            clientRef.current?.clearNotice();
+                            clientRef.current?.dismiss(at);
+                          }}
+                          onDeny={(at, why) => {
+                            clientRef.current?.clearNotice();
+                            clientRef.current?.deny(at, why);
+                          }}
+                        />
+                      </div>
                     </div>
                   )}
-                  <ChatActivity front={doing.front} now={now} />
+                  {doing.front.length > 0 && (
+                    <div className="ch-coord-sub">
+                      <ChatActivity front={doing.front} now={now} />
+                    </div>
+                  )}
                   {queued.length > 0 && (
-                    <div className="chat-r chat-queued">
-                      <div>
-                        <div className="chat-queued-caption">
-                          <Icon name="clock" />
-                          Queued, sends when this reply ends
-                        </div>
-                        {queued.map((q, i) => (
-                          <div key={i} className="chat-msg user pending queued">
-                            {q}
+                    <div className="ch-coord-sub">
+                      <div className="chat-r chat-queued">
+                        <div>
+                          <div className="chat-queued-caption">
+                            <Icon name="clock" />
+                            Queued, sends when this reply ends
                           </div>
-                        ))}
+                          {queued.map((q, i) => (
+                            <div key={i} className="chat-msg user pending queued">
+                              <LinkedText text={q} />
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1700,7 +1986,7 @@ export function ChannelView(props: {
               aria-label="Dismiss"
               onClick={() => clientRef.current?.clearNotice()}
             >
-              ×
+              <Icon name="close" />
             </button>
           </div>
         </div>
@@ -1718,10 +2004,11 @@ export function ChannelView(props: {
         channelId={props.channel.id}
         channelName={props.channel.name}
         focusTick={props.focusComposerTick}
+        onComposerFocused={props.onComposerFocused}
         coordinatorEnabled={coordinatorEnabled}
         coordinatorModel={effectiveCoordModel}
         coordinatorWorking={coordWorking}
-        coordinatorWaking={waking}
+        coordinatorWaking={waking && !coordPrompt}
         workspaceThreads={props.workspaceThreads ?? props.items}
         onSendCoordinator={handleSendCoordinator}
         onCoordinatorModelChange={handleCoordinatorModelChange}
@@ -1730,17 +2017,6 @@ export function ChannelView(props: {
         onOpenModels={props.onOpenModels}
         onNotice={props.onNotice}
       />
-
-      {popover?.kind === "threads" && (
-        <ActiveThreadsPopover
-          channelName={props.channel.name}
-          items={props.items}
-          anchorRect={popover.rect}
-          onOpen={(ref) => props.onOpenThread(ref)}
-          onArchive={props.onArchive}
-          onClose={() => setPopover(null)}
-        />
-      )}
 
       {popover?.kind === "pins" && (
         <PinnedThreadsPopover

@@ -125,12 +125,69 @@ describe("WorkspaceCenter center swap and PaneActions", () => {
       }),
     );
 
+    expect(html).toContain('class="ws-center-split"');
+    expect(html).toContain('class="ws-center-main"');
+    expect(html).toContain('class="desk-dock"');
     expect(html).toContain('class="ch-view"');
     expect(html).toContain(">bugs<");
     expect(html).toContain("Fix webhook retry");
     expect(html).toContain('data-wb="files"');
     expect(actions.current.onScreen()).toBeNull();
     expect(actions.current.canToggleView()).toBe(false);
+  });
+
+  test("keeps ActiveSessionsDock visible inside archived and live thread views and hides when showDesk is false", () => {
+    const actions: { current: PaneActions } = { current: noActions };
+    const s1 = mkSession({ name: "repo-1", title: "Migrate schema", state: "working" });
+
+    const liveWithDesk = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink({ sessions: [s1] }),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        activeThread: { kind: "live", name: "repo-1" },
+        front: true,
+        conversations: [],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: () => {},
+        onBackToChannel: () => {},
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+    expect(liveWithDesk).toContain('class="desk-dock"');
+    expect(liveWithDesk).toContain("desk-row active");
+    expect(liveWithDesk).toContain("Migrate schema");
+
+    const hiddenDesk = renderToStaticMarkup(
+      createElement(WorkspaceCenter, {
+        link: mkLink({ sessions: [s1] }),
+        dir: "/w/repo",
+        channelId: "ch_bugs",
+        activeThread: { kind: "live", name: "repo-1" },
+        front: true,
+        showDesk: false,
+        conversations: [],
+        loadingConvs: false,
+        onRefreshConvs: () => {},
+        onSelectChannel: () => {},
+        onOpenThread: () => {},
+        onBackToChannel: () => {},
+        onOpenPath: () => {},
+        onOpenPort: () => {},
+        onOpenUrl: () => {},
+        onModels: () => {},
+        onNotice: () => {},
+        actions,
+      }),
+    );
+    expect(hiddenDesk).not.toContain('class="desk-dock"');
   });
 
   test("renders ArchivedThreadView, loading skeleton, and Thread not found states for archived activeThread", () => {

@@ -20,9 +20,11 @@ import { useSettings } from "../lib/settings";
 import type { ThreadRef } from "../lib/tabs";
 import { freePlainUploadName, pastedImages, upload, type Item } from "../lib/transfers";
 import { overlapHarnessLabel } from "../lib/work";
-import { ArchivedThreadView, ThreadHeader } from "./ArchivedThreadView";
+import { ActiveSessionsDock } from "./ActiveSessionsDock";
+import { ArchivedThreadView, ThreadBackButton, ThreadHeader } from "./ArchivedThreadView";
 import { ChannelView } from "./ChannelView";
 import { ChatView, type PendingInitialSend } from "./ChatView";
+import { Icon } from "./ChatIcons";
 import { Dialog } from "./Dialog";
 import { OverlapBanner } from "./OverlapBanner";
 import { RelevanceBanner } from "./RelevanceBanner";
@@ -136,6 +138,7 @@ export function WorkspaceCenter(props: {
   channelId: string;
   activeThread?: ThreadRef;
   front: boolean;
+  showDesk?: boolean;
   conversations: Conversation[];
   loadingConvs: boolean;
   onRefreshConvs: () => void;
@@ -209,6 +212,7 @@ export function WorkspaceCenter(props: {
 
   // Reset per-workspace transient UI state on server or workspace change.
   useEffect(() => {
+    setFocusComposerTick(0);
     setPendingSends(new Map());
     setViews(savedViews(link.key));
     setConfirmArchive(null);
@@ -232,6 +236,14 @@ export function WorkspaceCenter(props: {
   useEffect(() => {
     setViews(savedViews(link.key));
   }, [link.key]);
+
+  // Clear pending composer focus request once viewing a thread so ordinary back-to-channel never steals focus.
+  const hasActiveThread = !!activeThread;
+  useEffect(() => {
+    if (hasActiveThread) {
+      setFocusComposerTick(0);
+    }
+  }, [hasActiveThread]);
 
   const channels = useMemo(() => channelsForWorkspace(link.channels, dir), [link.channels, dir]);
   const channel = useMemo(() => channels.find((c) => c.id === props.channelId) ?? channels[0], [channels, props.channelId]);
@@ -698,12 +710,21 @@ export function WorkspaceCenter(props: {
         loadingConvs={props.loadingConvs}
         front={props.front}
         focusComposerTick={focusComposerTick}
+        onComposerFocused={() => setFocusComposerTick(0)}
         onOpenThread={(ref, initialView) => {
           if (ref.kind === "live" && initialView === "terminal") {
             setView(ref.name, "terminal");
           }
           const target = ref.kind === "live" ? wsSessionsRef.current.find((x) => x.name === ref.name) : undefined;
-          const targetCh = target ? sessionChannelId(target, linkRef.current.channels, dirRef.current) : channel.id;
+          const conv =
+            ref.kind === "archived"
+              ? conversationsRef.current.find((c) => c.sessionId === ref.sessionId)
+              : undefined;
+          const targetCh = target
+            ? sessionChannelId(target, linkRef.current.channels, dirRef.current)
+            : conv
+              ? convChannelId(conv, linkRef.current.channels, dirRef.current)
+              : channel.id;
           props.onOpenThread(ref, targetCh);
         }}
         onStarted={(sessionName, initialView) => {
@@ -784,20 +805,7 @@ export function WorkspaceCenter(props: {
         <section className="thread-shell" aria-label="Loading thread">
           <header className="thread-head">
             <div className="thread-crumb">
-              <button
-                type="button"
-                className="thread-crumb-back"
-                title={`Back to #${channel.name} (⌘[)`}
-                onClick={props.onBackToChannel}
-              >
-                <span className="ch-hash" aria-hidden>
-                  #
-                </span>
-                <span>{channel.name}</span>
-              </button>
-              <span className="thread-crumb-sep" aria-hidden>
-                ›
-              </span>
+              <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
               <span className="thread-crumb-title">Loading thread…</span>
               <span className="ch-archived-tag">Archived</span>
             </div>
@@ -815,20 +823,7 @@ export function WorkspaceCenter(props: {
         <section className="thread-shell" aria-label="Thread not found">
           <header className="thread-head">
             <div className="thread-crumb">
-              <button
-                type="button"
-                className="thread-crumb-back"
-                title={`Back to #${channel.name} (⌘[)`}
-                onClick={props.onBackToChannel}
-              >
-                <span className="ch-hash" aria-hidden>
-                  #
-                </span>
-                <span>{channel.name}</span>
-              </button>
-              <span className="thread-crumb-sep" aria-hidden>
-                ›
-              </span>
+              <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
               <span className="thread-crumb-title">Thread not found</span>
             </div>
             <div className="thread-actions">{props.workbenchControls}</div>
@@ -957,20 +952,7 @@ export function WorkspaceCenter(props: {
       <section className="thread-shell" aria-label={`Starting ${activeThread.name}`}>
         <header className="thread-head">
           <div className="thread-crumb">
-            <button
-              type="button"
-              className="thread-crumb-back"
-              title={`Back to #${channel.name} (⌘[)`}
-              onClick={props.onBackToChannel}
-            >
-              <span className="ch-hash" aria-hidden>
-                #
-              </span>
-              <span>{channel.name}</span>
-            </button>
-            <span className="thread-crumb-sep" aria-hidden>
-              ›
-            </span>
+            <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
             <span className="thread-crumb-title">{activeThread.name}</span>
           </div>
           <div className="thread-actions">{props.workbenchControls}</div>
@@ -1000,32 +982,55 @@ export function WorkspaceCenter(props: {
     : channel.name;
   const portOwner = freshPort ? wsSessions.find((s) => s.name === freshPort.session) : undefined;
 
+  const showDesk = props.showDesk ?? true;
+
   return (
     <>
-      {body}
+      <div className="ws-center-split">
+        <div className="ws-center-main">
+          {body}
 
-      {freshPort && props.front && (
-        <div className="port-notice" role="status">
-          <span>
-            Port {freshPort.port} is open{" "}
-            <span className="port-by">
-              ({freshPort.command} in {portOwner ? sessionTitle(portOwner) : freshPort.session})
-            </span>
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              props.onOpenPort(freshPort);
-              setFreshPort(null);
-            }}
-          >
-            Open
-          </button>
-          <button type="button" className="tab-close" aria-label="Dismiss" onClick={() => setFreshPort(null)}>
-            ×
-          </button>
+          {freshPort && props.front && (
+            <div className="port-notice" role="status">
+              <span>
+                Port {freshPort.port} is open{" "}
+                <span className="port-by">
+                  ({freshPort.command} in {portOwner ? sessionTitle(portOwner) : freshPort.session})
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  props.onOpenPort(freshPort);
+                  setFreshPort(null);
+                }}
+              >
+                Open
+              </button>
+              <button type="button" className="tab-close" aria-label="Dismiss" onClick={() => setFreshPort(null)}>
+                <Icon name="close" />
+              </button>
+            </div>
+          )}
         </div>
-      )}
+
+        {showDesk && (
+          <ActiveSessionsDock
+            items={workspaceThreads}
+            channels={channels}
+            activeChannel={channel}
+            activeThread={activeThread}
+            onOpenThread={(ref, targetChannelId) => props.onOpenThread(ref, targetChannelId)}
+            onArchive={requestArchive}
+            onNewSession={() => {
+              if (activeThreadRef.current) {
+                props.onBackToChannel();
+              }
+              setFocusComposerTick((n) => n + 1);
+            }}
+          />
+        )}
+      </div>
 
       {confirmTarget && (
         <Dialog

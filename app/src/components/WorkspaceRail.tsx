@@ -9,6 +9,7 @@ import { home } from "../lib/home";
 import { startReorder } from "../lib/reorder";
 import { tildify } from "../lib/sessions";
 import { tabKey, type Tab } from "../lib/tabs";
+import { Icon } from "./ChatIcons";
 import { ServerDot } from "./ServerSwitcher";
 
 /** Two-character uppercase monogram derived from a folder name. */
@@ -192,7 +193,7 @@ export function WorkspaceRail(props: {
           disabled={props.connectedCount === 0}
           onClick={props.onAddFolder}
         >
-          +
+          <Icon name="plus" />
         </button>
       </div>
 

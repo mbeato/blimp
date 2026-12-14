@@ -21,6 +21,7 @@ import {
   resolveCoordinatorModel,
   resolveDefaultModel,
   resolveSubmitCatalog,
+  shouldFocusComposer,
   uploadComposerAttachments,
   writeStoredDefaultModel,
   type CatalogSnapshot,
@@ -516,24 +517,130 @@ describe("buildSessionRefItems and ^session insertion", () => {
 describe("ChannelComposer coordinator SSR and fallback parity", () => {
   test("exports COORDINATOR_MODELS in exact order", () => {
     expect(COORDINATOR_MODELS).toEqual([
-      { id: null, label: "Claude" },
-      { id: "fable", label: "Fable" },
-      { id: "opus", label: "Opus" },
-      { id: "sonnet", label: "Sonnet" },
-      { id: "haiku", label: "Haiku" },
+      { id: null, label: "Neon (Low)", harness: "antigravity" },
+      { id: "gemini-4-neon-medium", label: "Neon (Medium)", harness: "antigravity" },
+      { id: "gemini-4-neon-high", label: "Neon (High)", harness: "antigravity" },
+      { id: "gemini-4-carbon-low", label: "Carbon (Low)", harness: "antigravity" },
+      { id: "haiku", label: "Haiku", harness: "claude" },
+      { id: "sonnet", label: "Sonnet", harness: "claude" },
+      { id: "fable", label: "Fable", harness: "claude" },
+      { id: "opus", label: "Opus", harness: "claude" },
     ]);
   });
 
-  test("resolveCoordinatorModel preserves non-preset model string as activeId instead of falling back to Claude", () => {
-    expect(resolveCoordinatorModel(undefined)).toEqual({ id: null, label: "Claude", activeId: null });
-    expect(resolveCoordinatorModel("   ")).toEqual({ id: null, label: "Claude", activeId: null });
-    expect(resolveCoordinatorModel("opus")).toEqual({ id: "opus", label: "Opus", activeId: "opus" });
-    expect(resolveCoordinatorModel("FABLE")).toEqual({ id: "fable", label: "Fable", activeId: "fable" });
+  test("resolveCoordinatorModel defaults to Neon (Low), normalizes gemini-4-neon-low, and infers harness on custom models", () => {
+    expect(resolveCoordinatorModel(undefined)).toEqual({
+      id: null,
+      label: "Neon (Low)",
+      activeId: null,
+      harness: "antigravity",
+    });
+    expect(resolveCoordinatorModel("   ")).toEqual({
+      id: null,
+      label: "Neon (Low)",
+      activeId: null,
+      harness: "antigravity",
+    });
+    expect(resolveCoordinatorModel("gemini-4-neon-low")).toEqual({
+      id: null,
+      label: "Neon (Low)",
+      activeId: null,
+      harness: "antigravity",
+    });
+    expect(resolveCoordinatorModel("GEMINI-4-NEON-LOW")).toEqual({
+      id: null,
+      label: "Neon (Low)",
+      activeId: null,
+      harness: "antigravity",
+    });
+    expect(resolveCoordinatorModel("gemini-4-neon-medium")).toEqual({
+      id: "gemini-4-neon-medium",
+      label: "Neon (Medium)",
+      activeId: "gemini-4-neon-medium",
+      harness: "antigravity",
+    });
+    expect(resolveCoordinatorModel("gemini-4-neon-high")).toEqual({
+      id: "gemini-4-neon-high",
+      label: "Neon (High)",
+      activeId: "gemini-4-neon-high",
+      harness: "antigravity",
+    });
+    expect(resolveCoordinatorModel("gemini-4-carbon-low")).toEqual({
+      id: "gemini-4-carbon-low",
+      label: "Carbon (Low)",
+      activeId: "gemini-4-carbon-low",
+      harness: "antigravity",
+    });
+    expect(resolveCoordinatorModel("haiku")).toEqual({
+      id: "haiku",
+      label: "Haiku",
+      activeId: "haiku",
+      harness: "claude",
+    });
+    expect(resolveCoordinatorModel("sonnet")).toEqual({
+      id: "sonnet",
+      label: "Sonnet",
+      activeId: "sonnet",
+      harness: "claude",
+    });
+    expect(resolveCoordinatorModel("FABLE")).toEqual({
+      id: "fable",
+      label: "Fable",
+      activeId: "fable",
+      harness: "claude",
+    });
+    expect(resolveCoordinatorModel("opus")).toEqual({
+      id: "opus",
+      label: "Opus",
+      activeId: "opus",
+      harness: "claude",
+    });
 
-    const custom = resolveCoordinatorModel("claude-opus-4-7");
-    expect(custom.id).toBe("claude-opus-4-7");
-    expect(custom.activeId).toBe("claude-opus-4-7");
-    expect(COORDINATOR_MODELS.some((m) => m.id === custom.activeId)).toBe(false);
+    const untieredNeon = resolveCoordinatorModel("gemini-4-neon");
+    expect(untieredNeon).toEqual({
+      id: "gemini-4-neon",
+      label: "Gemini 4 Neon",
+      activeId: "gemini-4-neon",
+      harness: "antigravity",
+    });
+    expect(COORDINATOR_MODELS.some((m) => m.id === untieredNeon.activeId)).toBe(false);
+
+    const customClaude = resolveCoordinatorModel("claude-opus-4-7");
+    expect(customClaude).toEqual({
+      id: "claude-opus-4-7",
+      label: "Opus 4.7",
+      activeId: "claude-opus-4-7",
+      harness: "claude",
+    });
+    expect(COORDINATOR_MODELS.some((m) => m.id === customClaude.activeId)).toBe(false);
+
+    expect(resolveCoordinatorModel("opus[1m]")).toEqual({
+      id: "opus[1m]",
+      label: "opus[1m]",
+      activeId: "opus[1m]",
+      harness: "claude",
+    });
+    expect(resolveCoordinatorModel("SONNET[1M]")).toEqual({
+      id: "SONNET[1M]",
+      label: "SONNET[1M]",
+      activeId: "SONNET[1M]",
+      harness: "claude",
+    });
+    expect(resolveCoordinatorModel("claude-sonnet-4-6[1m]")).toEqual({
+      id: "claude-sonnet-4-6[1m]",
+      label: "Sonnet 4.6",
+      activeId: "claude-sonnet-4-6[1m]",
+      harness: "claude",
+    });
+
+    const customAgy = resolveCoordinatorModel("gemini-4-carbon-medium");
+    expect(customAgy).toEqual({
+      id: "gemini-4-carbon-medium",
+      label: "Gemini 4 Carbon",
+      activeId: "gemini-4-carbon-medium",
+      harness: "antigravity",
+    });
+    expect(COORDINATOR_MODELS.some((m) => m.id === customAgy.activeId)).toBe(false);
   });
 
   test("renders coordinator model chip, coordinator placeholder, and Stop button when coordinatorEnabled and coordinatorWorking", () => {
@@ -551,8 +658,42 @@ describe("ChannelComposer coordinator SSR and fallback parity", () => {
     );
     expect(defaultHtml).toContain('placeholder="Message #general or @model to start a thread · ^ to reference…"');
     expect(defaultHtml).toContain("Coordinator:");
-    expect(defaultHtml).toContain(">Claude<");
+    expect(defaultHtml).toContain('title="Coordinator model: Neon (Low)"');
+    expect(defaultHtml).toContain(">Neon (Low)<");
+    expect(defaultHtml).toContain("M8 1.2C8 4.95");
     expect(defaultHtml).not.toContain("ch-composer-stop");
+
+    const liveDefaultHtml = renderToStaticMarkup(
+      createElement(ChannelComposer, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "general",
+        channelName: "general",
+        coordinatorEnabled: true,
+        coordinatorModel: "gemini-4-neon-low",
+        onStarted: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(liveDefaultHtml).toContain(">Neon (Low)<");
+    expect(liveDefaultHtml).toContain("M8 1.2C8 4.95");
+
+    const neonHighHtml = renderToStaticMarkup(
+      createElement(ChannelComposer, {
+        link: mkLink(),
+        dir: "/w/repo",
+        channelId: "general",
+        channelName: "general",
+        coordinatorEnabled: true,
+        coordinatorModel: "gemini-4-neon-high",
+        onStarted: () => {},
+        onOpenModels: () => {},
+        onNotice: () => {},
+      }),
+    );
+    expect(neonHighHtml).toContain(">Neon (High)<");
+    expect(neonHighHtml).toContain("M8 1.2C8 4.95");
 
     const opusWorkingHtml = renderToStaticMarkup(
       createElement(ChannelComposer, {
@@ -571,6 +712,7 @@ describe("ChannelComposer coordinator SSR and fallback parity", () => {
     );
     expect(opusWorkingHtml).toContain('placeholder="Message #backend or @model to start a thread · ^ to reference…"');
     expect(opusWorkingHtml).toContain(">Opus<");
+    expect(opusWorkingHtml).toContain('<circle cx="8" cy="8"');
     expect(opusWorkingHtml).toContain("ch-composer-stop");
     expect(opusWorkingHtml).toContain(">Stop<");
   });
@@ -774,5 +916,14 @@ describe("resolveChannelSubmitRoute", () => {
         hasAttachments: false,
       }),
     ).toEqual({ action: "error", message: "not signed in", showModels: true });
+  });
+
+  test("shouldFocusComposer fires only on positive tick transitions and resets cleanly once consumed", () => {
+    expect(shouldFocusComposer(undefined, 0)).toBe(false);
+    expect(shouldFocusComposer(0, 0)).toBe(false);
+    expect(shouldFocusComposer(1, 0)).toBe(true);
+    expect(shouldFocusComposer(1, 1)).toBe(false);
+    expect(shouldFocusComposer(0, 1)).toBe(false);
+    expect(shouldFocusComposer(1, 0)).toBe(true);
   });
 });
