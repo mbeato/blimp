@@ -102,6 +102,7 @@ export type Session = {
   sessionId?: string;
   transcript?: string; // its conversation's file on the server (older blimpd: absent)
   title: string;
+  customTitle?: true; // The user named this session with /rename.
   localTitle?: string;
   status: string;
   waitingFor?: string;

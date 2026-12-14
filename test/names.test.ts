@@ -57,7 +57,7 @@ describe("namingPrompt", () => {
     m("assistant", "the\nlatest   reply");
     expect([s.prompts, s.replies]).toEqual([4, 2]);
     const p = namingPrompt({ title: "Repo setup", ...s });
-    expect(p).toContain("2 to 4 words, in Title Case");
+    expect(p).toContain("2 to 3 words, in Title Case");
     expect(p).toContain("Its title so far: Repo setup\nFirst request: set up the repo\nLatest requests, oldest first:\n- two\n- three\n- four\nClaude's latest reply: the latest reply\n");
     expect(p).not.toContain("SECRET");
   });
@@ -88,6 +88,7 @@ describe("checkName", () => {
     expect(checkName('"Cost Optimization Work."')).toBe("Cost Optimization Work");
     expect(checkName("“Slack Thread Options”!")).toBe("Slack Thread Options");
     expect(checkName("**Repo Pen Test**")).toBe("Repo Pen Test");
+    expect(checkName("Session Titles")).toBe("Session Titles");
     expect(checkName("Pen")).toBe("Pen");
   });
 
@@ -96,7 +97,7 @@ describe("checkName", () => {
     expect(checkName("  \n")).toBeUndefined();
     expect(checkName("Here is a name:\nMobile App Fixes")).toBeUndefined();
     expect(checkName("Here is a name: Fixing The Mobile App Login Flow")).toBeUndefined(); // over 40
-    expect(checkName("One Two Three Four Five Six Seven")).toBeUndefined(); // 7 words
+    expect(checkName("One Two Three Four")).toBeUndefined(); // 4 words
     expect(checkName("Bell\x07 Name")).toBeUndefined();
     expect(checkName('"..."')).toBeUndefined();
   });

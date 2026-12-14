@@ -33,7 +33,7 @@ test("a Claude session opens as chat, shows its conversation, and follows new re
 test("the chat names the selected session and keeps its controls inside a narrow pane", async ({ page }) => {
   const dir = fixtureDir("chat-frame");
   const title = "Keep drafts when switching tabs between two projects";
-  fakeClaude(frame, dir, [{ type: "ai-title", aiTitle: title }, asked("How do I check it?"), said("Run this:\n\n```bash\nbun test\n```")]);
+  const file = fakeClaude(frame, dir, [{ type: "ai-title", aiTitle: title }, asked("How do I check it?"), said("Run this:\n\n```bash\nbun test\n```")]);
   await openApp(page, { dir, session: frame, view: "chat" });
   const tab = frontTab(page);
   const chat = frontChat(page);
@@ -49,8 +49,15 @@ test("the chat names the selected session and keeps its controls inside a narrow
   await expect(hints).toContainText("! shell");
   await expect(hints).toBeVisible();
   const row = channelSessionRow(page, frame);
-  await expect(row.locator(".ch-thread-title")).toHaveText(title);
-  await expect(row.locator(".ch-thread-wait")).toHaveCount(0);
+  const label = row.locator(".ch-thread-title");
+  await expect(label).toHaveText("Keep drafts");
+  await label.hover();
+  await expect(page.getByRole("tooltip").locator("strong")).toHaveText(title);
+  const customTitle = "Check draft persistence across two separate projects";
+  appendFileSync(file, JSON.stringify({ type: "custom-title", customTitle }) + "\n");
+  await expect(label).toHaveText(customTitle);
+  await expect(label).toHaveCSS("white-space", "nowrap");
+  await expect(label).toHaveCSS("text-overflow", "ellipsis");
   await page.setViewportSize({ width: 790, height: 680 });
   await expect(hints).toBeHidden();
   await chat.getByLabel("Message").press("!");

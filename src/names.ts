@@ -1,6 +1,6 @@
 // blimp's own names for Claude sessions (docs/DESIGN.md, "Names"). Claude writes its ai-title once,
 // from the first message, so a title says how a session started. Now and then a small, fast Claude
-// model (haiku, on your own Claude sign-in) reads a session and names it in 2 to 4 words, and names it
+// model (haiku, on your own Claude sign-in) reads a session and names it in 2 to 3 words, and names it
 // again as the work moves on. Names live in <socket dir>/names.json; `{"names": false}` in
 // <socket dir>/config.json turns all of it off.
 
@@ -93,7 +93,8 @@ export const clip = (s: string, n = 300) => {
 // What the model reads: each piece cut to ~300 characters, no tool calls or output.
 export function namingPrompt(p: { title?: string; first?: string; last: string[]; reply?: string; prompts: number }): string {
   const lines = [
-    "Name this Claude Code session in 2 to 4 words, in Title Case, saying what it is working on now.",
+    "Name this Claude Code session in 2 to 3 words, in Title Case, saying what it is working on now.",
+    "Use a short, specific topic like Inline Chat Images or Session Names.",
     "Answer with the name only: no quotes, no trailing punctuation, nothing else.",
     "",
   ];
@@ -105,7 +106,7 @@ export function namingPrompt(p: { title?: string; first?: string; last: string[]
   return lines.join("\n") + "\n";
 }
 
-// The model's answer as a name, or undefined if it isn't one: one line, 1 to 6 words, at most 40
+// The model's answer as a name, or undefined if it isn't one: one line, 1 to 3 words, at most 40
 // characters once quotes and trailing punctuation are off. It's shown as plain text.
 export function checkName(out: string): string | undefined {
   const t = out.trim();
@@ -117,7 +118,7 @@ export function checkName(out: string): string | undefined {
     .trim();
   if (!name || name.length > 40 || /[\x00-\x1f\x7f]/.test(name)) return;
   const words = name.split(/\s+/).length;
-  return words >= 1 && words <= 6 ? name : undefined;
+  return words <= 3 ? name : undefined;
 }
 
 // The model's arguments. The conversation goes on stdin, never here: `ps` shows arguments to anyone.

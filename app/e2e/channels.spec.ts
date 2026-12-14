@@ -165,11 +165,11 @@ test("channel create, pin + move, smart badges, collapse persistence, Pins popov
     await expect(wb.getByRole("button", { name: "Back to #bugs" })).toBeVisible();
     await wb.getByRole("button", { name: "Back to #bugs" }).click();
 
-    // Waiting session nests under #bugs with dot + waiting detail line; parent badges are suppressed while expanded.
+    // Waiting session nests under #bugs with a waiting dot and accessible question; parent badges are suppressed while expanded.
     waiting(sCrud, permissionHook("Bash", { command: "git status" }));
     const bugsCrudRow = bugsGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sCrud}"]`);
     await expect(bugsCrudRow.locator(".ch-state-dot.waiting")).toBeVisible({ timeout: 5000 });
-    await expect(bugsCrudRow.locator(".ch-thread-wait")).toBeVisible();
+    await expect(bugsCrudRow.locator(".ch-thread-main")).toHaveAttribute("aria-description", /git status/);
     await expect(bugsMain.locator(".ch-badges")).toHaveCount(0);
 
     // Collapsing #bugs hides .ch-threads, rolls up waiting dot & count onto #bugs, and persists across reload.
@@ -220,7 +220,7 @@ test("channel create, pin + move, smart badges, collapse persistence, Pins popov
     await expect(wb.locator(".ch-topbar-name")).toHaveText("general");
     const generalCrudRow = generalGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sCrud}"]`);
     await expect(generalCrudRow.locator(".ch-state-dot.waiting")).toBeVisible({ timeout: 5000 });
-    await expect(generalCrudRow.locator(".ch-thread-wait")).toBeVisible();
+    await expect(generalCrudRow.locator(".ch-thread-main")).toHaveAttribute("aria-description", /git status/);
     await wb.getByRole("button", { name: /Pins/ }).click();
     await expect(page.getByRole("dialog", { name: "Pinned threads in #general" })).toContainText("Fix checkout race");
   } finally {
@@ -250,7 +250,7 @@ test("workspace opens on #general with nested channel sessions: order, move, col
     await expect(wb.locator(".ch-view")).toBeVisible();
     await expect(wb.locator(".ch-topbar-name")).toHaveText("general");
 
-    // Right-side dock is gone; live sessions nest under #general with waiting pinned first + detail line.
+    // Right-side dock is gone; live sessions nest under #general with waiting pinned first.
     await expect(wb.locator(".desk-dock")).toHaveCount(0);
     const generalGroup = channelGroup(wb, "general");
     const generalRow = generalGroup.locator(".ch-row");
@@ -258,11 +258,14 @@ test("workspace opens on #general with nested channel sessions: order, move, col
     const generalThreads = generalGroup.locator(".ch-threads .ch-thread-row");
     await expect(generalThreads).toHaveCount(3, { timeout: 10_000 });
     await expect(generalThreads.first()).toHaveAttribute("data-channel-session", sWait);
-    await expect(channelSessionRow(page, sWait).locator(".ch-thread-wait")).toBeVisible();
+    const waitingRow = channelSessionRow(page, sWait);
+    await waitingRow.hover();
+    await expect(page.getByRole("tooltip")).toContainText("echo hi");
+    expect((await waitingRow.boundingBox())!.height).toBe((await channelSessionRow(page, sWork).boundingBox())!.height);
     await expect(generalGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sWork}"]`)).toBeVisible();
     await expect(generalGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sDone}"]`)).toBeVisible();
-    await expect(channelSessionRow(page, sWork).locator(".ch-thread-wait")).toHaveCount(0);
-    await expect(channelSessionRow(page, sDone).locator(".ch-thread-wait")).toHaveCount(0);
+    await expect(channelSessionRow(page, sWork).locator(".ch-thread-main")).not.toHaveAttribute("aria-description");
+    await expect(channelSessionRow(page, sDone).locator(".ch-thread-main")).not.toHaveAttribute("aria-description");
 
     // Create #ops and move sWork underneath it via the nested session context menu.
     await wb.getByRole("button", { name: "New channel" }).first().click();

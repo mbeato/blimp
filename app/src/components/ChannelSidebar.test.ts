@@ -279,12 +279,33 @@ describe("ChannelSidebar workspace mode", () => {
 
     expect(html).toMatch(/ch-thread-mark harness-codex[^>]*><svg class="harness-logo".*?<span class="ch-state-dot working"/);
     expect(html).toMatch(/ch-thread-mark harness-glm[^>]*><svg class="harness-logo".*?<span class="ch-state-dot waiting"/);
-    expect(html).toContain(">Approve changes?<");
+    expect(html).toContain('aria-description="Approve changes?"');
     expect(html.match(/class="harness-logo"/g)).toHaveLength(3);
     expect(html.match(/class="ch-state-dot /g)).toHaveLength(2);
   });
 
-  test("renders waiting second line (.ch-thread-wait) only when session.state === waiting", () => {
+  test("shortens automatic labels only and keeps full titles for session actions", () => {
+    const link = mkLink({
+      sessions: [
+        mkSession({ name: "codex", kind: "codex", harness: "codex", title: "Can you fix the upload preview in chat?" }),
+        mkSession({ name: "neon", kind: "antigravity", harness: "antigravity", title: "Improve the sidebar keyboard navigation" }),
+        mkSession({ name: "old", title: "Inline Chat Image Rendering" }),
+        mkSession({ name: "short", title: "Fix the sidebar" }),
+        mkSession({ name: "mine", localTitle: "My private session name" }),
+        mkSession({ name: "renamed", title: "My Claude session name", customTitle: true }),
+      ],
+    });
+    const html = renderToStaticMarkup(createElement(ChannelSidebar, wsProps({ link })));
+    expect(html).toContain(">fix upload preview<");
+    expect(html).toContain('aria-label="Archive Can you fix the upload preview in chat?"');
+    expect(html).toContain(">sidebar keyboard navigation<");
+    expect(html).toContain(">Inline Chat Image<");
+    expect(html).toContain(">Fix the sidebar<");
+    expect(html).toContain(">My private session name<");
+    expect(html).toContain(">My Claude session name<");
+  });
+
+  test("describes pending input on the single-line row only while waiting", () => {
     const link = mkLink({
       sessions: [
         mkSession({
@@ -329,10 +350,10 @@ describe("ChannelSidebar workspace mode", () => {
 
     const html = renderToStaticMarkup(createElement(ChannelSidebar, wsProps({ link })));
 
-    expect(html.match(/class="ch-thread-wait"/g)).toHaveLength(3);
-    expect(html).toContain(">Approve git push?<");
-    expect(html).toContain(">Pick target branch<");
-    expect(html).toContain(">Waiting for answer<");
+    expect(html.match(/aria-description=/g)).toHaveLength(3);
+    expect(html).toContain('aria-description="Approve git push?"');
+    expect(html).toContain('aria-description="Pick target branch"');
+    expect(html).toContain('aria-description="Waiting for answer"');
     expect(html).not.toContain("stale text should not show");
   });
 
