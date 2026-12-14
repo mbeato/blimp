@@ -913,7 +913,7 @@ export function WorkspaceCenter(props: {
           )}
 
           <TerminalView
-            key={s.name}
+            key={`term:${s.name}`}
             link={link}
             name={s.name}
             dir={s.git?.cwd ?? s.dir}
@@ -927,7 +927,7 @@ export function WorkspaceCenter(props: {
 
           {chattedRef.current.has(s.name) && (
             <ChatView
-              key={s.name}
+              key={`chat:${s.name}`}
               link={link}
               session={s}
               visible={chatShown}

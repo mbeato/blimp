@@ -508,4 +508,42 @@ describe("WorkspaceCenter center swap and PaneActions", () => {
     expect(html).toContain(">Archived<");
     expect(html).not.toContain("Thread not found.");
   });
+
+  test("rendering a live chat thread emits no React duplicate-key error for TerminalView and ChatView", () => {
+    const errors: string[] = [];
+    const origError = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args.map(String).join(" "));
+    };
+    try {
+      const actions = { current: noActions };
+      const s = mkSession({ name: "repo-live", title: "Live thread", chat: true, harness: "antigravity" });
+      const html = renderToStaticMarkup(
+        createElement(WorkspaceCenter, {
+          link: mkLink({ sessions: [s] }),
+          dir: "/w/repo",
+          channelId: "general",
+          activeThread: { kind: "live", name: "repo-live" },
+          front: true,
+          conversations: [],
+          loadingConvs: false,
+          onRefreshConvs: () => {},
+          onSelectChannel: () => {},
+          onOpenThread: () => {},
+          onBackToChannel: () => {},
+          onOpenPath: () => {},
+          onOpenPort: () => {},
+          onOpenUrl: () => {},
+          onModels: () => {},
+          onNotice: () => {},
+          actions,
+        }),
+      );
+      expect(html).toContain('data-split="repo-live"');
+      expect(html).toContain('data-chat="repo-live"');
+    } finally {
+      console.error = origError;
+    }
+    expect(errors.filter((e) => e.includes("same key"))).toEqual([]);
+  });
 });
