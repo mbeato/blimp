@@ -32,6 +32,7 @@ import { baseName, parentDir } from "./lib/files";
 import { buildHomeWorkspaces, fetchServerActivity, workspaceDisplayName, type HomeWorkspaceSummary, type ServerActivity } from "./lib/home";
 import { dropPoint, type Item } from "./lib/transfers";
 import {
+  claimPopOut,
   focusProject,
   focusSession,
   onDragHover,
@@ -39,6 +40,7 @@ import {
   onOwnership,
   onReleaseSession,
   onSelectSession,
+  onSessionLink,
   openWindow,
   projectKey,
   readLayout,
@@ -58,6 +60,7 @@ import {
   type Place,
 } from "./lib/place";
 import { openWebLink } from "./lib/links";
+import { parseSessionLink, readLocal, unreadKey, writeLocal } from "./lib/sessionLocal";
 import { lastLayout, lastServer, recentProjects, rememberLayout, rememberProject } from "./lib/recent";
 import { tildify } from "./lib/sessions";
 import {
@@ -285,6 +288,7 @@ export function App() {
     rerender();
   }).current;
 
+  useEffect(claimPopOut, []);
   useEffect(() => void startSettings(), []);
 
   useEffect(() => {
@@ -421,6 +425,15 @@ export function App() {
   const viewing = viewingForFrontTab(front, link?.status === "connected" ? link.sessions : null);
   viewingRef.current = viewing;
   const viewingKey = viewing.join("\n");
+  // A manual reminder set while reading stays until the next visit.
+  useEffect(() => {
+    if (!link || !viewingKey) return;
+    const current = link.sessions?.find((s) => viewing.includes(`${link.key}/${s.name}`));
+    if (current && readLocal(unreadKey(link.key, current))) {
+      writeLocal(unreadKey(link.key, current), "");
+      link.refreshLocalSessions();
+    }
+  }, [viewingKey, link?.status]);
   const viewingChannels = viewingChannelsForFrontTab(front);
   viewingChannelsRef.current = viewingChannels;
   const viewingChannelsKey = viewingChannels.join("\n");
@@ -849,6 +862,23 @@ export function App() {
   };
   pickSessionRef.current = (l, name) => void pickSession(l, name);
 
+  // Resolve external links only against known sessions, never a supplied host, path or command.
+  const [pendingLink, setPendingLink] = useState<ReturnType<typeof parseSessionLink>>(null);
+  useEffect(() => {
+    const listener = onSessionLink((url) => setPendingLink(parseSessionLink(url)));
+    return () => void listener.then((off) => off());
+  }, []);
+  const linkedServer = pendingLink && links.get(pendingLink.server);
+  useEffect(() => {
+    if (!pendingLink || !servers || linkedServer?.status === "connecting") return;
+    // On startup the saved server list can arrive a render before its links.
+    if (!linkedServer && servers.some((s) => serverKey(s) === pendingLink.server)) return;
+    setPendingLink(null);
+    if (linkedServer?.status === "connected" && linkedServer.sessions?.some((s) => s.name === pendingLink.session)) {
+      pickSessionRef.current(linkedServer, pendingLink.session);
+    } else setNotice("This session is unavailable on your connected servers.");
+  }, [pendingLink, servers, linkedServer, linkedServer?.status]);
+
   const pickChannel = async (
     server: string,
     wsDir: string,
@@ -940,6 +970,14 @@ export function App() {
     // Inside Monaco, ⌘K starts its chords (⌘K ⌘0 folds all, as in VS Code), and the chord's
     // second key is Monaco's too, even one that is also an app command.
     if (inEditor && chord) return;
+    if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key.toLowerCase() === "f" && !inEditor && !dialog && front?.dir && !front.activeThread && !front.browserMode) {
+      const filter = document.querySelector<HTMLInputElement>(".wb:not([hidden]) .ch-search");
+      if (filter?.offsetWidth) {
+        e.preventDefault();
+        filter.select();
+      }
+      return;
+    }
     if (!id) return;
     if (inEditor && id === "palette") return void (chordAt.current = Date.now());
     if (run(id, "key")) e.preventDefault();
@@ -1538,6 +1576,7 @@ export function App() {
                           return x && idx >= 0 ? openThread(x, idx, ref, channelId) : x;
                         });
                       }}
+                      onRefreshConvs={() => refreshConvs(l, r)}
                       onNewSessionInChannel={(channelId) => tabActions.current.newSessionInChannel(channelId)}
                       onArchiveSession={(session) => tabActions.current.archiveSession(session)}
                       onTogglePinSession={(session) => tabActions.current.togglePinSession(session)}

@@ -28,6 +28,7 @@ export function placeFromQuery(query: string): Place {
 // Only these keys, so the browser build's ?blimpd=&token= stay as they are.
 export function placeQuery(p: Place, base = ""): string {
   const q = new URLSearchParams(base);
+  q.delete("layout"); // Opening a session must not inherit the source window's active tab.
   for (const k of ["server", "dir", "session", "channelId"] as const) {
     if (p[k]) q.set(k, p[k]!);
     else q.delete(k);
@@ -188,6 +189,19 @@ export async function claimNotice(session: string, key: string): Promise<boolean
   return invoke<boolean>("claim_notice", { session, key }).catch(() => true);
 }
 
+// Listen first, then collect any link delivered while the window was starting.
+export async function onSessionLink(fn: (url: string) => void): Promise<() => void> {
+  if (!inTauri()) return () => {};
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const take = async () => {
+    const url = await invoke<string | null>("take_session_link");
+    if (url) fn(url);
+  };
+  const off = await getCurrentWebviewWindow().listen("session-link", take);
+  await take();
+  return off;
+}
+
 // ⌘K in another window picked a session in a folder this window has a tab for.
 export async function onSelectSession(fn: (p: Place) => void): Promise<() => void> {
   if (!inTauri()) return () => {};
@@ -246,6 +260,13 @@ export async function restoreWindows(): Promise<Layout | null> {
 export async function focusSession(p: Place & { server: string; session: string }): Promise<boolean> {
   if (!inTauri()) return false;
   return invoke<boolean>("focus_session", { session: `${p.server}/${p.session}`, init: placeQuery(p) }).catch(() => false);
+}
+
+// A pop-out explicitly takes the session before the new window reports ownership.
+export function claimPopOut() {
+  if (!inTauri()) return;
+  const p = placeFromQuery((window as any).__blimpInit ?? "");
+  if (p.scoped && p.server && p.session) takeSession(`${p.server}/${p.session}`);
 }
 
 // This window took a session into a split: other windows showing it let it go.

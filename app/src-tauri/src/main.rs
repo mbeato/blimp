@@ -44,6 +44,7 @@ fn main() {
             windows::set_ownership,
             windows::focus_session,
             windows::take_session,
+            windows::take_session_link,
             windows::save_window_layout,
             windows::restore_windows,
             transfer::download,
@@ -81,6 +82,12 @@ fn main() {
             RunEvent::Exit => {
                 app.state::<windows::Windows>().exiting(app);
                 app.state::<tunnel::Tunnels>().close_all()
+            }
+            #[cfg(target_os = "macos")]
+            RunEvent::Opened { urls } => {
+                for url in urls {
+                    app.state::<windows::Windows>().open_session_link(app, url);
+                }
             }
             // Clicking the Dock icon with every window closed opens a new one, as Mac apps do.
             #[cfg(target_os = "macos")]

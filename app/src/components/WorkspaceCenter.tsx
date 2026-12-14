@@ -977,6 +977,7 @@ export function WorkspaceCenter(props: {
                   channel={liveChannel}
                   channels={channels}
                   title={sessionTitle(s)}
+                  live={{ link, session: s }}
                   pill={sessionPillOf(s)}
                   pinned={pinned}
                   onBack={() => (liveChannel.id !== props.channelId ? props.onSelectChannel(liveChannel.id) : props.onBackToChannel())}

@@ -22,6 +22,7 @@
     "allow-set-shown",
     "allow-focus-session",
     "allow-take-session",
+    "allow-take-session-link",
     "allow-save-window-layout",
     "allow-restore-windows",
     "allow-download",

@@ -6,6 +6,8 @@ import { sameDir, workspaceSessions } from "../lib/channels";
 import type { LinkStatus, ServerLink } from "../lib/connection";
 import { baseName } from "../lib/files";
 import { home } from "../lib/home";
+import { projectKey } from "../lib/place";
+import { sessionKey } from "../lib/sessionLocal";
 import { startReorder } from "../lib/reorder";
 import { tildify } from "../lib/sessions";
 import { tabKey, type Tab } from "../lib/tabs";
@@ -45,6 +47,33 @@ export function WorkspaceRail(props: {
   const [ctx, setCtx] = useState<RailMenu | null>(null);
   const tilesRef = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+
+  // Show a short check only for work we actually saw finish, never on initial load.
+  const working = useRef(new Set<string>());
+  const [finished, setFinished] = useState(new Map<string, number>());
+  useEffect(() => {
+    const next = new Set<string>();
+    const done: string[] = [];
+    for (const link of props.linkList) {
+      if (link.status !== "connected") continue;
+      for (const s of link.sessions ?? []) {
+        const id = sessionKey(link.key, s);
+        if (s.state === "working") next.add(id);
+        if (s.state === "done" && working.current.has(id)) {
+          done.push(projectKey(link.key, s.coordinator?.workspace ?? s.workspaceDir ?? s.dir));
+        }
+      }
+    }
+    working.current = next;
+    if (done.length) setFinished((old) => new Map([...old, ...done.map((key) => [key, Date.now() + 8000] as const)]));
+  }, [props.linkList]);
+  useEffect(() => {
+    if (!finished.size) return;
+    const timeout = setTimeout(() => {
+      setFinished(new Map([...finished].filter(([, until]) => until > Date.now())));
+    }, Math.max(0, Math.min(...finished.values()) - Date.now()));
+    return () => clearTimeout(timeout);
+  }, [finished]);
 
   const homeSummary = home(props.linkList, Date.now());
   const sessionNeedsCount = homeSummary.needs.length;
@@ -130,13 +159,14 @@ export function WorkspaceRail(props: {
             (p) => sameDir(p.workspace, dir) && !!p.unread && (p.status === "attention" || p.status === "error"),
           );
           const unread = !waiting && (tileSessions.some((s) => s.unread) || hasUnreadBotAlert);
+          const completed = !waiting && finished.has(tabKey(t));
           const offline = l?.status !== "connected";
           const where = l ? tildify(dir, l.home) : dir;
           const shortcut = tabIndex <= 8 ? ` (⌘${tabIndex + 1})` : "";
           const serverLabel = multiServer ? ` · ${l?.name ?? t.server}` : "";
           const stateSuffix = waiting
             ? " · Waiting for you"
-            : unread
+            : completed ? " · Session finished" : unread
               ? hasUnreadBotAlert
                 ? " · Scheduled job alert"
                 : " · Unread"
@@ -181,6 +211,7 @@ export function WorkspaceRail(props: {
               <span className="ws-monogram" aria-hidden>
                 {monogram}
               </span>
+              {completed && <span className="ws-finished" role="img" aria-label="Session finished">✓</span>}
               {waiting && <span className="ws-dot waiting" aria-hidden />}
               {!waiting && unread && <span className="ws-dot unread" aria-hidden />}
             </button>

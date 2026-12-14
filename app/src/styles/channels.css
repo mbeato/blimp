@@ -3298,3 +3298,124 @@
     transition: none;
   }
 }
+
+.draft-mark {
+  flex: none;
+  color: var(--sky);
+}
+
+.ws-finished {
+  position: absolute;
+  bottom: -3px;
+  right: -3px;
+  border: 2px solid var(--bg-side);
+  border-radius: 50%;
+  background: var(--panel);
+  color: var(--sky);
+  font-size: 11px;
+  line-height: 14px;
+  width: 18px;
+  pointer-events: none;
+}
+
+.ch-thread-row.tab-dragging {
+  position: relative;
+  z-index: 2;
+  background: var(--row-active);
+  box-shadow: 0 3px 12px var(--surface-shadow);
+}
+
+.session-preview {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  width: min(320px, calc(100vw - 16px));
+  padding: 12px 14px;
+  background: var(--bg-raised);
+  color: var(--fg);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.session-preview > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.session-preview strong {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.session-preview p {
+  margin: 6px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--fg-dim);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 7;
+  overflow: hidden;
+}
+
+.rename-session {
+  padding: 18px;
+}
+
+.rename-session input {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--bg-input);
+}
+
+.rename-session p {
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.conversation-find {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.conversation-find input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  color: var(--fg);
+}
+
+.conversation-find button {
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  font-size: 16px;
+}
+
+.conversation-find button:hover {
+  background: var(--hover);
+}
+
+::highlight(chat-find) {
+  background-color: color-mix(in srgb, var(--sky) 30%, transparent);
+}
+
+::highlight(chat-current), .chat-find-current {
+  background-color: var(--sky);
+  color: var(--bg);
+}

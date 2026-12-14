@@ -70,6 +70,8 @@ struct Inner {
     /// The window a session dragged out of another one is over (drag_hover), to tell it when
     /// the drag leaves.
     hovered: Option<String>,
+    /// An external link can arrive before the first window installs its listener.
+    pending_link: Option<String>,
 }
 
 impl Inner {
@@ -236,12 +238,37 @@ impl Windows {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn open_session_link(&self, app: &AppHandle, url: tauri::Url) {
+        if url.scheme() != "blimp" || url.host_str() != Some("session") || !url.path().is_empty() {
+            return;
+        }
+        let label = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.pending_link = Some(url.to_string());
+            inner.focus_order.last().cloned()
+        };
+        let window = label.and_then(|l| app.get_window(&l)).or_else(|| app.windows().into_values().next());
+        if let Some(w) = window {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+            let _ = w.emit_to(w.label(), "session-link", ());
+        } else {
+            let _ = create(app, self, "", None);
+        }
+    }
+
     /// A window got focus.
     pub fn focused(&self, label: &str) {
         let mut inner = self.inner.lock().unwrap();
         inner.focus_order.retain(|l| l != label);
         inner.focus_order.push(label.to_string());
     }
+}
+
+#[tauri::command]
+pub fn take_session_link(windows: State<'_, Windows>) -> Option<String> {
+    windows.inner.lock().unwrap().pending_link.take()
 }
 
 /// Opens a new window. `init` is the state it starts in (a place, or a whole layout) as a query

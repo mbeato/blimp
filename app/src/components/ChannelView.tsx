@@ -36,6 +36,9 @@ import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCa
 import { Icon } from "./ChatIcons";
 import { ChatMessageView, LinkedText, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { ChannelJobsPopover, JobEditorDialog, type JobEditorPayload } from "./JobsManager";
+import { DraftMark } from "./DraftMark";
+import { sessionKey } from "../lib/sessionLocal";
+import { popOutSession, RenameSession, SessionMenuItems } from "./SessionDetails";
 import { PromptCard } from "./PromptCard";
 import {
   liveThreadState,
@@ -547,6 +550,7 @@ export function ChannelView(props: {
   const [expandedBotIds, setExpandedBotIds] = useState<string[]>([]);
   const [deletingBotPostIds, setDeletingBotPostIds] = useState<string[]>([]);
   const [catalog, setCatalog] = useState<CatalogSnapshot | null>(null);
+  const [renameSession, setRenameSession] = useState<Session | null>(null);
   const [ctx, setCtx] = useState<CardMenuState | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -602,7 +606,8 @@ export function ChannelView(props: {
   const needsBottomScrollRef = useRef(true);
   const stickRef = useRef(true);
   const lastScrollRef = useRef({ top: 0, height: 0, view: 0 });
-  const prevChannelKeyRef = useRef<string | null>(null);
+  const scrollPositions = useRef(new Map<string, number>());
+  const pendingTop = useRef<number | undefined>(undefined);
 
   const hasCoordinatorCatalog = props.link.channels?.coordinators !== undefined;
   useEffect(() => {
@@ -1118,7 +1123,28 @@ export function ChannelView(props: {
   );
   const hasAnyTimelineContent = timelineEntries.length > 0 || hasLiveCoordActivity;
 
-  // Auto-scroll to bottom on channel switch, initial load completion, and while pinned near the bottom.
+  // Missing entry means follow the latest message. Zero is a real reading position.
+  useLayoutEffect(() => {
+    pendingTop.current = scrollPositions.current.get(channelKey);
+    stickRef.current = needsBottomScrollRef.current = pendingTop.current === undefined;
+    lastScrollRef.current = { top: pendingTop.current ?? 0, height: 0, view: 0 };
+  }, [channelKey]);
+
+  const updateScroll = (el: HTMLElement) => {
+    if (!el.clientHeight) return;
+    if (pendingTop.current !== undefined) {
+      el.scrollTop = pendingTop.current;
+      if (Math.abs(el.scrollTop - pendingTop.current) < 1) pendingTop.current = undefined;
+      return;
+    }
+    // A render can precede the scroll event. Don't undo a scroll up in that gap.
+    const last = lastScrollRef.current;
+    if (el.scrollTop < last.top && el.scrollHeight === last.height && el.clientHeight === last.view) {
+      stickRef.current = needsBottomScrollRef.current = false;
+    }
+    if (stickRef.current || needsBottomScrollRef.current) el.scrollTop = el.scrollHeight;
+  };
+
   const lookScroll = () => {
     const el = feedRef.current;
     if (!el || !el.clientHeight) return;
@@ -1132,9 +1158,7 @@ export function ChannelView(props: {
     if (!scroller || !inner) return;
     const ro = new ResizeObserver(() => {
       if (!scroller.clientHeight) return;
-      if (stickRef.current || needsBottomScrollRef.current) {
-        scroller.scrollTop = scroller.scrollHeight;
-      }
+      updateScroll(scroller);
       lookScroll();
     });
     ro.observe(scroller);
@@ -1149,7 +1173,7 @@ export function ChannelView(props: {
     if (!el || !el.clientHeight) return;
     if (stickRef.current || needsBottomScrollRef.current) {
       el.scrollTop = el.scrollHeight;
-    } else if (lastScrollRef.current.top > 0) {
+    } else {
       el.scrollTop = lastScrollRef.current.top;
     }
     lookScroll();
@@ -1158,17 +1182,9 @@ export function ChannelView(props: {
   useLayoutEffect(() => {
     const el = feedRef.current;
     if (!el) return;
-    if (prevChannelKeyRef.current !== channelKey) {
-      prevChannelKeyRef.current = channelKey;
-      needsBottomScrollRef.current = true;
-      stickRef.current = true;
-      el.scrollTop = el.scrollHeight;
-    }
-    if (stickRef.current || needsBottomScrollRef.current) {
-      el.scrollTop = el.scrollHeight;
-      if (!props.loadingConvs && !asleepLoading && (filteredEntries.length > 0 || hasLiveCoordActivity)) {
-        needsBottomScrollRef.current = false;
-      }
+    updateScroll(el);
+    if (!props.loadingConvs && !asleepLoading && (filteredEntries.length > 0 || hasLiveCoordActivity)) {
+      needsBottomScrollRef.current = false;
     }
     lookScroll();
   }, [
@@ -1438,6 +1454,7 @@ export function ChannelView(props: {
 
   return (
     <section className="ch-view" hidden={props.hidden} aria-label={`#${props.channel.name}`}>
+      {renameSession && <RenameSession link={props.link} session={renameSession} close={() => setRenameSession(null)} />}
       <header className="ch-topbar">
         <div className="ch-topbar-title">
           <span className="ch-hash" aria-hidden>
@@ -1549,12 +1566,16 @@ export function ChannelView(props: {
             const top = el.scrollTop;
             const left = el.scrollHeight - top - el.clientHeight;
             const sized = el.scrollHeight !== lastScrollRef.current.height || el.clientHeight !== lastScrollRef.current.view;
-            if (top < lastScrollRef.current.top && left > 1 && !sized) {
+            if (pendingTop.current !== undefined && (sized || top === lastScrollRef.current.top)) return;
+            pendingTop.current = undefined;
+            if ((top < lastScrollRef.current.top || left > NEAR_END) && left > 1 && !sized) {
               stickRef.current = false;
               needsBottomScrollRef.current = false;
             } else if (left <= 1 || (top > lastScrollRef.current.top && left <= NEAR_END)) {
               stickRef.current = true;
             }
+            if (stickRef.current) scrollPositions.current.delete(channelKey);
+            else scrollPositions.current.set(channelKey, top);
             lookScroll();
           }}
         >
@@ -1775,6 +1796,11 @@ export function ChannelView(props: {
                       data-thread-key={item.key}
                       className={`ch-msg ch-msg-thread clickable${extraUnread ? " unread" : ""} ${state}`}
                       onClick={openCard}
+                      onAuxClick={(e) => {
+                        if (e.button !== 1 || !isLive || (e.target as Element).closest("button")) return;
+                        e.preventDefault();
+                        popOutSession(props.link, props.dir, item.channelId, item.session, props.onNotice);
+                      }}
                       onKeyDown={(e) => {
                         if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
                           e.preventDefault();
@@ -1802,6 +1828,7 @@ export function ChannelView(props: {
                       <div className="ch-msg-body">
                         <div className="ch-msg-head">
                           <p className="ch-msg-text" title={`Started ${relTime(stamp, now)}`}>{item.title}</p>
+                          <DraftMark id={isLive ? sessionKey(props.link.key, item.session) : `${props.link.key}\n${props.dir}\n${item.conversation.sessionId}`} />
                           {item.pinned && (
                             <span className="ch-msg-pin" title="Pinned" aria-label="Pinned">
                               <Icon name="pin" />
@@ -2139,6 +2166,10 @@ export function ChannelView(props: {
                 {ctx.item.pinned ? "Unpin" : "Pin"}
               </button>
 
+              {ctx.item.kind === "live" && (
+                <SessionMenuItems link={props.link} session={ctx.item.session} close={() => closeCtx(false)}
+                  rename={setRenameSession} notice={props.onNotice} />
+              )}
               {otherChannels.length > 0 && (
                 <>
                   <div className="menu-sep" role="separator" />

@@ -101,6 +101,7 @@ export type Session = {
   sessionId?: string;
   transcript?: string; // its conversation's file on the server (older blimpd: absent)
   title: string;
+  localTitle?: string;
   status: string;
   waitingFor?: string;
   updatedAt?: number; // ms

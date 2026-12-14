@@ -164,7 +164,7 @@ const known = (list: unknown[]): ChatMessage[] =>
   list.filter((m): m is ChatMessage => !!m && typeof (m as any).id === "string" && ROLES.has((m as any).role));
 
 // A text frame as a Frame, or null for anything this app can't read or doesn't know.
-function readFrame(data: unknown): Frame | null {
+export function readFrame(data: unknown): Frame | null {
   if (typeof data !== "string") return null;
   let m: any;
   try {

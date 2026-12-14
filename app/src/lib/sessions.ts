@@ -27,6 +27,7 @@ export const hasState = (s: Pick<Session, "kind" | "harness">) => isClaude(s) ||
 
 // Show the conversation title or run command when available. Keep the zmx name for plain terminals.
 export const sessionTitle = (s: Session) => {
+  if (s.localTitle) return s.localTitle;
   if (isClaude(s) || s.run) return s.title;
   if (isCodex(s)) {
     // Codex often uses the full first prompt, including leading Blimp uploads, as its title.

@@ -77,6 +77,7 @@ export const OTHER_KEYS: { group: string; keys: string; title: string }[] = [
   { group: "Terminal", keys: "⌥← ⌥→", title: "A word left or right" },
   { group: "Terminal", keys: "⇧Enter", title: "New line in Claude" },
   { group: "Terminal", keys: "⌘-click", title: "Open a path or a link" },
+  { group: "Chat", keys: "⌘F", title: "Find in conversation" },
   { group: "Anywhere", keys: "⌘1–⌘9", title: "Switch to Home or a workspace" },
   { group: "Anywhere", keys: "↑ ↓ Enter", title: "Move and pick in a list" },
   { group: "Anywhere", keys: "Esc", title: "Close a dialog or menu" },
