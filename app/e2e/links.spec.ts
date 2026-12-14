@@ -5,8 +5,9 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureDir, frontTab, killSession, linkMod, openSessionTab, startSession, startSessionPty, useClipboard } from "./helpers";
+import { agyAsked, agySaid, fakeAgy, fixtureDir, frontChat, frontTab, killSession, linkMod, openApp, openSessionTab, startSession, startSessionPty, useClipboard } from "./helpers";
 
+const chat = `blimpe2e-linkchat-${process.pid}`;
 const term = `blimpe2e-linkterm-${process.pid}`;
 const md = `blimpe2e-linkmd-${process.pid}`;
 const osc = `blimpe2e-linkosc-${process.pid}`;
@@ -14,6 +15,7 @@ const menuSess = `blimpe2e-linkmenu-${process.pid}`;
 const split = `blimpe2e-linksplit-${process.pid}`;
 
 test.afterAll(() => {
+  killSession(chat);
   killSession(term);
   killSession(md);
   killSession(osc);
@@ -29,6 +31,47 @@ async function recordOpens(page: Page) {
   });
 }
 const opened = (page: Page) => page.evaluate(() => (window as any).__opened as string[]);
+
+test("chat opens a Slack channel externally and a linked MP4 in the file viewer", async ({ page }) => {
+  const dir = fixtureDir("linkchat");
+  const channel = "https://example.slack.com/archives/C123";
+  const video = join(dir, "acme cloud.mp4");
+  writeFileSync(video, new Uint8Array([0, 0, 0, 8]));
+  writeFileSync(join(dir, "notes.md"), "# Notes");
+  fakeAgy(chat, dir, [
+    agyAsked(0, "Where is the draft?"),
+    agySaid(1, `Draft in [#engineering](${channel}) (not sent). Attach [acme-cloud-demo.mp4](file://${encodeURI(video)}).
+
+[Notes](notes.md) [unsafe](javascript:alert(1)) [remote](file://host/share/a.mp4)`),
+  ]);
+  await recordOpens(page);
+  await openApp(page, { dir, session: chat, view: "chat" });
+  const reply = frontChat(page).locator(".chat-msg.assistant");
+  const slack = reply.getByRole("link", { name: "#engineering" });
+  await expect(slack).toHaveCSS("cursor", "pointer");
+  await slack.click();
+  await expect.poll(() => opened(page)).toEqual([channel]);
+  await expect(reply.getByText("unsafe")).not.toHaveAttribute("href");
+  await expect(reply.getByText("remote")).not.toHaveAttribute("href");
+  await reply.getByRole("link", { name: "acme-cloud-demo.mp4" }).click();
+  const ws = page.locator(".wb:not([hidden])");
+  await expect(ws.locator("video[controls]")).toHaveAttribute("src", /^blob:/);
+  await reply.getByText("Notes").click();
+  await expect(ws.locator(".md-view h1")).toHaveText("Notes");
+  expect(await opened(page)).toEqual([channel]);
+  await expect(reply).toBeVisible();
+
+  // Simulate the desktop opener rejecting a click. Leave the URL available to copy.
+  await slack.evaluate((a: HTMLElement) => {
+    const w = window as any;
+    w.isTauri = true;
+    w.__TAURI_INTERNALS__ = { invoke: () => Promise.reject(new Error("No browser")) };
+    a.click();
+    delete w.isTauri;
+  });
+  await expect(frontChat(page).getByRole("alert")).toContainText(channel);
+  await page.evaluate(() => delete (window as any).__TAURI_INTERNALS__);
+});
 
 const URL_TEXT = "https://example.com/blimp-e2e";
 

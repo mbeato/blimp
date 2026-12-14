@@ -1452,11 +1452,16 @@ h2 {
   color: var(--fg-faint);
 }
 
-.chat-msg.assistant a {
+.chat-msg.assistant a[href] {
+  cursor: pointer;
   color: inherit;
   text-decoration: underline;
   text-decoration-color: var(--fg-faint);
   text-underline-offset: 3px;
+}
+
+.chat-msg.assistant a[href]:hover {
+  text-decoration-color: currentColor;
 }
 
 .chat-msg code,
@@ -5154,7 +5159,8 @@ body.dragging-session * {
   padding: 16px;
 }
 
-.image-view img {
+.image-view img,
+.image-view video {
   max-width: 100%;
   max-height: 100%;
   object-fit: contain;

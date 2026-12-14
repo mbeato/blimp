@@ -25,15 +25,20 @@ export class ViewerBoundary extends Component<{ children: ReactNode }, { error: 
   }
 }
 
-// A picture from the file's bytes. SVG goes through <img> too, so its scripts never run.
-export function ImageView(props: { name: string; bytes: Uint8Array<ArrayBuffer> }) {
+// A picture or video from the file's bytes. SVG goes through <img> too, so its scripts never run.
+export function MediaView(props: { kind: "image" | "video"; name: string; bytes: Uint8Array<ArrayBuffer> }) {
   const [url, setUrl] = useState("");
+  const type = props.kind === "video" ? "video/mp4" : imageType(props.name);
   useEffect(() => {
-    const u = URL.createObjectURL(new Blob([props.bytes], { type: imageType(props.name) }));
+    const u = URL.createObjectURL(new Blob([props.bytes], { type }));
     setUrl(u);
     return () => URL.revokeObjectURL(u);
-  }, [props.bytes, props.name]);
-  return <div className="image-view">{url && <img src={url} alt={props.name} draggable={false} />}</div>;
+  }, [props.bytes, type]);
+  return (
+    <div className="image-view">
+      {url && (props.kind === "video" ? <video src={url} controls playsInline aria-label={props.name} /> : <img src={url} alt={props.name} draggable={false} />)}
+    </div>
+  );
 }
 
 export function PdfView(props: { bytes: Uint8Array }) {
