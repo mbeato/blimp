@@ -557,7 +557,6 @@ describe("ChannelView rendering", () => {
         row: { kind: "message", m: { id: "u1", at: 1_700_000_000_000, role: "user", text: "What broke in deploy?" } },
         jobsById: emptyJobs,
         openVisual: () => {},
-        fileUrl: () => null,
       }),
     );
     expect(userHtml).toContain('class="ch-msg ch-msg-user"');
@@ -573,7 +572,6 @@ describe("ChannelView rendering", () => {
         },
         jobsById: emptyJobs,
         openVisual: () => {},
-        fileUrl: () => null,
       }),
     );
     expect(assistantHtml).toContain('class="ch-msg ch-msg-assistant"');
@@ -596,7 +594,6 @@ describe("ChannelView rendering", () => {
         },
         jobsById: emptyJobs,
         openVisual: () => {},
-        fileUrl: () => null,
       }),
     );
     expect(stepsHtml).toContain('class="ch-coord-entry ch-coord-sub"');
@@ -615,7 +612,6 @@ describe("ChannelView rendering", () => {
         },
         jobsById: emptyJobs,
         openVisual: () => {},
-        fileUrl: () => null,
       }),
     );
     expect(peerHtml).toContain('class="ch-coord-entry ch-coord-sub"');
@@ -664,7 +660,6 @@ describe("ChannelView rendering", () => {
           },
           jobsById: new Map(),
           openVisual: () => {},
-          fileUrl: () => null,
         }),
       ),
     );

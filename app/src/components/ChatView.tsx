@@ -84,9 +84,8 @@ const ChatRows = memo(function ChatRows(props: {
   jobsById: Map<string, Job>;
   openVisual: (id: string, title: string) => void;
   openPath?: (path: string) => void;
-  fileUrl: (path: string) => string | null;
 }) {
-  const { list, meta, sinceId, jobsById, openVisual, openPath, fileUrl } = props;
+  const { list, meta, sinceId, jobsById, openVisual, openPath } = props;
   let lastAt = 0;
   const today = Date.now();
   return (
@@ -117,7 +116,7 @@ const ChatRows = memo(function ChatRows(props: {
             ) : r.kind === "agent" ? (
               <AgentCard m={r.m} job={r.m.agent?.id ? jobsById.get(r.m.agent.id) : undefined} />
             ) : (
-              <ChatMessageView m={r.m} onOpenVisual={openVisual} onOpenPath={openPath} fileUrl={fileUrl} />
+              <ChatMessageView m={r.m} onOpenVisual={openVisual} onOpenPath={openPath} />
             )}
             {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={openPath} />}
             {end && end.footer && <TurnFooter footer={end.footer} />}
@@ -293,8 +292,14 @@ export function ChatView(props: {
   const links = useMemo<ChatLinks>(() => {
     const marks = new Map(props.sessions.map((s) => [s.name, markOf(s)]));
     const titles = new Map(props.sessions.map((s) => [s.name, sessionTitle(s)]));
-    return { names: [...marks.keys()], mark: (n) => marks.get(n) ?? "idle", title: (n) => titles.get(n) ?? n, open: (n) => openSession.current(n) };
-  }, [linkKey]);
+    return {
+      images: { api: props.link.api, dir: session.git?.cwd ?? session.dir },
+      names: [...marks.keys()],
+      mark: (n) => marks.get(n) ?? "idle",
+      title: (n) => titles.get(n) ?? n,
+      open: (n) => openSession.current(n),
+    };
+  }, [linkKey, props.link.api, session.git?.cwd, session.dir]);
 
   const onOpenVisual = useRef(props.onOpenVisual);
   onOpenVisual.current = props.onOpenVisual;
@@ -315,8 +320,6 @@ export function ChatView(props: {
         : undefined,
     [hasOpenPath],
   );
-  // blimpd serves a file's bytes only with the token in a header, which an <img> can't send: the name only.
-  const fileUrl = useCallback(() => null, []);
 
   // "New since you left" divider: snapshot lastShown (max of local + server seenAt) and unread when a visit
   // begins (becoming visible or regaining window focus), before /seen clears unread or markLastShown advances.
@@ -810,7 +813,6 @@ export function ChatView(props: {
                 jobsById={jobsById}
                 openVisual={openVisual}
                 openPath={openPath}
-                fileUrl={fileUrl}
               />
               {state.outgoing.filter((o) => !(o.state === "sent" && isQueued(o.text, queued))).map((o) => (
                 <div key={o.id} className="chat-r chat-turn">

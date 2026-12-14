@@ -99,6 +99,29 @@ describe("phone token", () => {
     return s;
   };
 
+  test("temporary chat screenshots are read-only, Mac-only and limited to real images directly in /tmp", async () => {
+    const path = `/tmp/blimp-preview-${crypto.randomUUID()}.png`;
+    const url = "/chat/temp-image?path=" + path;
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    writeFileSync(path, bytes, { flag: "wx" });
+    try {
+      writeFileSync(phoneFile, phone + "\n", { mode: 0o600 });
+      expect((await asPhone(url)).status).toBe(403);
+      expect((await api(url, {}, false)).status).toBe(401);
+      expect((await api("/fs/file?path=" + path)).status).toBe(403);
+      expect((await api("/chat/temp-image?path=/tmp/sub/../file.png")).status).toBe(400);
+      const res = await api(url);
+      expect(res.headers.get("content-type")).toBe("image/png");
+      expect(Buffer.from(await res.arrayBuffer())).toEqual(bytes);
+      symlinkSync(path, path + ".png");
+      expect((await api(url + ".png")).status).toBe(403);
+      writeFileSync(path, "not an image");
+      expect((await api(url)).status).toBe(415);
+    } finally {
+      for (const file of [path, path + ".png", phoneFile]) rmSync(file, { force: true });
+    }
+  });
+
   test("works for HTTP and a WebSocket; deleted, it's refused at once, open sockets close, the Mac's goes on", async () => {
     writeFileSync(phoneFile, phone + "\n", { mode: 0o600 });
     const ok = await asPhone("/health");

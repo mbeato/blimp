@@ -4,6 +4,7 @@
 import { link, lstat, open, readdir, rename, rm, stat, unlink } from "node:fs/promises";
 import {
   chmodSync,
+  constants,
   type Dirent,
   existsSync,
   linkSync,
@@ -307,6 +308,36 @@ const types: Record<string, string> = {
 };
 
 export const contentType = (path: string) => types[extname(path).slice(1).toLowerCase()] ?? "application/octet-stream";
+
+// Chat screenshots are often saved directly in /tmp. Keep this exception out of guardFile:
+// no subfolders, links, other users' files or active formats. Check and read the same descriptor.
+export async function tempChatImage(path: string | null): Promise<Response> {
+  if (process.platform === "darwin" && path?.startsWith("/private/tmp/")) path = path.slice("/private".length);
+  if (!path || !/^\/tmp\/[^/\0]+$/.test(path) || !/\.(png|jpe?g|gif|webp)$/i.test(path)) {
+    throw new HttpError(400, "expected an image directly in /tmp");
+  }
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e) => {
+    if (e.code === "ELOOP") throw new HttpError(403, "image links are not allowed");
+    throw e;
+  });
+  try {
+    const st = await file.stat();
+    if (!st.isFile() || st.uid !== process.getuid!() || st.nlink !== 1) throw new HttpError(403, "not your screenshot");
+    if (st.size > MAX_READ) throw new HttpError(413, "file is over 50 MB");
+    const data = Buffer.alloc(st.size);
+    const { bytesRead } = await file.read(data, 0, st.size, 0);
+    const type = contentType(path);
+    const valid =
+      (type === "image/png" && data.toString("hex", 0, 8) === "89504e470d0a1a0a") ||
+      (type === "image/jpeg" && data.toString("hex", 0, 3) === "ffd8ff") ||
+      (type === "image/gif" && /^GIF8[79]a/.test(data.toString("latin1", 0, 6))) ||
+      (type === "image/webp" && data.toString("latin1", 0, 4) === "RIFF" && data.toString("latin1", 8, 12) === "WEBP");
+    if (!valid || bytesRead !== st.size) throw new HttpError(415, "invalid screenshot");
+    return new Response(data, { headers: { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+  } finally {
+    await file.close();
+  }
+}
 
 export function readFile(path: string): Response {
   const st = statSync(path);

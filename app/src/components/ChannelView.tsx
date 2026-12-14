@@ -431,7 +431,6 @@ export function CoordinatorTimelineRow(props: {
   jobsById: Map<string, Job>;
   openPath?: (path: string) => void;
   openVisual: (id: string, title: string) => void;
-  fileUrl: (path: string) => string | null;
 }) {
   const { row: r, change, end } = props;
   const isUserMsg = r.kind === "message" && r.m.role === "user" && !peerMessage(r.m.text);
@@ -452,7 +451,7 @@ export function CoordinatorTimelineRow(props: {
               <span className="ch-msg-author">You</span>
               {r.m.at > 0 && <time className="ch-msg-time">{clockTime(r.m.at)}</time>}
             </div>
-            <ChatMessageView m={r.m} onOpenVisual={props.openVisual} onOpenPath={props.openPath} fileUrl={props.fileUrl} />
+            <ChatMessageView m={r.m} onOpenVisual={props.openVisual} onOpenPath={props.openPath} />
             {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={props.openPath} />}
             {end && end.footer && <TurnFooter footer={end.footer} />}
           </div>
@@ -485,7 +484,7 @@ export function CoordinatorTimelineRow(props: {
               )}
               {assistantMsg.at > 0 && <time className="ch-msg-time">{clockTime(assistantMsg.at)}</time>}
             </div>
-            <ChatMessageView m={r.m} onOpenVisual={props.openVisual} onOpenPath={props.openPath} fileUrl={props.fileUrl} />
+            <ChatMessageView m={r.m} onOpenVisual={props.openVisual} onOpenPath={props.openPath} />
             {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={props.openPath} />}
             {end?.footer && (
               <TurnFooter footer={modelLabel ? { steps: end.footer.steps, durationMs: end.footer.durationMs } : end.footer} />
@@ -504,7 +503,7 @@ export function CoordinatorTimelineRow(props: {
       ) : r.kind === "agent" ? (
         <AgentCard m={r.m} job={r.m.agent?.id ? props.jobsById.get(r.m.agent.id) : undefined} />
       ) : (
-        <ChatMessageView m={r.m} onOpenVisual={props.openVisual} onOpenPath={props.openPath} fileUrl={props.fileUrl} />
+        <ChatMessageView m={r.m} onOpenVisual={props.openVisual} onOpenPath={props.openPath} />
       )}
       {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={props.openPath} />}
       {end && end.footer && <TurnFooter footer={end.footer} />}
@@ -931,6 +930,7 @@ export function ChannelView(props: {
     .join("\n");
   const links = useMemo<ChatLinks>(
     () => ({
+      images: { api: props.link.api, dir: props.dir },
       names: [...linkTargets.keys()],
       mark: (n) => linkTargetsRef.current.get(n)?.mark ?? "idle",
       title: (n) => linkTargetsRef.current.get(n)?.title ?? n,
@@ -939,7 +939,7 @@ export function ChannelView(props: {
         if (target) openThreadRef.current(target.ref);
       },
     }),
-    [linkKey],
+    [linkKey, props.link.api, props.dir],
   );
 
   const hasOpenPath = !!props.onOpenPath;
@@ -969,7 +969,6 @@ export function ChannelView(props: {
       at: Date.now(),
     });
   }, []);
-  const fileUrl = useCallback(() => null, []);
 
   const rawSchedules = props.schedules !== undefined ? props.schedules : props.link.schedules;
   const schedulesSupported = props.schedulesSupported ?? Array.isArray(rawSchedules);
@@ -1626,7 +1625,6 @@ export function ChannelView(props: {
                         jobsById={jobsById}
                         openPath={openPath}
                         openVisual={openVisual}
-                        fileUrl={fileUrl}
                       />
                     </Fragment>
                   );

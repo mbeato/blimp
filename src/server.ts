@@ -26,7 +26,7 @@ import {
   wakeCoordinator,
 } from "./coordinator";
 import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishBotPostsNow, publishChannelsNow, publishSchedulesNow, publishSessionsNow } from "./events";
-import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDirAsync, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
+import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDirAsync, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, tempChatImage, upload, writeFile } from "./files";
 import { conversations, projectFolderName, readPastMessages, recentActivity, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
 import { appendPrompt, harnessOf, installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
@@ -1079,6 +1079,11 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (typeof id !== "string" || !FEED_ID.test(id) || typeof saved !== "boolean") throw new HttpError(400, "id must be a card id, and saved true or false");
     if (!setFeedSaved(id, saved)) throw new HttpError(404, "no such card");
     return new Response(null, { status: 204 });
+  }
+
+  if (path === "/chat/temp-image" && get) {
+    if (phone) throw new HttpError(403, "temporary screenshots require the Mac token");
+    return tempChatImage(q.get("path"));
   }
 
   if (path === "/fs/list" && get) {
