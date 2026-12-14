@@ -15,10 +15,21 @@ export function webUrl(href: string): string | null {
   return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
 }
 
-export function openWebLink(href: string) {
+// Chat opens paths on the session's server. Never pass a URL to the file viewer.
+export function chatFilePath(href: string): string | null {
+  try {
+    const path = decodeURIComponent(href.split(/[?#]/, 1)[0]);
+    if (!path || /^(?:[a-z][a-z0-9+.-]*:|\/\/)|[\x00-\x1f\\]/i.test(path)) return null;
+    return path;
+  } catch {
+    return null;
+  }
+}
+
+export function openWebLink(href: string, onFailure?: (url: string) => void) {
   const url = webUrl(href);
   if (!url) return;
-  if (inTauri()) void import("@tauri-apps/plugin-opener").then((o) => o.openUrl(url)).catch(() => {});
+  if (inTauri()) void import("@tauri-apps/plugin-opener").then((o) => o.openUrl(url)).catch(() => onFailure?.(url));
   else window.open(url, "_blank", "noopener");
 }
 

@@ -47,6 +47,7 @@ test("viewer by extension, then by content", () => {
   expect(viewerFor("logo.PNG", bin)).toBe("image");
   expect(viewerFor("icon.svg", text("<svg/>"))).toBe("image");
   for (const ext of ["jpg", "jpeg", "gif", "webp", "ico", "bmp"]) expect(viewerFor(`a.${ext}`, bin)).toBe("image");
+  expect(viewerFor("demo.MP4", bin)).toBe("video");
   expect(viewerFor("paper.pdf", bin)).toBe("pdf");
   expect(viewerFor("README.md", text("# hi"))).toBe("markdown");
   expect(viewerFor("notes.markdown", text("# hi"))).toBe("markdown");

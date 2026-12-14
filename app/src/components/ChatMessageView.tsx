@@ -4,7 +4,7 @@ import type { ChatMessage } from "../lib/chat";
 import { clockTime, codeLabel, exactSessionName, findSessionNames, formatDuration, hasTrailingStandaloneCaret, stepsWords } from "../lib/chatdoc";
 import { didWords, peerMessage } from "../lib/chatrows";
 import { limiter } from "../lib/gallery";
-import { openWebLink } from "../lib/links";
+import { chatFilePath, openWebLink } from "../lib/links";
 import { parseMarkdown } from "../lib/markdown";
 import { PURIFY } from "./FileViews";
 import { DiffBlock } from "./ChatCards";
@@ -47,7 +47,7 @@ export const LinksContext = createContext<ChatLinks>({ names: [], mark: () => "i
 // margin (times, a reply's Copy buttons). Rows put their parts in that order: rail, column, margin.
 
 // One message of the chat socket's (lib/chat.ts), by role. Your words are plain text; Claude's are Markdown,
-// sanitized as the files pane's preview is (FileViews.tsx), and a link in them opens only if it's a web link.
+// sanitized as the files pane's preview is (FileViews.tsx), with web links and paths to files on the server.
 export const ChatMessageView = memo(function ChatMessageView(props: {
   m: ChatMessage;
   onOpenVisual: (id: string, title: string) => void;
@@ -57,7 +57,7 @@ export const ChatMessageView = memo(function ChatMessageView(props: {
   const { m } = props;
   switch (m.role) {
     case "user":
-      if (peerMessage(m.text)) return <PeerRow id={m.id} at={m.at} p={peerMessage(m.text)!} />;
+      if (peerMessage(m.text)) return <PeerRow id={m.id} at={m.at} onOpenPath={props.onOpenPath} p={peerMessage(m.text)!} />;
       return (
         <div className="chat-r chat-turn">
           <div className={"chat-msg " + m.role} data-id={m.id}>
@@ -67,7 +67,7 @@ export const ChatMessageView = memo(function ChatMessageView(props: {
         </div>
       );
     case "assistant":
-      return <AssistantText id={m.id} at={m.at} text={m.text} />;
+      return <AssistantText id={m.id} at={m.at} text={m.text} onOpenPath={props.onOpenPath} />;
     case "tool":
       return (
         <ol className="chat-tl chat-tight">
@@ -115,7 +115,7 @@ export const ChatMessageView = memo(function ChatMessageView(props: {
     case "notice":
       // A message from another session or background task folds like Claude's teammate messages; a switch divider
       // marks an explicit model/tool swap; an error is one quiet line.
-      if (m.kind === "peer") return <PeerRow id={m.id} at={m.at} p={{ label: m.text, body: m.body ?? "", markdown: true }} />;
+      if (m.kind === "peer") return <PeerRow id={m.id} at={m.at} onOpenPath={props.onOpenPath} p={{ label: m.text, body: m.body ?? "", markdown: true }} />;
       if (m.kind === "switch") {
         if (m.inPlace) {
           return (
@@ -165,8 +165,9 @@ function When(props: { at: number }) {
 
 // Claude's text, and in the margin beside it, shown on hover or keyboard focus: Copy (as it reads) and Copy as
 // Markdown (as Claude wrote it), then its time.
-function AssistantText(props: { id: string; at: number; text: string }) {
+function AssistantText(props: { id: string; at: number; text: string; onOpenPath?: (path: string) => void }) {
   const body = useRef<HTMLDivElement>(null);
+  const [failedLink, setFailedLink] = useState("");
   const [copied, setCopied] = useState<"text" | "md" | null>(null);
   useEffect(() => {
     if (!copied) return;
@@ -182,7 +183,7 @@ function AssistantText(props: { id: string; at: number; text: string }) {
   };
   return (
     <div className="chat-r chat-reply">
-      <MarkdownText className="chat-msg assistant" id={props.id} text={props.text} chat ref={body} />
+      <MarkdownText className="chat-msg assistant" id={props.id} text={props.text} chat ref={body} onOpenPath={props.onOpenPath} onLinkError={setFailedLink} />
       <div className="chat-c3 chat-acts">
         <button type="button" aria-label="Copy" title="Copy" onClick={() => copy("text")}>
           <Icon name={copied === "text" ? "check" : "copy"} />
@@ -192,6 +193,7 @@ function AssistantText(props: { id: string; at: number; text: string }) {
         </button>
         {props.at > 0 && <time className="chat-when">{clockTime(props.at)}</time>}
       </div>
+      {failedLink && <div className="chat-msg chat-error" role="alert">Couldn’t open {failedLink}</div>}
     </div>
   );
 }
@@ -294,7 +296,15 @@ export function decorateLinks(html: string, names: string[], links: ChatLinks): 
 
 // Markdown (Claude's text, a plan to approve): the plain text until it's ready (or if it can't be rendered), then
 // the sanitized HTML. chat: with the chat's code frames (decorateCode) and session chips (decorateLinks).
-export function MarkdownText(props: { className: string; id?: string; text: string; chat?: boolean; ref?: Ref<HTMLDivElement> }) {
+export function MarkdownText(props: {
+  className: string;
+  id?: string;
+  text: string;
+  chat?: boolean;
+  ref?: Ref<HTMLDivElement>;
+  onOpenPath?: (path: string) => void;
+  onLinkError?: (url: string) => void;
+}) {
   const cached = readMdCache(props.text);
   const [parsed, setParsed] = useState<{ text: string; html: string } | null>(() =>
     cached ? { text: props.text, html: cached.sanitized } : null,
@@ -371,7 +381,12 @@ export function MarkdownText(props: { className: string; id?: string; text: stri
         const a = el?.closest("a");
         if (!a) return;
         e.preventDefault();
-        openWebLink(a.getAttribute("href") ?? "");
+        e.stopPropagation();
+        const href = a.getAttribute("href") ?? "";
+        const path = chatFilePath(href);
+        props.onLinkError?.("");
+        if (path) props.onOpenPath?.(path);
+        else openWebLink(href, props.onLinkError);
       }}
     />
   );
@@ -515,7 +530,7 @@ export const StepsRow = memo(function StepsRow(props: { tools: Tool[]; onOpenPat
 // A message from another Claude session (lib/chatrows.ts peerMessage): one folded line on the rail, "Message from"
 // and the session (a chip when it's in the app's list), its length; a click shows what it said, its result as
 // Markdown when it sent one.
-function PeerRow(props: { id: string; at: number; p: { from?: string; label?: string; body: string; markdown: boolean } }) {
+function PeerRow(props: { id: string; at: number; onOpenPath?: (path: string) => void; p: { from?: string; label?: string; body: string; markdown: boolean } }) {
   const { p } = props;
   const [open, setOpen] = useState(false);
   const lines = p.body.split("\n").filter((l) => l.trim()).length;
@@ -545,7 +560,7 @@ function PeerRow(props: { id: string; at: number; p: { from?: string; label?: st
       </div>
       {open && (
         <div className="chat-r">
-          {p.markdown ? <MarkdownText className="chat-msg assistant chat-peer-body" text={p.body} chat /> : <div className="chat-peer-body plain">{p.body}</div>}
+          {p.markdown ? <MarkdownText className="chat-msg assistant chat-peer-body" text={p.body} chat onOpenPath={props.onOpenPath} /> : <div className="chat-peer-body plain">{p.body}</div>}
         </div>
       )}
     </div>

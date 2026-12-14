@@ -5,6 +5,12 @@ import { escapeHtml, highlightCode } from "./highlight";
 
 const md = new Marked({
   renderer: {
+    // Preserve local Markdown links as paths through sanitization. Chat can open them on
+    // the server, while file previews continue to ignore absolute paths.
+    link(token) {
+      token.href = token.href.replace(/^file:\/\/\/(?!\/)/i, "/");
+      return false;
+    },
     code({ text, lang }) {
       const info = (lang ?? "").trim().split(/\s+/)[0];
       const body = text ? highlightCode(text.replace(/\n$/, ""), info) + "\n" : "";

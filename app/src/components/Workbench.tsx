@@ -36,7 +36,7 @@ import { tildify } from "../lib/sessions";
 import { getSettings, onSettings } from "../lib/settings";
 import { download, freeName, pickFiles, upload, type Item } from "../lib/transfers";
 import { Dialog } from "./Dialog";
-import { HtmlView, ImageView, MarkdownView, PdfView, ViewerBoundary } from "./FileViews";
+import { HtmlView, MarkdownView, MediaView, PdfView, ViewerBoundary } from "./FileViews";
 import { Gallery } from "./Gallery";
 import { VisualView } from "./VisualView";
 import type { PaneActions } from "./TerminalPane";
@@ -1387,7 +1387,7 @@ export function Workbench(props: {
                       load={(p) => (link.api ? link.api.fsRead(p) : Promise.reject(new Error("Not connected.")))}
                     />
                   )}
-                  {doc.viewer === "image" && <ImageView name={doc.name} bytes={doc.bytes} />}
+                  {(doc.viewer === "image" || doc.viewer === "video") && <MediaView kind={doc.viewer} name={doc.name} bytes={doc.bytes} />}
                   {doc.viewer === "pdf" && <PdfView bytes={doc.bytes} />}
                   {doc.viewer === "binary" && (
                     <div className="empty">

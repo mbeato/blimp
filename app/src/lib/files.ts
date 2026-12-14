@@ -35,13 +35,14 @@ const HTML = new Set(["html", "htm"]);
 
 export const isImage = (name: string) => IMAGES.has(extOf(name));
 
-export type Viewer = "image" | "pdf" | "markdown" | "html" | "text" | "binary";
+export type Viewer = "image" | "video" | "pdf" | "markdown" | "html" | "text" | "binary";
 
-// Images and PDFs go by extension (an SVG is text but shows as a picture). Everything else is
+// Images, MP4s and PDFs go by extension (an SVG is text but shows as a picture). Everything else is
 // text unless its bytes say binary.
 export function viewerFor(name: string, bytes: Uint8Array): Viewer {
   const ext = extOf(name);
   if (IMAGES.has(ext)) return "image";
+  if (ext === "mp4") return "video";
   if (ext === "pdf") return "pdf";
   if (isBinary(bytes)) return "binary";
   if (HTML.has(ext)) return "html";
