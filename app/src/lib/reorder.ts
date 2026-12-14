@@ -23,22 +23,27 @@ export function byOrder<T>(items: T[], key: (x: T) => string, order: string[] | 
 export const replaced = (order: string[] | undefined, was: string, now: string): string[] | undefined =>
   order?.includes(was) ? order.map((k) => (k === was ? now : k)) : order;
 
-// From a pointerdown on a tab: past a few pixels it's a drag, and the tab follows the pointer. Let go,
-// and onMove gets where it was and where it goes among tabs() (the strip's draggable tabs, left to
-// right). A press that doesn't move stays a click. No pointer capture: it would take the click from
-// the tab's × button.
-export function startReorder(e: { button: number; clientX: number; pointerId: number; currentTarget: HTMLElement }, tabs: () => HTMLElement[], onMove: (from: number, to: number) => void) {
+// From a pointerdown on a tab or row: past a few pixels it's a drag, and the item follows the
+// pointer. Let go, and onMove gets where it was and where it goes among tabs() (the strip's
+// draggable items, left-to-right or top-to-bottom). A press that doesn't move stays a click. No
+// pointer capture: it would take the click from a nested close button.
+export function startReorder(
+  e: { button: number; clientX: number; clientY?: number; pointerId: number; currentTarget: HTMLElement },
+  tabs: () => HTMLElement[],
+  onMove: (from: number, to: number) => void,
+  axis: "x" | "y" = "x",
+) {
   if (e.button !== 0) return;
   const el = e.currentTarget;
-  const x0 = e.clientX;
+  const p0 = axis === "y" ? (e.clientY ?? 0) : e.clientX;
   const id = e.pointerId;
   let dragging = false;
   const move = (ev: PointerEvent) => {
     if (ev.pointerId !== id) return;
-    const dx = ev.clientX - x0;
-    if (!dragging && Math.abs(dx) < 5) return;
+    const d = (axis === "y" ? ev.clientY : ev.clientX) - p0;
+    if (!dragging && Math.abs(d) < 5) return;
     if (!dragging) (dragging = true), el.classList.add("tab-dragging");
-    el.style.transform = `translateX(${dx}px)`;
+    el.style.transform = axis === "y" ? `translateY(${d}px)` : `translateX(${d}px)`;
   };
   const up = (ev: PointerEvent) => {
     if (ev.pointerId !== id) return;
@@ -48,14 +53,22 @@ export function startReorder(e: { button: number; clientX: number; pointerId: nu
     if (!dragging) return;
     el.style.transform = "";
     el.classList.remove("tab-dragging");
+    if (ev.type === "pointerup") {
+      const blockClick = (ce: MouseEvent) => {
+        ce.preventDefault();
+        ce.stopPropagation();
+      };
+      addEventListener("click", blockClick, true);
+      setTimeout(() => removeEventListener("click", blockClick, true), 0);
+    }
     const list = tabs();
     const from = list.indexOf(el);
     if (ev.type === "pointercancel" || from < 0) return;
     const mids = list.filter((t) => t !== el).map((t) => {
       const r = t.getBoundingClientRect();
-      return r.left + r.width / 2;
+      return axis === "y" ? r.top + r.height / 2 : r.left + r.width / 2;
     });
-    const to = dropIndex(mids, ev.clientX);
+    const to = dropIndex(mids, axis === "y" ? ev.clientY : ev.clientX);
     if (to !== from) onMove(from, to);
   };
   addEventListener("pointermove", move);

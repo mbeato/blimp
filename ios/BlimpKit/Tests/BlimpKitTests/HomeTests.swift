@@ -71,3 +71,93 @@ func conversation(_ id: String, updated: Double, unread: Bool? = nil) -> Convers
     #expect(Drawer.others(sessions, onScreen: "a1") == .unread)
     #expect(Drawer.others(Array(sessions.prefix(1)), onScreen: "a1") == .none)
 }
+
+@Test func projectsGroupWorktreesAndCoordinatorsAndRollUpBotAlertsQuietly() {
+    var worktree = session("wt1", dir: "/h/alpha/.claude/worktrees/wt1", created: 2, state: .waiting, updated: 6_000)
+    worktree.workspaceDir = "/h/alpha"
+
+    var coordBeta = session("coord-beta-general", dir: "/h/.blimp/coordinators/bbbbbbbbbbbb/general", created: 3, state: .waiting, updated: 8_000)
+    coordBeta.coordinator = SessionCoordinator(workspace: "/h/beta", channelId: "general")
+
+    var coordHidden = session("coord-hid-general", dir: "/h/.blimp/coordinators/cccccccccccc/general", created: 4, state: .waiting, updated: 9_000)
+    coordHidden.coordinator = SessionCoordinator(workspace: "/h/hidden", channelId: "general")
+
+    let sessions = [
+        session("a1", dir: "/h/alpha", created: 1, updated: 5_000),
+        worktree,
+        coordBeta,
+        coordHidden,
+    ]
+    let recent = [
+        RecentFolder(dir: "/h/gamma", lastUsed: 7_000),
+        RecentFolder(dir: "/h/delta", lastUsed: 3_000),
+        RecentFolder(dir: "/h/hidden", lastUsed: 10_000),
+    ]
+    let botPosts = [
+        BotPost(
+            id: "post_ok",
+            workspace: "/h/delta",
+            channelId: "general",
+            jobId: "job_1",
+            jobName: "Green check",
+            actionKind: "shell",
+            status: .ok,
+            startedAt: 100,
+            summary: "All good",
+            unread: true
+        ),
+        BotPost(
+            id: "post_run",
+            workspace: "/h/delta",
+            channelId: "general",
+            jobId: "job_2",
+            jobName: "Running check",
+            actionKind: "shell",
+            status: .running,
+            startedAt: 150,
+            summary: "Running",
+            unread: true
+        ),
+        BotPost(
+            id: "post_seen_err",
+            workspace: "/h/delta",
+            channelId: "general",
+            jobId: "job_3",
+            jobName: "Old failure",
+            actionKind: "shell",
+            status: .error,
+            startedAt: 200,
+            summary: "Failed earlier",
+            unread: nil,
+            seenAt: 250
+        ),
+        BotPost(
+            id: "post_gamma_attn",
+            workspace: "/h/gamma/",
+            channelId: "general",
+            jobId: "job_4",
+            jobName: "Audit",
+            actionKind: "prompt",
+            status: .attention,
+            startedAt: 300,
+            summary: "Needs look",
+            unread: true
+        ),
+        BotPost(
+            id: "post_hidden_err",
+            workspace: "/h/hidden",
+            channelId: "general",
+            jobId: "job_5",
+            jobName: "Hidden fail",
+            actionKind: "shell",
+            status: .error,
+            startedAt: 400,
+            summary: "Fail",
+            unread: true
+        ),
+    ]
+
+    let projects = Drawer.projects(sessions: sessions, recent: recent, hidden: ["/h/hidden/"], botPosts: botPosts)
+    #expect(projects.map(\.dir) == ["/h/beta", "/h/gamma", "/h/alpha", "/h/delta"])
+    #expect(projects.map(\.mark) == [.asking, .unread, .asking, .none])
+}

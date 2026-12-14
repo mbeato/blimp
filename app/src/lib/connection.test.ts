@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import type { BotPost, ScheduledJob } from "./api";
 
 // The Mac app's side of ServerLink: invoke() goes to the Rust shell, mocked here.
 const calls: [string, any][] = [];
@@ -88,14 +89,18 @@ globalThis.fetch = (async (input: string | URL | Request) => {
   if (!healthy) throw new TypeError("Load failed");
   return new Response(JSON.stringify({ version: "0.2.6", home: "/h" }));
 }) as unknown as typeof fetch;
+let extraSocketMsgs: unknown[] = [];
 class FakeSocket {
   onopen?: () => void;
   onmessage?: (e: { data: string }) => void;
   onclose?: () => void;
   constructor() {
+    const extras = extraSocketMsgs;
+    extraSocketMsgs = [];
     queueMicrotask(() => {
       this.onmessage?.({ data: JSON.stringify({ type: "sessions", sessions: [] }) });
       this.onmessage?.({ data: JSON.stringify({ type: "assistant", on: true }) });
+      for (const msg of extras) this.onmessage?.({ data: JSON.stringify(msg) });
     });
   }
   send() {}
@@ -233,4 +238,46 @@ test("falls back to /health when connect omits home or version", async () => {
     version: "0.2.6",
   });
   expect(fetchCalls).toEqual(["http://127.0.0.1:4323/health"]);
+});
+
+test("ServerLink keeps schedules and botPosts null on older blimpd and populates them when WS sends them", async () => {
+  healthy = true;
+  const legacy = await connected("legacy-sched");
+  expect(legacy.schedules).toBeNull();
+  expect(legacy.runningScheduleIds).toEqual([]);
+  expect(legacy.botPosts).toBeNull();
+  legacy.stop();
+
+  const job: ScheduledJob = {
+    id: "job_11111111",
+    workspace: "/w/repo",
+    channelId: "general",
+    name: "Nightly",
+    enabled: true,
+    schedule: { kind: "every", minutes: 30 },
+    action: { kind: "shell", command: "bun test" },
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const post: BotPost = {
+    id: "post_11111111",
+    workspace: "/w/repo",
+    channelId: "general",
+    jobId: "job_11111111",
+    jobName: "Nightly",
+    actionKind: "shell",
+    status: "error",
+    startedAt: 100,
+    summary: "Failed",
+    unread: true,
+  };
+  extraSocketMsgs = [
+    { type: "schedules", schedules: [job], runningIds: ["job_11111111"] },
+    { type: "bot-posts", posts: [post] },
+  ];
+  const modern = await connected("modern-sched");
+  expect(modern.schedules).toEqual([job]);
+  expect(modern.runningScheduleIds).toEqual(["job_11111111"]);
+  expect(modern.botPosts).toEqual([post]);
+  modern.stop();
 });

@@ -12,9 +12,11 @@ struct SessionView: View {
     let name: String
     /// Shows another session in this one's place: the one Resume started, or a banner's.
     let onOpen: (String) -> Void
+    var onTogglePin: ((Session) -> Void)? = nil
+    var onMoveChannel: ((Session) -> Void)? = nil
 
     var body: some View {
-        ChatScreen(name: name, onResumed: onOpen)
+        ChatScreen(name: name, onResumed: onOpen, onTogglePin: onTogglePin, onMoveChannel: onMoveChannel)
             .id(name)
     }
 }
@@ -24,13 +26,15 @@ struct SessionView: View {
 private struct ChatScreen: View {
     let name: String
     let onResumed: (String) -> Void
+    let onTogglePin: ((Session) -> Void)?
+    let onMoveChannel: ((Session) -> Void)?
     @Environment(Store.self) private var store
     @State private var model: ChatModel?
 
     var body: some View {
         Group {
             if let model {
-                ChatContent(model: model, onResumed: onResumed)
+                ChatContent(model: model, onResumed: onResumed, onTogglePin: onTogglePin, onMoveChannel: onMoveChannel)
             } else {
                 Color.clear
             }
@@ -47,6 +51,8 @@ private struct ChatScreen: View {
 private struct ChatContent: View {
     let model: ChatModel
     let onResumed: (String) -> Void
+    let onTogglePin: ((Session) -> Void)?
+    let onMoveChannel: ((Session) -> Void)?
     @Environment(Store.self) private var store
     @Environment(Lock.self) private var lock
     @Environment(\.scenePhase) private var scenePhase
@@ -207,6 +213,29 @@ private struct ChatContent: View {
                 }
                 Button(readAloud ? "Stop reading aloud" : "Read aloud",
                        systemImage: readAloud ? "speaker.wave.2" : "speaker.slash") { setReadAloud(!readAloud) }
+                if store.channels != nil,
+                   let session = model.session ?? model.lastSeen,
+                   session.assistant != true,
+                   !session.isCoordinator,
+                   onTogglePin != nil || onMoveChannel != nil {
+                    let pinned = Channels.sessionPinned(session, state: store.channels, workspace: session.canonicalWorkspace)
+                    Menu {
+                        if let onTogglePin {
+                            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                                onTogglePin(session)
+                            }
+                        }
+                        if let onMoveChannel {
+                            Button("Move to channel…", systemImage: "arrow.right.square") {
+                                onMoveChannel(session)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("Thread actions")
+                    .accessibilityIdentifier("threadActionsMenu")
+                }
             }
         }
         // Back with this chat up. After 5 minutes away the lock comes first (Root sets it as the app comes back,
@@ -324,7 +353,7 @@ private struct ChatContent: View {
 
     private var sessionLinks: [String: String] {
         Dictionary(
-            store.sessions.map { ($0.name, $0.title.isEmpty ? $0.name : $0.title) },
+            store.sessions.filter { !$0.isCoordinator }.map { ($0.name, $0.title.isEmpty ? $0.name : $0.title) },
             uniquingKeysWith: { a, _ in a }
         )
     }
@@ -511,13 +540,14 @@ private struct ChatContent: View {
                     },
                     attachments: model.attachments,
                     mentionDir: runFolder,
-                    mentionSessions: store.sessions,
+                    mentionSessions: Channels.workspaceSessions(store.sessions, workspace: workspaceDir),
                     currentSession: model.name,
                     fetchFiles: { dir in await store.files(root: dir) },
                     disabled: model.session?.isSwitching == true,
                     commands: sessionCommands,
                     shellMode: $shellMode,
-                    meta: meta)
+                    meta: meta,
+                    channelMode: false)
             }
         }
     }
@@ -648,6 +678,7 @@ private struct ChatContent: View {
 
     /// Where blimpd runs a command: the folder of Claude's latest line, else the session's.
     private var runFolder: String { model.session?.git?.cwd ?? model.session?.dir ?? model.folder }
+    private var workspaceDir: String { model.session?.canonicalWorkspace ?? model.folder }
     private var commandsKey: String { "\(model.name):\(model.session?.harness ?? ""):\(runFolder)" }
 
     /// This visit's first history: at "since you left" (and New, to jump to the end) when there's one, else the end.

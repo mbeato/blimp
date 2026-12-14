@@ -5,8 +5,8 @@
 // something, the chat may take the words as the answer). Above the box, while it's empty and nothing is
 // asked: one-tap replies. A tap sends after a short Undo; a long press puts the words in the box instead.
 // Stop is on the chat's working row, not here. What's typed is kept per chat (keepsDraft).
-// In a chat, + at the box's start adds photos and videos to the next message (Attachments): from the photo
-// library or the camera. What's picked sits in a row above the box (AttachRow), and Send shows for files alone.
+// "@" mentions: in channelMode, "@" suggests models/kinds (@opus, @glm, ...); in thread chats, "@" suggests
+// repo files only; and "^" suggests workspace threads/sessions (^<name>) in both modes.
 import BlimpKit
 import PhotosUI
 import SwiftUI
@@ -39,7 +39,7 @@ struct InputBar: View {
     var attachments: Attachments? = nil
     /// Set: Send stays visible and enabled even when the box is empty (starting non-Claude kinds).
     var allowEmptySend = false
-    /// Set: enables "@" mention suggestions for files in this folder and running sessions.
+    /// Set: enables "@" file suggestions (when !channelMode) and "^" workspace thread suggestions.
     var mentionDir: String? = nil
     var mentionSessions: [Session] = []
     var currentSession: String? = nil
@@ -52,6 +52,10 @@ struct InputBar: View {
     var shellMode: Binding<Bool>? = nil
     /// Running chats keep the model, effort and cost in the same surface as the draft.
     var meta: ComposerMetaLine? = nil
+    /// True in channel composer so "@" suggests models/kinds instead of repo files.
+    var channelMode = false
+    /// Available model/kind mentions for channelMode "@".
+    var modelOptions: [ModelMentionOption] = []
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var pressedAt: Date?
@@ -74,8 +78,8 @@ struct InputBar: View {
     /// Cached project files for "@" mentions, loaded lazily once per folder.
     @State private var cachedDir: String?
     @State private var cachedFiles: [String] = []
-    /// Character offset of a "@" mention the user dismissed so it stays hidden while editing that token.
-    @State private var dismissedOffset: Int?
+    /// Key ("<trigger>:<startOffset>") of a mention the user dismissed so it stays hidden while editing that token.
+    @State private var dismissedMention: String?
     /// True after the user explicitly dismissed the "/" command menu for the current leading token.
     @State private var slashDismissed = false
 
@@ -159,10 +163,10 @@ struct InputBar: View {
             } else if !disabled, let info = activeSlashInfo, !info.description.isEmpty {
                 slashHint(info)
             }
-            if !disabled, let match = activeMention {
-                let items = mentionItems(for: match)
+            if !disabled, let token = activeMention {
+                let items = mentionItems(for: token)
                 if !items.isEmpty {
-                    mentionStrip(match: match, items: items)
+                    mentionStrip(token: token, items: items)
                 }
             }
             box
@@ -187,19 +191,16 @@ struct InputBar: View {
                 text = rest
                 selection = TextSelection(insertionPoint: rest.endIndex)
                 slashDismissed = false
-                dismissedOffset = nil
+                dismissedMention = nil
                 return
             }
-            guard let dismissedOffset else { return }
-            if let m = ChatMentions.match(in: text, at: cursorIndex) {
-                let offset = text.distance(from: text.startIndex, to: m.range.lowerBound)
-                if offset != dismissedOffset { self.dismissedOffset = nil }
-            } else {
-                self.dismissedOffset = nil
-            }
+            clearDismissedMentionIfNeeded()
         }
-        .task(id: activeMention != nil ? mentionDir : nil) {
-            guard let dir = mentionDir, activeMention != nil, cachedDir != dir, let fetchFiles else { return }
+        .onChange(of: cursorOffset) { _, _ in
+            clearDismissedMentionIfNeeded()
+        }
+        .task(id: fileFetchDir) {
+            guard let dir = fileFetchDir, cachedDir != dir, let fetchFiles else { return }
             let loaded = await fetchFiles(dir)
             guard !Task.isCancelled else { return }
             cachedDir = dir
@@ -281,6 +282,10 @@ struct InputBar: View {
             }
             if activeSlash != nil {
                 slashDismissed = true
+                return .handled
+            }
+            if let token = activeMention, !mentionItems(for: token).isEmpty {
+                dismissedMention = mentionDismissKey(token)
                 return .handled
             }
             return .ignored
@@ -629,10 +634,10 @@ struct InputBar: View {
             .accessibilityAction(named: "Edit before sending") { text = chip }
     }
 
-    // MARK: - "@" mentions
+    // MARK: - "@" and "^" mentions
 
     private struct MentionItem: Identifiable {
-        enum Kind { case session, file }
+        enum Kind { case model(harness: String), session, file }
         let id: String
         let kind: Kind
         let title: String
@@ -656,65 +661,144 @@ struct InputBar: View {
         return raw.samePosition(in: text) ?? text.endIndex
     }
 
-    private var activeMention: MentionMatch? {
-        guard mentionDir != nil || !mentionSessions.isEmpty, !listening, !sending, activeSlash == nil else { return nil }
-        guard let match = ChatMentions.match(in: text, at: cursorIndex) else { return nil }
-        let offset = text.distance(from: text.startIndex, to: match.range.lowerBound)
-        if dismissedOffset == offset { return nil }
-        return match
+    private var cursorOffset: Int {
+        text.distance(from: text.startIndex, to: cursorIndex)
     }
 
-    private func mentionItems(for match: MentionMatch) -> [MentionItem] {
-        var items: [MentionItem] = []
+    private var hasMentionSource: Bool {
+        channelMode
+            ? (!modelOptions.isEmpty || !mentionSessions.isEmpty)
+            : (mentionDir != nil || !mentionSessions.isEmpty)
+    }
 
-        let eligible = mentionSessions.filter { $0.name != currentSession }
-        let query = match.query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matchedSessions: [Session]
-        if query.isEmpty {
-            matchedSessions = Array(eligible.prefix(3))
+    private func mentionDismissKey(_ token: MentionToken) -> String {
+        "\(token.trigger.rawValue):\(token.startOffset)"
+    }
+
+    private func clearDismissedMentionIfNeeded() {
+        guard let dismissedMention else { return }
+        if let token = Channels.activeMention(in: text, cursorOffset: cursorOffset, allowedTriggers: [.at, .caret]) {
+            if mentionDismissKey(token) != dismissedMention { self.dismissedMention = nil }
         } else {
-            var scored: [(index: Int, session: Session, score: Int)] = []
-            for (idx, session) in eligible.enumerated() {
-                let titleScore = ChatMentions.fuzzyScore(query, target: session.title)
-                let nameScore = ChatMentions.fuzzyScore(query, target: session.name)
-                if let best = [titleScore, nameScore].compactMap({ $0 }).max() {
-                    scored.append((idx, session, best))
+            self.dismissedMention = nil
+        }
+    }
+
+    private var activeMention: MentionToken? {
+        guard hasMentionSource, !listening, !sending, activeSlash == nil else { return nil }
+        guard let token = Channels.activeMention(in: text, cursorOffset: cursorOffset, allowedTriggers: [.at, .caret]) else {
+            return nil
+        }
+        if dismissedMention == mentionDismissKey(token) { return nil }
+        return token
+    }
+
+    private var fileFetchDir: String? {
+        guard !channelMode, activeMention?.trigger == .at else { return nil }
+        return mentionDir
+    }
+
+    private func mentionItems(for token: MentionToken) -> [MentionItem] {
+        switch token.trigger {
+        case .at:
+            if channelMode {
+                return filteredModelOptions(query: token.query).map { opt in
+                    MentionItem(
+                        id: "m:" + opt.id,
+                        kind: .model(harness: opt.harness),
+                        title: opt.label,
+                        subtitle: "@\(opt.slug)",
+                        insert: "@\(opt.slug)"
+                    )
                 }
             }
-            scored.sort { a, b in a.score != b.score ? a.score > b.score : a.index < b.index }
-            matchedSessions = Array(scored.prefix(3).map(\.session))
+            let files = cachedDir == mentionDir ? cachedFiles : []
+            return ChatMentions.filterFiles(files, query: token.query, limit: 6).map { path in
+                let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+                let base = parts.last.map(String.init) ?? path
+                let parent = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
+                return MentionItem(
+                    id: "f:" + path,
+                    kind: .file,
+                    title: base,
+                    subtitle: parent,
+                    insert: "@" + path
+                )
+            }
+        case .caret:
+            let eligible = mentionSessions.filter {
+                $0.name != currentSession && $0.assistant != true && !$0.isCoordinator
+            }
+            let query = token.query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let matchedSessions: [Session]
+            if query.isEmpty {
+                matchedSessions = Array(eligible.prefix(8))
+            } else {
+                var scored: [(index: Int, session: Session, score: Int)] = []
+                for (idx, session) in eligible.enumerated() {
+                    let titleScore = ChatMentions.fuzzyScore(query, target: session.title)
+                    let nameScore = ChatMentions.fuzzyScore(query, target: session.name)
+                    if let best = [titleScore, nameScore].compactMap({ $0 }).max() {
+                        scored.append((idx, session, best))
+                    }
+                }
+                scored.sort { a, b in a.score != b.score ? a.score > b.score : a.index < b.index }
+                matchedSessions = Array(scored.prefix(8).map(\.session))
+            }
+            return matchedSessions.map { session in
+                let label = session.title.isEmpty ? session.name : session.title
+                return MentionItem(
+                    id: "s:" + session.name,
+                    kind: .session,
+                    title: label,
+                    subtitle: session.title.isEmpty ? nil : "^\(session.name)",
+                    insert: "^" + session.name
+                )
+            }
         }
-        for session in matchedSessions {
-            let label = session.title.isEmpty ? session.name : session.title
-            items.append(MentionItem(
-                id: "s:" + session.name,
-                kind: .session,
-                title: label,
-                subtitle: session.title.isEmpty ? nil : session.name,
-                insert: session.name
-            ))
-        }
-
-        for path in ChatMentions.filterFiles(cachedFiles, query: match.query, limit: 6) {
-            let parts = path.split(separator: "/", omittingEmptySubsequences: true)
-            let base = parts.last.map(String.init) ?? path
-            let parent = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
-            items.append(MentionItem(
-                id: "f:" + path,
-                kind: .file,
-                title: base,
-                subtitle: parent,
-                insert: "@" + path
-            ))
-        }
-        return items
     }
 
-    private func mentionStrip(match: MentionMatch, items: [MentionItem]) -> some View {
+    private func filteredModelOptions(query: String) -> [ModelMentionOption] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty { return modelOptions }
+        let lowerQ = q.lowercased()
+        var scored: [(index: Int, option: ModelMentionOption, score: Int)] = []
+        for (idx, opt) in modelOptions.enumerated() {
+            let slugScore = ChatMentions.fuzzyScore(q, target: opt.slug)
+            let labelScore = ChatMentions.fuzzyScore(q, target: opt.label)
+            guard let base = [slugScore, labelScore].compactMap({ $0 }).max() else { continue }
+            let slugLower = opt.slug.lowercased()
+            let labelLower = opt.label.lowercased()
+            let bonus: Int
+            if slugLower == lowerQ || labelLower == lowerQ {
+                bonus = 300_000
+            } else if slugLower.hasPrefix(lowerQ) || labelLower.hasPrefix(lowerQ) {
+                bonus = 200_000
+            } else if slugLower.contains(lowerQ) || labelLower.contains(lowerQ) {
+                bonus = 100_000
+            } else {
+                bonus = 0
+            }
+            scored.append((idx, opt, base + bonus))
+        }
+        scored.sort { a, b in a.score != b.score ? a.score > b.score : a.index < b.index }
+        return scored.map(\.option)
+    }
+
+    private func insertMention(_ value: String, token: MentionToken) {
+        guard let range = token.range(in: text) else { return }
+        let match = MentionMatch(range: range, query: token.query)
+        let next = ChatMentions.insert(in: text, match: match, value: value)
+        text = next.text
+        selection = TextSelection(insertionPoint: next.cursor)
+        dismissedMention = nil
+    }
+
+    private func mentionStrip(token: MentionToken, items: [MentionItem]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 Button {
-                    dismissedOffset = text.distance(from: text.startIndex, to: match.range.lowerBound)
+                    dismissedMention = mentionDismissKey(token)
                 } label: {
                     Image(systemName: "xmark")
                         .font(.caption2.weight(.semibold))
@@ -727,15 +811,10 @@ struct InputBar: View {
 
                 ForEach(items) { item in
                     Button {
-                        let next = ChatMentions.insert(in: text, match: match, value: item.insert)
-                        text = next.text
-                        selection = TextSelection(insertionPoint: next.cursor)
-                        dismissedOffset = nil
+                        insertMention(item.insert, token: token)
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: item.kind == .session ? "bubble.left" : "doc")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            mentionIcon(for: item.kind)
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(item.title)
                                     .font(.caption.weight(.medium))
@@ -754,6 +833,7 @@ struct InputBar: View {
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("mentionItem-\(item.id)")
                 }
             }
             .padding(.vertical, 2)
@@ -762,6 +842,29 @@ struct InputBar: View {
         .fixedSize(horizontal: false, vertical: true)
         .scrollsSideways()
         .accessibilityIdentifier("mentionStrip")
+    }
+
+    @ViewBuilder
+    private func mentionIcon(for kind: MentionItem.Kind) -> some View {
+        switch kind {
+        case .model(let harness):
+            if HarnessLogo.supports(harness) {
+                HarnessLogo(harness: harness)
+                    .foregroundStyle(.secondary)
+            } else {
+                Image(systemName: "sparkles")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        case .session:
+            Image(systemName: "bubble.left")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        case .file:
+            Image(systemName: "doc")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

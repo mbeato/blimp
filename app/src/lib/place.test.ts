@@ -5,10 +5,13 @@ import { addRecent, dropRecent } from "./recent";
 test("a place round-trips through a query and keeps the browser build's own keys", () => {
   const p = { server: "max@box:2222", dir: "/home/max/a b&c", session: "a-1" };
   expect(placeFromQuery(placeQuery(p))).toEqual(p);
+  const ch = { server: "max@box:2222", dir: "/home/max/repo", channelId: "ch_bugs" };
+  expect(placeQuery(ch)).toContain("channelId=ch_bugs");
+  expect(placeFromQuery(placeQuery(ch))).toEqual(ch);
   const scoped = { ...p, scoped: true };
   expect(placeQuery(scoped)).toContain("scoped=1");
   expect(placeFromQuery(placeQuery(scoped))).toEqual(scoped);
-  const q = placeQuery({ server: "s" }, "blimpd=http%3A%2F%2F127.0.0.1%3A9&token=t&dir=/old&scoped=1");
+  const q = placeQuery({ server: "s" }, "blimpd=http%3A%2F%2F127.0.0.1%3A9&token=t&dir=/old&channelId=ch_old&scoped=1");
   expect(placeFromQuery(q)).toEqual({ server: "s" });
   expect(new URLSearchParams(q).get("token")).toBe("t");
   expect(new URLSearchParams(q).get("blimpd")).toBe("http://127.0.0.1:9");
@@ -21,6 +24,15 @@ test("a place opens as Home plus the folder's tab, with the session shown", () =
   expect(l.tabs[1].panes).toEqual(["x"]);
   expect(l.tabs[1].owned).toBeUndefined();
   expect(l.active).toBe(1);
+
+  const chLayout = layoutFor({ server: "s", dir: "/h/a", channelId: "ch_bugs" });
+  expect(chLayout.tabs.map((t) => t.dir)).toEqual([null, "/h/a"]);
+  expect(chLayout.tabs[1].channelId).toBe("ch_bugs");
+  expect(chLayout.tabs[1].activeThread).toBeUndefined();
+  expect(chLayout.active).toBe(1);
+
+  const homeWithChannel = layoutFor({ server: "s", channelId: "ch_bugs" });
+  expect(homeWithChannel.tabs[0].channelId).toBeUndefined();
 
   const s = layoutFor({ server: "s", dir: "/h/a", session: "x", scoped: true });
   expect(s.tabs[1].panes).toEqual(["x"]);

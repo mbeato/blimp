@@ -487,6 +487,64 @@ test("a trust prompt: Yes first, its label checked as a permission's; Yes is ↓
   expect(trustSteps(-1)).toBeUndefined();
 });
 
+// Folder trust when .claude/settings.json pre-approves tool permissions (e.g. channel coordinators) and
+// Claude Code uses lowercase "enter to confirm · esc to cancel".
+const TRUST_SETTINGS = `
+${"─".repeat(120)}
+ Accessing workspace:
+
+ /Users/mbeato/.blimp/coordinators/f5a253e41219/general
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source
+ project, or work from your team). If not, take a moment to review what's in this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ ⚠ This folder pre-approves 9 tool permissions in .claude/settings.json:
+   Bash(blimpd overview*), Read(//Users/mbeato/blimp/**), and 7 more
+ These will apply without asking. Only proceed if you trust this configuration.
+
+ Security guide
+
+ ❯ No, continue without these permissions
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel`;
+
+test("parseTrust and trustPrompt handle settings pre-approval wording and lowercase footer", () => {
+  expect(parseTrust(TRUST_SETTINGS)).toEqual({
+    folder: "/Users/mbeato/.blimp/coordinators/f5a253e41219/general",
+    cursor: "no",
+    noLabel: "No, continue without these permissions",
+  });
+  expect(
+    parseTrust(
+      TRUST_SETTINGS.replace(
+        " ❯ No, continue without these permissions\n   Yes, I trust this folder",
+        "   No, continue without these permissions\n ❯ Yes, I trust this folder",
+      ),
+    ),
+  ).toEqual({
+    folder: "/Users/mbeato/.blimp/coordinators/f5a253e41219/general",
+    cursor: "yes",
+    noLabel: "No, continue without these permissions",
+  });
+  const p = trustPrompt(TRUST_SETTINGS)!;
+  expect(p).toEqual({
+    kind: "trust",
+    folder: "/Users/mbeato/.blimp/coordinators/f5a253e41219/general",
+    options: ["Yes, I trust this folder", "No, continue without these permissions"],
+    answerable: true,
+  });
+  expect(choiceLabel(p, 0)).toBe("Yes, I trust this folder");
+  expect(choiceLabel(p, 1)).toBe("No, continue without these permissions");
+  // Standard No, exit with lowercase footer is also recognized.
+  expect(parseTrust(TRUST.replace("Enter to confirm · Esc to cancel", "enter to confirm · esc to cancel"))).toEqual({
+    folder: "/tmp/blimptest-trustprobe-42dF",
+    cursor: "no",
+  });
+});
+
 const perm = (tool_name: string, tool_input: object) => promptFromHook({ hook_event_name: "PermissionRequest", tool_name, tool_input, cwd: "/p" }) as any;
 
 test("a permission says what it would run or touch: the whole command, the file, the address, the search", () => {

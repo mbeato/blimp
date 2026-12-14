@@ -95,22 +95,33 @@ test("readLastShown and markLastShown tolerate malformed JSON and storage errors
   expect(() => markLastShown("srv/s1", 1000, throwing)).not.toThrow();
 });
 
-test("mentionAt matches @ at start or after whitespace with no whitespace before caret", () => {
-  expect(mentionAt("@", 1)).toEqual({ start: 0, end: 1, query: "" });
-  expect(mentionAt("@src/chat", 9)).toEqual({ start: 0, end: 9, query: "src/chat" });
-  expect(mentionAt("open @app/foo.ts", 16)).toEqual({ start: 5, end: 16, query: "app/foo.ts" });
-  expect(mentionAt("line1\n@foo", 10)).toEqual({ start: 6, end: 10, query: "foo" });
-  expect(mentionAt("tab\t@bar baz", 8)).toEqual({ start: 4, end: 8, query: "bar" });
-  expect(mentionAt("check @img/icon@2x.png", 22)).toEqual({ start: 6, end: 22, query: "img/icon@2x.png" });
+test("mentionAt matches @ and ^ at start or after whitespace with no whitespace before caret", () => {
+  expect(mentionAt("@", 1)).toEqual({ trigger: "@", start: 0, end: 1, query: "" });
+  expect(mentionAt("@src/chat", 9)).toEqual({ trigger: "@", start: 0, end: 9, query: "src/chat" });
+  expect(mentionAt("open @app/foo.ts", 16)).toEqual({ trigger: "@", start: 5, end: 16, query: "app/foo.ts" });
+  expect(mentionAt("check @src/a", 12)).toEqual({ trigger: "@", start: 6, end: 12, query: "src/a" });
+  expect(mentionAt("line1\n@foo", 10)).toEqual({ trigger: "@", start: 6, end: 10, query: "foo" });
+  expect(mentionAt("tab\t@bar baz", 8)).toEqual({ trigger: "@", start: 4, end: 8, query: "bar" });
+  expect(mentionAt("check @img/icon@2x.png", 22)).toEqual({ trigger: "@", start: 6, end: 22, query: "img/icon@2x.png" });
+
+  expect(mentionAt("^", 1)).toEqual({ trigger: "^", start: 0, end: 1, query: "" });
+  expect(mentionAt("check ^blimp", 12)).toEqual({ trigger: "^", start: 6, end: 12, query: "blimp" });
+  expect(mentionAt("line1\n^foo", 10)).toEqual({ trigger: "^", start: 6, end: 10, query: "foo" });
+  expect(mentionAt("tab\t^bar baz", 8)).toEqual({ trigger: "^", start: 4, end: 8, query: "bar" });
 });
 
-test("mentionAt returns null for emails, whitespace after @, or caret at/before @", () => {
+test("mentionAt returns null for mid-word @/^, whitespace after trigger, or caret at/before trigger", () => {
   expect(mentionAt("", 0)).toBeNull();
   expect(mentionAt("@foo", 0)).toBeNull();
+  expect(mentionAt("^foo", 0)).toBeNull();
   expect(mentionAt("user@example.com", 16)).toBeNull();
   expect(mentionAt("user@example.com", 5)).toBeNull();
+  expect(mentionAt("a^b", 3)).toBeNull();
+  expect(mentionAt("a^b", 2)).toBeNull();
   expect(mentionAt("@foo bar", 8)).toBeNull();
+  expect(mentionAt("^foo bar", 8)).toBeNull();
   expect(mentionAt("@foo ", 5)).toBeNull();
+  expect(mentionAt("^foo ", 5)).toBeNull();
   expect(mentionAt("hello world", 11)).toBeNull();
 });
 
@@ -137,6 +148,12 @@ test("insertMention replaces the match with value and a single trailing space wi
   expect(insertMention("see @fo.", m4, "src/foo.ts")).toEqual({
     text: "see src/foo.ts .",
     caret: 15,
+  });
+
+  const m5 = mentionAt("ask ^bl next", 7)!;
+  expect(insertMention("ask ^bl next", m5, "^blimp-1")).toEqual({
+    text: "ask ^blimp-1 next",
+    caret: 13,
   });
 });
 

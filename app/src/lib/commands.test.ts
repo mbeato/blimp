@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { CHORD_MS, COMMANDS, commandForKey, inChord, keyLabel, runner, SAME_PRESS_MS, type Action, type Key } from "./commands";
+import { CHORD_MS, COMMANDS, commandForKey, inChord, keyLabel, OTHER_KEYS, runner, SAME_PRESS_MS, type Action, type Key } from "./commands";
 import { mapKey } from "./keys";
 
 // A keydown with ⌘ held, as a Mac sends it for this key.
@@ -212,4 +212,21 @@ test("key labels are written as the Mac writes them", () => {
   expect(keyLabel({ key: "b", alt: true, code: "KeyB" })).toBe("⌥⌘B");
   expect(keyLabel({ key: "[", shift: true, code: "BracketLeft" })).toBe("⇧⌘[");
   expect(keyLabel({ key: "+", code: "Equal" })).toBe("⌘+");
+});
+
+test("back-to-channel (⌘[) and workspace-1..9 (⌘1–⌘9) shortcuts match cleanly without misfiring on modifiers", () => {
+  expect(commandForKey(ev("[", { code: "BracketLeft" }))).toBe("back-to-channel");
+  expect(commandForKey(ev("{", { shift: true, code: "BracketLeft" }))).toBe("prev-tab");
+
+  for (let n = 1; n <= 9; n++) {
+    expect(commandForKey(ev(String(n), { code: `Digit${n}` }))).toBe(`workspace-${n}`);
+    expect(commandForKey(ev("&", { code: `Digit${n}` }))).toBe(`workspace-${n}`);
+    expect(commandForKey(ev(String(n)))).toBe(`workspace-${n}`);
+    expect(commandForKey(ev(String(n), { shift: true, code: `Digit${n}` }))).toBeUndefined();
+    expect(commandForKey(ev(String(n), { alt: true, code: `Digit${n}` }))).toBeUndefined();
+    expect(commandForKey(ev(String(n), { ctrl: true, code: `Digit${n}` }))).toBeUndefined();
+    expect(commandForKey(ev(String(n), { meta: false, code: `Digit${n}` }))).toBeUndefined();
+  }
+  expect(commandForKey(ev("0", { code: "Digit0" }))).toBe("text-reset");
+  expect(OTHER_KEYS.some((k) => k.keys === "⌘1–⌘9")).toBe(true);
 });

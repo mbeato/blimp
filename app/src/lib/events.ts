@@ -2,7 +2,7 @@
 // server browser's tabs, whether the assistant is on, changes to watched paths, and pages sessions
 // showed (lib/visuals.ts).
 
-import type { Api, BrowserTab, Port, Session, Visual } from "./api";
+import type { Api, BotPost, BrowserTab, ChannelsState, Port, SchedulesSnapshot, Session, Visual } from "./api";
 import { visualFrom } from "./visuals";
 
 export type EventHandlers = {
@@ -10,6 +10,9 @@ export type EventHandlers = {
   onPorts: (ports: Port[]) => void;
   onBrowser: (tabs: BrowserTab[]) => void;
   onAssistant: (on: boolean) => void; // the assistant's switch (Settings)
+  onChannels?: (state: ChannelsState) => void;
+  onSchedules?: (snap: SchedulesSnapshot) => void;
+  onBotPosts?: (posts: BotPost[]) => void;
   onFs: (paths: string[]) => void;
   onVisual: (v: Visual) => void;
   onClose: () => void; // the socket dropped or never opened; the caller decides when to retry
@@ -36,7 +39,32 @@ export class EventsSocket {
       else if (msg.type === "ports" && Array.isArray(msg.ports)) this.h.onPorts(msg.ports);
       else if (msg.type === "browser" && Array.isArray(msg.tabs)) this.h.onBrowser(msg.tabs);
       else if (msg.type === "assistant" && typeof msg.on === "boolean") this.h.onAssistant(msg.on);
-      else if (msg.type === "fs" && Array.isArray(msg.paths)) this.h.onFs(msg.paths);
+      else if (
+        msg.type === "channels" &&
+        msg.workspaces &&
+        typeof msg.workspaces === "object" &&
+        !Array.isArray(msg.workspaces) &&
+        msg.bindings &&
+        typeof msg.bindings === "object" &&
+        !Array.isArray(msg.bindings)
+      ) {
+        const coordinators =
+          msg.coordinators && typeof msg.coordinators === "object" && !Array.isArray(msg.coordinators)
+            ? msg.coordinators
+            : undefined;
+        this.h.onChannels?.({
+          workspaces: msg.workspaces,
+          bindings: msg.bindings,
+          ...(coordinators ? { coordinators } : {}),
+        });
+      } else if (msg.type === "schedules" && Array.isArray(msg.schedules)) {
+        const runningIds = Array.isArray(msg.runningIds)
+          ? msg.runningIds.filter((id: unknown): id is string => typeof id === "string")
+          : [];
+        this.h.onSchedules?.({ schedules: msg.schedules, runningIds });
+      } else if (msg.type === "bot-posts" && Array.isArray(msg.posts)) {
+        this.h.onBotPosts?.(msg.posts);
+      } else if (msg.type === "fs" && Array.isArray(msg.paths)) this.h.onFs(msg.paths);
       else if (msg.type === "visual") {
         const v = visualFrom(msg);
         if (v) this.h.onVisual(v);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { dropPoint, freeName, pastedImages, plainName } from "./transfers";
+import { dropPoint, freeName, freePlainUploadName, pastedImages, plainName } from "./transfers";
 
 test("freeName adds a number before the extension until the name is free", () => {
   const taken = new Set(["a.txt", "a 2.txt", "p.tar.gz", "README"]);
@@ -7,6 +7,16 @@ test("freeName adds a number before the extension until the name is free", () =>
   expect(freeName("a.txt", taken)).toBe("a 3.txt");
   expect(freeName("p.tar.gz", taken)).toBe("p 2.tar.gz");
   expect(freeName("README", taken)).toBe("README 2");
+});
+
+test("freePlainUploadName uses hyphenated collision suffixes without spaces", () => {
+  const taken = new Set(["image.png", "Screenshot-1.png", "Screenshot-1-2.png", "archive.tar.gz", "README"]);
+  expect(freePlainUploadName("fresh file.png", taken)).toBe("fresh-file.png");
+  expect(freePlainUploadName("image.png", taken)).toBe("image-2.png");
+  expect(freePlainUploadName("Screenshot 1.png", taken)).toBe("Screenshot-1-3.png");
+  expect(freePlainUploadName("archive.tar.gz", taken)).toBe("archive-2.tar.gz");
+  expect(freePlainUploadName("README", taken)).toBe("README-2");
+  expect(freePlainUploadName("...", taken)).toBe("file");
 });
 
 test("plainName makes a terminal-safe word out of a Mac screenshot's name", () => {

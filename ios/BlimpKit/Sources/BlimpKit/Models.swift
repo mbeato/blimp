@@ -176,12 +176,27 @@ public struct SessionKind: Codable, Sendable, Equatable, Identifiable {
     public let label: String
     public let available: Bool
     public let note: String?
+    public let harness: String?
 
-    public init(id: String, label: String, available: Bool, note: String? = nil) {
+    public init(id: String, label: String, available: Bool, note: String? = nil, harness: String? = nil) {
         self.id = id
         self.label = label
         self.available = available
         self.note = note
+        self.harness = harness
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, label, available, note, harness
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decode(String.self, forKey: .label)
+        available = try c.decode(Bool.self, forKey: .available)
+        note = try? c.decodeIfPresent(String.self, forKey: .note)
+        harness = try? c.decodeIfPresent(String.self, forKey: .harness)
     }
 }
 
@@ -430,6 +445,17 @@ public struct SessionCommands: Codable, Hashable, Sendable {
     }
 }
 
+/// Channel coordinator identity carried on a live coordinator session (src/coordinator.ts).
+public struct SessionCoordinator: Codable, Sendable, Equatable {
+    public let workspace: String
+    public let channelId: String
+
+    public init(workspace: String, channelId: String) {
+        self.workspace = workspace
+        self.channelId = channelId
+    }
+}
+
 public struct Session: Codable, Sendable, Equatable, Identifiable {
     public let name: String
     public let created: Double
@@ -494,8 +520,106 @@ public struct Session: Codable, Sendable, Equatable, Identifiable {
     public var overlaps: [SessionOverlap]? = nil
     /// Targeted semantic relevance heads-ups from related sibling sessions (blimpd's pings.ts).
     public var pings: [RelevancePing]? = nil
+    /// Parent repo root for linked git worktrees (src/sessions.ts).
+    public var workspaceDir: String? = nil
+    /// Workspace channel id (src/channels.ts).
+    public var channelId: String? = nil
+    /// Whether this thread is pinned inside its channel (src/channels.ts).
+    public var pinned: Bool? = nil
+    /// Prior session IDs from in-chat model switches (src/channels.ts).
+    public var segmentIds: [String]? = nil
+    /// Present on on-demand channel coordinator sessions (src/coordinator.ts).
+    public var coordinator: SessionCoordinator? = nil
+
+    public init(
+        name: String,
+        created: Double,
+        dir: String,
+        kind: String,
+        label: String? = nil,
+        sessionId: String? = nil,
+        title: String,
+        updatedAt: Double? = nil,
+        state: SessionState,
+        stateSince: Double? = nil,
+        prompt: Prompt? = nil,
+        unread: Bool? = nil,
+        note: Note? = nil,
+        jobs: [Job]? = nil,
+        context: ContextWindow? = nil,
+        git: Git? = nil,
+        handoff: Handoff? = nil,
+        parent: String? = nil,
+        runnable: [String]? = nil,
+        runnableAt: Double? = nil,
+        run: Run? = nil,
+        work: Work? = nil,
+        assistant: Bool? = nil,
+        job: AssistantJob? = nil,
+        limit: Limit? = nil,
+        chat: Bool? = nil,
+        harness: String? = nil,
+        pill: SessionPill? = nil,
+        model: String? = nil,
+        marker: SessionMarker? = nil,
+        effort: String? = nil,
+        worker: Bool? = nil,
+        switchView: SwitchView? = nil,
+        siblingCount: Int? = nil,
+        overlaps: [SessionOverlap]? = nil,
+        pings: [RelevancePing]? = nil,
+        workspaceDir: String? = nil,
+        channelId: String? = nil,
+        pinned: Bool? = nil,
+        segmentIds: [String]? = nil,
+        coordinator: SessionCoordinator? = nil
+    ) {
+        self.name = name
+        self.created = created
+        self.dir = dir
+        self.kind = kind
+        self.label = label
+        self.sessionId = sessionId
+        self.title = title
+        self.updatedAt = updatedAt
+        self.state = state
+        self.stateSince = stateSince
+        self.prompt = prompt
+        self.unread = unread
+        self.note = note
+        self.jobs = jobs
+        self.context = context
+        self.git = git
+        self.handoff = handoff
+        self.parent = parent
+        self.runnable = runnable
+        self.runnableAt = runnableAt
+        self.run = run
+        self.work = work
+        self.assistant = assistant
+        self.job = job
+        self.limit = limit
+        self.chat = chat
+        self.harness = harness
+        self.pill = pill
+        self.model = model
+        self.marker = marker
+        self.effort = effort
+        self.worker = worker
+        self.switchView = switchView
+        self.siblingCount = siblingCount
+        self.overlaps = overlaps
+        self.pings = pings
+        self.workspaceDir = workspaceDir
+        self.channelId = channelId
+        self.pinned = pinned
+        self.segmentIds = segmentIds
+        self.coordinator = coordinator
+    }
 
     public var id: String { name }
+    public var canonicalWorkspace: String { workspaceDir ?? coordinator?.workspace ?? dir }
+    public var isCoordinator: Bool { coordinator != nil }
     /// Key used by blimpd's marker routes: conversation UUID when known, else `name:<zmx name>`.
     public var markerKey: String { sessionId ?? "name:\(name)" }
     /// blimpd can show a session as chat only when Claude Code runs in it.
@@ -530,6 +654,7 @@ extension Session {
         case chat, harness, pill, model, marker, effort, worker
         case switchView = "switch"
         case siblingCount, overlaps, pings
+        case workspaceDir, channelId, pinned, segmentIds, coordinator
     }
 
     // The fields before blimpd 0.3 as the synthesized decoding had them; the newer ones each on their own.
@@ -572,6 +697,11 @@ extension Session {
         siblingCount = try? c.decodeIfPresent(Int.self, forKey: .siblingCount)
         overlaps = (try? c.decodeIfPresent([Each<SessionOverlap>].self, forKey: .overlaps))?.compactMap(\.value)
         pings = (try? c.decodeIfPresent([Each<RelevancePing>].self, forKey: .pings))?.compactMap(\.value)
+        workspaceDir = try? c.decodeIfPresent(String.self, forKey: .workspaceDir)
+        channelId = try? c.decodeIfPresent(String.self, forKey: .channelId)
+        pinned = try? c.decodeIfPresent(Bool.self, forKey: .pinned)
+        segmentIds = (try? c.decodeIfPresent([Each<String>].self, forKey: .segmentIds))?.compactMap(\.value)
+        coordinator = try? c.decodeIfPresent(SessionCoordinator.self, forKey: .coordinator)
     }
 }
 
@@ -924,10 +1054,12 @@ public enum ChatEvent: Sendable, Equatable {
 
 public enum EventsMessage: Sendable, Equatable {
     /// The server browser's tabs (Browser.swift), every folder's. The feed's switch and how many cards haven't been
-    /// seen (Feed.swift). Whether the assistant is on (Settings' switch).
-    case sessions([Session]), browser([BrowserTab]), feed(on: Bool, unseen: Int), assistant(on: Bool), other
+    /// seen (Feed.swift). Whether the assistant is on (Settings' switch). Channels, scheduled jobs, and bot posts.
+    case sessions([Session]), browser([BrowserTab]), feed(on: Bool, unseen: Int), assistant(on: Bool)
+    case channels(ChannelsState), schedules([ScheduledJob], runningIds: [String]), botPosts([BotPost]), other
 
-    // One malformed session or tab must not blank the whole list, so each element decodes on its own.
+    private struct TypeOnly: Decodable { let type: String }
+    // One malformed session, tab, schedule, or bot post must not blank the whole list, so each element decodes on its own.
     private struct Lenient<T: Decodable>: Decodable {
         let value: T?
         init(from decoder: Decoder) throws { value = try? T(from: decoder) }
@@ -938,15 +1070,49 @@ public enum EventsMessage: Sendable, Equatable {
         let tabs: [Lenient<BrowserTab>]?
         let on: Bool?
         let unseen: Int?
+        let schedules: [Lenient<ScheduledJob>]?
+        let runningIds: [Lenient<String>]?
+        let posts: [Lenient<BotPost>]?
+    }
+    private struct ChannelsWire: Decodable {
+        let workspaces: [String: Each<WorkspaceChannels>]?
+        let bindings: [String: Each<ThreadBinding>]?
+        let coordinators: [String: Each<CoordinatorMeta>]?
     }
 
     public static func decode(_ data: Data) -> EventsMessage {
-        guard let w = try? JSONDecoder().decode(Wire.self, from: data) else { return .other }
-        if w.type == "sessions", let s = w.sessions { return .sessions(s.compactMap(\.value)) }
-        if w.type == "browser", let t = w.tabs { return .browser(t.compactMap(\.value)) }
-        if w.type == "feed", let on = w.on { return .feed(on: on, unseen: max(0, w.unseen ?? 0)) }
-        if w.type == "assistant", let on = w.on { return .assistant(on: on) }
-        return .other
+        let dec = JSONDecoder()
+        guard let t = try? dec.decode(TypeOnly.self, from: data) else { return .other }
+        switch t.type {
+        case "sessions":
+            guard let w = try? dec.decode(Wire.self, from: data), let s = w.sessions else { return .other }
+            return .sessions(s.compactMap(\.value))
+        case "browser":
+            guard let w = try? dec.decode(Wire.self, from: data), let tabs = w.tabs else { return .other }
+            return .browser(tabs.compactMap(\.value))
+        case "feed":
+            guard let w = try? dec.decode(Wire.self, from: data), let on = w.on else { return .other }
+            return .feed(on: on, unseen: max(0, w.unseen ?? 0))
+        case "assistant":
+            guard let w = try? dec.decode(Wire.self, from: data), let on = w.on else { return .other }
+            return .assistant(on: on)
+        case "channels":
+            guard let w = try? dec.decode(ChannelsWire.self, from: data),
+                  let ws = w.workspaces, let bs = w.bindings else { return .other }
+            return .channels(ChannelsState(
+                workspaces: ws.compactMapValues(\.value),
+                bindings: bs.compactMapValues(\.value),
+                coordinators: w.coordinators?.compactMapValues(\.value)
+            ))
+        case "schedules":
+            guard let w = try? dec.decode(Wire.self, from: data), let list = w.schedules else { return .other }
+            return .schedules(list.compactMap(\.value), runningIds: (w.runningIds ?? []).compactMap(\.value))
+        case "bot-posts":
+            guard let w = try? dec.decode(Wire.self, from: data), let posts = w.posts else { return .other }
+            return .botPosts(posts.compactMap(\.value))
+        default:
+            return .other
+        }
     }
 }
 
@@ -1008,19 +1174,59 @@ public struct DirEntry: Codable, Sendable, Equatable, Identifiable {
 /// A folder on the computer and what's in it, folders first, A to Z (GET /fs/list).
 public struct DirListing: Codable, Sendable, Equatable { public let path: String; public let entries: [DirEntry] }
 public struct Conversation: Codable, Sendable, Equatable, Identifiable {
-    public let sessionId: String; public let title: String; public let updatedAt: Double
+    public let sessionId: String
+    public let title: String
+    public let updatedAt: Double
     public var unread: Bool? = nil
     public var note: Note? = nil
     public var harness: String? = nil
     public var model: String? = nil
     public var pill: SessionPill? = nil
     public var marker: SessionMarker? = nil
+    public var channelId: String? = nil
+    public var pinned: Bool? = nil
+    public var createdAt: Double? = nil
+    public var replyCount: Int? = nil
+    public var openingPrompt: String? = nil
     public var id: String { sessionId }
+
+    public init(
+        sessionId: String,
+        title: String,
+        updatedAt: Double,
+        unread: Bool? = nil,
+        note: Note? = nil,
+        harness: String? = nil,
+        model: String? = nil,
+        pill: SessionPill? = nil,
+        marker: SessionMarker? = nil,
+        channelId: String? = nil,
+        pinned: Bool? = nil,
+        createdAt: Double? = nil,
+        replyCount: Int? = nil,
+        openingPrompt: String? = nil
+    ) {
+        self.sessionId = sessionId
+        self.title = title
+        self.updatedAt = updatedAt
+        self.unread = unread
+        self.note = note
+        self.harness = harness
+        self.model = model
+        self.pill = pill
+        self.marker = marker
+        self.channelId = channelId
+        self.pinned = pinned
+        self.createdAt = createdAt
+        self.replyCount = replyCount
+        self.openingPrompt = openingPrompt
+    }
 }
 
 extension Conversation {
     private enum CodingKeys: String, CodingKey {
         case sessionId, title, updatedAt, unread, note, harness, model, pill, marker
+        case channelId, pinned, createdAt, replyCount, openingPrompt
     }
 
     public init(from decoder: Decoder) throws {
@@ -1034,7 +1240,377 @@ extension Conversation {
         model = try? c.decodeIfPresent(String.self, forKey: .model)
         pill = try? c.decodeIfPresent(SessionPill.self, forKey: .pill)
         marker = try? c.decodeIfPresent(SessionMarker.self, forKey: .marker)
+        channelId = try? c.decodeIfPresent(String.self, forKey: .channelId)
+        pinned = try? c.decodeIfPresent(Bool.self, forKey: .pinned)
+        createdAt = try? c.decodeIfPresent(Double.self, forKey: .createdAt)
+        replyCount = try? c.decodeIfPresent(Int.self, forKey: .replyCount)
+        openingPrompt = try? c.decodeIfPresent(String.self, forKey: .openingPrompt)
     }
 }
+
+// MARK: - Channels, Coordinators, Schedules & Bot Posts (src/channels.ts, src/coordinator.ts, src/schedules.ts)
+
+public struct Channel: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let createdAt: Double
+
+    public init(id: String, name: String, createdAt: Double) {
+        self.id = id
+        self.name = name
+        self.createdAt = createdAt
+    }
+}
+
+public struct WorkspaceChannels: Codable, Sendable, Equatable {
+    public let channels: [Channel]
+    public let order: [String]?
+
+    public init(channels: [Channel], order: [String]? = nil) {
+        self.channels = channels
+        self.order = order
+    }
+}
+
+public struct ThreadBinding: Codable, Sendable, Equatable {
+    public let workspace: String
+    public let channelId: String
+    public let pinned: Bool?
+    public let pinnedAt: Double?
+    public let updatedAt: Double
+
+    public init(workspace: String, channelId: String, pinned: Bool? = nil, pinnedAt: Double? = nil, updatedAt: Double) {
+        self.workspace = workspace
+        self.channelId = channelId
+        self.pinned = pinned
+        self.pinnedAt = pinnedAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct CoordinatorMeta: Codable, Sendable, Equatable {
+    public let workspace: String
+    public let channelId: String
+    public let model: String?
+    public let updatedAt: Double
+
+    public init(workspace: String, channelId: String, model: String? = nil, updatedAt: Double) {
+        self.workspace = workspace
+        self.channelId = channelId
+        self.model = model
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct ChannelsState: Codable, Sendable, Equatable {
+    public let workspaces: [String: WorkspaceChannels]
+    public let bindings: [String: ThreadBinding]
+    public let coordinators: [String: CoordinatorMeta]?
+
+    public init(
+        workspaces: [String: WorkspaceChannels] = [:],
+        bindings: [String: ThreadBinding] = [:],
+        coordinators: [String: CoordinatorMeta]? = nil
+    ) {
+        self.workspaces = workspaces
+        self.bindings = bindings
+        self.coordinators = coordinators
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workspaces, bindings, coordinators
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let ws = try c.decodeIfPresent([String: Each<WorkspaceChannels>].self, forKey: .workspaces) {
+            workspaces = ws.compactMapValues(\.value)
+        } else {
+            workspaces = [:]
+        }
+        if let bs = try c.decodeIfPresent([String: Each<ThreadBinding>].self, forKey: .bindings) {
+            bindings = bs.compactMapValues(\.value)
+        } else {
+            bindings = [:]
+        }
+        if let cs = try? c.decodeIfPresent([String: Each<CoordinatorMeta>].self, forKey: .coordinators) {
+            coordinators = cs.compactMapValues(\.value)
+        } else {
+            coordinators = nil
+        }
+    }
+}
+
+public struct CoordinatorMessagesResponse: Codable, Sendable, Equatable {
+    public let name: String
+    public let running: Bool
+    public let model: String?
+    public let messages: [ChatMessage]
+
+    public init(name: String, running: Bool, model: String? = nil, messages: [ChatMessage]) {
+        self.name = name
+        self.running = running
+        self.model = model
+        self.messages = messages
+    }
+}
+
+public struct CoordinatorWakeResponse: Codable, Sendable, Equatable {
+    public let name: String
+    public let woke: Bool
+    public let model: String?
+
+    public init(name: String, woke: Bool, model: String? = nil) {
+        self.name = name
+        self.woke = woke
+        self.model = model
+    }
+}
+
+public struct CoordinatorModelResponse: Codable, Sendable, Equatable {
+    public let name: String?
+    public let model: String?
+    public let restarted: Bool?
+
+    public init(name: String? = nil, model: String? = nil, restarted: Bool? = nil) {
+        self.name = name
+        self.model = model
+        self.restarted = restarted
+    }
+}
+
+public enum JobSchedule: Codable, Sendable, Equatable {
+    case every(minutes: Int)
+    case cron(expr: String)
+    case at(at: Double)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, minutes, expr, at
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "every":
+            self = .every(minutes: try c.decode(Int.self, forKey: .minutes))
+        case "cron":
+            self = .cron(expr: try c.decode(String.self, forKey: .expr))
+        case "at":
+            self = .at(at: try c.decode(Double.self, forKey: .at))
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind,
+                in: c,
+                debugDescription: "Unknown JobSchedule kind: \(kind)"
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .every(let minutes):
+            try c.encode("every", forKey: .kind)
+            try c.encode(minutes, forKey: .minutes)
+        case .cron(let expr):
+            try c.encode("cron", forKey: .kind)
+            try c.encode(expr, forKey: .expr)
+        case .at(let at):
+            try c.encode("at", forKey: .kind)
+            try c.encode(at, forKey: .at)
+        }
+    }
+}
+
+public enum JobMode: String, Codable, Sendable, Equatable {
+    case fresh, reuse
+    public init(from decoder: Decoder) throws {
+        self = JobMode(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .fresh
+    }
+}
+
+public enum JobPermission: String, Codable, Sendable, Equatable {
+    case readonly, worker
+    public init(from decoder: Decoder) throws {
+        self = JobPermission(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .readonly
+    }
+}
+
+public enum JobAction: Codable, Sendable, Equatable {
+    case shell(command: String)
+    case prompt(prompt: String, harnessKind: String, model: String?, effort: String?, mode: JobMode, permission: JobPermission)
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, command, prompt, harnessKind, model, effort, mode, permission
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "shell":
+            self = .shell(command: try c.decode(String.self, forKey: .command))
+        case "prompt":
+            self = .prompt(
+                prompt: try c.decode(String.self, forKey: .prompt),
+                harnessKind: try c.decode(String.self, forKey: .harnessKind),
+                model: try? c.decodeIfPresent(String.self, forKey: .model),
+                effort: try? c.decodeIfPresent(String.self, forKey: .effort),
+                mode: (try? c.decodeIfPresent(JobMode.self, forKey: .mode)) ?? .fresh,
+                permission: (try? c.decodeIfPresent(JobPermission.self, forKey: .permission)) ?? .readonly
+            )
+        default:
+            throw DecodingError.dataCorruptedError(
+                forKey: .kind,
+                in: c,
+                debugDescription: "Unknown JobAction kind: \(kind)"
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .shell(let command):
+            try c.encode("shell", forKey: .kind)
+            try c.encode(command, forKey: .command)
+        case let .prompt(prompt, harnessKind, model, effort, mode, permission):
+            try c.encode("prompt", forKey: .kind)
+            try c.encode(prompt, forKey: .prompt)
+            try c.encode(harnessKind, forKey: .harnessKind)
+            try c.encodeIfPresent(model, forKey: .model)
+            try c.encodeIfPresent(effort, forKey: .effort)
+            try c.encode(mode, forKey: .mode)
+            try c.encode(permission, forKey: .permission)
+        }
+    }
+}
+
+/// Outcome/state of a scheduled job run or bot post (distinct from `JobStatus` on Claude's `Job`).
+public enum ScheduledJobStatus: String, Codable, Sendable, Equatable {
+    case running, ok, attention, error
+    public init(from decoder: Decoder) throws {
+        self = ScheduledJobStatus(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .ok
+    }
+}
+
+public struct ScheduledJob: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let workspace: String
+    public let channelId: String
+    public let name: String
+    public let enabled: Bool
+    public let schedule: JobSchedule
+    public let action: JobAction
+    public let threadSessionId: String?
+    public let threadHarness: String?
+    public let createdAt: Double
+    public let updatedAt: Double
+    public let lastRunAt: Double?
+    public let lastStatus: ScheduledJobStatus?
+    public let nextRunAt: Double?
+
+    public init(
+        id: String,
+        workspace: String,
+        channelId: String,
+        name: String,
+        enabled: Bool,
+        schedule: JobSchedule,
+        action: JobAction,
+        threadSessionId: String? = nil,
+        threadHarness: String? = nil,
+        createdAt: Double,
+        updatedAt: Double,
+        lastRunAt: Double? = nil,
+        lastStatus: ScheduledJobStatus? = nil,
+        nextRunAt: Double? = nil
+    ) {
+        self.id = id
+        self.workspace = workspace
+        self.channelId = channelId
+        self.name = name
+        self.enabled = enabled
+        self.schedule = schedule
+        self.action = action
+        self.threadSessionId = threadSessionId
+        self.threadHarness = threadHarness
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.lastRunAt = lastRunAt
+        self.lastStatus = lastStatus
+        self.nextRunAt = nextRunAt
+    }
+}
+
+public struct SchedulesSnapshot: Codable, Sendable, Equatable {
+    public let schedules: [ScheduledJob]
+    public let runningIds: [String]
+
+    public init(schedules: [ScheduledJob], runningIds: [String] = []) {
+        self.schedules = schedules
+        self.runningIds = runningIds
+    }
+}
+
+public struct BotPost: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let workspace: String
+    public let channelId: String
+    public let jobId: String
+    public let jobName: String
+    public let actionKind: String
+    public let status: ScheduledJobStatus
+    public let startedAt: Double
+    public let endedAt: Double?
+    public let summary: String
+    public let command: String?
+    public let output: String?
+    public let exitCode: Int?
+    public let threadSessionId: String?
+    public let threadHarness: String?
+    public let unread: Bool?
+    public let seenAt: Double?
+
+    public init(
+        id: String,
+        workspace: String,
+        channelId: String,
+        jobId: String,
+        jobName: String,
+        actionKind: String,
+        status: ScheduledJobStatus,
+        startedAt: Double,
+        endedAt: Double? = nil,
+        summary: String,
+        command: String? = nil,
+        output: String? = nil,
+        exitCode: Int? = nil,
+        threadSessionId: String? = nil,
+        threadHarness: String? = nil,
+        unread: Bool? = nil,
+        seenAt: Double? = nil
+    ) {
+        self.id = id
+        self.workspace = workspace
+        self.channelId = channelId
+        self.jobId = jobId
+        self.jobName = jobName
+        self.actionKind = actionKind
+        self.status = status
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.summary = summary
+        self.command = command
+        self.output = output
+        self.exitCode = exitCode
+        self.threadSessionId = threadSessionId
+        self.threadHarness = threadHarness
+        self.unread = unread
+        self.seenAt = seenAt
+    }
+}
+
 public struct Started: Codable, Sendable, Equatable { public let name: String }
 public struct Health: Codable, Sendable, Equatable { public let version: String; public let home: String }

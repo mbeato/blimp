@@ -19,13 +19,14 @@
 //   blimpd send <session> <message>  type a message into another session's Claude (send.ts)
 //   blimpd assistant on|off|status  the assistant: one Claude session blimpd keeps running (assistant.ts)
 //   blimpd messages on|off|status|revoke  texting the assistant through a relay on a Mac (messages/cli.ts)
-//   blimpd overview            every project's sessions and unread past conversations, for the assistant (overview.ts)
+//   blimpd overview [--dir <folder>] [--channel <channelId>]  every project's sessions and unread past conversations, for the assistant (overview.ts)
 //   blimpd siblings [session] [--json]  active sibling sessions in the same git repo and any file/branch overlaps (siblings.ts)
 //   blimpd eval-siblings fixtures [--live-llm] [--json] | report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json]  evaluate sibling noise filters, relevance pings, and live telemetry (eval-siblings.ts)
 //   blimpd read <session or conversation id> [--last N]  its latest messages (overview.ts)
-//   blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message>  a new agent session there with that first message, a worker with --worker (act.ts, worker.ts)
+//   blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message>  a new agent session there with that first message, a worker with --worker (act.ts, worker.ts)
 //   blimpd handoff <session> [--kind <k>] [--model <m>] [--effort <e>]  have <session> write a handoff and continue in a new (optionally cross-model) session (act.ts, handoff.ts)
 //   blimpd answer <session> <n>      pick option n of what a session asks (act.ts)
+//   blimpd schedule list|add|run|pause|resume|delete ...  manage workspace scheduled jobs (schedule-cli.ts)
 //   blimpd accounts            the saved Claude logins: which is in use, which is out (accounts/cli.ts)
 //   blimpd account use|forget <email>  put a saved login in place now, or remove one (accounts/cli.ts)
 //   blimpd usage [--days N | --from D [--to D]]    tokens and cost at API prices, and the limits, from the running blimpd (usage/cli.ts)
@@ -43,6 +44,8 @@ import { runAnswer, runHandoff, runStart } from "./act";
 import { runAssistant } from "./assistant";
 import { chromeHint, findChrome } from "./browser/chrome";
 import { runBrowserMcp } from "./browser/mcp";
+import { runCoordinatorHook } from "./coordinator";
+import { runCoordinatorMcp } from "./coordinator-mcp";
 import { CODEX_HOOKS, codexHooksFile, installHooks, runHook, uninstallHooks } from "./hooks";
 import { runIntegrationMcp } from "./integrations/bridge";
 import { runIntegration, runIntegrations } from "./integrations/cli";
@@ -51,6 +54,7 @@ import { runOverview, runRead } from "./overview";
 import { runPair } from "./pair";
 import { runPushKey, runPushTest } from "./push/cli";
 import { runRedditKey } from "./feed/reddit";
+import { runSchedule } from "./schedule-cli";
 import { runSend } from "./send";
 import { serve } from "./server";
 import { formatList, listSessions } from "./sessions";
@@ -110,6 +114,10 @@ if (cmd === "sessions") {
   });
 } else if (cmd === "hook") {
   await runHook(args[0] === "codex");
+} else if (cmd === "coordinator-hook") {
+  process.exit(await runCoordinatorHook(args));
+} else if (cmd === "coordinator-mcp") {
+  process.exit(await runCoordinatorMcp(args));
 } else if (cmd === "pair") {
   process.exit(runPair(args));
 } else if (cmd === "push-key") {
@@ -137,7 +145,7 @@ if (cmd === "sessions") {
 } else if (cmd === "messages") {
   process.exit(runMessages(args));
 } else if (cmd === "overview") {
-  process.exit(await runOverview());
+  process.exit(await runOverview(args));
 } else if (cmd === "siblings") {
   process.exit(await runSiblings(args, pingsOn() ? readPings().pings : []));
 } else if (cmd === "eval-siblings") {
@@ -150,6 +158,8 @@ if (cmd === "sessions") {
   process.exit(await runHandoff(args));
 } else if (cmd === "answer") {
   process.exit(await runAnswer(args));
+} else if (cmd === "schedule") {
+  process.exit(await runSchedule(args));
 } else if (cmd === "accounts") {
   process.exit(runAccounts());
 } else if (cmd === "account") {
@@ -172,6 +182,6 @@ if (cmd === "sessions") {
 } else if (cmd === "--version" || cmd === "version") {
   console.log(pkg.version);
 } else {
-  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integrations [--json] | integration list|set|auth|enable|disable|test|remove ... | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview | siblings [session] [--json] | eval-siblings fixtures [--live-llm] [--json] | eval-siblings report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json] | read <session or conversation id> [--last N] | start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
+  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integrations [--json] | integration list|set|auth|enable|disable|test|remove ... | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview [--dir <folder>] [--channel <channelId>] | siblings [session] [--json] | eval-siblings fixtures [--live-llm] [--json] | eval-siblings report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json] | read <session or conversation id> [--last N] | start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | schedule list|add|run|pause|resume|delete ... | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
   process.exit(cmd ? 1 : 0);
 }

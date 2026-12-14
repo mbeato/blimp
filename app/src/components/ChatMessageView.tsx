@@ -1,7 +1,7 @@
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type Ref } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import DOMPurify from "dompurify";
 import type { ChatMessage } from "../lib/chat";
-import { clockTime, codeLabel, findSessionNames, formatDuration, stepsWords } from "../lib/chatdoc";
+import { clockTime, codeLabel, exactSessionName, findSessionNames, formatDuration, hasTrailingStandaloneCaret, stepsWords } from "../lib/chatdoc";
 import { didWords, peerMessage } from "../lib/chatrows";
 import { limiter } from "../lib/gallery";
 import { openWebLink } from "../lib/links";
@@ -39,7 +39,7 @@ export const ChatMessageView = memo(function ChatMessageView(props: {
       return (
         <div className="chat-r chat-turn">
           <div className={"chat-msg " + m.role} data-id={m.id}>
-            {m.text}
+            <LinkedText text={m.text} />
           </div>
           <When at={m.at} />
         </div>
@@ -206,15 +206,52 @@ function decorateCode(html: string): string {
   return t.innerHTML;
 }
 
-// Stage 2 of chat decoration: each whole-word session name outside code and links as a chip that opens that session.
-// Built with DOM calls on already-sanitized HTML: no text becomes markup.
-function decorateLinks(html: string, names: string[], links: ChatLinks): string {
+function chipTitle(label: string): string {
+  return `Open ${label}`;
+}
+
+function buildSessionChip(name: string, links: ChatLinks): HTMLButtonElement {
+  const label = links.title(name);
+  const chip = document.createElement("button");
+  chip.type = "button";
+  chip.className = "chat-sess";
+  chip.dataset.session = name;
+  chip.title = chipTitle(label);
+  chip.innerHTML = markHtml(links.mark(name));
+  const text = document.createElement("span");
+  text.className = "chat-sess-label";
+  text.textContent = label;
+  chip.append(text);
+  return chip;
+}
+
+// Stage 2 of chat decoration: inline <code> refs explicitly prefixed with "^" and whole-word session names outside
+// code and links become chips that open that session. Built with DOM calls on already-sanitized HTML: no text becomes markup.
+export function decorateLinks(html: string, names: string[], links: ChatLinks): string {
+  if (!names.length) return html;
   const t = document.createElement("template");
   t.innerHTML = html;
+  let changed = false;
+
+  // Pass 1: inline <code> elements explicitly marked with "^" (e.g. `^blimp-235356` or ^`blimp-235356`).
+  // Plain code spans like `blimp-235356` without "^" stay code.
+  for (const code of [...t.content.querySelectorAll("code")]) {
+    if (code.closest("pre, a, button") || code.children.length > 0) continue;
+    const exact = exactSessionName(code.textContent ?? "", names);
+    if (!exact) continue;
+    if (!exact.hadCaret) {
+      const prev = code.previousSibling?.nodeType === 3 ? (code.previousSibling as Text) : null;
+      if (!prev || !hasTrailingStandaloneCaret(prev.data)) continue;
+      prev.data = prev.data.slice(0, -1);
+    }
+    code.replaceWith(buildSessionChip(exact.name, links));
+    changed = true;
+  }
+
+  // Pass 2: plain text nodes outside code, pre, a, button.
   const walker = document.createTreeWalker(t.content, NodeFilter.SHOW_TEXT);
   const texts: Text[] = [];
   for (let n = walker.nextNode(); n; n = walker.nextNode()) if (!n.parentElement?.closest("code, pre, a, button")) texts.push(n as Text);
-  let changed = false;
   for (const node of texts) {
     const s = node.data;
     const found = findSessionNames(s, names);
@@ -223,22 +260,11 @@ function decorateLinks(html: string, names: string[], links: ChatLinks): string 
     const frag = document.createDocumentFragment();
     let at = 0;
     for (const f of found) {
-      frag.append(s.slice(at, f.start));
-      const label = links.title(f.name);
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "chat-sess";
-      chip.dataset.session = f.name;
-      chip.title = `Open ${label}`;
-      chip.innerHTML = markHtml(links.mark(f.name));
-      const text = document.createElement("span");
-      text.className = "chat-sess-label";
-      text.textContent = label;
-      chip.append(text);
-      frag.append(chip);
+      if (f.start > at) frag.append(s.slice(at, f.start));
+      frag.append(buildSessionChip(f.name, links));
       at = f.end;
     }
-    frag.append(s.slice(at));
+    if (at < s.length) frag.append(s.slice(at));
     node.replaceWith(frag);
   }
   return changed ? t.innerHTML : html;
@@ -285,8 +311,8 @@ export function MarkdownText(props: { className: string; id?: string; text: stri
       ref={props.ref}
       dangerouslySetInnerHTML={{ __html: shown }}
       onClick={(e) => {
-        const el = e.target as HTMLElement;
-        const copy = el.closest<HTMLButtonElement>(".chat-copy");
+        const el = e.target as Element | null;
+        const copy = el?.closest<HTMLButtonElement>(".chat-copy");
         if (copy) {
           const code = copy.closest(".chat-code")?.querySelector("pre")?.textContent ?? "";
           void navigator.clipboard.writeText(code).then(
@@ -298,9 +324,13 @@ export function MarkdownText(props: { className: string; id?: string; text: stri
           );
           return;
         }
-        const chip = el.closest<HTMLElement>(".chat-sess");
-        if (chip?.dataset.session) return links.open(chip.dataset.session);
-        const a = el.closest("a");
+        const chip = el?.closest<HTMLElement>(".chat-sess");
+        if (chip?.dataset.session) {
+          e.stopPropagation();
+          links.open(chip.dataset.session);
+          return;
+        }
+        const a = el?.closest("a");
         if (!a) return;
         e.preventDefault();
         openWebLink(a.getAttribute("href") ?? "");
@@ -309,22 +339,19 @@ export function MarkdownText(props: { className: string; id?: string; text: stri
   );
 }
 
-// A session named in a line the chat draws itself (a peer message's): a chip when it's in the app's list, else
-// its name as text.
-function SessionName(props: { name: string }) {
-  const links = useContext(LinksContext);
-  if (!links.names.includes(props.name)) return <span className="chat-peer-name">{props.name}</span>;
-  const mark = links.mark(props.name);
-  const label = links.title(props.name);
+function SessionChip(props: { name: string; links: ChatLinks }) {
+  const { name, links } = props;
+  const mark = links.mark(name);
+  const label = links.title(name);
   return (
     <button
       type="button"
       className="chat-sess"
-      data-session={props.name}
-      title={`Open ${label}`}
+      data-session={name}
+      title={chipTitle(label)}
       onClick={(e) => {
         e.stopPropagation();
-        links.open(props.name);
+        links.open(name);
       }}
     >
       {mark === "waiting" ? (
@@ -343,6 +370,32 @@ function SessionName(props: { name: string }) {
       <span className="chat-sess-label">{label}</span>
     </button>
   );
+}
+
+// Plain text with inline session references (`^name`, `name`, or `^<sessionId>`) rendered as clickable chips.
+export function LinkedText(props: { text: string }) {
+  const links = useContext(LinksContext);
+  if (!links.names.length || !props.text) return <>{props.text}</>;
+  const found = findSessionNames(props.text, links.names);
+  if (!found.length) return <>{props.text}</>;
+  const parts: ReactNode[] = [];
+  let at = 0;
+  for (let i = 0; i < found.length; i++) {
+    const f = found[i];
+    if (f.start > at) parts.push(props.text.slice(at, f.start));
+    parts.push(<SessionChip key={`${i}:${f.start}:${f.name}`} name={f.name} links={links} />);
+    at = f.end;
+  }
+  if (at < props.text.length) parts.push(props.text.slice(at));
+  return <>{parts}</>;
+}
+
+// A session named in a line the chat draws itself (a peer message's): a chip when it's in the app's list, else
+// its name as text.
+function SessionName(props: { name: string }) {
+  const links = useContext(LinksContext);
+  if (!links.names.includes(props.name)) return <span className="chat-peer-name">{props.name}</span>;
+  return <SessionChip name={props.name} links={links} />;
 }
 
 // A tool call on the rail: its icon, then one plain line, its title (a command's description) when it has one, else

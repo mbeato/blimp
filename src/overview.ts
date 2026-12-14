@@ -6,8 +6,10 @@
 // here from the transcript.
 
 import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { agyTranscriptPath, newAgyScan } from "./agychat";
 import { assistantDir } from "./assistant";
+import { GENERAL_CHANNEL_ID } from "./channels";
 import { type ChatMessage, newScan, readLast } from "./chat";
 import { getJson } from "./client";
 import { codexTranscriptPath } from "./codex";
@@ -22,8 +24,18 @@ import type { Overlap } from "./siblings";
 import { appendSiblingsLog } from "./siblings-log";
 import type { PR } from "./work";
 
-export type Past = { sessionId: string; title: string; updatedAt: number; unread: boolean; note?: ShownNote };
-export type OverviewInput = { sessions: Session[]; folders: string[]; earlier: Map<string, Past[]>; hidden: Set<string>; skip: string; home: string; now: number };
+export type Past = { sessionId: string; title: string; updatedAt: number; unread: boolean; note?: ShownNote; channelId?: string };
+export type OverviewInput = {
+  sessions: Session[];
+  folders: string[];
+  earlier: Map<string, Past[]>;
+  hidden: Set<string>;
+  skip: string;
+  home: string;
+  now: number;
+  dir?: string;
+  channel?: string;
+};
 
 const WORDS: Record<WidgetState, string> = { needs: "needs you", new: "new reply", working: "working" };
 const PAST_MAX = 5; // unread past conversations per project
@@ -96,14 +108,34 @@ const pastLine = (c: Past, now: number) => `earlier ${c.sessionId}  "${c.title}"
 
 // Projects in the order of folders (newest first), then any other folder a session runs in.
 export function overviewText(o: OverviewInput): string {
+  const normDir = (d: string) => realDir(resolve(d));
   const shown = (dir: string) => dir !== o.skip && !o.hidden.has(dir);
-  const live = o.sessions.filter((s) => shown(s.dir) && s.kind !== "run");
-  const open = new Set(live.map((s) => s.sessionId));
+  const targetDir = o.dir ? normDir(o.dir) : undefined;
+  const matchesDir = (d: string) => !targetDir || normDir(d) === targetDir;
+  const matchesChannel = (c?: string) => !o.channel || (c ?? GENERAL_CHANNEL_ID) === o.channel;
+  const live = o.sessions.filter(
+    (s) =>
+      !s.coordinator &&
+      shown(s.dir) &&
+      (!s.workspaceDir || shown(s.workspaceDir)) &&
+      s.kind !== "run" &&
+      matchesDir(s.workspaceDir ?? s.dir) &&
+      matchesChannel(s.channelId),
+  );
+  const open = new Set(o.sessions.filter((s) => !s.coordinator && s.kind !== "run").map((s) => s.sessionId));
+  const folderPool = new Set([
+    ...o.folders.filter((d) => matchesDir(d)),
+    ...live.map((s) => s.dir),
+    ...(targetDir ? [...o.earlier.keys()].filter((d) => matchesDir(d)) : []),
+  ]);
   const blocks: string[] = [];
-  for (const dir of new Set([...o.folders, ...live.map((s) => s.dir)])) {
+  for (const dir of folderPool) {
     if (!shown(dir)) continue;
     const rows = live.filter((s) => s.dir === dir).map((s) => sessionLine(s, o.now));
-    const past = (o.earlier.get(dir) ?? []).filter((c) => c.unread && !open.has(c.sessionId)).slice(0, PAST_MAX).map((c) => pastLine(c, o.now));
+    const past = (o.earlier.get(dir) ?? [])
+      .filter((c) => c.unread && !open.has(c.sessionId) && matchesChannel(c.channelId))
+      .slice(0, PAST_MAX)
+      .map((c) => pastLine(c, o.now));
     if (rows.length || past.length) blocks.push([where(dir, o.home), ...[...rows, ...past].map((r) => "  " + r)].join("\n"));
   }
   return blocks.length ? blocks.join("\n\n") : "Nothing is running, and nothing is unread.";
@@ -184,22 +216,85 @@ export async function readTargetMessages(target: ReadTarget, n: number): Promise
   return readLast(target.file, scan, n);
 }
 
-export async function runOverview(): Promise<number> {
+export async function overviewReport(opts: { dir?: string; channel?: string } = {}): Promise<string> {
+  if (opts.dir !== undefined && !opts.dir.trim()) throw new Error("dir must not be empty");
+  if (opts.channel !== undefined && !opts.channel.trim()) throw new Error("channel must not be empty");
+  const dir = opts.dir ? realDir(resolve(opts.dir)) : undefined;
+  const channel = opts.channel?.trim();
+  const [sessions, folders, hidden] = await Promise.all([
+    getJson<Session[]>("/sessions"),
+    getJson<{ dir: string }[]>("/folders/recent"),
+    getJson<string[]>("/folders/hidden"),
+  ]);
+  const recent = folders.map((f) => f.dir);
+  const matchingSessionDirs = sessions
+    .filter((s) => !s.coordinator && s.kind !== "run" && (!dir || realDir(s.workspaceDir ?? s.dir) === dir))
+    .map((s) => s.dir);
+  const dirs = dir
+    ? [...new Set([dir, ...matchingSessionDirs])]
+    : [...new Set([...recent.slice(0, EARLIER_FOLDERS), ...matchingSessionDirs])];
+  const earlier = new Map(await Promise.all(dirs.map(async (d) => [d, await getJson<Past[]>(`/conversations?dir=${encodeURIComponent(d)}`)] as const)));
+  return overviewText({
+    sessions,
+    folders: recent,
+    earlier,
+    hidden: new Set(hidden),
+    skip: realDir(assistantDir()),
+    home: realDir(homedir()),
+    now: Date.now(),
+    ...(dir !== undefined && { dir }),
+    ...(channel !== undefined && { channel }),
+  });
+}
+
+const OVERVIEW_FLAGS = ["--dir", "--channel"];
+export async function runOverview(argv: string[] = []): Promise<number> {
+  const fail = (m: string) => (console.error(`blimpd overview: ${m}`), 1);
+  const usage = "usage: blimpd overview [--dir <folder>] [--channel <channelId>]";
+  const rest = [...argv];
+  let dir: string | undefined;
+  let channel: string | undefined;
+  while (rest.length) {
+    const flag = rest.shift()!;
+    if (!OVERVIEW_FLAGS.includes(flag)) return fail(usage);
+    const value = rest.shift();
+    if (!value || value.startsWith("-")) return fail(usage);
+    if (flag === "--dir") {
+      if (dir !== undefined) return fail(usage);
+      dir = realDir(resolve(value));
+    } else {
+      if (channel !== undefined) return fail(usage);
+      channel = value;
+    }
+  }
   try {
-    const [sessions, folders, hidden] = await Promise.all([
-      getJson<Session[]>("/sessions"),
-      getJson<{ dir: string }[]>("/folders/recent"),
-      getJson<string[]>("/folders/hidden"),
-    ]);
-    const recent = folders.map((f) => f.dir);
-    const dirs = [...new Set([...recent.slice(0, EARLIER_FOLDERS), ...sessions.map((s) => s.dir)])];
-    const earlier = new Map(await Promise.all(dirs.map(async (d) => [d, await getJson<Past[]>(`/conversations?dir=${encodeURIComponent(d)}`)] as const)));
-    console.log(overviewText({ sessions, folders: recent, earlier, hidden: new Set(hidden), skip: realDir(assistantDir()), home: realDir(homedir()), now: Date.now() }));
+    console.log(
+      await overviewReport({
+        ...(dir !== undefined && { dir }),
+        ...(channel !== undefined && { channel }),
+      }),
+    );
     return 0;
   } catch (e) {
     console.error(`blimpd overview: ${(e as Error).message}`);
     return 1;
   }
+}
+
+export async function readThreadReport(target: string, last = 20): Promise<string> {
+  const cleanTarget = typeof target === "string" ? target.trim() : "";
+  if (!cleanTarget) throw new Error("session or conversation id is required");
+  if (typeof last !== "number" || !Number.isInteger(last) || last < 1 || last > 200) {
+    throw new Error("last must be an integer from 1 to 200");
+  }
+  const resolved = await resolveReadTarget(cleanTarget);
+  if ("error" in resolved) throw new Error(resolved.error);
+  const list = await readTargetMessages(resolved, last);
+  const self = process.env.ZMX_SESSION;
+  if (self && cleanTarget !== self) {
+    appendSiblingsLog({ ts: Date.now(), event: "sibling-action", action: "read", session: self, target: cleanTarget });
+  }
+  return list.length ? messagesText(list, speakerForHarness(resolved.harness)) : "(no messages yet)";
 }
 
 export async function runRead(args: string[]): Promise<number> {
@@ -208,13 +303,10 @@ export async function runRead(args: string[]): Promise<number> {
   const n = flag === undefined ? 20 : Number(count);
   if (!target || (flag !== undefined && flag !== "--last") || rest.length || !Number.isInteger(n) || n < 1 || n > 200)
     return fail("usage: blimpd read <session or conversation id> [--last N] (N from 1 to 200)");
-  const resolved = await resolveReadTarget(target);
-  if ("error" in resolved) return fail(resolved.error);
-  const list = await readTargetMessages(resolved, n);
-  console.log(list.length ? messagesText(list, speakerForHarness(resolved.harness)) : "(no messages yet)");
-  const self = process.env.ZMX_SESSION;
-  if (self && target !== self) {
-    appendSiblingsLog({ ts: Date.now(), event: "sibling-action", action: "read", session: self, target });
+  try {
+    console.log(await readThreadReport(target, n));
+    return 0;
+  } catch (e) {
+    return fail((e as Error).message);
   }
-  return 0;
 }

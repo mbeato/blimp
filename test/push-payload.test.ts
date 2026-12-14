@@ -1,9 +1,11 @@
 // What a notification says (src/push/payload.ts), for each row of the spec's table.
 
 import { expect, test } from "bun:test";
+import { workspaceHash } from "../src/coordinator";
 import { answerKeys, choiceLabel, promptFromHook, withScreenOptions } from "../src/prompt";
-import { PERMISSION_CATEGORY, plainText, pushPayload, type Shown } from "../src/push/payload";
+import { botPostPushPayload, botPostThreadId, PERMISSION_CATEGORY, plainText, pushPayload, type Shown } from "../src/push/payload";
 import type { PushEvent } from "../src/push/rule";
+import type { BotPost } from "../src/schedules";
 
 const base = { name: "blimp-1", kind: "claude", state: "waiting", stateSince: 5, title: "Fix the drawer", dir: "/home/m/blimp" } as const;
 const ask: PushEvent = { kind: "ask", session: "blimp-1", key: 5 };
@@ -104,4 +106,151 @@ test("Markdown's marks come out; words with underscores stay", () => {
   expect(plainText("## Done\n\n**Shipped** v0.3.8: see [the run](https://x). Use `bun test` and keep snake_case_names.\n\n- one\n- two\n```ts\nconst a = 1\n```")).toBe(
     "Done Shipped v0.3.8: see the run. Use bun test and keep snake_case_names. one two const a = 1",
   );
+});
+
+test("coordinator pushPayload formats #channel coordinator title, workspace · #channel fallback, and data fields", () => {
+  const coordName = "coord-0123456789ab-ch_deadbeef";
+  const coord = { workspace: "/Users/m/repo", channelId: "ch_deadbeef" };
+  const coordAsk: PushEvent = { kind: "ask", session: coordName, key: 5 };
+  const coordFinish: PushEvent = { kind: "finish", session: coordName, key: 9 };
+
+  const permShown: Shown = {
+    name: coordName,
+    kind: "claude",
+    state: "waiting",
+    stateSince: 5,
+    title: coordName,
+    dir: "/home/m/.blimp/coordinators/0123456789ab/ch_deadbeef",
+    coordinator: coord,
+    prompt: {
+      kind: "permission",
+      tool: "Bash",
+      summary: "Run bun test",
+      options: ["Yes", "No"],
+      keys: ["1", "2"],
+      answerable: true,
+      at: 5,
+    },
+  };
+
+  expect(pushPayload(permShown, coordAsk, undefined, "bugs")).toEqual({
+    aps: {
+      alert: { title: "#bugs coordinator is waiting", body: "Run bun test" },
+      sound: "default",
+      "thread-id": coordName,
+      category: PERMISSION_CATEGORY,
+    },
+    session: coordName,
+    kind: "ask",
+    workspace: "/Users/m/repo",
+    channelId: "ch_deadbeef",
+    at: 5,
+    yes: { pick: 0, label: "Yes" },
+    no: { pick: 1, label: "No" },
+  });
+
+  const fallbackShown: Shown = {
+    ...permShown,
+    prompt: { kind: "other", answerable: false, at: 5 },
+  };
+  expect(pushPayload(fallbackShown, coordAsk, undefined, "bugs")).toEqual({
+    aps: {
+      alert: { title: "#bugs coordinator is waiting", body: "repo · #bugs" },
+      sound: "default",
+      "thread-id": coordName,
+    },
+    session: coordName,
+    kind: "ask",
+    workspace: "/Users/m/repo",
+    channelId: "ch_deadbeef",
+  });
+
+  const generalShown: Shown = {
+    ...fallbackShown,
+    name: "coord-0123456789ab-general",
+    coordinator: { workspace: "/Users/m/repo", channelId: "general" },
+  };
+  expect((pushPayload(generalShown, { kind: "ask", session: generalShown.name, key: 5 }).aps as any).alert).toEqual({
+    title: "#general coordinator is waiting",
+    body: "repo · #general",
+  });
+
+  const doneShown: Shown = { ...fallbackShown, state: "done", prompt: undefined };
+  expect((pushPayload(doneShown, coordFinish, undefined, "bugs").aps as any).alert).toEqual({
+    title: "#bugs coordinator finished",
+    body: "repo · #bugs",
+  });
+  expect((pushPayload(doneShown, coordFinish, "## All clear", "bugs").aps as any).alert).toEqual({
+    title: "#bugs coordinator finished",
+    body: "All clear",
+  });
+});
+
+test("botPostThreadId is deterministic, ASCII-only, and <= 64 bytes", () => {
+  const tid = botPostThreadId("/Users/m/repo", "ch_deadbeef");
+  expect(tid).toBe(`bot-${workspaceHash("/Users/m/repo")}-ch_deadbeef`);
+  expect(Buffer.byteLength(tid)).toBeLessThanOrEqual(64);
+  expect(/^[\x20-\x7e]+$/.test(tid)).toBe(true);
+
+  const weird = botPostThreadId("/Users/m/repo", `bugs-🔥-${"x".repeat(80)}`);
+  expect(Buffer.byteLength(weird)).toBeLessThanOrEqual(64);
+  expect(/^[\x20-\x7e]+$/.test(weird)).toBe(true);
+});
+
+test("botPostPushPayload formats error and attention posts with redaction, truncation, and APNs metadata", () => {
+  const errorPost: BotPost = {
+    id: "post_12345678",
+    workspace: "/Users/m/repo",
+    channelId: "ch_deadbeef",
+    jobId: "job_aabbccdd",
+    jobName: "Nightly CI with GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123",
+    actionKind: "shell",
+    status: "error",
+    startedAt: 1000,
+    endedAt: 2000,
+    summary: "## Build failed\n\nUse `Bearer secret12345678`? No: check **logs**",
+    unread: true,
+  };
+  const payload = botPostPushPayload(errorPost, "bugs") as any;
+  expect(payload.kind).toBe("bot");
+  expect(payload.workspace).toBe("/Users/m/repo");
+  expect(payload.channelId).toBe("ch_deadbeef");
+  expect(payload.postId).toBe("post_12345678");
+  expect(payload.aps.sound).toBe("default");
+  expect(payload.aps["thread-id"]).toBe(botPostThreadId("/Users/m/repo", "ch_deadbeef"));
+  expect(payload.aps.alert.title).toContain("failed");
+  expect(payload.aps.alert.title).not.toContain("ghp_");
+  expect(payload.aps.alert.body).toBe("repo · #bugs — Build failed Use Bearer …? No: check logs");
+  expect(JSON.stringify(payload)).not.toContain("secret12345678");
+  expect(JSON.stringify(payload)).not.toContain("ghp_");
+
+  const attentionPost: BotPost = {
+    id: "post_87654321",
+    workspace: "/Users/m/repo",
+    channelId: "general",
+    jobId: "job_11223344",
+    jobName: "word ".repeat(30),
+    actionKind: "prompt",
+    status: "attention",
+    startedAt: 1000,
+    endedAt: 2000,
+    summary: "   ",
+    unread: true,
+  };
+  const att = botPostPushPayload(attentionPost) as any;
+  expect(att.aps.alert.title.endsWith(" needs a look")).toBe(true);
+  expect(Array.from(att.aps.alert.title.slice(0, -" needs a look".length)).length).toBeLessThanOrEqual(60);
+  expect(att.aps.alert.body).toBe("repo · #general");
+  expect(att.kind).toBe("bot");
+  expect(att.channelId).toBe("general");
+  expect(att.postId).toBe("post_87654321");
+
+  const longSummaryPost: BotPost = {
+    ...attentionPost,
+    summary: "x ".repeat(120),
+  };
+  const longPayload = botPostPushPayload(longSummaryPost, "bugs") as any;
+  const summaryPart = longPayload.aps.alert.body.split(" — ")[1];
+  expect(Array.from(summaryPart).length).toBe(140);
+  expect(summaryPart.endsWith("…")).toBe(true);
 });

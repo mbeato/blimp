@@ -32,6 +32,15 @@ import {
 } from "./siblings";
 import { packPingsContext, pendingPingsFor, pingsFile, pingsOn, readPings } from "./pings";
 import { appendSiblingsLog, siblingsLogFile } from "./siblings-log";
+import {
+  CHANNEL_SNAPSHOT_STALE_MS,
+  VOICE_ANCHOR_EVERY_TURNS,
+  channelSnapshotsFile,
+  coordinatorVoiceAnchorFile,
+  parseCoordinatorName,
+  readChannelSnapshots,
+  readCoordinatorVoiceAnchor,
+} from "./coordinator";
 
 const EVENTS = ["Notification", "Stop", "UserPromptSubmit", "PostToolUse", "PermissionRequest", "PreToolUse", "Elicitation", "StopFailure"];
 
@@ -164,6 +173,8 @@ export function writeHookStatus(
   cfgFile = join(dirname(statusDir), "config.json"),
   pFile = pingsFile(dirname(statusDir)),
   logFile = siblingsLogFile(dirname(statusDir)),
+  snapshotsFile = channelSnapshotsFile(dirname(statusDir)),
+  voiceAnchorFile = coordinatorVoiceAnchorFile(dirname(statusDir)),
 ): string | undefined {
   let ev: any;
   try {
@@ -255,6 +266,18 @@ export function writeHookStatus(
   let deliveredPings: string[] = sameConv && Array.isArray(prev.deliveredPings)
     ? prev.deliveredPings.filter((k: unknown): k is string => typeof k === "string").slice(-MAX_DELIVERED_PINGS)
     : [];
+  let channelSnapshotHash: string | undefined =
+    sameConv && typeof prev.channelSnapshotHash === "string" ? prev.channelSnapshotHash : undefined;
+  let voiceAnchorTurns: number | undefined =
+    sameConv && typeof prev.voiceAnchorTurns === "number" && Number.isInteger(prev.voiceAnchorTurns) && prev.voiceAnchorTurns >= 0
+      ? prev.voiceAnchorTurns
+      : undefined;
+  let voiceAnchorToolDirty: boolean = sameConv && prev.voiceAnchorToolDirty === true;
+
+  const isCoordinatorMain = !agent && !!parseCoordinatorName(session);
+  if (isCoordinatorMain && ev.hook_event_name === "PostToolUse") {
+    voiceAnchorToolDirty = true;
+  }
 
   const editedPaths =
     ev.hook_event_name === "PostToolUse" && isEditTool(ev.tool_name)
@@ -277,16 +300,17 @@ export function writeHookStatus(
     } catch {}
   }
 
-  // Advisory sibling context, relevance heads-ups & live file-overlap warning (skip for subagents or when disabled/stale).
+  // Advisory sibling context, relevance heads-ups, live file-overlap warning, and channel coordinator snapshots
+  // (skip for subagents or when disabled/stale).
   let output: string | undefined;
   if (!agent && (ev.hook_event_name === "UserPromptSubmit" || editedPaths.length > 0)) {
+    const parts: string[] = [];
     try {
       if (siblingsOn(cfgFile)) {
         const wb = readWhiteboard(wbFile);
         const freshWb = wb && now - wb.updatedAt <= WHITEBOARD_STALE_MS ? wb : undefined;
         const sw = freshWb?.bySession[session];
         if (ev.hook_event_name === "UserPromptSubmit") {
-          const parts: string[] = [];
           if (freshWb && (!sw || !sw.siblings.length)) {
             whiteboardHash = undefined;
             whiteboardAt = undefined;
@@ -343,9 +367,6 @@ export function writeHookStatus(
               }
             }
           }
-          if (parts.length) {
-            output = JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: parts.join("\n\n") } });
-          }
         } else if (editedPaths.length && sw && sw.siblings.length) {
           const warnings: string[] = [];
           const warnedFiles = new Set<string>();
@@ -387,6 +408,34 @@ export function writeHookStatus(
         }
       }
     } catch {}
+    if (ev.hook_event_name === "UserPromptSubmit") {
+      try {
+        const snaps = readChannelSnapshots(snapshotsFile);
+        const snap = snaps.byCoordinator && Object.hasOwn(snaps.byCoordinator, session) ? snaps.byCoordinator[session] : undefined;
+        if (snap && now - snap.updatedAt <= CHANNEL_SNAPSHOT_STALE_MS && snap.text && snap.hash !== channelSnapshotHash) {
+          channelSnapshotHash = snap.hash;
+          parts.push(snap.text);
+        }
+      } catch {}
+      if (isCoordinatorMain) {
+        if (voiceAnchorToolDirty || (voiceAnchorTurns !== undefined && voiceAnchorTurns >= VOICE_ANCHOR_EVERY_TURNS)) {
+          try {
+            const anchor = readCoordinatorVoiceAnchor(voiceAnchorFile);
+            if (anchor) parts.push(anchor);
+          } catch {}
+          voiceAnchorTurns = 1;
+          voiceAnchorToolDirty = false;
+        } else if (voiceAnchorTurns === undefined) {
+          // Turn 1 of a conversation already loaded blimp.md; wait for tool use or periodic refresh.
+          voiceAnchorTurns = 1;
+        } else {
+          voiceAnchorTurns += 1;
+        }
+      }
+      if (parts.length) {
+        output = JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: parts.join("\n\n") } });
+      }
+    }
   }
 
   const tmp = `${file}.${process.pid}.tmp`;
@@ -406,6 +455,9 @@ export function writeHookStatus(
       ...(whiteboardAt !== undefined && { whiteboardAt }),
       ...(warnedOverlaps.length && { warnedOverlaps }),
       ...(deliveredPings.length && { deliveredPings }),
+      ...(channelSnapshotHash && { channelSnapshotHash }),
+      ...(voiceAnchorTurns !== undefined && { voiceAnchorTurns }),
+      ...(voiceAnchorToolDirty && { voiceAnchorToolDirty: true }),
       ...failure,
     }),
   );

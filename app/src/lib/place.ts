@@ -6,14 +6,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { inTauri } from "./connection";
 import { decodeLayout, encodeLayout, newLayout, openTab, type Layout } from "./tabs";
 
-// A place to open: a folder on a server (dir missing: Home), with a session to show there.
+// A place to open: a folder on a server (dir missing: Home), with a session or channel to show there.
 // A new window starts from one, and ⌘K in another window hands one over.
-export type Place = { server?: string; dir?: string; session?: string; scoped?: boolean };
+export type Place = { server?: string; dir?: string; session?: string; channelId?: string; scoped?: boolean };
 
 export function placeFromQuery(query: string): Place {
   const q = new URLSearchParams(query);
   const p: Place = {};
-  for (const k of ["server", "dir", "session"] as const) {
+  for (const k of ["server", "dir", "session", "channelId"] as const) {
     const v = q.get(k);
     if (v) p[k] = v;
   }
@@ -24,7 +24,7 @@ export function placeFromQuery(query: string): Place {
 // Only these keys, so the browser build's ?blimpd=&token= stay as they are.
 export function placeQuery(p: Place, base = ""): string {
   const q = new URLSearchParams(base);
-  for (const k of ["server", "dir", "session"] as const) {
+  for (const k of ["server", "dir", "session", "channelId"] as const) {
     if (p[k]) q.set(k, p[k]!);
     else q.delete(k);
   }
@@ -35,7 +35,15 @@ export function placeQuery(p: Place, base = ""): string {
 
 // A place as a window's tabs: Home, plus the folder's tab in front when it isn't Home.
 export const layoutFor = (p: Place & { server: string }): Layout =>
-  openTab(newLayout(p.server), p.server, p.dir ?? null, p.session, p.scoped ? { scoped: true } : undefined);
+  openTab(
+    newLayout(p.server),
+    p.server,
+    p.dir ?? null,
+    p.session,
+    p.scoped || (p.dir && p.channelId)
+      ? { ...(p.scoped && { scoped: true }), ...(p.dir && p.channelId ? { channelId: p.channelId } : {}) }
+      : undefined,
+  );
 
 // The URL wins (it's kept current, so a reload stays put); a new window starts from the layout
 // or place Rust handed it (window.__blimpInit). null: neither, so this is the app starting up.

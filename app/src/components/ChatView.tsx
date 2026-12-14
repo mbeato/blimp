@@ -98,6 +98,8 @@ const ChatRows = memo(function ChatRows(props: {
 // elsewhere (Send Path to Session, a browser tab's Send to session): it goes in the message box, unsent.
 // sessions: the app's session list beside it, whose names in the chat are chips; onOpenSession: a chip's click, the
 // list row's own (TerminalPane's showHere).
+export type PendingInitialSend = { id: string; text: string; files: string[] };
+
 export function ChatView(props: {
   link: ServerLink;
   session: Session;
@@ -111,6 +113,8 @@ export function ChatView(props: {
   pastes: Map<string, (text: string) => void>;
   sessions: Session[];
   onOpenSession: (name: string) => void;
+  initialSend?: PendingInitialSend;
+  onInitialSent?: (id: string) => void;
 }) {
   const { session } = props;
   // The chat's text follows the terminal's size, one step bigger: at the same size its letters look smaller than the terminal's.
@@ -299,6 +303,26 @@ export function ChatView(props: {
   const held = useRef(0);
   // This view's own notice (too many files); the socket's (state.notice) shows in the same line.
   const [local, setLocal] = useState<string | null>(null);
+
+  // One-shot initial prompt dispatch (used when resuming an archived thread into chat).
+  const dispatchedInitial = useRef(new Set<string>());
+  const onInitialSentRef = useRef(props.onInitialSent);
+  onInitialSentRef.current = props.onInitialSent;
+  useEffect(() => {
+    const pending = props.initialSend;
+    if (!props.visible || state.phase !== "live" || !pending || !client.current || client.current.state.phase !== "live") return;
+    if (dispatchedInitial.current.has(pending.id)) return;
+    dispatchedInitial.current.add(pending.id);
+    client.current.clearNotice();
+    setLocal(null);
+    setSinceId(undefined);
+    markLastShown(sessionKeyRef.current);
+    client.current.send(pending.text, pending.files);
+    stick.current = true;
+    setAway(false);
+    toEnd();
+    onInitialSentRef.current?.(pending.id);
+  }, [props.initialSend, state.phase, props.visible]);
   const sw = session.switch;
   const switching = sw?.state === "writing" || sw?.state === "swapping";
   const switchingRef = useRef(switching);
@@ -336,6 +360,7 @@ export function ChatView(props: {
       });
     return () => {
       cancelled = true;
+      setLoadingCmds(false);
     };
   }, [props.visible, linkConnected, props.link.api, session.name, cmdKey, cmdState?.key]);
   const cmdInfo = cmdState && cmdState.session === session.name ? cmdState.info : null;
@@ -484,23 +509,25 @@ export function ChatView(props: {
     [activeCmdName, cmdInfo],
   );
 
-  // "@" mention menu in the message box: sessions in this folder and project files (lazily fetched).
+  // "@" (files) and "^" (sessions) mention menus in the message box; project files are lazily fetched for "@".
   const rawMention = mentionAt(text, caretPos);
-  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  const mentionDismissKey = rawMention ? `${rawMention.trigger}:${rawMention.start}` : null;
+  const [dismissedAt, setDismissedAt] = useState<string | null>(null);
   useEffect(() => {
-    if (dismissedAt !== null && (!rawMention || rawMention.start !== dismissedAt)) {
+    if (dismissedAt !== null && mentionDismissKey !== dismissedAt) {
       setDismissedAt(null);
     }
-  }, [rawMention?.start, dismissedAt]);
-  const mention = rawMention && dismissedAt !== rawMention.start ? rawMention : null;
+  }, [mentionDismissKey, dismissedAt]);
+  const mention = rawMention && dismissedAt !== mentionDismissKey ? rawMention : null;
   const mentionOpen = mention !== null;
+  const wantFiles = mention?.trigger === "@";
   const [projectFiles, setProjectFiles] = useState<{ dir: string; files: string[] } | null>(null);
   const [loadingFiles, setLoadingFiles] = useState(false);
   useEffect(() => {
     setProjectFiles(null);
   }, [session.dir, linkConnected]);
   useEffect(() => {
-    if (!mentionOpen || !session.dir || !props.link.api || projectFiles?.dir === session.dir) return;
+    if (!wantFiles || !session.dir || !props.link.api || projectFiles?.dir === session.dir) return;
     let cancelled = false;
     const dir = session.dir;
     setLoadingFiles(true);
@@ -519,19 +546,28 @@ export function ChatView(props: {
       });
     return () => {
       cancelled = true;
+      setLoadingFiles(false);
     };
-  }, [mentionOpen, session.dir, props.link.api, projectFiles?.dir]);
+  }, [wantFiles, session.dir, props.link.api, projectFiles?.dir]);
+  const mentionSessions = useMemo(() => props.sessions.filter((s) => !s.coordinator), [props.sessions]);
   const mentionItems = useMemo(
     () =>
       mention
-        ? buildMentionItems(mention.query, props.sessions, session.name, projectFiles?.dir === session.dir ? projectFiles.files : [], markOf)
+        ? buildMentionItems(
+            mention.trigger,
+            mention.query,
+            mentionSessions,
+            session.name,
+            projectFiles?.dir === session.dir ? projectFiles.files : [],
+            markOf,
+          )
         : [],
-    [mention?.query, mentionOpen, props.sessions, session.name, projectFiles, session.dir],
+    [mention?.trigger, mention?.query, mentionOpen, mentionSessions, session.name, projectFiles, session.dir],
   );
   const [mentionIndex, setMentionIndex] = useState(0);
   useEffect(() => {
     setMentionIndex(0);
-  }, [mention?.start, mention?.query]);
+  }, [mention?.trigger, mention?.start, mention?.query]);
   const activeMentionIndex = mentionItems.length > 0 ? Math.min(mentionIndex, mentionItems.length - 1) : 0;
   const pickMention = (item: MentionItem) => {
     if (!mention) return;
@@ -842,9 +878,10 @@ export function ChatView(props: {
               )}
               {!slash && mention && (
                 <ChatMention
+                  trigger={mention.trigger}
                   items={mentionItems}
                   active={activeMentionIndex}
-                  loading={loadingFiles}
+                  loading={mention.trigger === "@" && loadingFiles}
                   onHover={setMentionIndex}
                   onPick={pickMention}
                 />
@@ -923,7 +960,7 @@ export function ChatView(props: {
                     if (mention && !e.nativeEvent.isComposing) {
                       if (e.key === "Escape") {
                         e.preventDefault();
-                        setDismissedAt(mention.start);
+                        setDismissedAt(`${mention.trigger}:${mention.start}`);
                         return;
                       }
                       if (mentionItems.length > 0) {
@@ -1014,7 +1051,8 @@ export function ChatView(props: {
                   <span className="chat-hints">
                     {supportsSlash && <span>/ commands</span>}
                     {supportsBang && <span>! shell</span>}
-                    <span>@ mention</span>
+                    <span>@ files</span>
+                    <span>^ sessions</span>
                   </span>
                 )}
                 {session.state === "working" && !asked && (
@@ -1041,7 +1079,8 @@ export function ChatView(props: {
               <div className="chat-hints">
                 <span>Enter to run</span>
                 <span>Esc or Backspace to exit shell mode</span>
-                <span>@ to mention</span>
+                <span>@ files</span>
+                <span>^ sessions</span>
               </div>
             ) : matchedCmd && !slashOpen ? (
               <div className="chat-hints">

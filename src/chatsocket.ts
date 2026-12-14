@@ -39,6 +39,9 @@ export type ChatData = {
   timer?: ReturnType<typeof setInterval>;
   ticks: number;
   busy?: boolean;
+  ticking?: Promise<void>;
+  promoting?: Promise<Session | undefined>;
+  loading?: Promise<void>;
   opened?: Promise<void>;
   handling?: Set<Promise<void>>; // messages being handled: closeChat waits for them
   // The live preview of a reply (draft.ts), for a socket that asked for it (?draft=1): the Mac's, not the phone's.
@@ -447,100 +450,138 @@ function sendMeta(ws: ServerWebSocket<ChatData>, scanSubagents = true) {
 }
 
 // The current conversation from the start: the last 200 messages (stitched across model/tool switches).
-async function loadHistory(ws: ServerWebSocket<ChatData>) {
+function loadHistory(ws: ServerWebSocket<ChatData>): Promise<void> {
   const d = ws.data;
-  const s = d.session!;
-  d.file = undefined;
-  d.scan = undefined;
-  d.fresh = false;
-  // The client clears its draft on a reset or a history.
-  d.draft = undefined;
-  d.queued = undefined;
-  d.logged = undefined;
-  d.lastReplyAt = undefined;
-  d.meta = undefined;
-  d.subagents = undefined;
-  d.subCost = undefined;
-  const segCount = threadSegmentCount(d.name, d.threadsFile);
-  d.segCount = segCount;
-  d.switchRev = switchRevision(d.name);
-  if (!served(s) && !(isChat(s) && segCount > 0)) return send(ws, { type: "unreadable" });
-  d.file = s.sessionId ? logFile(s, s.sessionId) : undefined;
-  if (!d.file) {
-    // A new session has no transcript until its first message: send any stitched prior segments, then tick appends.
-    d.fresh = true;
-    const messages =
-      segCount > 0 ? await readThreadHistory(d.name, [], s.cwd ?? s.dir, HISTORY, d.threadsFile, () => !!d.closed) : [];
-    if (d.closed) return;
-    send(ws, { type: "history", messages: fitHistory(messages) });
-    sendMeta(ws);
-    return;
-  }
-  d.scan = scanFor(s);
-  try {
-    const liveMsgs = await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed);
-    if (d.closed) return;
-    const messages = await readThreadHistory(d.name, liveMsgs, s.cwd ?? s.dir, HISTORY, d.threadsFile, () => !!d.closed);
-    if (d.closed) return;
-    noteLogged(d, liveMsgs);
-    send(ws, { type: "history", messages: fitHistory(messages) });
-    sendMeta(ws);
-  } catch {
+  const run = (async () => {
+    const s = d.session!;
+    d.file = undefined;
     d.scan = undefined;
-    send(ws, { type: "unreadable" });
-  }
+    d.fresh = false;
+    // The client clears its draft on a reset or a history.
+    d.draft = undefined;
+    d.queued = undefined;
+    d.logged = undefined;
+    d.lastReplyAt = undefined;
+    d.meta = undefined;
+    d.subagents = undefined;
+    d.subCost = undefined;
+    const segCount = threadSegmentCount(d.name, d.threadsFile);
+    d.segCount = segCount;
+    d.switchRev = switchRevision(d.name);
+    if (!served(s) && !(isChat(s) && segCount > 0)) {
+      // Claude asks whether to trust its folder before it has a conversation: an empty one, like a new session's.
+      return void send(ws, isChat(s) && s.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
+    }
+    d.file = s.sessionId ? logFile(s, s.sessionId) : undefined;
+    if (!d.file) {
+      // A new session has no transcript until its first message: send any stitched prior segments, then tick appends.
+      d.fresh = true;
+      const messages =
+        segCount > 0 ? await readThreadHistory(d.name, [], s.cwd ?? s.dir, HISTORY, d.threadsFile, () => !!d.closed) : [];
+      if (d.closed) return;
+      send(ws, { type: "history", messages: fitHistory(messages) });
+      sendMeta(ws);
+      return;
+    }
+    d.scan = scanFor(s);
+    try {
+      const liveMsgs = await readLast(d.file, d.scan, HISTORY, undefined, () => !!d.closed);
+      if (d.closed) return;
+      const messages = await readThreadHistory(d.name, liveMsgs, s.cwd ?? s.dir, HISTORY, d.threadsFile, () => !!d.closed);
+      if (d.closed) return;
+      noteLogged(d, liveMsgs);
+      send(ws, { type: "history", messages: fitHistory(messages) });
+      sendMeta(ws);
+    } catch {
+      d.scan = undefined;
+      send(ws, { type: "unreadable" });
+    }
+  })().finally(() => {
+    if (d.loading === run) d.loading = undefined;
+  });
+  d.loading = run;
+  return run;
 }
 
 // Every 250 ms: new transcript lines. Every 4th: is the session still there, still the same conversation?
-async function tick(ws: ServerWebSocket<ChatData>) {
+function tick(ws: ServerWebSocket<ChatData>) {
   const d = ws.data;
-  if (d.busy || d.closed) return;
+  if (d.busy || d.promoting || d.closed) return;
   d.busy = true;
-  try {
-    const slowTick = d.ticks++ % 4 === 0;
-    if (slowTick) {
-      const s = await (d.find ?? find)(d.name);
-      if (d.closed) return;
-      if (!s) {
+  const run = (async () => {
+    try {
+      const slowTick = d.ticks++ % 4 === 0;
+      if (slowTick) {
+        const s = await (d.find ?? find)(d.name);
+        if (d.closed) return;
+        if (!s) {
+          if (isSwapping(d.name)) return;
+          d.closed = true;
+          forget(d.name);
+          return ws.close(4000, "ended");
+        }
         if (isSwapping(d.name)) return;
-        d.closed = true;
-        forget(d.name);
-        return ws.close(4000, "ended");
+        const prev = d.session;
+        const changed =
+          !!prev && (s.sessionId !== prev.sessionId || s.harness !== prev.harness || switchRevision(d.name) !== d.switchRev);
+        d.session = s;
+        if (!prev) {
+          await loadHistory(ws);
+        } else if (changed) {
+          send(ws, { type: "reset" });
+          await loadHistory(ws);
+        } else if (isChat(s) && s.sessionId && !d.scan) {
+          const file = logFile(s, s.sessionId);
+          if (file && d.fresh) {
+            d.file = file; // the first message was written: all of it is new
+            d.scan = scanFor(s);
+            d.fresh = false;
+          } else if (file && existsSync(file)) await loadHistory(ws); // it wasn't readable when the socket opened
+        } else if (!served(s) && isChat(s) && s.prompt?.kind === "trust" && prev.prompt?.kind !== "trust" && !d.scan && !d.fresh) {
+          send(ws, { type: "history", messages: [] });
+        }
       }
-      if (isSwapping(d.name)) return;
-      const prev = d.session;
-      const changed =
-        !!prev && (s.sessionId !== prev.sessionId || s.harness !== prev.harness || switchRevision(d.name) !== d.switchRev);
-      d.session = s;
-      if (!prev) {
-        if (served(s) || (isChat(s) && threadSegmentCount(d.name, d.threadsFile) > 0)) await loadHistory(ws);
-        else send(ws, isChat(s) && s.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
-      } else if (changed) {
-        send(ws, { type: "reset" });
-        await loadHistory(ws);
-      } else if (isChat(s) && s.sessionId && !d.scan) {
-        const file = logFile(s, s.sessionId);
-        if (file && d.fresh) {
-          d.file = file; // the first message was written: all of it is new
-          d.scan = scanFor(s);
-          d.fresh = false;
-        } else if (file && existsSync(file)) await loadHistory(ws); // it wasn't readable when the socket opened
+      if (d.file && d.scan && !isSwapping(d.name)) {
+        const rawAdd: ChatMessage[] = readAppended(d.file, d.scan);
+        noteLogged(d, rawAdd);
+        const add = prefixMessages(rawAdd, d.segCount ?? 0);
+        if (add.length) for (const chunk of chunkAppend(add)) send(ws, { type: "append", messages: chunk });
+        sendMeta(ws, slowTick || add.length > 0);
+      } else if (d.fresh && !isSwapping(d.name)) {
+        sendMeta(ws, false);
       }
+      if (!isSwapping(d.name)) await sendScreen(ws);
+    } catch {
     }
-    if (d.file && d.scan && !isSwapping(d.name)) {
-      const rawAdd: ChatMessage[] = readAppended(d.file, d.scan);
-      noteLogged(d, rawAdd);
-      const add = prefixMessages(rawAdd, d.segCount ?? 0);
-      if (add.length) for (const chunk of chunkAppend(add)) send(ws, { type: "append", messages: chunk });
-      sendMeta(ws, slowTick || add.length > 0);
-    } else if (d.fresh && !isSwapping(d.name)) {
-      sendMeta(ws, false);
-    }
-    if (!isSwapping(d.name)) await sendScreen(ws);
-  } catch {
-  } finally {
+  })().finally(() => {
     d.busy = false;
-  }
+    if (d.ticking === run) d.ticking = undefined;
+  });
+  d.ticking = run;
+  return run;
+}
+
+// Serializes !served -> served promotion across concurrent handle() calls and in-flight ticks so
+// history framing, d.scan/d.fresh, and message order never race.
+function promoteIfServed(ws: ServerWebSocket<ChatData>): Promise<Session | undefined> {
+  const d = ws.data;
+  if (d.promoting) return d.promoting;
+  const run = (async (): Promise<Session | undefined> => {
+    if (d.ticking) await d.ticking;
+    if (d.closed) return undefined;
+    if (d.session && served(d.session)) return d.session;
+    const current = await (d.find ?? find)(d.name);
+    if (d.closed) return undefined;
+    if (current && served(current)) {
+      d.session = current;
+      await loadHistory(ws);
+    }
+    return current;
+  })().finally(() => {
+    if (d.promoting === run) d.promoting = undefined;
+  });
+  d.promoting = run;
+  return run;
 }
 
 // Never rejects: Bun exits on an unhandled rejection from a WebSocket handler.
@@ -561,10 +602,7 @@ async function start(ws: ServerWebSocket<ChatData>) {
       d.closed = true;
       return ws.close(4000, "ended");
     }
-    const segCount = threadSegmentCount(d.name, d.threadsFile);
-    if (served(d.session) || (isChat(d.session) && segCount > 0)) await loadHistory(ws);
-    // Claude asks whether to trust its folder before it has a conversation: an empty one, like a new session's.
-    else send(ws, isChat(d.session) && d.session.prompt?.kind === "trust" ? { type: "history", messages: [] } : { type: "unreadable" });
+    await loadHistory(ws);
     if (d.closed) return; // closed while the history was read
     d.timer = setInterval(() => tick(ws), 250);
   } catch {
@@ -601,18 +639,24 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
     if (isSwitching(d.name) && (m.type === "input" || m.type === "answer")) {
       return fail("Switching models — try again in a moment");
     }
+    if (d.promoting) await d.promoting;
+    if (d.loading) await d.loading;
     if (!d.session || !served(d.session)) {
       // Before Claude has a conversation, the one thing to answer is its folder trust question.
       // Codex can also ask to review new hooks before any conversation starts.
-      const current = m.type !== "interrupt" || m.at !== undefined ? await (d.find ?? find)(d.name) : undefined;
-      const trust = !!current && isChat(current) && current.prompt?.kind === "trust";
-      const codexPrompt = !!current && isChat(current) && isCodex(current) && !!current.prompt?.answerable;
-      if ((trust || codexPrompt) && m.type === "input") return fail(asking(current).message);
-      const allowed =
-        (trust && m.type === "answer") ||
-        (codexPrompt && (m.type === "answer" || m.type === "deny" || (m.type === "interrupt" && m.at !== undefined)));
-      if (!allowed) return fail("open this session on the Mac");
+      const current = m.type !== "interrupt" || m.at !== undefined ? await promoteIfServed(ws) : undefined;
+      if (!d.session || !served(d.session)) {
+        const trust = !!current && isChat(current) && current.prompt?.kind === "trust";
+        const codexPrompt = !!current && isChat(current) && isCodex(current) && !!current.prompt?.answerable;
+        if ((trust || codexPrompt) && m.type === "input") return fail(asking(current).message);
+        const allowed =
+          (trust && m.type === "answer") ||
+          (codexPrompt && (m.type === "answer" || m.type === "deny" || (m.type === "interrupt" && m.at !== undefined)));
+        if (!allowed) return fail("open this session on the Mac");
+      }
     }
+    if (d.loading) await d.loading;
+    if (d.session && served(d.session) && !d.scan && !d.fresh) return fail("open this session on the Mac");
     if (m.type !== "input" && wasTyped(d.name, id)) return send(ws, { type: "ack", id });
     if (m.type === "input") {
       if (typeof m.text !== "string" || m.text.length > 100_000) return fail("text must be a string of at most 100 000 characters");

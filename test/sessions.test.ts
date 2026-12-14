@@ -204,9 +204,12 @@ test("listSessions joins zmx with Claude's session file, transcript and blimp's 
   const noConv = join(home, "no-conv.json");
   const noMarkers = join(home, "no-markers.json");
   const noKinds = join(home, "no-kinds.json");
-  expect(listSessions(home, zmxOut, join(home, "status"), join(home, "no-kind-memo.json"), {}, { since: 0, seen: {} }, {}, true, true, {}, {}, noAgy, noConv, noMarkers, noKinds)).toEqual([
-    { name: "web-1", pid: 42, clients: 1, created: 5, kind: "claude", harness: "claude", chat: true, pill: { harness: "claude", text: "Claude" }, dir: "/home/u/web/src", cmd: "claude", sessionId: "s1", transcript: join(home, "projects", "-home-u-web", "s1.jsonl"), title: "Web work", status: "busy", waitingFor: undefined, updatedAt: 123, state: "working", stateSince: 123, unread: false },
-    { name: "sh-2", pid: 43, clients: 0, created: 6, kind: "shell", harness: "shell", pill: { harness: "shell", text: "Shell" }, dir: realpathSync("/tmp"), cmd: "", sessionId: undefined, title: "(new session)", status: "", waitingFor: undefined, updatedAt: undefined, state: "waiting", stateSince: 7000, unread: false },
+  const noThreads = join(home, "no-threads.json");
+  const noCodex = join(home, "no-codex");
+  const noChannels = join(home, "no-channels.json");
+  expect(listSessions(home, zmxOut, join(home, "status"), join(home, "no-kind-memo.json"), {}, { since: 0, seen: {} }, {}, true, true, {}, {}, noAgy, noConv, noMarkers, noKinds, {}, noThreads, noCodex, noChannels)).toEqual([
+    { name: "web-1", pid: 42, clients: 1, created: 5, kind: "claude", harness: "claude", chat: true, pill: { harness: "claude", text: "Claude" }, dir: "/home/u/web/src", cmd: "claude", sessionId: "s1", transcript: join(home, "projects", "-home-u-web", "s1.jsonl"), title: "Web work", status: "busy", waitingFor: undefined, updatedAt: 123, state: "working", stateSince: 123, unread: false, channelId: "general" },
+    { name: "sh-2", pid: 43, clients: 0, created: 6, kind: "shell", harness: "shell", pill: { harness: "shell", text: "Shell" }, dir: realpathSync("/tmp"), cmd: "", sessionId: undefined, title: "(new session)", status: "", waitingFor: undefined, updatedAt: undefined, state: "waiting", stateSince: 7000, unread: false, channelId: "general" },
   ]);
   // No reply yet: no model, so no label.
   const [fresh] = listSessions(home, zmxOut, join(home, "status"), undefined, {}, { since: 0, seen: {} });

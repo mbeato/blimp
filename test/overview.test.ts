@@ -1,12 +1,13 @@
 // What the assistant's look commands print (src/overview.ts): every project's sessions and unread past
 // conversations, and a conversation's messages.
 
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runStart } from "../src/act";
 import type { ChatMessage } from "../src/chat";
-import { ago, asks, messagesText, overviewText, type OverviewInput, type Past, readTargetMessages, resolveReadTarget, speakerForHarness } from "../src/overview";
+import { ago, asks, messagesText, overviewReport, overviewText, type OverviewInput, type Past, readTargetMessages, readThreadReport, resolveReadTarget, runOverview, runRead, speakerForHarness } from "../src/overview";
 import { promptFromHook } from "../src/prompt";
 import type { Session } from "../src/sessions";
 
@@ -225,6 +226,151 @@ describe("cross-model read target resolution and parsing", () => {
       expect(await resolveReadTarget("missing", deps)).toEqual({ error: "no session named missing" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("dir, channel, and coordinator filtering", () => {
+  test("never lists coordinator sessions, even unfiltered", () => {
+    const text = overviewText(input({
+      folders: ["/u/blimp"],
+      sessions: [
+        s("blimp-1", { title: "thread one", stateSince: T - 60_000 }),
+        s("coord-1234567890ab-general", {
+          dir: "/u/.blimp/coordinators/1234567890ab/general",
+          title: "coordinator",
+          stateSince: T - 30_000,
+          coordinator: { workspace: "/u/blimp", channelId: "general" },
+        }),
+      ],
+    }));
+    expect(text).toBe([
+      "~/blimp",
+      '  blimp-1  "thread one"  idle, 1m ago',
+    ].join("\n"));
+  });
+
+  test("filters by dir (including linked worktrees via workspaceDir) and channel across live and earlier threads", () => {
+    const past = (id: string, o: Partial<Past> = {}): Past => ({ sessionId: id, title: `p-${id}`, updatedAt: T - 3_600_000, unread: true, ...o });
+    const sessions = [
+      s("blimp-main", { dir: "/u/blimp", channelId: "general", title: "main gen", stateSince: T - 60_000 }),
+      s("blimp-bugs", { dir: "/u/blimp", channelId: "ch_bugs", title: "main bugs", stateSince: T - 120_000 }),
+      s("blimp-wt", { dir: "/u/blimp-wt", workspaceDir: "/u/blimp", channelId: "ch_bugs", title: "wt bugs", stateSince: T - 180_000 }),
+      s("api-bugs", { dir: "/u/api", channelId: "ch_bugs", title: "api bugs", stateSince: T - 240_000 }),
+      s("coord-1234567890ab-ch_bugs", {
+        dir: "/u/.blimp/coordinators/1234567890ab/ch_bugs",
+        title: "coord bugs",
+        coordinator: { workspace: "/u/blimp", channelId: "ch_bugs" },
+      }),
+    ];
+    const earlier = new Map<string, Past[]>([
+      ["/u/blimp", [past("g1"), past("b1", { channelId: "ch_bugs" })]],
+      ["/u/api", [past("a1", { channelId: "ch_bugs" })]],
+    ]);
+
+    // Filter by dir only: includes main repo + linked worktree, excludes /u/api and coordinator
+    expect(overviewText(input({ folders: ["/u/blimp", "/u/api"], sessions, earlier, dir: "/u/blimp" }))).toBe([
+      "~/blimp",
+      '  blimp-main  "main gen"  idle, 1m ago',
+      '  blimp-bugs  "main bugs"  idle, 2m ago',
+      '  earlier g1  "p-g1"  unread, 1h ago',
+      '  earlier b1  "p-b1"  unread, 1h ago',
+      "",
+      "~/blimp-wt",
+      '  blimp-wt  "wt bugs"  idle, 3m ago',
+    ].join("\n"));
+
+    // Filter by dir + channel: scopes both live (including linked worktree) and unread earlier to ch_bugs
+    expect(overviewText(input({ folders: ["/u/blimp", "/u/api"], sessions, earlier, dir: "/u/blimp", channel: "ch_bugs" }))).toBe([
+      "~/blimp",
+      '  blimp-bugs  "main bugs"  idle, 2m ago',
+      '  earlier b1  "p-b1"  unread, 1h ago',
+      "",
+      "~/blimp-wt",
+      '  blimp-wt  "wt bugs"  idle, 3m ago',
+    ].join("\n"));
+
+    // Filter by channel only: spans workspaces for that channel
+    expect(overviewText(input({ folders: ["/u/blimp", "/u/api"], sessions, earlier, channel: "ch_bugs" }))).toBe([
+      "~/blimp",
+      '  blimp-bugs  "main bugs"  idle, 2m ago',
+      '  earlier b1  "p-b1"  unread, 1h ago',
+      "",
+      "~/api",
+      '  api-bugs  "api bugs"  idle, 4m ago',
+      '  earlier a1  "p-a1"  unread, 1h ago',
+      "",
+      "~/blimp-wt",
+      '  blimp-wt  "wt bugs"  idle, 3m ago',
+    ].join("\n"));
+
+    // Filter to a channel with no matching threads
+    expect(overviewText(input({ folders: ["/u/blimp"], sessions, earlier, dir: "/u/blimp", channel: "ch_empty" }))).toBe(
+      "Nothing is running, and nothing is unread.",
+    );
+  });
+
+  test("runOverview validates --dir and --channel flags", async () => {
+    const errs: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => errs.push(args.map(String).join(" ")));
+    try {
+      for (const argv of [
+        ["--unknown"],
+        ["--dir"],
+        ["--dir", ""],
+        ["--channel"],
+        ["--channel", ""],
+        ["--dir", "/u/a", "--dir", "/u/b"],
+        ["--channel", "--dir", "/u/a"],
+      ]) {
+        errs.length = 0;
+        expect(await runOverview(argv)).toBe(1);
+        expect(errs[0]).toBe("blimpd overview: usage: blimpd overview [--dir <folder>] [--channel <channelId>]");
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("runStart rejects empty string flag values", async () => {
+    const errs: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => errs.push(args.map(String).join(" ")));
+    try {
+      for (const argv of [
+        ["/u/blimp", "--channel", "", "hello"],
+        ["/u/blimp", "--kind", "", "hello"],
+      ]) {
+        errs.length = 0;
+        expect(await runStart(argv)).toBe(1);
+        expect(errs[0]).toStartWith("blimpd start: usage:");
+      }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("overviewReport and readThreadReport validate arguments and throw descriptive errors", async () => {
+    await expect(overviewReport({ dir: "   " })).rejects.toThrow("dir must not be empty");
+    await expect(overviewReport({ channel: "" })).rejects.toThrow("channel must not be empty");
+    await expect(readThreadReport("")).rejects.toThrow("session or conversation id is required");
+    await expect(readThreadReport("   ")).rejects.toThrow("session or conversation id is required");
+    await expect(readThreadReport("repo-1", 0)).rejects.toThrow("last must be an integer from 1 to 200");
+    await expect(readThreadReport("repo-1", 201)).rejects.toThrow("last must be an integer from 1 to 200");
+    await expect(readThreadReport("repo-1", 1.5)).rejects.toThrow("last must be an integer from 1 to 200");
+    await expect(readThreadReport("11111111-1111-4111-8111-111111111111")).rejects.toThrow(
+      "no conversation 11111111-1111-4111-8111-111111111111",
+    );
+
+    const errs: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => errs.push(args.map(String).join(" ")));
+    try {
+      expect(await runRead([])).toBe(1);
+      expect(errs[0]).toStartWith("blimpd read: usage:");
+      errs.length = 0;
+      expect(await runRead(["11111111-1111-4111-8111-111111111111"])).toBe(1);
+      expect(errs[0]).toBe("blimpd read: no conversation 11111111-1111-4111-8111-111111111111");
+    } finally {
+      spy.mockRestore();
     }
   });
 });

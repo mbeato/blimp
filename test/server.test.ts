@@ -9,10 +9,11 @@ import { basename, join } from "node:path";
 import pkg from "../package.json";
 import { promptFromHook } from "../src/prompt";
 import { findChrome } from "../src/browser/chrome";
+import { coordinatorDir, coordinatorName } from "../src/coordinator";
 import { projectFolderName } from "../src/folders";
 import { addOpened } from "../src/opened";
 import { readPhoneToken } from "../src/server";
-import { parseZmxList, zmxPath } from "../src/sessions";
+import { parseZmxList, realDir, zmxPath } from "../src/sessions";
 import { visualKey } from "../src/visuals/store";
 import { widgetKey } from "../src/widget";
 
@@ -1413,7 +1414,7 @@ describe("starting sessions", () => {
     await until(() => flat(s.text).includes("-- look at the logs]"), "the first message in Claude's arguments");
     s.ws.close();
     expect(((await (await api("/sessions")).json()) as any[]).find((x) => x.name === name).job).toMatchObject({ reason: "the logs" });
-    const usage = "blimpd start: usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     expect(await cli(["start", dir])).toMatchObject({ code: 1, err: usage });
     expect((await cli(["start", join(tmp, "elsewhere"), "hi"])).code).toBe(1);
   }, 15000);
@@ -1437,7 +1438,7 @@ describe("starting sessions", () => {
       s.ws.close();
     }
     // A missing value, a value that looks like a flag, or a flag twice is a usage error, and nothing starts.
-    const usage = "blimpd start: usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     const before = zmxNames().length;
     for (const args of [["--model", "--effort", "high", "hi"], ["--model"], ["--model", "opus", "--model", "haiku", "hi"], ["--model", "-x", "hi"]])
       expect(await cli(["start", dir, ...args])).toMatchObject({ code: 1, err: usage });
@@ -1469,7 +1470,7 @@ describe("starting sessions", () => {
       expect(!!((await (await api("/sessions")).json()) as any[]).find((x) => x.name === name).worker).toBe(args[0] !== "explain" && args.includes("--worker"));
     }
     // A flag twice, --worktree without a name or with one that looks like a flag: a usage error, and nothing starts.
-    const usage = "blimpd start: usage: blimpd start <folder> [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
+    const usage = "blimpd start: usage: blimpd start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <first message> [--job <reason>]";
     const before = zmxNames().length;
     for (const args of [["--worker", "--worker", "hi"], ["--worktree", "a", "--worktree", "b", "hi"], ["--worktree"], ["--worktree", "--worker", "hi"], ["--worker"]])
       expect(await cli(["start", repo, ...args])).toMatchObject({ code: 1, err: usage });
@@ -1917,7 +1918,16 @@ describe("files over HTTP", () => {
 
     const list = await (await api(`/fs/list?path=${q(homeDir)}`)).json();
     expect(list.path).toBe(homeDir);
+    expect(list.real).toBe(homeDir);
     expect(list.entries.map((e: any) => e.name)).toContain("a.txt");
+
+    const realDir = join(homeDir, "real-folder");
+    const symDir = join(homeDir, "sym-folder");
+    mkdirSync(realDir);
+    symlinkSync(realDir, symDir);
+    const symList = await (await api(`/fs/list?path=${q(symDir)}`)).json();
+    expect(symList.path).toBe(symDir);
+    expect(symList.real).toBe(realpathSync(realDir));
 
     expect((await api(`/fs/list?path=${q(tmp)}`)).status).toBe(403);
     expect((await api(`/fs/file?path=${q("/etc/passwd")}`)).status).toBe(403);
@@ -2090,7 +2100,7 @@ describe("kinds and keys", () => {
   const kApi = (path: string, init: RequestInit = {}) =>
     fetch(`http://blimpd${path}`, { ...init, unix: kSock, headers: { Authorization: `Bearer ${kToken}`, ...(init.headers as any) } } as any);
   const post = (body: object) => kApi("/sessions", { method: "POST", body: JSON.stringify(body) });
-  const kinds = async () => (await (await kApi("/kinds")).json()) as { id: string; label: string; available: boolean; note?: string }[];
+  const kinds = async () => (await (await kApi("/kinds")).json()) as { id: string; label: string; available: boolean; harness?: string; note?: string }[];
   const dir = join(kHome, tag);
   const blimpdLog = join(kTmp, "blimpd.log");
   const kPath = `${fakeBin}:${pathWithout(env.PATH, kTmp, "agy")}`;
@@ -2169,7 +2179,7 @@ describe("kinds and keys", () => {
     expect((await post({ dir, kind: "nope" })).status).toBe(400);
     expect((await post({ dir, kind: 3 })).status).toBe(400);
     expect((await post({ dir, kind: "codex", shell: true })).status).toBe(400);
-    expect((await post({ dir, kind: "codex", resume: "0123abcd-0123-0123-0123-0123456789ab" })).status).toBe(400);
+    expect((await post({ dir, kind: "codex-login", resume: "0123abcd-0123-0123-0123-0123456789ab" })).status).toBe(400);
     expect((await post({ dir, kind: "shell", resume: "0123abcd-0123-0123-0123-0123456789ab" })).status).toBe(400);
   });
 
@@ -2278,12 +2288,12 @@ describe("kinds and keys", () => {
     );
     const list = await kinds();
     expect(list.map((k) => k.id)).toEqual(["claude", "claude-glm", "codex", "review", "shell"]);
-    expect(list.find((k) => k.id === "review")).toEqual({ id: "review", label: "Codex review", available: true });
+    expect(list.find((k) => k.id === "review")).toEqual({ id: "review", label: "Codex review", available: true, harness: "custom" });
     writeFileSync(
       file,
       JSON.stringify({ kinds: [...JSON.parse(readFileSync(file, "utf8")).kinds, { id: "gone", label: "Gone", command: ["not-installed-anywhere"] }], glm: { model: "GLM-9", fast: "GLM-9-Air" } }),
     );
-    expect((await kinds()).find((k) => k.id === "gone")).toEqual({ id: "gone", label: "Gone", available: false, note: "not-installed-anywhere isn't installed" });
+    expect((await kinds()).find((k) => k.id === "gone")).toEqual({ id: "gone", label: "Gone", available: false, harness: "custom", note: "not-installed-anywhere isn't installed" });
     expect((await post({ dir, kind: "gone" })).status).toBe(400);
     const r = await startKind("review", "k-review", "custom=hi");
     expect(r.text).toContain("fake-codex size=");
@@ -2347,10 +2357,10 @@ describe("kinds and keys", () => {
     // A plain custom kind isn't an agent harness to blimpd: no first message and no resume.
     writeFileSync(file, JSON.stringify({ kinds: [mine] }));
     expect(await refused({ kind: "my-glm", prompt: "hi" })).toEqual([400, "only an agent session takes a first message"]);
-    expect(await refused({ kind: "my-glm", resume: conv })).toEqual([400, "only Claude Code or Antigravity can resume a conversation"]);
+    expect(await refused({ kind: "my-glm", resume: conv })).toEqual([400, "only Claude Code, Antigravity or Codex can resume a conversation"]);
     // Saying which built-in kind it runs changes what it's allowed and how it's listed, not how it starts.
     writeFileSync(file, JSON.stringify({ kinds: [{ ...mine, kind: "claude-glm" }] }));
-    expect((await kinds()).find((k) => k.id === "my-glm")).toEqual({ id: "my-glm", label: "My GLM", available: true });
+    expect((await kinds()).find((k) => k.id === "my-glm")).toEqual({ id: "my-glm", label: "My GLM", available: true, harness: "glm" });
     const r = await startKind("my-glm", "k-mine", "fake-claude size=", { resume: conv, prompt: "hi" });
     expect(r.text).toContain(`args:[--flag --resume ${conv} -- hi]`);
     expect(r.text).not.toContain("mcp-config"); // its command brings what Claude Code needs, as before
@@ -3660,7 +3670,7 @@ describe("antigravity", () => {
     expect((await post({ dir: projDir, kind: "shell", prompt: "hi" })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "antigravity", effort: "ultra" })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "antigravity", resume: agyConv2, model: "gemini-4-neon-high" })).status).toBe(400);
-    expect((await post({ dir: projDir, kind: "codex", resume: agyConv2 })).status).toBe(400);
+    expect((await post({ dir: projDir, kind: "codex-login", resume: agyConv2 })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "shell", resume: agyConv2 })).status).toBe(400);
 
     // Built-in antigravity with --model, --effort, and --prompt-interactive
@@ -3805,5 +3815,819 @@ describe("antigravity", () => {
     );
     expect((await post({ dir: projDir, kind: "claude-custom", effort: "high" })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "claude-custom", model: "opus" })).status).toBe(400);
+  }, 30000);
+});
+
+describe("channels", () => {
+  const projectDir = join(homeDir, "channels-proj");
+  const otherDir = join(homeDir, "channels-other");
+  const fileInProject = join(projectDir, "README.md");
+  const codexHome = join(tmp, "codex");
+  const agyHome = join(tmp, "antigravity");
+
+  const req = (method: string, path: string, body?: unknown, auth = true) =>
+    api(
+      path,
+      {
+        method,
+        ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body), headers: { "Content-Type": "application/json" } } : {}),
+      },
+      auth,
+    );
+
+  test("HTTP CRUD, reorder, thread bindings/pins, guardrails, and live /events broadcasts", async () => {
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(otherDir, { recursive: true });
+    writeFileSync(fileInProject, "# proj\n");
+
+    // 401 without token
+    expect((await req("GET", "/channels", undefined, false)).status).toBe(401);
+    expect((await req("POST", "/channels", { dir: projectDir, name: "bugs" }, false)).status).toBe(401);
+    expect((await req("PATCH", "/channels/ch_00000000", { dir: projectDir, name: "bugs" }, false)).status).toBe(401);
+    expect((await req("PUT", "/channels/order", { dir: projectDir, order: [] }, false)).status).toBe(401);
+    expect((await req("DELETE", `/channels/ch_00000000?dir=${encodeURIComponent(projectDir)}`, undefined, false)).status).toBe(401);
+    expect((await req("PUT", "/threads/channel", { dir: projectDir, key: "name:s1", channelId: "general" }, false)).status).toBe(401);
+    expect((await req("PUT", "/threads/pin", { dir: projectDir, key: "name:s1", pinned: true }, false)).status).toBe(401);
+
+    // 403 outside home
+    expect((await req("GET", `/channels?dir=${encodeURIComponent(tmp)}`)).status).toBe(403);
+    expect((await req("POST", "/channels", { dir: tmp, name: "bugs" })).status).toBe(403);
+    expect((await req("PATCH", "/channels/ch_00000000", { dir: tmp, name: "bugs" })).status).toBe(403);
+    expect((await req("PUT", "/channels/order", { dir: tmp, order: [] })).status).toBe(403);
+    expect((await req("DELETE", `/channels/ch_00000000?dir=${encodeURIComponent(tmp)}`)).status).toBe(403);
+    expect((await req("PUT", "/threads/channel", { dir: tmp, key: "name:s1", channelId: "general" })).status).toBe(403);
+    expect((await req("PUT", "/threads/pin", { dir: tmp, key: "name:s1", pinned: true })).status).toBe(403);
+
+    // 400 validation & 404 missing
+    expect((await req("POST", "/channels", "not json")).status).toBe(400);
+    expect((await req("POST", "/channels", "null")).status).toBe(400);
+    expect((await req("POST", "/channels", "[]")).status).toBe(400);
+    expect((await req("POST", "/channels", { name: "bugs" })).status).toBe(400);
+    expect((await req("POST", "/channels", { dir: fileInProject, name: "bugs" })).status).toBe(400);
+    expect((await req("POST", "/channels", { dir: projectDir, name: "general" })).status).toBe(400);
+    expect((await req("POST", "/channels", { dir: projectDir, name: "   " })).status).toBe(400);
+    expect((await req("POST", "/channels", { dir: projectDir, name: 123 })).status).toBe(400);
+    expect((await req("PATCH", "/channels/general", { dir: projectDir, name: "main" })).status).toBe(400);
+    expect((await req("PATCH", "/channels/ch_00000000", { dir: projectDir, name: "valid" })).status).toBe(404);
+    expect((await req("PUT", "/channels/order", { dir: projectDir, order: [123] })).status).toBe(400);
+    expect((await req("DELETE", `/channels/general?dir=${encodeURIComponent(projectDir)}`)).status).toBe(400);
+    expect((await req("DELETE", "/channels/ch_00000000")).status).toBe(400);
+    expect((await req("DELETE", `/channels/ch_00000000?dir=${encodeURIComponent(projectDir)}`)).status).toBe(404);
+    expect((await req("PUT", "/threads/channel", { dir: projectDir, key: "bad-key", channelId: "general" })).status).toBe(400);
+    expect((await req("PUT", "/threads/channel", { dir: projectDir, key: "name:s1", channelId: "ch_00000000" })).status).toBe(404);
+    expect((await req("PUT", "/threads/pin", { dir: projectDir, key: "name:s1", pinned: "yes" })).status).toBe(400);
+    expect((await req("PUT", "/threads/pin", { dir: projectDir, key: "name:s1", pinned: true, channelId: "ch_00000000" })).status).toBe(404);
+
+    // Connect /events and verify initial channels message
+    const ev = await socket("/events");
+    try {
+      const initMsg = await until(() => ev.messages.find((m) => m.type === "channels"), "initial channels event");
+      expect(initMsg).toMatchObject({ type: "channels", workspaces: {}, bindings: {} });
+
+      // Create #bugs and observe broadcast
+      ev.messages.length = 0;
+      const r1 = await req("POST", "/channels", { dir: projectDir, name: "  Bugs!  " });
+      expect(r1.status).toBe(201);
+      const bugs = (await r1.json()) as { id: string; name: string; createdAt: number };
+      expect(bugs.id).toMatch(/^ch_[0-9a-f]{8}$/);
+      expect(bugs.name).toBe("bugs");
+      const afterCreate = await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.workspaces?.[projectDir]?.channels?.some((c: any) => c.id === bugs.id)),
+        "channels broadcast after create",
+      );
+      expect(afterCreate.workspaces[projectDir]?.channels).toEqual([bugs]);
+
+      // Duplicate create -> 409
+      expect((await req("POST", "/channels", { dir: projectDir, name: "bugs" })).status).toBe(409);
+
+      // Create second channel #ops
+      const r2 = await req("POST", "/channels", { dir: projectDir, name: "ops" });
+      expect(r2.status).toBe(201);
+      const ops = (await r2.json()) as { id: string; name: string; createdAt: number };
+
+      // Rename #bugs -> #triage keeping immutable id; duplicate rename -> 409
+      const renamed = await req("PATCH", `/channels/${bugs.id}`, { dir: projectDir, name: "triage" });
+      expect(renamed.status).toBe(200);
+      expect(await renamed.json()).toMatchObject({ id: bugs.id, name: "triage" });
+      expect((await req("PATCH", `/channels/${bugs.id}`, { dir: projectDir, name: "ops" })).status).toBe(409);
+
+      // Reorder keeps #general first
+      const reordered = await req("PUT", "/channels/order", { dir: projectDir, order: [ops.id] });
+      expect(reordered.status).toBe(200);
+      expect(((await reordered.json()) as { channels: { id: string; name: string }[] }).channels.map((c) => [c.id, c.name])).toEqual([
+        ["general", "general"],
+        [ops.id, "ops"],
+        [bugs.id, "triage"],
+      ]);
+
+      // Create a channel in another workspace to test GET /channels?dir= scoping
+      const otherCh = (await (await req("POST", "/channels", { dir: otherDir, name: "infra" })).json()) as { id: string };
+
+      // Move and pin a thread in #triage
+      const convId = "66660001-6666-4666-8666-666666666666";
+      const moved = await req("PUT", "/threads/channel", { dir: projectDir, key: convId, channelId: bugs.id });
+      expect(moved.status).toBe(200);
+      expect(await moved.json()).toMatchObject({ workspace: projectDir, channelId: bugs.id });
+
+      ev.messages.length = 0;
+      const pinned = await req("PUT", "/threads/pin", { dir: projectDir, key: convId, pinned: true });
+      expect(pinned.status).toBe(200);
+      const pinnedBody = (await pinned.json()) as { workspace: string; channelId: string; pinned?: boolean; pinnedAt?: number };
+      expect(pinnedBody).toMatchObject({ workspace: projectDir, channelId: bugs.id, pinned: true });
+      expect(typeof pinnedBody.pinnedAt).toBe("number");
+
+      const afterPin = await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.bindings?.[convId]?.pinned === true),
+        "channels broadcast after pin",
+      );
+      expect(afterPin.bindings[convId]).toMatchObject({ workspace: projectDir, channelId: bugs.id, pinned: true });
+
+      // GET /channels?dir= filters to requested workspace; GET /channels returns all
+      const scoped = (await (await req("GET", `/channels?dir=${encodeURIComponent(projectDir)}`)).json()) as any;
+      expect(Object.keys(scoped.workspaces)).toEqual([projectDir]);
+      expect(scoped.bindings[convId]).toMatchObject({ channelId: bugs.id, pinned: true });
+
+      const all = (await (await req("GET", "/channels")).json()) as any;
+      expect(all.workspaces[otherDir]?.channels.map((c: any) => c.id)).toEqual([otherCh.id]);
+      expect(all.workspaces[projectDir]).toBeDefined();
+
+      // Delete #triage -> 204, broadcasts channels, moves binding back to #general preserving pinned + pinnedAt
+      ev.messages.length = 0;
+      expect((await req("DELETE", `/channels/${bugs.id}?dir=${encodeURIComponent(projectDir)}`)).status).toBe(204);
+      const afterDel = await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.bindings?.[convId]?.channelId === "general"),
+        "channels broadcast after delete",
+      );
+      expect(afterDel.bindings[convId]).toMatchObject({
+        workspace: projectDir,
+        channelId: "general",
+        pinned: true,
+        pinnedAt: pinnedBody.pinnedAt,
+      });
+
+      const afterDelGet = (await (await req("GET", `/channels?dir=${encodeURIComponent(projectDir)}`)).json()) as any;
+      expect(afterDelGet.bindings[convId]).toMatchObject({ channelId: "general", pinned: true, pinnedAt: pinnedBody.pinnedAt });
+    } finally {
+      ev.ws.close();
+    }
+  });
+
+  test("POST /sessions channelId validation/binding, multi-harness GET /conversations/:id/messages, and Codex resume", async () => {
+    mkdirSync(projectDir, { recursive: true });
+    mkdirSync(otherDir, { recursive: true });
+
+    const rChan = await req("POST", "/channels", { dir: projectDir, name: "backend" });
+    expect(rChan.status).toBe(201);
+    const backend = (await rChan.json()) as { id: string };
+    const rOtherChan = await req("POST", "/channels", { dir: otherDir, name: "other-only" });
+    expect(rOtherChan.status).toBe(201);
+    const otherChan = (await rOtherChan.json()) as { id: string };
+
+    // Invalid / unknown / cross-workspace channelId fails fast with 400 without spawning a zmx session
+    const beforeCount = zmxNames().length;
+    for (const badChan of ["ch_deadbeef", "", 123, otherChan.id]) {
+      const res = await req("POST", "/sessions", { dir: projectDir, kind: "shell", channelId: badChan });
+      expect(res.status).toBe(400);
+    }
+    expect(zmxNames().length).toBe(beforeCount);
+
+    // Valid channelId binds name:<started> immediately and broadcasts on /events
+    const ev = await socket("/events");
+    try {
+      await until(() => ev.messages.find((m) => m.type === "channels"), "initial channels event");
+      ev.messages.length = 0;
+      const startedRes = await req("POST", "/sessions", { dir: projectDir, name: "ch-live", kind: "shell", channelId: backend.id });
+      expect(startedRes.status).toBe(201);
+      const { name: startedName } = (await startedRes.json()) as { name: string };
+      made.push(startedName);
+
+      const chEvent = await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.bindings?.[`name:${startedName}`]?.channelId === backend.id),
+        "channels broadcast on POST /sessions",
+      );
+      expect(chEvent.bindings[`name:${startedName}`]).toMatchObject({ workspace: projectDir, channelId: backend.id });
+
+      const sessions = (await (await api("/sessions")).json()) as any[];
+      expect(sessions.find((s) => s.name === startedName)).toMatchObject({ channelId: backend.id });
+
+      // Pinning and deleting the live session's channel broadcasts updated sessions as well
+      ev.messages.length = 0;
+      expect((await req("PUT", "/threads/pin", { dir: projectDir, key: `name:${startedName}`, pinned: true })).status).toBe(200);
+      await until(
+        () => ev.messages.find((m) => m.type === "sessions" && m.sessions?.find((s: any) => s.name === startedName)?.pinned === true),
+        "sessions broadcast after pin",
+      );
+
+      ev.messages.length = 0;
+      expect((await req("DELETE", `/channels/${backend.id}?dir=${encodeURIComponent(projectDir)}`)).status).toBe(204);
+      await until(
+        () =>
+          ev.messages.find(
+            (m) =>
+              m.type === "sessions" &&
+              m.sessions?.find((s: any) => s.name === startedName)?.channelId === "general" &&
+              m.sessions?.find((s: any) => s.name === startedName)?.pinned === true,
+          ),
+        "sessions broadcast after channel delete",
+      );
+    } finally {
+      ev.ws.close();
+    }
+
+    // Multi-harness GET /conversations/:id/messages (Codex + Antigravity) without spawning sessions
+    const codexId = "77770001-7777-4777-8777-777777777777";
+    const codexRolloutDir = join(codexHome, "sessions", "2026", "12", "13");
+    mkdirSync(codexRolloutDir, { recursive: true });
+    const codexRollout = join(codexRolloutDir, `rollout-2026-12-13-${codexId}.jsonl`);
+    writeFileSync(
+      codexRollout,
+      [
+        JSON.stringify({ timestamp: "2026-12-13T02:00:00.000Z", type: "event_msg", payload: { type: "item_completed", item: { type: "UserMessage", id: "cu1", content: [{ type: "input_text", text: "Check Codex past thread" }] } } }),
+        JSON.stringify({ timestamp: "2026-12-13T02:00:05.000Z", type: "response_item", payload: { type: "message", id: "ca1", role: "assistant", content: [{ type: "output_text", text: "Codex past reply" }] } }),
+      ].join("\n") + "\n",
+    );
+    mkdirSync(codexHome, { recursive: true });
+    const cxDb = new Database(join(codexHome, "state_5.sqlite"));
+    cxDb.run("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, cwd TEXT, title TEXT, model TEXT, rollout_path TEXT, updated_at_ms INTEGER)");
+    cxDb.run("INSERT OR REPLACE INTO threads VALUES (?, ?, ?, ?, ?, ?)", [codexId, projectDir, "Codex past", "gpt-6.2-astra", codexRollout, 1765591205000]);
+    cxDb.close();
+
+    const agyId = "88880001-8888-4888-8888-888888888888";
+    const agyLogs = join(agyHome, "brain", agyId, ".system_generated", "logs");
+    mkdirSync(agyLogs, { recursive: true });
+    writeFileSync(
+      join(agyLogs, "transcript.jsonl"),
+      [
+        JSON.stringify({ step_index: 1, type: "USER_INPUT", created_at: "2026-12-13T02:01:00Z", content: "<USER_REQUEST>\nCheck Agy past thread\n</USER_REQUEST>" }),
+        JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", created_at: "2026-12-13T02:01:05Z", content: "Agy past reply" }),
+      ].join("\n") + "\n",
+    );
+
+    const beforePastCount = zmxNames().length;
+    const cxPast = await api(`/conversations/${codexId}/messages?dir=${encodeURIComponent(projectDir)}`);
+    expect(cxPast.status).toBe(200);
+    expect(((await cxPast.json()) as any[]).map((m) => [m.role, m.text])).toEqual([
+      ["user", "Check Codex past thread"],
+      ["assistant", "Codex past reply"],
+    ]);
+
+    const agyPast = await api(`/conversations/${agyId}/messages?dir=${encodeURIComponent(projectDir)}`);
+    expect(agyPast.status).toBe(200);
+    expect(((await agyPast.json()) as any[]).map((m) => [m.role, m.text])).toEqual([
+      ["user", "Check Agy past thread"],
+      ["assistant", "Agy past reply"],
+    ]);
+    expect(zmxNames().length).toBe(beforePastCount);
+
+    // POST /sessions supports auto-detected Codex resume (kind omitted) and explicit kind: "codex"
+    const resAuto = await req("POST", "/sessions", { dir: projectDir, name: "cx-auto", resume: codexId });
+    expect(resAuto.status).toBe(201);
+    const { name: cxAutoName } = (await resAuto.json()) as { name: string };
+    made.push(cxAutoName);
+    const cxAttach = await socket(`/sessions/${cxAutoName}/attach`);
+    await until(() => flat(cxAttach.text).includes(`resume ${codexId}`), "codex resume args");
+    cxAttach.ws.close();
+    const afterResumeSessions = (await (await api("/sessions")).json()) as any[];
+    expect(afterResumeSessions.find((s) => s.name === cxAutoName)).toMatchObject({ kind: "codex" });
+
+    const codexId2 = "99990001-9999-4999-8999-999999999999";
+    const resExplicit = await req("POST", "/sessions", { dir: projectDir, name: "cx-explicit", kind: "codex", resume: codexId2 });
+    expect(resExplicit.status).toBe(201);
+    const { name: cxExplicitName } = (await resExplicit.json()) as { name: string };
+    made.push(cxExplicitName);
+    const cxAttach2 = await socket(`/sessions/${cxExplicitName}/attach`);
+    await until(() => flat(cxAttach2.text).includes(`resume ${codexId2}`), "explicit codex resume args");
+    cxAttach2.ws.close();
+  }, 30000);
+
+  test("coordinator HTTP API (messages, wake, model), /events broadcasts, DELETE cleanup, and CLI --dir/--channel flags", async () => {
+    const coordProj = join(homeDir, "coord-proj");
+    const coordOther = join(homeDir, "coord-other");
+    mkdirSync(coordProj, { recursive: true });
+    mkdirSync(coordOther, { recursive: true });
+
+    const rCh = await req("POST", "/channels", { dir: coordProj, name: "ops" });
+    expect(rCh.status).toBe(201);
+    const ops = (await rCh.json()) as { id: string; name: string };
+    const rOtherCh = await req("POST", "/channels", { dir: coordOther, name: "side" });
+    expect(rOtherCh.status).toBe(201);
+    const side = (await rOtherCh.json()) as { id: string; name: string };
+
+    const opsCoordName = coordinatorName(coordProj, ops.id);
+    const genCoordName = coordinatorName(coordProj, "general");
+    const opsCoordDir = coordinatorDir(coordProj, ops.id, tmp);
+
+    // 401 without token
+    expect((await req("GET", `/channels/${ops.id}/coordinator/messages?dir=${encodeURIComponent(coordProj)}`, undefined, false)).status).toBe(401);
+    expect((await req("POST", `/channels/${ops.id}/coordinator/wake`, { dir: coordProj }, false)).status).toBe(401);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "opus" }, false)).status).toBe(401);
+
+    // 403 outside home
+    expect((await req("GET", `/channels/${ops.id}/coordinator/messages?dir=${encodeURIComponent(tmp)}`)).status).toBe(403);
+    expect((await req("POST", `/channels/${ops.id}/coordinator/wake`, { dir: tmp })).status).toBe(403);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: tmp, model: "opus" })).status).toBe(403);
+
+    // 400 validation & 404 unknown channel
+    expect((await req("GET", `/channels/${ops.id}/coordinator/messages`)).status).toBe(400);
+    expect((await req("POST", `/channels/${ops.id}/coordinator/wake`, {})).status).toBe(400);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, {})).status).toBe(400);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "--bad" })).status).toBe(400);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "bad model!" })).status).toBe(400);
+    expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: 123 })).status).toBe(400);
+    expect((await req("GET", `/channels/ch_00000000/coordinator/messages?dir=${encodeURIComponent(coordProj)}`)).status).toBe(404);
+    expect((await req("POST", "/channels/ch_00000000/coordinator/wake", { dir: coordProj })).status).toBe(404);
+    expect((await req("PUT", "/channels/ch_00000000/coordinator/model", { dir: coordProj, model: "opus" })).status).toBe(404);
+
+    // Asleep coordinator with no transcript returns { name, running: false, messages: [] } without spawning
+    const beforeCount = zmxNames().length;
+    const asleepRes = await req("GET", `/channels/general/coordinator/messages?dir=${encodeURIComponent(coordProj)}`);
+    expect(asleepRes.status).toBe(200);
+    expect(await asleepRes.json()).toEqual({ name: genCoordName, running: false, messages: [] });
+    expect(zmxNames().length).toBe(beforeCount);
+
+    // With a transcript on disk, GET /messages reads it while asleep
+    const claudeDir = join(tmp, "claude");
+    const coordProjClaudeDir = join(claudeDir, "projects", projectFolderName(realDir(opsCoordDir)));
+    mkdirSync(coordProjClaudeDir, { recursive: true });
+    writeFileSync(
+      join(coordProjClaudeDir, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl"),
+      [
+        JSON.stringify({ type: "user", uuid: "cu1", timestamp: "2026-12-13T10:00:00.000Z", message: { role: "user", content: "status?" } }),
+        JSON.stringify({ type: "assistant", uuid: "ca1", timestamp: "2026-12-13T10:00:05.000Z", message: { role: "assistant", content: [{ type: "text", text: "All quiet." }] } }),
+      ].join("\n") + "\n",
+    );
+
+    const ev = await socket("/events");
+    try {
+      const initEv = await until(() => ev.messages.find((m) => m.type === "channels"), "initial channels event with coordinators");
+      expect(initEv).toHaveProperty("coordinators");
+
+      // PUT /model persists model, broadcasts channels with coordinators, and clears on "" / null
+      ev.messages.length = 0;
+      const setModelRes = await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "opus" });
+      expect(setModelRes.status).toBe(200);
+      expect(await setModelRes.json()).toEqual({ model: "opus" });
+      const evModel = await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.coordinators?.[opsCoordName]?.model === "opus"),
+        "channels broadcast with coordinator model",
+      );
+      expect(evModel.coordinators[opsCoordName]).toMatchObject({ workspace: coordProj, channelId: ops.id, model: "opus" });
+
+      const readWithModel = await req("GET", `/channels/${ops.id}/coordinator/messages?dir=${encodeURIComponent(coordProj)}`);
+      expect(readWithModel.status).toBe(200);
+      const readBody = (await readWithModel.json()) as { name: string; running: boolean; model?: string; messages: any[] };
+      expect(readBody.name).toBe(opsCoordName);
+      expect(readBody.running).toBe(false);
+      expect(readBody.model).toBe("opus");
+      expect(readBody.messages.map((m) => [m.role, m.text])).toEqual([
+        ["user", "status?"],
+        ["assistant", "All quiet."],
+      ]);
+
+      // Clear with "" then set again and clear with null
+      const clearEmpty = await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "" });
+      expect(clearEmpty.status).toBe(200);
+      expect(await clearEmpty.json()).toEqual({});
+      await until(
+        () => ev.messages.find((m) => m.type === "channels" && m.coordinators?.[opsCoordName] && m.coordinators[opsCoordName].model === undefined),
+        "channels broadcast after clearing model",
+      );
+
+      expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "sonnet" })).status).toBe(200);
+      expect(await (await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: null })).json()).toEqual({});
+      expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "opus" })).status).toBe(200);
+
+      // POST /wake starts coordinator, refreshes snapshot, broadcasts channels + sessions, second wake returns woke: false
+      ev.messages.length = 0;
+      const wakeRes = await req("POST", `/channels/${ops.id}/coordinator/wake`, { dir: coordProj });
+      expect(wakeRes.status).toBe(200);
+      expect(await wakeRes.json()).toEqual({ name: opsCoordName, woke: true, model: "opus" });
+      made.push(opsCoordName);
+
+      await until(
+        () => ev.messages.find((m) => m.type === "sessions" && m.sessions?.some((s: any) => s.name === opsCoordName)),
+        "sessions broadcast after coordinator wake",
+      );
+      expect(existsSync(join(tmp, "channel-snapshots.json"))).toBe(true);
+
+      const secondWake = await req("POST", `/channels/${ops.id}/coordinator/wake`, { dir: coordProj });
+      expect(secondWake.status).toBe(200);
+      expect(await secondWake.json()).toEqual({ name: opsCoordName, woke: false, model: "opus" });
+
+      const awakeMsgs = await (await req("GET", `/channels/${ops.id}/coordinator/messages?dir=${encodeURIComponent(coordProj)}`)).json();
+      expect(awakeMsgs.running).toBe(true);
+
+      // Model change stops an idle (state === "done") coordinator and publishes sessions update
+      mkdirSync(join(tmp, "status"), { recursive: true });
+      const statusFile = join(tmp, "status", `${opsCoordName}.json`);
+      writeFileSync(statusFile, JSON.stringify({ state: "done", at: Date.now() }));
+      await until(async () => {
+        const list = (await (await api("/sessions")).json()) as any[];
+        return list.find((s) => s.name === opsCoordName)?.state === "done";
+      }, "coordinator state=done");
+
+      ev.messages.length = 0;
+      expect((await req("PUT", `/channels/${ops.id}/coordinator/model`, { dir: coordProj, model: "haiku" })).status).toBe(200);
+      await until(
+        () => ev.messages.find((m) => m.type === "sessions" && !m.sessions?.some((s: any) => s.name === opsCoordName)),
+        "sessions broadcast after idle coordinator stopped for model change",
+      );
+      rmSync(statusFile, { force: true });
+
+      // Wake again before testing CLI + DELETE cleanup
+      const wakeAgain = await req("POST", `/channels/${ops.id}/coordinator/wake`, { dir: coordProj });
+      expect(wakeAgain.status).toBe(200);
+      expect(await wakeAgain.json()).toEqual({ name: opsCoordName, woke: true, model: "haiku" });
+
+      // CLI: blimpd start <dir> --channel <id> ... places session in that channel
+      const startedOps = await cli(["start", coordProj, "--channel", ops.id, "ops-task"]);
+      expect(startedOps.code).toBe(0);
+      const opsThreadName = startedOps.out.match(/^started (\S+) in /)![1];
+      made.push(opsThreadName);
+
+      const startedOther = await cli(["start", coordOther, "--channel", side.id, "other-task"]);
+      expect(startedOther.code).toBe(0);
+      const otherThreadName = startedOther.out.match(/^started (\S+) in /)![1];
+      made.push(otherThreadName);
+
+      expect((await cli(["start", coordProj, "--channel", "ch_00000000", "nope"])).code).toBe(1);
+      expect((await cli(["start", coordProj, "--channel"])).code).toBe(1);
+
+      // CLI: blimpd overview --dir --channel filters cleanly and never lists coordinator sessions
+      const ovScoped = await cli(["overview", "--dir", coordProj, "--channel", ops.id]);
+      expect(ovScoped.code).toBe(0);
+      expect(ovScoped.out).toContain(opsThreadName);
+      expect(ovScoped.out).not.toContain(otherThreadName);
+      expect(ovScoped.out).not.toContain(opsCoordName);
+
+      // DELETE /channels/:id kills running coordinator and deletes coordinators[coordName]
+      ev.messages.length = 0;
+      expect((await req("DELETE", `/channels/${ops.id}?dir=${encodeURIComponent(coordProj)}`)).status).toBe(204);
+      expect(zmxNames()).not.toContain(opsCoordName);
+      const afterDeleteAll = (await (await req("GET", "/channels")).json()) as any;
+      expect(afterDeleteAll.coordinators?.[opsCoordName]).toBeUndefined();
+      await until(
+        () => ev.messages.find((m) => m.type === "channels" && !m.coordinators?.[opsCoordName]),
+        "channels broadcast after coordinator channel delete",
+      );
+      await until(
+        () => ev.messages.find((m) => m.type === "sessions" && !m.sessions?.some((s: any) => s.name === opsCoordName)),
+        "sessions broadcast after coordinator channel delete",
+      );
+    } finally {
+      ev.ws.close();
+      zmx("kill", opsCoordName, "--force");
+    }
+  }, 30000);
+});
+
+describe("schedules", () => {
+  const schedProj = join(homeDir, "sched-proj");
+  const schedOther = join(homeDir, "sched-other");
+  const schedFile = join(schedProj, "note.txt");
+
+  const req = (method: string, path: string, body?: unknown, auth = true) =>
+    api(
+      path,
+      {
+        method,
+        ...(body !== undefined ? { body: typeof body === "string" ? body : JSON.stringify(body), headers: { "Content-Type": "application/json" } } : {}),
+      },
+      auth,
+    );
+
+  test("HTTP CRUD, harness validation, /schedules/:id/run + 409, /bot-posts, /events broadcasts, DELETE /channels cleanup, and CLI", async () => {
+    mkdirSync(schedProj, { recursive: true });
+    mkdirSync(schedOther, { recursive: true });
+    writeFileSync(schedFile, "hello\n");
+
+    const bugsRes = await req("POST", "/channels", { dir: schedProj, name: "bugs" });
+    expect(bugsRes.status).toBe(201);
+    const bugs = (await bugsRes.json()) as { id: string; name: string };
+    const otherChRes = await req("POST", "/channels", { dir: schedOther, name: "side" });
+    expect(otherChRes.status).toBe(201);
+    const side = (await otherChRes.json()) as { id: string; name: string };
+
+    // 401 without token
+    expect((await req("GET", "/schedules", undefined, false)).status).toBe(401);
+    expect((await req("POST", "/schedules", { dir: schedProj, name: "a", schedule: { kind: "every", minutes: 5 }, action: { kind: "shell", command: "echo hi" } }, false)).status).toBe(401);
+    expect((await req("PATCH", "/schedules/job_00000000", { enabled: false }, false)).status).toBe(401);
+    expect((await req("DELETE", "/schedules/job_00000000", undefined, false)).status).toBe(401);
+    expect((await req("POST", "/schedules/job_00000000/run", undefined, false)).status).toBe(401);
+    expect((await req("GET", "/bot-posts", undefined, false)).status).toBe(401);
+    expect((await req("POST", "/bot-posts/seen", { dir: schedProj }, false)).status).toBe(401);
+    expect((await req("DELETE", "/bot-posts/post_00000000", undefined, false)).status).toBe(401);
+
+    // 403 outside home
+    expect((await req("GET", `/schedules?dir=${encodeURIComponent(tmp)}`)).status).toBe(403);
+    expect((await req("POST", "/schedules", { dir: tmp, name: "a", schedule: { kind: "every", minutes: 5 }, action: { kind: "shell", command: "echo hi" } })).status).toBe(403);
+    expect((await req("GET", `/bot-posts?dir=${encodeURIComponent(tmp)}`)).status).toBe(403);
+    expect((await req("POST", "/bot-posts/seen", { dir: tmp })).status).toBe(403);
+
+    // 400/404 validation
+    expect((await req("POST", "/schedules", { dir: schedFile, name: "a", schedule: { kind: "every", minutes: 5 }, action: { kind: "shell", command: "echo hi" } })).status).toBe(400);
+    expect((await req("POST", "/schedules", { dir: schedProj, channelId: "ch_00000000", name: "a", schedule: { kind: "every", minutes: 5 }, action: { kind: "shell", command: "echo hi" } })).status).toBe(400);
+    expect((await req("POST", "/schedules", { dir: schedProj, channelId: side.id, name: "a", schedule: { kind: "every", minutes: 5 }, action: { kind: "shell", command: "echo hi" } })).status).toBe(400);
+
+    for (const badKind of ["shell", "run", "codex-login", "unknown-kind"]) {
+      const r = await req("POST", "/schedules", {
+        dir: schedProj,
+        name: "Bad prompt",
+        schedule: { kind: "every", minutes: 5 },
+        action: { kind: "prompt", prompt: "check", harnessKind: badKind, mode: "fresh", permission: "readonly" },
+      });
+      expect(r.status).toBe(400);
+    }
+
+    expect((await req("PATCH", "/schedules/job_00000000", { enabled: false })).status).toBe(404);
+    expect((await req("DELETE", "/schedules/job_00000000")).status).toBe(404);
+    expect((await req("POST", "/schedules/job_00000000/run")).status).toBe(404);
+    expect((await req("DELETE", "/bot-posts/post_00000000")).status).toBe(404);
+
+    for (const badLimit of ["0", "501", "1.5", "abc"]) {
+      expect((await req("GET", `/bot-posts?limit=${badLimit}`)).status).toBe(400);
+    }
+    expect((await req("GET", "/schedules?channelId=bad")).status).toBe(400);
+    expect((await req("GET", "/bot-posts?channelId=bad")).status).toBe(400);
+    for (const badSeen of [{}, { channelId: "general" }, { dir: schedProj, channelId: "bad" }, { ids: [] }, { ids: [""] }, { ids: [123] }]) {
+      expect((await req("POST", "/bot-posts/seen", badSeen)).status).toBe(400);
+    }
+
+    // Built-in non-shell kinds and Claude/Antigravity custom kinds in kinds.json are accepted on POST/PATCH /schedules;
+    // unsupported custom kinds (e.g. plain aider script) are rejected with 400
+    const kindsPath = join(tmp, "kinds.json");
+    writeFileSync(
+      kindsPath,
+      JSON.stringify({
+        kinds: [
+          { id: "custom-claude", label: "Custom Claude", command: ["claude-alt"], kind: "claude" },
+          { id: "custom-agy", label: "Custom AGY", command: ["agy"] },
+          { id: "aider", label: "Aider", command: ["aider"] },
+        ],
+      }),
+    );
+    const createdPromptIds: string[] = [];
+    try {
+      for (const harnessKind of ["claude", "claude-glm", "codex", "antigravity", "custom-claude", "custom-agy"]) {
+        const pr = await req("POST", "/schedules", {
+          dir: schedProj,
+          name: `Prompt ${harnessKind}`,
+          enabled: false,
+          schedule: { kind: "every", minutes: 60 },
+          action: { kind: "prompt", prompt: "Inspect status", harnessKind, mode: "fresh", permission: "readonly" },
+        });
+        expect(pr.status).toBe(201);
+        createdPromptIds.push(((await pr.json()) as { id: string }).id);
+      }
+      // Unsupported custom kind is rejected on POST and PATCH with 400
+      expect(
+        (
+          await req("POST", "/schedules", {
+            dir: schedProj,
+            name: "Unsupported custom prompt",
+            schedule: { kind: "every", minutes: 60 },
+            action: { kind: "prompt", prompt: "Inspect status", harnessKind: "aider", mode: "fresh", permission: "readonly" },
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await req("PATCH", `/schedules/${createdPromptIds[0]}`, {
+            action: { kind: "prompt", prompt: "Inspect", harnessKind: "aider", mode: "fresh", permission: "readonly" },
+          })
+        ).status,
+      ).toBe(400);
+      // PATCH rejects invalid harnessKind and unknown/cross-workspace channelId
+      expect(
+        (
+          await req("PATCH", `/schedules/${createdPromptIds[0]}`, {
+            action: { kind: "prompt", prompt: "Inspect", harnessKind: "shell", mode: "fresh", permission: "readonly" },
+          })
+        ).status,
+      ).toBe(400);
+      expect((await req("PATCH", `/schedules/${createdPromptIds[0]}`, { channelId: side.id })).status).toBe(400);
+      for (const id of createdPromptIds) {
+        expect((await req("DELETE", `/schedules/${id}`)).status).toBe(204);
+      }
+    } finally {
+      rmSync(kindsPath, { force: true });
+    }
+
+    // Connect /events and observe initial schedules + bot-posts messages
+    const ev = await socket("/events");
+    try {
+      const initScheds = await until(() => ev.messages.find((m) => m.type === "schedules"), "initial schedules event");
+      expect(initScheds).toMatchObject({ type: "schedules", schedules: expect.any(Array), runningIds: expect.any(Array) });
+      const initPosts = await until(() => ev.messages.find((m) => m.type === "bot-posts"), "initial bot-posts event");
+      expect(initPosts).toMatchObject({ type: "bot-posts", posts: expect.any(Array) });
+
+      // Create shell job in #bugs and verify broadcast
+      ev.messages.length = 0;
+      const createRes = await req("POST", "/schedules", {
+        dir: schedProj,
+        channelId: bugs.id,
+        name: "Echo check",
+        schedule: { kind: "every", minutes: 10 },
+        action: { kind: "shell", command: "sleep 0.25 && echo shell-green-ok" },
+      });
+      expect(createRes.status).toBe(201);
+      const job = (await createRes.json()) as { id: string; channelId: string; name: string };
+      expect(job.channelId).toBe(bugs.id);
+
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && m.schedules?.some((j: any) => j.id === job.id)),
+        "schedules broadcast after create",
+      );
+
+      // PATCH updates name and broadcasts
+      ev.messages.length = 0;
+      const patchRes = await req("PATCH", `/schedules/${job.id}`, { name: "Echo check v2" });
+      expect(patchRes.status).toBe(200);
+      expect(((await patchRes.json()) as { name: string }).name).toBe("Echo check v2");
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && m.schedules?.find((j: any) => j.id === job.id)?.name === "Echo check v2"),
+        "schedules broadcast after patch",
+      );
+
+      // POST /schedules/:id/run returns 202 immediately, returns 409 while running, and broadcasts running -> ok
+      ev.messages.length = 0;
+      const runRes = await req("POST", `/schedules/${job.id}/run`);
+      expect(runRes.status).toBe(202);
+      const runBody = (await runRes.json()) as { post: { id: string; status: string } };
+      expect(runBody.post.status).toBe("running");
+
+      expect((await req("POST", `/schedules/${job.id}/run`)).status).toBe(409);
+
+      const runningScoped = (await (await req("GET", `/schedules?dir=${encodeURIComponent(schedProj)}&channelId=${bugs.id}`)).json()) as { schedules: any[]; runningIds: string[] };
+      expect(runningScoped.schedules.map((j) => j.id)).toEqual([job.id]);
+      expect(runningScoped.runningIds).toEqual([job.id]);
+      const otherScoped = (await (await req("GET", `/schedules?dir=${encodeURIComponent(schedOther)}`)).json()) as { schedules: any[]; runningIds: string[] };
+      expect(otherScoped.runningIds).toEqual([]);
+
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && m.runningIds?.includes(job.id)),
+        "schedules broadcast with runningIds",
+      );
+      const okPostsEv = await until(
+        () =>
+          ev.messages.find(
+            (m) => m.type === "bot-posts" && m.posts?.find((p: any) => p.id === runBody.post.id)?.status === "ok",
+          ),
+        "bot-posts broadcast after green shell job finishes",
+        10000,
+      );
+      const okPost = okPostsEv.posts.find((p: any) => p.id === runBody.post.id);
+      expect(okPost.output).toContain("shell-green-ok");
+      expect(okPost.unread).toBeUndefined(); // quiet when green
+
+      await until(
+        () =>
+          ev.messages.find(
+            (m) =>
+              m.type === "schedules" &&
+              !m.runningIds?.includes(job.id) &&
+              m.schedules?.find((j: any) => j.id === job.id)?.lastStatus === "ok",
+          ),
+        "schedules broadcast after job finishes",
+      );
+
+      // Failing shell job creates unread error bot post
+      const failJobRes = await req("POST", "/schedules", {
+        dir: schedProj,
+        channelId: bugs.id,
+        name: "Failing check",
+        enabled: false,
+        schedule: { kind: "every", minutes: 30 },
+        action: { kind: "shell", command: "echo shell-boom && exit 2" },
+      });
+      expect(failJobRes.status).toBe(201);
+      const failJob = (await failJobRes.json()) as { id: string };
+
+      ev.messages.length = 0;
+      const failRunRes = await req("POST", `/schedules/${failJob.id}/run`);
+      expect(failRunRes.status).toBe(202);
+      const failPostId = ((await failRunRes.json()) as { post: { id: string } }).post.id;
+
+      const errPostsEv = await until(
+        () =>
+          ev.messages.find(
+            (m) => m.type === "bot-posts" && m.posts?.find((p: any) => p.id === failPostId)?.status === "error",
+          ),
+        "bot-posts broadcast after failing shell job",
+        10000,
+      );
+      const errPost = errPostsEv.posts.find((p: any) => p.id === failPostId);
+      expect(errPost.exitCode).toBe(2);
+      expect(errPost.unread).toBe(true);
+
+      // GET /bot-posts scoping and limit
+      const scopedPosts = (await (
+        await req("GET", `/bot-posts?dir=${encodeURIComponent(schedProj)}&channelId=${bugs.id}&limit=1`)
+      ).json()) as { posts: any[] };
+      expect(scopedPosts.posts).toHaveLength(1);
+      expect(scopedPosts.posts[0].id).toBe(failPostId);
+
+      // POST /bot-posts/seen marks unread post seen and broadcasts bot-posts
+      ev.messages.length = 0;
+      const seenRes = await req("POST", "/bot-posts/seen", { dir: schedProj, channelId: bugs.id });
+      expect(seenRes.status).toBe(200);
+      expect(await seenRes.json()).toEqual({ count: 1 });
+      await until(
+        () =>
+          ev.messages.find(
+            (m) => m.type === "bot-posts" && m.posts?.find((p: any) => p.id === failPostId)?.unread === undefined,
+          ),
+        "bot-posts broadcast after seen",
+      );
+      expect(await (await req("POST", "/bot-posts/seen", { ids: [failPostId] })).json()).toEqual({ count: 0 });
+
+      // DELETE /channels/:id deletes schedules in that channel and moves bot posts to #general
+      ev.messages.length = 0;
+      expect((await req("DELETE", `/channels/${bugs.id}?dir=${encodeURIComponent(schedProj)}`)).status).toBe(204);
+      await until(
+        () =>
+          ev.messages.find(
+            (m) =>
+              m.type === "schedules" &&
+              !m.schedules?.some((j: any) => j.id === job.id || j.id === failJob.id),
+          ),
+        "schedules broadcast after channel delete",
+      );
+      await until(
+        () =>
+          ev.messages.find(
+            (m) =>
+              m.type === "bot-posts" &&
+              m.posts?.find((p: any) => p.id === runBody.post.id)?.channelId === "general" &&
+              m.posts?.find((p: any) => p.id === failPostId)?.channelId === "general",
+          ),
+        "bot-posts moved to general after channel delete",
+      );
+
+      const remainingScheds = (await (await req("GET", `/schedules?dir=${encodeURIComponent(schedProj)}`)).json()) as { schedules: any[] };
+      expect(remainingScheds.schedules.some((j) => j.id === job.id || j.id === failJob.id)).toBe(false);
+
+      // DELETE /bot-posts/:id deletes post and broadcasts
+      ev.messages.length = 0;
+      expect((await req("DELETE", `/bot-posts/${failPostId}`)).status).toBe(204);
+      await until(
+        () => ev.messages.find((m) => m.type === "bot-posts" && !m.posts?.some((p: any) => p.id === failPostId)),
+        "bot-posts broadcast after delete",
+      );
+      expect((await req("DELETE", `/bot-posts/${runBody.post.id}`)).status).toBe(204);
+
+      // CLI integration: blimpd schedule add/list/pause/resume/run/delete with channel slug
+      const opsRes = await req("POST", "/channels", { dir: schedProj, name: "ops" });
+      expect(opsRes.status).toBe(201);
+      const ops = (await opsRes.json()) as { id: string };
+
+      const cliAdd = await cli([
+        "schedule",
+        "add",
+        "--dir",
+        schedProj,
+        "--channel",
+        "ops",
+        "--name",
+        "CLI job",
+        "--every",
+        "20",
+        "--command",
+        "echo cli-ok",
+      ]);
+      expect(cliAdd.code).toBe(0);
+      const cliJobId = cliAdd.out.match(/(job_[0-9a-f]{8})/)![1];
+
+      const cliList = await cli(["schedule", "list", "--dir", schedProj, "--channel", "ops"]);
+      expect(cliList.code).toBe(0);
+      expect(cliList.out).toContain(cliJobId);
+      expect(cliList.out).toContain("#ops");
+
+      expect((await cli(["schedule", "pause", cliJobId])).code).toBe(0);
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && m.schedules?.find((j: any) => j.id === cliJobId)?.enabled === false),
+        "schedules broadcast after cli pause",
+      );
+      expect((await cli(["schedule", "resume", cliJobId])).code).toBe(0);
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && m.schedules?.find((j: any) => j.id === cliJobId)?.enabled === true),
+        "schedules broadcast after cli resume",
+      );
+      expect((await cli(["schedule", "run", cliJobId])).code).toBe(0);
+      await until(
+        () => ev.messages.find((m) => m.type === "bot-posts" && m.posts?.some((p: any) => p.jobId === cliJobId && p.status === "ok")),
+        "cli job completion",
+        10000,
+      );
+      ev.messages.length = 0;
+      expect((await cli(["schedule", "delete", cliJobId])).code).toBe(0);
+      await until(
+        () => ev.messages.find((m) => m.type === "schedules" && !m.schedules?.some((j: any) => j.id === cliJobId)),
+        "schedules broadcast after cli delete",
+      );
+      expect((await req("DELETE", `/channels/${ops.id}?dir=${encodeURIComponent(schedProj)}`)).status).toBe(204);
+    } finally {
+      ev.ws.close();
+    }
   }, 30000);
 });

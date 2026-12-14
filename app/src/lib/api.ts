@@ -1,5 +1,6 @@
 // Typed client for blimpd (docs/DESIGN.md, "blimpd API"). One instance per connected server.
 
+import type { ChatMessage } from "./chat";
 import type { NowView, UsageView } from "./usage";
 
 export type SessionState = "working" | "waiting" | "done" | "unknown";
@@ -13,7 +14,7 @@ export type BrowserTab = { id: string; folder: string; url: string; title: strin
 
 // A way to start a session (GET /kinds): claude, claude-glm, codex, shell, or one from the
 // server's ~/.blimp/kinds.json. note: why it can't start, or Codex's sign-in.
-export type Kind = { id: string; label: string; available: boolean; note?: string };
+export type Kind = { id: string; label: string; available: boolean; harness?: Harness; note?: string };
 
 export type Harness = "claude" | "glm" | "codex" | "antigravity" | "shell" | "run" | "custom";
 export type Pill = { harness: Harness; text: string };
@@ -120,6 +121,7 @@ export type Session = {
   run?: Run; // a run session's command and the Claude session it's for (older blimpd: absent)
   work?: Work; // its checkout, branch and pull requests (older blimpd: absent)
   assistant?: true; // the assistant's own session (blimpd's assistant.ts; older blimpd: absent)
+  coordinator?: { workspace: string; channelId: string }; // on-demand channel coordinator (blimpd's coordinator.ts; older blimpd: absent)
   worker?: true; // started in its own worktree under the worker profile (older blimpd: absent)
   switch?: SwitchView; // in-chat model/tool switch status (blimpd's switcher.ts; older blimpd: absent)
   job?: AssistantJob; // a session the assistant started or messaged: why, and when (older blimpd, or none: absent)
@@ -127,6 +129,10 @@ export type Session = {
   siblingCount?: number; // other live sessions in the same git repo (blimpd's siblings.ts; older blimpd: absent)
   overlaps?: Overlap[]; // live file overlaps or branch merge conflicts with sibling sessions (older blimpd: absent)
   pings?: RelevancePing[]; // targeted semantic heads-ups from related sibling sessions (blimpd's pings.ts; older blimpd: absent)
+  workspaceDir?: string; // parent repo root for linked git worktrees (older blimpd: absent)
+  channelId?: string; // workspace channel id (older blimpd: absent)
+  pinned?: true; // pinned inside its channel (older blimpd: absent)
+  segmentIds?: string[]; // prior session IDs from in-chat model switches (older blimpd: absent)
 };
 
 // What a waiting Claude asks (blimpd's prompt.ts), and when the wait began (at, ms). kind: "permission", "question",
@@ -206,19 +212,93 @@ export type IntegrationInput =
 export type IntegrationTestResult = { ok: true; tools: number; names: string[] } | { ok: false; error: string };
 // Haiku's note on a Claude session's last turn: done, still going, or asking you something.
 export type Note = { status: "done" | "progress" | "question"; text: string; at: number };
+export type Channel = { id: string; name: string; createdAt: number };
+export type WorkspaceChannels = { channels: Channel[]; order?: string[] };
+export type ThreadBinding = { workspace: string; channelId: string; pinned?: true; pinnedAt?: number; updatedAt: number };
+export type CoordinatorMeta = { workspace: string; channelId: string; model?: string; updatedAt: number };
+export type CoordinatorMessages = { name: string; running: boolean; model?: string; messages: ChatMessage[] };
+export type ChannelsState = {
+  workspaces: Record<string, WorkspaceChannels>;
+  bindings: Record<string, ThreadBinding>;
+  coordinators?: Record<string, CoordinatorMeta>;
+};
+
+export type JobSchedule =
+  | { kind: "every"; minutes: number }
+  | { kind: "cron"; expr: string }
+  | { kind: "at"; at: number };
+
+export type JobAction =
+  | { kind: "shell"; command: string }
+  | {
+      kind: "prompt";
+      prompt: string;
+      harnessKind: string;
+      model?: string;
+      effort?: string;
+      mode: "fresh" | "reuse";
+      permission: "readonly" | "worker";
+    };
+
+export type JobStatus = "running" | "ok" | "attention" | "error";
+
+export type ScheduledJob = {
+  id: string;
+  workspace: string;
+  channelId: string;
+  name: string;
+  enabled: boolean;
+  schedule: JobSchedule;
+  action: JobAction;
+  threadSessionId?: string;
+  threadHarness?: Harness;
+  createdAt: number;
+  updatedAt: number;
+  lastRunAt?: number;
+  lastStatus?: JobStatus;
+  nextRunAt?: number;
+};
+
+export type BotPost = {
+  id: string;
+  workspace: string;
+  channelId: string;
+  jobId: string;
+  jobName: string;
+  actionKind: "shell" | "prompt";
+  status: JobStatus;
+  startedAt: number;
+  endedAt?: number;
+  summary: string;
+  command?: string;
+  output?: string;
+  exitCode?: number;
+  threadSessionId?: string;
+  threadHarness?: Harness;
+  unread?: true;
+  seenAt?: number;
+};
+
+export type SchedulesSnapshot = { schedules: ScheduledJob[]; runningIds: string[] };
+
 export type Conversation = {
   sessionId: string;
   title: string;
   updatedAt: number;
+  createdAt?: number;
+  replyCount?: number;
+  openingPrompt?: string;
   unread?: boolean;
   note?: Note;
   harness?: Harness;
   model?: string;
   pill?: Pill;
   marker?: Marker;
+  channelId?: string;
+  pinned?: true;
 };
 export type DirEntry = { name: string; kind: "file" | "dir"; size: number; mtime: number };
-export type DirListing = { path: string; entries: DirEntry[] };
+export type DirListing = { path: string; real?: string; entries: DirEntry[] };
 export type FileBody = { bytes: Uint8Array<ArrayBuffer>; mtime: number; contentType: string };
 
 // A page a session showed (lib/visuals.ts): its copy's id, its title, and the session, folder and file it came from.
@@ -280,7 +360,16 @@ export class Api {
     await this.req("/seen", { method: "POST", body: JSON.stringify({ sessionId }), headers: { "Content-Type": "application/json" } });
   }
 
-  createSession(body: { dir: string; name?: string; resume?: string; kind?: string }) {
+  createSession(body: {
+    dir: string;
+    name?: string;
+    resume?: string;
+    kind?: string;
+    model?: string;
+    effort?: string;
+    prompt?: string;
+    channelId?: string;
+  }) {
     return this.post<{ name: string }>("/sessions", body);
   }
 
@@ -406,6 +495,129 @@ export class Api {
 
   conversations(dir: string) {
     return this.json<Conversation[]>("/conversations", { query: { dir } });
+  }
+
+  pastMessages(dir: string, sessionId: string) {
+    return this.json<ChatMessage[]>(`/conversations/${encodeURIComponent(sessionId)}/messages`, { query: { dir } });
+  }
+
+  channels(dir?: string) {
+    return this.json<ChannelsState>("/channels", { query: dir !== undefined ? { dir } : undefined });
+  }
+
+  createChannel(dir: string, name: string) {
+    return this.post<Channel>("/channels", { dir, name });
+  }
+
+  renameChannel(id: string, dir: string, name: string) {
+    return this.json<Channel>(`/channels/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ dir, name }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  reorderChannels(dir: string, order: string[]) {
+    return this.json<{ channels: Channel[] }>("/channels/order", {
+      method: "PUT",
+      body: JSON.stringify({ dir, order }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  async deleteChannel(id: string, dir: string) {
+    await this.req(`/channels/${encodeURIComponent(id)}`, { method: "DELETE", query: { dir } });
+  }
+
+  coordinatorMessages(channelId: string, dir: string): Promise<CoordinatorMessages> {
+    return this.json<CoordinatorMessages>(`/channels/${encodeURIComponent(channelId)}/coordinator/messages`, {
+      query: { dir },
+    });
+  }
+
+  wakeCoordinator(channelId: string, dir: string): Promise<{ name: string; woke: boolean; model?: string }> {
+    return this.post<{ name: string; woke: boolean; model?: string }>(
+      `/channels/${encodeURIComponent(channelId)}/coordinator/wake`,
+      { dir },
+    );
+  }
+
+  setCoordinatorModel(channelId: string, dir: string, model: string | null): Promise<{ model?: string }> {
+    return this.json<{ model?: string }>(`/channels/${encodeURIComponent(channelId)}/coordinator/model`, {
+      method: "PUT",
+      body: JSON.stringify({ dir, model }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  moveThread(dir: string, key: string, channelId: string, sessionName?: string) {
+    return this.json<ThreadBinding>("/threads/channel", {
+      method: "PUT",
+      body: JSON.stringify({ dir, key, channelId, ...(sessionName ? { sessionName } : {}) }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  pinThread(dir: string, key: string, pinned: boolean, opts?: { channelId?: string; sessionName?: string }) {
+    return this.json<ThreadBinding>("/threads/pin", {
+      method: "PUT",
+      body: JSON.stringify({
+        dir,
+        key,
+        pinned,
+        ...(opts?.channelId ? { channelId: opts.channelId } : {}),
+        ...(opts?.sessionName ? { sessionName: opts.sessionName } : {}),
+      }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  schedules(dir?: string, channelId?: string): Promise<SchedulesSnapshot> {
+    return this.json<SchedulesSnapshot>("/schedules", { query: { dir, channelId } });
+  }
+
+  createSchedule(body: {
+    dir: string;
+    channelId: string;
+    name: string;
+    enabled?: boolean;
+    schedule: JobSchedule;
+    action: JobAction;
+  }): Promise<ScheduledJob> {
+    return this.post<ScheduledJob>("/schedules", body);
+  }
+
+  updateSchedule(
+    id: string,
+    patch: { name?: string; enabled?: boolean; channelId?: string; schedule?: JobSchedule; action?: JobAction },
+  ): Promise<ScheduledJob> {
+    return this.json<ScheduledJob>(`/schedules/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  async deleteSchedule(id: string): Promise<void> {
+    await this.req(`/schedules/${encodeURIComponent(id)}`, { method: "DELETE" });
+  }
+
+  runSchedule(id: string): Promise<{ post: BotPost }> {
+    return this.json<{ post: BotPost }>(`/schedules/${encodeURIComponent(id)}/run`, { method: "POST" });
+  }
+
+  botPosts(opts?: { dir?: string; channelId?: string; limit?: number }): Promise<{ posts: BotPost[] }> {
+    return this.json<{ posts: BotPost[] }>("/bot-posts", {
+      query: opts ? { dir: opts.dir, channelId: opts.channelId, limit: opts.limit } : undefined,
+    });
+  }
+
+  markBotPostsSeen(body: { dir?: string; channelId?: string; ids?: string[] }): Promise<{ count: number }> {
+    return this.post<{ count: number }>("/bot-posts/seen", body);
+  }
+
+  async deleteBotPost(id: string): Promise<void> {
+    await this.req(`/bot-posts/${encodeURIComponent(id)}`, { method: "DELETE" });
   }
 
   async setMarker(key: string, marker: Marker) {

@@ -166,13 +166,264 @@ struct API {
         try await decode(call("POST", "/integrations/\(Self.encodeSegment(id))/test", encodedPath: true, timeout: 20))
     }
 
-    /// Starts a session in `dir` (with `kind` if given, resuming a conversation if given, with `prompt` as
-    /// Claude's first message if given); returns the new session's name.
-    func start(dir: String, kind: String? = nil, resume: String? = nil, prompt: String? = nil) async throws -> String {
-        struct Body: Encodable { let dir: String; let kind: String?; let resume: String?; let prompt: String? }
-        let body = try JSONEncoder().encode(Body(dir: dir, kind: kind, resume: resume, prompt: prompt))
+    /// Starts a session in `dir` (with `kind`, `resume`, `prompt`, `channelId`, `model`, and `effort` if given);
+    /// returns the new session's name.
+    func start(
+        dir: String,
+        kind: String? = nil,
+        resume: String? = nil,
+        prompt: String? = nil,
+        channelId: String? = nil,
+        model: String? = nil,
+        effort: String? = nil
+    ) async throws -> String {
+        struct Body: Encodable {
+            let dir: String
+            let kind: String?
+            let resume: String?
+            let prompt: String?
+            let channelId: String?
+            let model: String?
+            let effort: String?
+        }
+        let body = try JSONEncoder().encode(Body(
+            dir: dir,
+            kind: kind,
+            resume: resume,
+            prompt: prompt,
+            channelId: channelId,
+            model: model,
+            effort: effort
+        ))
         let started: Started = try await decode(call("POST", "/sessions", body: body))
         return started.name
+    }
+
+    /// Workspace channels, thread bindings, and coordinator metadata (GET /channels).
+    func channels(dir: String? = nil) async throws -> ChannelsState {
+        let query = dir.map { [URLQueryItem(name: "dir", value: $0)] } ?? []
+        return try await decode(call("GET", "/channels", query: query))
+    }
+
+    /// Creates a custom channel in `dir` (POST /channels).
+    func createChannel(dir: String, name: String) async throws -> Channel {
+        struct Body: Encodable { let dir: String; let name: String }
+        let body = try JSONEncoder().encode(Body(dir: dir, name: name))
+        return try await decode(call("POST", "/channels", body: body))
+    }
+
+    /// Renames a custom channel in `dir` (PATCH /channels/<enc>).
+    func renameChannel(id: String, dir: String, name: String) async throws -> Channel {
+        struct Body: Encodable { let dir: String; let name: String }
+        let body = try JSONEncoder().encode(Body(dir: dir, name: name))
+        return try await decode(call("PATCH", "/channels/\(Self.encodeSegment(id))", encodedPath: true, body: body))
+    }
+
+    /// Deletes a custom channel in `dir` (DELETE /channels/<enc>?dir=...).
+    func deleteChannel(id: String, dir: String) async throws {
+        _ = try await call(
+            "DELETE",
+            "/channels/\(Self.encodeSegment(id))",
+            encodedPath: true,
+            query: [URLQueryItem(name: "dir", value: dir)]
+        )
+    }
+
+    /// Assigns a live or archived thread to a channel (PUT /threads/channel).
+    @discardableResult
+    func bindThread(dir: String, key: String, channelId: String, sessionName: String? = nil) async throws -> ThreadBinding {
+        struct Body: Encodable {
+            let dir: String
+            let key: String
+            let channelId: String
+            let sessionName: String?
+        }
+        let body = try JSONEncoder().encode(Body(dir: dir, key: key, channelId: channelId, sessionName: sessionName))
+        return try await decode(call("PUT", "/threads/channel", body: body))
+    }
+
+    /// Pins or unpins a thread inside its channel (PUT /threads/pin).
+    @discardableResult
+    func pinThread(
+        dir: String,
+        key: String,
+        pinned: Bool,
+        channelId: String? = nil,
+        sessionName: String? = nil
+    ) async throws -> ThreadBinding {
+        struct Body: Encodable {
+            let dir: String
+            let key: String
+            let pinned: Bool
+            let channelId: String?
+            let sessionName: String?
+        }
+        let body = try JSONEncoder().encode(Body(
+            dir: dir,
+            key: key,
+            pinned: pinned,
+            channelId: channelId,
+            sessionName: sessionName
+        ))
+        return try await decode(call("PUT", "/threads/pin", body: body))
+    }
+
+    /// Reads a channel coordinator's history without waking it (GET /channels/<enc>/coordinator/messages?dir=...).
+    func coordinatorMessages(channelId: String, dir: String, limit: Int? = nil) async throws -> CoordinatorMessagesResponse {
+        var query = [URLQueryItem(name: "dir", value: dir)]
+        if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
+        return try await decode(call(
+            "GET",
+            "/channels/\(Self.encodeSegment(channelId))/coordinator/messages",
+            encodedPath: true,
+            query: query
+        ))
+    }
+
+    /// Wakes a channel coordinator on demand (POST /channels/<enc>/coordinator/wake).
+    @discardableResult
+    func wakeCoordinator(channelId: String, dir: String) async throws -> CoordinatorWakeResponse {
+        struct Body: Encodable { let dir: String }
+        let body = try JSONEncoder().encode(Body(dir: dir))
+        return try await decode(call(
+            "POST",
+            "/channels/\(Self.encodeSegment(channelId))/coordinator/wake",
+            encodedPath: true,
+            body: body
+        ))
+    }
+
+    /// Sets or resets (when `model == nil`, encoded as explicit JSON `null`) a channel coordinator's model (PUT /channels/<enc>/coordinator/model).
+    @discardableResult
+    func setCoordinatorModel(channelId: String, dir: String, model: String?) async throws -> CoordinatorModelResponse {
+        struct Body: Encodable {
+            let dir: String
+            let model: String?
+
+            private enum CodingKeys: String, CodingKey { case dir, model }
+
+            func encode(to encoder: Encoder) throws {
+                var c = encoder.container(keyedBy: CodingKeys.self)
+                try c.encode(dir, forKey: .dir)
+                if let model {
+                    try c.encode(model, forKey: .model)
+                } else {
+                    try c.encodeNil(forKey: .model)
+                }
+            }
+        }
+        let body = try JSONEncoder().encode(Body(dir: dir, model: model))
+        return try await decode(call(
+            "PUT",
+            "/channels/\(Self.encodeSegment(channelId))/coordinator/model",
+            encodedPath: true,
+            body: body
+        ))
+    }
+
+    /// Scheduled jobs and currently running job ids (GET /schedules).
+    func schedules(dir: String? = nil, channelId: String? = nil) async throws -> SchedulesSnapshot {
+        var query: [URLQueryItem] = []
+        if let dir { query.append(URLQueryItem(name: "dir", value: dir)) }
+        if let channelId { query.append(URLQueryItem(name: "channelId", value: channelId)) }
+        return try await decode(call("GET", "/schedules", query: query))
+    }
+
+    /// Creates a scheduled job in a workspace channel (POST /schedules).
+    func createSchedule(
+        dir: String,
+        channelId: String,
+        name: String,
+        enabled: Bool,
+        schedule: JobSchedule,
+        action: JobAction
+    ) async throws -> ScheduledJob {
+        struct Body: Encodable {
+            let dir: String
+            let channelId: String
+            let name: String
+            let enabled: Bool
+            let schedule: JobSchedule
+            let action: JobAction
+        }
+        let body = try JSONEncoder().encode(Body(
+            dir: dir,
+            channelId: channelId,
+            name: name,
+            enabled: enabled,
+            schedule: schedule,
+            action: action
+        ))
+        return try await decode(call("POST", "/schedules", body: body))
+    }
+
+    /// Updates fields on a scheduled job (PATCH /schedules/<enc>).
+    func updateSchedule(
+        id: String,
+        name: String? = nil,
+        enabled: Bool? = nil,
+        channelId: String? = nil,
+        schedule: JobSchedule? = nil,
+        action: JobAction? = nil
+    ) async throws -> ScheduledJob {
+        struct Body: Encodable {
+            let name: String?
+            let enabled: Bool?
+            let channelId: String?
+            let schedule: JobSchedule?
+            let action: JobAction?
+        }
+        let body = try JSONEncoder().encode(Body(
+            name: name,
+            enabled: enabled,
+            channelId: channelId,
+            schedule: schedule,
+            action: action
+        ))
+        return try await decode(call("PATCH", "/schedules/\(Self.encodeSegment(id))", encodedPath: true, body: body))
+    }
+
+    /// Deletes a scheduled job (DELETE /schedules/<enc>).
+    func deleteSchedule(id: String) async throws {
+        _ = try await call("DELETE", "/schedules/\(Self.encodeSegment(id))", encodedPath: true)
+    }
+
+    /// Triggers a scheduled job immediately and returns its initial bot post (POST /schedules/<enc>/run).
+    @discardableResult
+    func runSchedule(id: String) async throws -> BotPost {
+        struct Response: Decodable { let post: BotPost }
+        let response: Response = try await decode(call("POST", "/schedules/\(Self.encodeSegment(id))/run", encodedPath: true))
+        return response.post
+    }
+
+    /// Lists scheduled bot posts, optionally filtered by workspace, channel, and limit (GET /bot-posts).
+    func botPosts(dir: String? = nil, channelId: String? = nil, limit: Int? = nil) async throws -> [BotPost] {
+        struct Response: Decodable { let posts: [BotPost] }
+        var query: [URLQueryItem] = []
+        if let dir { query.append(URLQueryItem(name: "dir", value: dir)) }
+        if let channelId { query.append(URLQueryItem(name: "channelId", value: channelId)) }
+        if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
+        let response: Response = try await decode(call("GET", "/bot-posts", query: query))
+        return response.posts
+    }
+
+    /// Marks bot posts seen by workspace/channel or explicit ids (POST /bot-posts/seen).
+    @discardableResult
+    func markBotPostsSeen(dir: String? = nil, channelId: String? = nil, ids: [String]? = nil) async throws -> Int {
+        struct Body: Encodable {
+            let dir: String?
+            let channelId: String?
+            let ids: [String]?
+        }
+        struct Response: Decodable { let count: Int }
+        let body = try JSONEncoder().encode(Body(dir: dir, channelId: channelId, ids: ids))
+        let response: Response = try await decode(call("POST", "/bot-posts/seen", body: body))
+        return response.count
+    }
+
+    /// Deletes a bot post (DELETE /bot-posts/<enc>).
+    func deleteBotPost(id: String) async throws {
+        _ = try await call("DELETE", "/bot-posts/\(Self.encodeSegment(id))", encodedPath: true)
     }
 
     /// Sets a manual color dot or icon marker on a session or past conversation (PUT /markers/<key>).
@@ -397,7 +648,9 @@ struct API {
         if http.statusCode == 401 { throw APIError.unauthorized }
         if http.statusCode == 404 {
             struct Failure: Decodable { let error: String }
-            if let f = try? JSONDecoder().decode(Failure.self, from: data), f.error != "not found" {
+            if let f = try? JSONDecoder().decode(Failure.self, from: data),
+               !f.error.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               f.error != "not found" {
                 throw APIError.server(f.error)
             }
             throw APIError.notFound

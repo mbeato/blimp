@@ -34,7 +34,7 @@ export function PromptCard(props: {
   onAnswer: (a: Answer) => void;
   onDismiss: (at: number) => void;
   onDeny: (at: number, text: string) => void;
-  onTerminal: () => void;
+  onTerminal?: () => void;
 }) {
   const p = props.prompt;
   const at = p.at ?? 0;
@@ -185,14 +185,18 @@ export function PromptCard(props: {
   if (p.kind === "other" || !p.answerable)
     return (
       <div className={root} data-at={at}>
-        <div className="prompt-head">This needs the terminal.</div>
+        <div className="prompt-head">
+          {props.onTerminal ? "This needs the terminal." : "This prompt can't be answered from channel chat."}
+        </div>
         {/* What it waits for, when blimpd says (an Antigravity session's note: ChatView's chatPrompt). */}
         {p.summary && <div className="prompt-sub">{p.summary}</div>}
-        <div className="prompt-foot">
-          <button className="prompt-btn primary" onClick={props.onTerminal}>
-            Open terminal
-          </button>
-        </div>
+        {props.onTerminal && (
+          <div className="prompt-foot">
+            <button className="prompt-btn primary" onClick={props.onTerminal}>
+              Open terminal
+            </button>
+          </div>
+        )}
       </div>
     );
 

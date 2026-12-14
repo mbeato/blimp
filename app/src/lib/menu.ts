@@ -116,6 +116,7 @@ export function menuSpec(s: MenuState): MenuItem[] {
       cmd("toggle-browsers"),
       sep,
       cmd("toggle-view"),
+      cmd("back-to-channel"),
       sep,
       cmd("palette"),
       sep,

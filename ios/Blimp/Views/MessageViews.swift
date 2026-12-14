@@ -337,15 +337,19 @@ private struct TapOnlyButtonStyle: PrimitiveButtonStyle {
 struct UserBubble: View {
     let text: String
     var at: Double = 0
+    @Environment(\.sessionLinks) private var sessionLinks
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 2) {
             HStack {
                 Spacer(minLength: 48)
-                Text(text)
+                (sessionLinks.isEmpty
+                    ? Text(text)
+                    : Text(Inline.plainWithSessions(text, sessions: sessionLinks, onInvertedBubble: true)))
                     .accessibilityIdentifier("message.user")
                     .textSelection(.enabled)
                     .foregroundStyle(Color(.systemBackground))
+                    .tint(Color(.systemBackground))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
                     .background(Color.primary, in: RoundedRectangle(cornerRadius: 18))
@@ -680,35 +684,102 @@ enum Inline {
         var out = AttributedString()
         for run in a.runs {
             let slice = a[run.range]
-            if run.inlinePresentationIntent?.contains(.code) == true || run.link != nil {
+            if run.link != nil {
                 out.append(slice)
                 continue
             }
             let runText = String(slice.characters)
-            let matches = SessionLinks.find(in: runText, names: names)
-            if matches.isEmpty {
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                if let exact = SessionLinks.exact(in: runText, names: names),
+                   exact.hadCaret || SessionLinks.hasTrailingStandaloneCaret(in: String(out.characters)) {
+                    if !exact.hadCaret {
+                        let start = out.characters.index(before: out.endIndex)
+                        out.removeSubrange(start..<out.endIndex)
+                    }
+                    var attrs = run.attributes
+                    if var intent = attrs.inlinePresentationIntent {
+                        intent.remove(.code)
+                        attrs.inlinePresentationIntent = intent.isEmpty ? nil : intent
+                    }
+                    out.append(sessionChip(name: exact.name, sessions: sessions, attributes: attrs))
+                    continue
+                }
                 out.append(slice)
                 continue
             }
-            let baseAttrs = run.attributes
-            var cursor = runText.startIndex
-            for match in matches {
-                if cursor < match.range.lowerBound {
-                    out.append(AttributedString(String(runText[cursor..<match.range.lowerBound]), attributes: baseAttrs))
-                }
-                let label = sessions[match.name] ?? match.name
-                var chip = AttributedString(label, attributes: baseAttrs)
-                chip.link = SessionLinks.url(for: match.name)
-                chip.foregroundColor = .accentColor
-                chip.backgroundColor = Color.accentColor.opacity(0.12)
-                out.append(chip)
-                cursor = match.range.upperBound
-            }
-            if cursor < runText.endIndex {
-                out.append(AttributedString(String(runText[cursor..<runText.endIndex]), attributes: baseAttrs))
-            }
+            out.append(replacingSessionMatches(
+                in: runText,
+                names: names,
+                sessions: sessions,
+                baseAttributes: run.attributes
+            ))
         }
         return out
+    }
+
+    static func plainWithSessions(
+        _ text: String,
+        sessions: [String: String],
+        onInvertedBubble: Bool = false
+    ) -> AttributedString {
+        guard !sessions.isEmpty, !text.isEmpty else { return AttributedString(text) }
+        return replacingSessionMatches(
+            in: text,
+            names: Array(sessions.keys),
+            sessions: sessions,
+            onInvertedBubble: onInvertedBubble
+        )
+    }
+
+    private static func replacingSessionMatches(
+        in text: String,
+        names: [String],
+        sessions: [String: String],
+        baseAttributes: AttributeContainer = AttributeContainer(),
+        onInvertedBubble: Bool = false
+    ) -> AttributedString {
+        let matches = SessionLinks.find(in: text, names: names)
+        guard !matches.isEmpty else {
+            return AttributedString(text, attributes: baseAttributes)
+        }
+        var out = AttributedString()
+        var cursor = text.startIndex
+        for match in matches {
+            if cursor < match.range.lowerBound {
+                out.append(AttributedString(String(text[cursor..<match.range.lowerBound]), attributes: baseAttributes))
+            }
+            out.append(sessionChip(
+                name: match.name,
+                sessions: sessions,
+                attributes: baseAttributes,
+                onInvertedBubble: onInvertedBubble
+            ))
+            cursor = match.range.upperBound
+        }
+        if cursor < text.endIndex {
+            out.append(AttributedString(String(text[cursor..<text.endIndex]), attributes: baseAttributes))
+        }
+        return out
+    }
+
+    private static func sessionChip(
+        name: String,
+        sessions: [String: String],
+        attributes: AttributeContainer,
+        onInvertedBubble: Bool = false
+    ) -> AttributedString {
+        let label = sessions[name] ?? name
+        var chip = AttributedString(label, attributes: attributes)
+        chip.link = SessionLinks.url(for: name)
+        if onInvertedBubble {
+            chip.foregroundColor = Color(.systemBackground)
+            chip.backgroundColor = Color(.systemBackground).opacity(0.18)
+            chip.underlineStyle = Text.LineStyle.single
+        } else {
+            chip.foregroundColor = .accentColor
+            chip.backgroundColor = Color.accentColor.opacity(0.12)
+        }
+        return chip
     }
 
     /// Plain text extracted from Markdown blocks for clipboard Copy (keeps code blocks verbatim).

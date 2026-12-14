@@ -171,8 +171,10 @@ export function Workbench(props: {
   // The browser tabs' order, once dragged (their ids); onPageOrder: dragged into a new one.
   pageOrder?: string[];
   onPageOrder: (ids: string[]) => void;
+  sidebar?: ReactNode;
+  center?: ReactNode;
   welcome?: ReactNode;
-  terminal: ReactNode;
+  terminal?: ReactNode;
   opener: { current: Opener };
   onDrop: { current: FileDrop };
   pages: { current: PageOpener };
@@ -212,6 +214,7 @@ export function Workbench(props: {
   const [closing, setClosing] = useState<string | null>(null);
   const [quick, setQuick] = useState(false);
   const [treeWidth, setTreeWidth] = useState(240);
+  const [editorWidth, setEditorWidth] = useState(460);
   const [editorShare, setEditorShare] = useState(0.6);
   // The folder new files and folders go in: the last folder clicked, or the clicked file's folder.
   const [target, setTarget] = useState(root);
@@ -223,6 +226,9 @@ export function Workbench(props: {
   // A tree row being dragged: its name, drawn at the pointer.
   const [rowDrag, setRowDrag] = useState<{ name: string; x: number; y: number } | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  const treeEl = useRef<HTMLElement>(null);
+  const centerEl = useRef<HTMLDivElement>(null);
+  const panelEl = useRef<HTMLDivElement>(null);
   const right = useRef<HTMLDivElement>(null);
   const editorBox = useRef<HTMLDivElement>(null);
   const strip = useRef<HTMLDivElement>(null);
@@ -688,7 +694,10 @@ export function Workbench(props: {
     if (v.dir !== root) return;
     const key = visualTab(v.source);
     visuals.set(key, v);
-    if (!editor.current?.hasTextFocus()) setActive(key);
+    if (!editor.current?.hasTextFocus()) {
+      if (!props.showEditor) props.onShowEditor();
+      setActive(key);
+    }
     rerender();
   };
   useEffect(() => link.onVisual((v) => showVisual.current(v)), [link]);
@@ -731,8 +740,8 @@ export function Workbench(props: {
   // ---- paths, rename, delete, move ----
 
   const copy = (text: string) => void navigator.clipboard.writeText(text).catch(() => {});
-  // The session in the focused split, while the terminal shows.
-  const onScreen = () => (props.showTerm ? props.pane.current.onScreen() : null);
+  // The session in the focused split, while the terminal (or workspace center) shows.
+  const onScreen = () => (props.center || props.showTerm ? props.pane.current.onScreen() : null);
   // Typed into a session as a paste, with no Enter (quoted if a shell would split it), and a space
   // after it for what comes next.
   const sendPath = (name: string, path: string) => void props.pane.current.send(name, shellQuote(path) + " ");
@@ -1276,61 +1285,64 @@ export function Workbench(props: {
   const showTerm = props.showTerm;
   // File tabs, galleries, visuals and browser tabs shown.
   const tabCount = docs.size + galleries.size + visuals.size + shownPages.size;
-  // With the terminal hidden and no file open, the editor area shows how to open one.
-  const showEditor = props.showEditor && (tabCount > 0 || !!props.welcome || !showTerm);
+  // With the terminal hidden in classic mode and no file open, the editor area shows how to open one.
+  const showEditor = props.showEditor && (tabCount > 0 || !!props.welcome || (!props.center && !showTerm));
   const treeOpen = props.showFiles;
+  const rightOpen = treeOpen || showEditor;
+  const panelWidth = showEditor ? (treeOpen ? editorWidth + treeWidth + 1 : editorWidth) : treeWidth;
 
-  return (
-    <div className="wb" ref={box} hidden={!props.front}>
-      <aside className="wb-tree" hidden={!treeOpen} style={{ width: treeWidth }}>
-        <div className="pane-head">
-          <span className="pane-title" title={root}>Files</span>
-          <button className="icon-button small" title="New file" aria-label="New file" onClick={() => startCreate("file")}>
-            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
-              <path d="M4 1.5h5l3 3v10H4z M9 1.5v3h3" fill="none" stroke="currentColor" />
-              <path d="M8 7.5v5M5.5 10h5" stroke="currentColor" />
-            </svg>
-          </button>
-          <button className="icon-button small" title="New folder" aria-label="New folder" onClick={() => startCreate("dir")}>
-            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
-              <path d="M1.5 3.5h5l1.5 1.5h6.5v8.5h-13z" fill="none" stroke="currentColor" />
-              <path d="M8 7v5M5.5 9.5h5" stroke="currentColor" />
-            </svg>
-          </button>
-          <button
-            className="icon-button small"
-            title="Collapse folders"
-            aria-label="Collapse folders"
-            onClick={() => {
-              expanded.current = new Set([root]);
-              setTarget(root);
-              rerender();
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
-              <path d="M4.5 5.5l3.5-3 3.5 3M4.5 10.5l3.5 3 3.5-3" fill="none" stroke="currentColor" />
-            </svg>
-          </button>
-        </div>
-        <div
-          className="tree"
-          role="tree"
-          data-path={root}
-          data-kind="dir"
-          onClick={(e) => e.target === e.currentTarget && setTarget(root)}
-          onContextMenu={(e) => {
-            if (e.target !== e.currentTarget) return;
-            e.preventDefault();
-            setMenu({ x: e.clientX, y: e.clientY, path: root, kind: "dir", on: "tree" });
+  const treeBlock = (
+    <aside className="wb-tree" ref={treeEl} hidden={!treeOpen} style={{ width: treeWidth }}>
+      <div className="pane-head">
+        <span className="pane-title" title={root}>Files</span>
+        <button className="icon-button small" title="New file" aria-label="New file" onClick={() => startCreate("file")}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+            <path d="M4 1.5h5l3 3v10H4z M9 1.5v3h3" fill="none" stroke="currentColor" />
+            <path d="M8 7.5v5M5.5 10h5" stroke="currentColor" />
+          </svg>
+        </button>
+        <button className="icon-button small" title="New folder" aria-label="New folder" onClick={() => startCreate("dir")}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+            <path d="M1.5 3.5h5l1.5 1.5h6.5v8.5h-13z" fill="none" stroke="currentColor" />
+            <path d="M8 7v5M5.5 9.5h5" stroke="currentColor" />
+          </svg>
+        </button>
+        <button
+          className="icon-button small"
+          title="Collapse folders"
+          aria-label="Collapse folders"
+          onClick={() => {
+            expanded.current = new Set([root]);
+            setTarget(root);
+            rerender();
           }}
-          onKeyDown={onTreeKey}
         >
-          {rootError ? <p className="view-note error">{rootError}</p> : renderDir(root, 0)}
-        </div>
-      </aside>
-      {treeOpen && <Splitter label="Resize files" onDrag={(x) => setTreeWidth(clamp(x - box.current!.getBoundingClientRect().left, 160, 520))} />}
-      <div className="wb-right" ref={right}>
-        <div className="wb-editor" hidden={!showEditor} style={showTerm ? { height: `${editorShare * 100}%` } : { flex: 1 }}>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
+            <path d="M4.5 5.5l3.5-3 3.5 3M4.5 10.5l3.5 3 3.5-3" fill="none" stroke="currentColor" />
+          </svg>
+        </button>
+      </div>
+      <div
+        className="tree"
+        role="tree"
+        data-path={root}
+        data-kind="dir"
+        onClick={(e) => e.target === e.currentTarget && setTarget(root)}
+        onContextMenu={(e) => {
+          if (e.target !== e.currentTarget) return;
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY, path: root, kind: "dir", on: "tree" });
+        }}
+        onKeyDown={onTreeKey}
+      >
+        {rootError ? <p className="view-note error">{rootError}</p> : renderDir(root, 0)}
+      </div>
+    </aside>
+  );
+
+  const editorBlock = (
+    <div className="wb-right" ref={right} hidden={!!props.center && !showEditor}>
+      <div className="wb-editor" hidden={!showEditor} style={props.center || !showTerm ? { flex: 1 } : { height: `${editorShare * 100}%` }}>
           {tabCount > 0 && (
             <div className="ftabs-bar">
               <div className="ftabs" role="tablist" ref={strip}>
@@ -1559,7 +1571,7 @@ export function Workbench(props: {
             </div>
           </div>
         </div>
-        {showEditor && showTerm && (
+        {!props.center && showEditor && showTerm && (
           <Splitter
             axis="y"
             label="Resize terminal"
@@ -1570,10 +1582,74 @@ export function Workbench(props: {
             }}
           />
         )}
-        <div className="wb-term" hidden={!showTerm}>
-          {props.terminal}
-        </div>
+        {!props.center && (
+          <div className="wb-term" hidden={!showTerm}>
+            {props.terminal}
+          </div>
+        )}
       </div>
+  );
+
+  return (
+    <div className={"wb" + (props.center ? " wb-channels" : "")} ref={box} hidden={!props.front}>
+      {props.sidebar}
+      {props.center ? (
+        <>
+          <div className="wb-center" ref={centerEl}>{props.center}</div>
+          {rightOpen && (
+            <Splitter
+              axis="x"
+              label={showEditor ? "Resize workbench" : "Resize files"}
+              onDrag={(x) => {
+                const r = panelEl.current?.getBoundingClientRect();
+                if (!r) return;
+                const w = r.right - x;
+                const wbRect = box.current?.getBoundingClientRect();
+                const centerRect = centerEl.current?.getBoundingClientRect();
+                const wbW = wbRect?.width ?? 1000;
+                const sidebarW = centerRect && wbRect ? Math.max(0, centerRect.left - wbRect.left) : 0;
+                const dockW = centerEl.current?.querySelector<HTMLElement>(".desk-dock")?.getBoundingClientRect().width ?? 0;
+                const centerFloor = dockW + 320;
+                if (showEditor) {
+                  const maxEd = Math.max(260, wbW - sidebarW - (treeOpen ? treeWidth + 1 : 0) - centerFloor - 1);
+                  setEditorWidth(clamp(w - (treeOpen ? treeWidth + 1 : 0), 260, maxEd));
+                } else {
+                  const maxTree = Math.max(160, Math.min(520, wbW - sidebarW - centerFloor - 1));
+                  setTreeWidth(clamp(w, 160, maxTree));
+                }
+              }}
+            />
+          )}
+          <div className="wb-right-panel" ref={panelEl} hidden={!rightOpen} style={{ width: panelWidth }}>
+            {editorBlock}
+            {treeOpen && showEditor && (
+              <Splitter
+                axis="x"
+                label="Resize files"
+                onDrag={(x) => {
+                  const r = panelEl.current?.getBoundingClientRect();
+                  if (!r) return;
+                  setTreeWidth(clamp(r.right - x, 160, 520));
+                }}
+              />
+            )}
+            {treeBlock}
+          </div>
+        </>
+      ) : (
+        <>
+          {treeBlock}
+          {treeOpen && (
+            <Splitter
+              label="Resize files"
+              onDrag={(x) =>
+                setTreeWidth(clamp(x - (treeEl.current?.getBoundingClientRect().left ?? box.current!.getBoundingClientRect().left), 160, 520))
+              }
+            />
+          )}
+          {editorBlock}
+        </>
+      )}
       {menu && (
         <>
           <div

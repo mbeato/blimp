@@ -35,6 +35,8 @@ struct RowMenu: ViewModifier {
     let actions: RowActions
     /// Opens a session: the one Resume started.
     let onOpen: (String) -> Void
+    var onTogglePin: ((DrawerRow.Item) -> Void)? = nil
+    var onMoveChannel: ((DrawerRow.Item) -> Void)? = nil
     @Environment(Store.self) private var store
 
     func body(content: Content) -> some View {
@@ -48,11 +50,25 @@ struct RowMenu: ViewModifier {
         case .running(let s):
             if s.state == .working && s.isChatCapable { stop(s) }
             if s.unread == true, let id = s.sessionId { markRead(id) }
+            if canManageChannel {
+                pinSwipe
+                if let onMoveChannel {
+                    Button("Move", systemImage: "arrow.right.square") { onMoveChannel(item) }
+                        .tint(.indigo)
+                }
+            }
             Button("End", systemImage: "xmark.circle") { actions.pendingEnd = s }
                 .tint(.gray)
         case .past(let c):
             resume(c)
             if c.unread == true { markRead(c.sessionId) }
+            if canManageChannel {
+                pinSwipe
+                if let onMoveChannel {
+                    Button("Move", systemImage: "arrow.right.square") { onMoveChannel(item) }
+                        .tint(.indigo)
+                }
+            }
         }
     }
 
@@ -60,6 +76,10 @@ struct RowMenu: ViewModifier {
         switch item {
         case .running(let s):
             ForEach(notes(s), id: \.self) { Text($0) }
+            if canManageChannel {
+                channelMenuItems
+                Divider()
+            }
             if s.state == .working && s.isChatCapable { stop(s) }
             if s.unread == true, let id = s.sessionId { markRead(id) }
             if s.supportsHandoff {
@@ -87,6 +107,10 @@ struct RowMenu: ViewModifier {
             )
             Button("End session", systemImage: "xmark.circle", role: .destructive) { actions.pendingEnd = s }
         case .past(let c):
+            if canManageChannel {
+                channelMenuItems
+                Divider()
+            }
             resume(c)
             if c.unread == true { markRead(c.sessionId) }
             MarkerMenu(
@@ -94,6 +118,133 @@ struct RowMenu: ViewModifier {
                 onSet: { store.setMarker(key: c.sessionId, marker: $0) },
                 onClear: { store.clearMarker(key: c.sessionId) }
             )
+        }
+    }
+
+    private var threadWorkspace: String? {
+        switch item {
+        case .running(let s): s.canonicalWorkspace
+        case .past: store.dir
+        }
+    }
+
+    private var canManageChannel: Bool {
+        guard store.channels != nil, threadWorkspace != nil else { return false }
+        switch item {
+        case .running(let s): return s.assistant != true && !s.isCoordinator
+        case .past: return true
+        }
+    }
+
+    private var isPinned: Bool {
+        guard let ws = threadWorkspace else { return false }
+        switch item {
+        case .running(let s): return Channels.sessionPinned(s, state: store.channels, workspace: ws)
+        case .past(let c): return Channels.convPinned(c, state: store.channels, workspace: ws)
+        }
+    }
+
+    private var currentChannelId: String {
+        guard let ws = threadWorkspace else { return Channels.generalId }
+        switch item {
+        case .running(let s): return Channels.sessionChannelId(s, state: store.channels, workspace: ws)
+        case .past(let c): return Channels.convChannelId(c, state: store.channels, workspace: ws)
+        }
+    }
+
+    private var pinSwipe: some View {
+        Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
+            triggerPin()
+        }
+        .tint(.orange)
+    }
+
+    @ViewBuilder
+    private var channelMenuItems: some View {
+        Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
+            triggerPin()
+        }
+        if let onMoveChannel {
+            Button("Move to channel…", systemImage: "arrow.right.square") {
+                onMoveChannel(item)
+            }
+        } else if let ws = threadWorkspace {
+            let channels = Channels.channelsForWorkspace(store.channels, workspace: ws)
+            let currentId = currentChannelId
+            Menu("Move to channel…", systemImage: "arrow.right.square") {
+                ForEach(channels) { ch in
+                    Button {
+                        if ch.id != currentId { moveDirectly(to: ch.id) }
+                    } label: {
+                        if ch.id == currentId {
+                            Label("#\(ch.name)", systemImage: "checkmark")
+                        } else {
+                            Text("#\(ch.name)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func triggerPin() {
+        if let onTogglePin {
+            onTogglePin(item)
+            return
+        }
+        guard let ws = threadWorkspace else { return }
+        let key: String
+        let chId: String
+        let sessionName: String?
+        switch item {
+        case .running(let s):
+            key = s.markerKey
+            chId = Channels.sessionChannelId(s, state: store.channels, workspace: ws)
+            sessionName = s.name
+        case .past(let c):
+            key = c.sessionId
+            chId = Channels.convChannelId(c, state: store.channels, workspace: ws)
+            sessionName = nil
+        }
+        let nextPinned = !isPinned
+        Task {
+            do {
+                try await store.pinThread(
+                    dir: ws,
+                    key: key,
+                    pinned: nextPinned,
+                    channelId: chId,
+                    sessionName: sessionName
+                )
+            } catch {
+                actions.failure = Store.words(for: error)
+            }
+        }
+    }
+
+    private func moveDirectly(to targetChannelId: String) {
+        guard let ws = threadWorkspace else { return }
+        let key: String
+        let sessionName: String?
+        switch item {
+        case .running(let s):
+            key = s.markerKey
+            sessionName = s.name
+        case .past(let c):
+            key = c.sessionId
+            sessionName = nil
+        }
+        Task {
+            do {
+                try await store.bindThread(
+                    dir: ws,
+                    key: key,
+                    channelId: targetChannelId,
+                    sessionName: sessionName
+                )
+            } catch {
+                actions.failure = Store.words(for: error)
+            }
         }
     }
 
@@ -116,7 +267,19 @@ struct RowMenu: ViewModifier {
     private func resume(_ c: Conversation) -> some View {
         Button("Resume", systemImage: "arrow.clockwise") {
             guard let dir = store.dir else { return }
-            Task { if let name = await actions.resume(c, dir: dir, store: store) { onOpen(name) } }
+            Task {
+                if store.channels != nil {
+                    let chId = Channels.convChannelId(c, state: store.channels, workspace: dir)
+                    do {
+                        let name = try await store.start(dir: dir, resume: c.sessionId, channelId: chId)
+                        onOpen(name)
+                    } catch {
+                        actions.failure = "Couldn't resume it. " + Store.words(for: error)
+                    }
+                } else if let name = await actions.resume(c, dir: dir, store: store) {
+                    onOpen(name)
+                }
+            }
         }
         .tint(.green)
     }

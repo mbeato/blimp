@@ -68,9 +68,29 @@ test("a Claude Code row's label is its model's short name; an unknown id as it i
 
 test("a custom kind whose command the login shell doesn't find is greyed, saying so", () => {
   const f = join(home, "custom.json");
-  writeFileSync(f, JSON.stringify({ kinds: [{ id: "aider", label: "Aider", command: ["aider", "--yes"] }] }));
-  expect(listKinds(new Set(), home, f).find((k) => k.id === "aider")).toEqual({ id: "aider", label: "Aider", available: false, note: "aider isn't installed" });
-  expect(listKinds(new Set(["aider"]), home, f).find((k) => k.id === "aider")).toEqual({ id: "aider", label: "Aider", available: true });
+  writeFileSync(
+    f,
+    JSON.stringify({
+      kinds: [
+        { id: "aider", label: "Aider", command: ["aider", "--yes"] },
+        { id: "my-claude", label: "My Claude", command: ["claude-alt"], kind: "claude" },
+        { id: "my-glm", label: "My GLM", command: ["claude-glm-alt"], kind: "claude-glm" },
+        { id: "my-agy", label: "My AGY", command: ["/opt/bin/agy"] },
+      ],
+    }),
+  );
+  expect(listKinds(new Set(), home, f).find((k) => k.id === "aider")).toEqual({
+    id: "aider",
+    label: "Aider",
+    available: false,
+    harness: "custom",
+    note: "aider isn't installed",
+  });
+  const listed = listKinds(new Set(["aider", "claude-alt", "claude-glm-alt", "/opt/bin/agy"]), home, f);
+  expect(listed.find((k) => k.id === "aider")).toEqual({ id: "aider", label: "Aider", available: true, harness: "custom" });
+  expect(listed.find((k) => k.id === "my-claude")).toEqual({ id: "my-claude", label: "My Claude", available: true, harness: "claude" });
+  expect(listed.find((k) => k.id === "my-glm")).toEqual({ id: "my-glm", label: "My GLM", available: true, harness: "glm" });
+  expect(listed.find((k) => k.id === "my-agy")).toEqual({ id: "my-agy", label: "My AGY", available: true, harness: "antigravity" });
 });
 
 // A stand-in login shell that, like bash on Debian, has bin on PATH only when it's interactive

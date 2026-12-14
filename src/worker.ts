@@ -8,9 +8,10 @@
 // rules are guard rails Claude Code keeps, not walls. A command that gets around them (a script that pushes)
 // isn't stopped by the system. The Bash sandbox and a key per session come later.
 
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { SECRET_FILES } from "./assistant";
 import { selfCommand } from "./browser/mcp";
 import { HttpError } from "./files";
@@ -45,10 +46,21 @@ export function workerSettings(cmd: string, home = homedir()) {
 export const workerSettingsPath = () => join(blimpDir(), "worker-settings.json");
 
 // Written when blimpd starts and again before each worker starts, so a changed or deleted file is put back.
-export function writeWorkerSettings(file = workerSettingsPath(), cmd = selfCommand().join(" ")) {
-  writeFileSync(file + ".tmp", JSON.stringify(workerSettings(cmd), null, 2) + "\n", { mode: 0o600 });
-  chmodSync(file + ".tmp", 0o600);
-  renameSync(file + ".tmp", file);
+export function writeWorkerSettings(
+  file = workerSettingsPath(),
+  cmd = selfCommand().join(" "),
+  home = homedir(),
+) {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+  try {
+    writeFileSync(tmp, JSON.stringify(workerSettings(cmd, home), null, 2) + "\n", { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 // POST /sessions' worktree and worker (real: its folder, as guard gave it; k: the kind it starts). git runs here,

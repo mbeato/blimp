@@ -6,6 +6,7 @@ import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, realpa
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chatData, chatMessage, chunkAppend, closeChat, fitHistory, MAX_FRAME_BYTES, openChat, subagentsCost } from "../src/chatsocket";
+import * as chat from "../src/chat";
 import { type ChatMessage, newScan } from "../src/chat";
 import * as sessions from "../src/sessions";
 import { zmxEnv, zmxPath } from "../src/sessions";
@@ -839,4 +840,231 @@ test("chunkAppend splits oversized append bursts into bounded frames without dro
   const single = chunkAppend([{ id: "big", at: 1, role: "assistant", text: "z".repeat(10_000) }], 2000);
   expect(single.length).toBe(1);
   expect(Buffer.byteLength(JSON.stringify({ type: "append", messages: single[0] }))).toBeLessThanOrEqual(2000);
+});
+
+test("chat socket transitions from unreadable to empty history when a Claude trust prompt appears after open", async () => {
+  const name = `blimpunit-trust-late-${process.pid}`;
+  let current: any = {
+    name,
+    pid: 1,
+    clients: 0,
+    created: Math.floor(Date.now() / 1000),
+    dir: "/tmp",
+    cmd: "claude",
+    kind: "claude",
+    harness: "claude",
+    chat: true,
+    title: "(new session)",
+    status: "",
+    state: "unknown",
+    unread: false,
+  };
+  const sent: any[] = [];
+  const ws: any = { data: chatData(name), send: (raw: string) => sent.push(JSON.parse(raw)), close() {} };
+  ws.data.find = async () => current;
+  ws.data.threadsFile = join(tmpdir(), `no-threads-${process.pid}.json`);
+  try {
+    await openChat(ws);
+    expect(sent).toEqual([{ type: "unreadable" }]);
+
+    // Claude finishes drawing the folder trust screen after the socket already opened.
+    current = {
+      ...current,
+      state: "waiting",
+      prompt: { kind: "trust", folder: "/tmp", options: ["Yes, I trust this folder", "No, continue without these permissions"], answerable: true, at: Date.now() },
+    };
+    await until(() => sent.some((m) => m.type === "history"), "trust history transition");
+    expect(sent).toEqual([{ type: "unreadable" }, { type: "history", messages: [] }]);
+
+    // Subsequent ticks while still on the same trust prompt do not re-emit history.
+    await Bun.sleep(1150);
+    expect(sent.filter((m) => m.type === "history")).toHaveLength(1);
+  } finally {
+    await closeChat(ws);
+  }
+});
+
+test("chat socket accepts input right after sessionId appears before tick updates d.session", async () => {
+  const name = `blimpunit-trust-race-${process.pid}`;
+  let current: any = {
+    name,
+    pid: 1,
+    clients: 0,
+    created: Math.floor(Date.now() / 1000),
+    dir: "/tmp",
+    cmd: "claude",
+    kind: "claude",
+    harness: "claude",
+    chat: true,
+    title: "(new session)",
+    status: "",
+    state: "waiting",
+    unread: false,
+    prompt: { kind: "trust", folder: "/tmp", options: ["Yes, I trust this folder", "No, exit"], answerable: true, at: Date.now() },
+  };
+  const sent: any[] = [];
+  const ws: any = { data: chatData(name), send: (raw: string) => sent.push(JSON.parse(raw)), close() {} };
+  ws.data.find = async () => current;
+  ws.data.threadsFile = join(tmpdir(), `no-threads-race-${process.pid}.json`);
+  const keys = fakeClient(ws);
+  try {
+    await openChat(ws);
+    // Pause tick so d.session remains stale (no sessionId) when the client immediately sends input.
+    clearInterval(ws.data.timer);
+    ws.data.timer = undefined;
+    expect(sent).toEqual([{ type: "history", messages: [] }]);
+
+    // Claude finishes trusting and publishes its sessionId; client sends before slowTick runs.
+    current = { ...current, state: "done", prompt: undefined, sessionId: `sid-${process.pid}` };
+    await chatMessage(ws, JSON.stringify({ type: "input", id: "after-trust-1", text: "what up" }));
+
+    expect(keys).toEqual(["\x1b[200~what up\x1b[201~\r"]);
+    expect(sent.at(-1)).toEqual({ type: "ack", id: "after-trust-1" });
+    expect(sent.some((m) => m.type === "error")).toBe(false);
+    expect(ws.data.session?.sessionId).toBe(`sid-${process.pid}`);
+    expect(ws.data.fresh).toBe(true);
+  } finally {
+    await closeChat(ws);
+  }
+});
+
+test("concurrent inputs during !served -> served promotion send history once before either ack and keep order", async () => {
+  const name = `blimpunit-trust-concurrent-${process.pid}`;
+  let current: any = {
+    name,
+    pid: 1,
+    clients: 0,
+    created: Math.floor(Date.now() / 1000),
+    dir: "/tmp",
+    cmd: "claude",
+    kind: "claude",
+    harness: "claude",
+    chat: true,
+    title: "(new session)",
+    status: "",
+    state: "waiting",
+    unread: false,
+    prompt: { kind: "trust", folder: "/tmp", options: ["Yes, I trust this folder", "No, exit"], answerable: true, at: Date.now() },
+  };
+  const sent: any[] = [];
+  const ws: any = { data: chatData(name), send: (raw: string) => sent.push(JSON.parse(raw)), close() {} };
+  let findCalls = 0;
+  ws.data.find = async () => {
+    findCalls++;
+    // Yield so a second concurrent chatMessage arrives mid-promotion.
+    await Bun.sleep(25);
+    return current;
+  };
+  ws.data.threadsFile = join(tmpdir(), `no-threads-concurrent-${process.pid}.json`);
+  const keys = fakeClient(ws);
+  try {
+    await openChat(ws);
+    clearInterval(ws.data.timer);
+    ws.data.timer = undefined;
+    expect(sent).toEqual([{ type: "history", messages: [] }]);
+    findCalls = 0;
+
+    current = { ...current, state: "done", prompt: undefined, sessionId: `sid-conc-${process.pid}` };
+    await Promise.all([
+      chatMessage(ws, JSON.stringify({ type: "input", id: "c1", text: "first" })),
+      chatMessage(ws, JSON.stringify({ type: "input", id: "c2", text: "second" })),
+    ]);
+
+    expect(keys).toEqual(["\x1b[200~first\x1b[201~\r", "\x1b[200~second\x1b[201~\r"]);
+    // Promotion ran once and emitted history BEFORE both acks.
+    expect(sent).toEqual([
+      { type: "history", messages: [] },
+      { type: "history", messages: [] },
+      { type: "ack", id: "c1" },
+      { type: "ack", id: "c2" },
+    ]);
+    // 1 find() for promotion + 2 finds inside typed() check = 3 (not 2 concurrent promotions).
+    expect(findCalls).toBe(3);
+  } finally {
+    await closeChat(ws);
+  }
+});
+
+test("handle waits for an in-flight tick-triggered loadHistory before proceeding or emitting ack", async () => {
+  const root = mkdtempSync(join(tmpdir(), "blimp-chat-loading-"));
+  const claude = join(root, "claude");
+  const proj = join(claude, "projects", "-tmp");
+  mkdirSync(proj, { recursive: true });
+  const sid1 = crypto.randomUUID();
+  const sid2 = crypto.randomUUID();
+  const t1 = join(proj, `${sid1}.jsonl`);
+  const t2 = join(proj, `${sid2}.jsonl`);
+  writeFileSync(t1, JSON.stringify({ type: "user", uuid: "u1", timestamp: "2026-12-13T01:00:00.000Z", message: { role: "user", content: "first conv" } }) + "\n");
+  writeFileSync(t2, JSON.stringify({ type: "user", uuid: "u2", timestamp: "2026-12-13T02:00:00.000Z", message: { role: "user", content: "second conv" } }) + "\n");
+
+  const prevClaude = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = claude;
+
+  const name = `blimpunit-loading-race-${process.pid}`;
+  let current: any = {
+    name,
+    pid: 1,
+    clients: 0,
+    created: Math.floor(Date.now() / 1000),
+    dir: "/tmp",
+    cmd: "claude",
+    kind: "claude",
+    harness: "claude",
+    chat: true,
+    sessionId: sid1,
+    title: "Test",
+    status: "idle",
+    state: "done",
+    unread: false,
+  };
+  const sent: any[] = [];
+  const ws: any = { data: chatData(name), send: (raw: string) => sent.push(JSON.parse(raw)), close() {} };
+  ws.data.find = async () => current;
+  ws.data.threadsFile = join(root, "no-threads.json");
+  const keys = fakeClient(ws);
+
+  const origReadLast = chat.readLast;
+  let enteredSecondLoad = false;
+  let releaseSecondLoad!: () => void;
+  const secondLoadGate = new Promise<void>((res) => (releaseSecondLoad = res));
+  const readSpy = spyOn(chat, "readLast").mockImplementation(async (file, scan, n, chunk, gone) => {
+    if (file === t2) {
+      enteredSecondLoad = true;
+      await secondLoadGate;
+    }
+    return origReadLast(file, scan, n, chunk, gone);
+  });
+
+  try {
+    await openChat(ws);
+    expect(sent.map((m) => m.type)).toEqual(["history"]);
+
+    // Session switches to sid2; next slowTick calls loadHistory(ws), suspending in readLast(t2).
+    current = { ...current, sessionId: sid2 };
+    await until(() => enteredSecondLoad, "tick-triggered loadHistory suspended in readLast");
+    expect(ws.data.loading).toBeDefined();
+    expect(sent.map((m) => m.type)).toEqual(["history", "reset"]);
+
+    // Send input while loadHistory(ws) is in flight; handle() must wait rather than erroring or acking early.
+    const msgPromise = chatMessage(ws, JSON.stringify({ type: "input", id: "in-flight-1", text: "after switch" }));
+    await Bun.sleep(40);
+    expect(keys).toEqual([]);
+    expect(sent.some((m) => m.type === "ack" || m.type === "error")).toBe(false);
+
+    releaseSecondLoad();
+    await msgPromise;
+
+    expect(ws.data.loading).toBeUndefined();
+    expect(keys).toEqual(["\x1b[200~after switch\x1b[201~\r"]);
+    expect(sent.map((m) => m.type)).toEqual(["history", "reset", "history", "ack"]);
+    expect(sent[2].messages.map((m: any) => m.text)).toEqual(["second conv"]);
+    expect(sent[3]).toEqual({ type: "ack", id: "in-flight-1" });
+  } finally {
+    releaseSecondLoad?.();
+    readSpy.mockRestore();
+    await closeChat(ws);
+    if (prevClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prevClaude;
+    rmSync(root, { recursive: true, force: true });
+  }
 });

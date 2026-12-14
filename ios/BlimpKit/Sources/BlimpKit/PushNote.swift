@@ -5,7 +5,7 @@ import Foundation
 
 public struct PushNote: Equatable, Sendable {
     public enum Kind: String, Sendable {
-        case ask, finish
+        case ask, finish, bot
     }
 
     public struct Choice: Equatable, Sendable {
@@ -18,29 +18,73 @@ public struct PushNote: Equatable, Sendable {
         }
     }
 
-    public let session: String
+    public let session: String?
     public let kind: Kind
     /// A permission's wait and its Yes and No, all three or none: blimpd sends none for a question, a plan or a
     /// risky command.
     public let at: Double?
     public let yes: Choice?
     public let no: Choice?
+    public let workspace: String?
+    public let channelId: String?
+    public let postId: String?
+
+    public init(
+        session: String? = nil,
+        kind: Kind,
+        at: Double? = nil,
+        yes: Choice? = nil,
+        no: Choice? = nil,
+        workspace: String? = nil,
+        channelId: String? = nil,
+        postId: String? = nil
+    ) {
+        self.session = session
+        self.kind = kind
+        self.at = at
+        self.yes = yes
+        self.no = no
+        self.workspace = workspace
+        self.channelId = channelId
+        self.postId = postId
+    }
 
     /// From a notification's userInfo; nil if it isn't one of blimpd's.
     public init?(_ info: [AnyHashable: Any]) {
-        guard let session = info["session"] as? String, !session.isEmpty,
-              let kind = (info["kind"] as? String).flatMap(Kind.init(rawValue:)) else { return nil }
-        self.session = session
+        guard let kind = (info["kind"] as? String).flatMap(Kind.init(rawValue:)) else { return nil }
         self.kind = kind
-        if let at = Self.number(info["at"]), let yes = Self.choice(info["yes"]), let no = Self.choice(info["no"]) {
-            self.at = at
-            self.yes = yes
-            self.no = no
-        } else {
-            at = nil
-            yes = nil
-            no = nil
+        switch kind {
+        case .ask, .finish:
+            guard let session = info["session"] as? String, !session.isEmpty else { return nil }
+            self.session = session
+            self.workspace = Self.nonEmpty(info["workspace"])
+            self.channelId = Self.nonEmpty(info["channelId"])
+            self.postId = nil
+            if let at = Self.number(info["at"]), let yes = Self.choice(info["yes"]), let no = Self.choice(info["no"]) {
+                self.at = at
+                self.yes = yes
+                self.no = no
+            } else {
+                self.at = nil
+                self.yes = nil
+                self.no = nil
+            }
+        case .bot:
+            guard let workspace = Self.nonEmpty(info["workspace"]),
+                  let channelId = Self.nonEmpty(info["channelId"]) else { return nil }
+            self.session = nil
+            self.workspace = workspace
+            self.channelId = channelId
+            self.postId = Self.nonEmpty(info["postId"])
+            self.at = nil
+            self.yes = nil
+            self.no = nil
         }
+    }
+
+    private static func nonEmpty(_ v: Any?) -> String? {
+        guard let s = v as? String, !s.isEmpty else { return nil }
+        return s
     }
 
     private static func number(_ v: Any?) -> Double? {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { byOrder, dropIndex, moved, replaced } from "./reorder";
+import { byOrder, dropIndex, moved, replaced, startReorder } from "./reorder";
 
 describe("dropIndex", () => {
   // The other tabs' middles, left to right: the dragged tab goes before the first one right of the pointer.
@@ -34,5 +34,59 @@ describe("replaced", () => {
     const order = ["a"];
     expect(replaced(order, "b", "x")).toBe(order);
     expect(replaced(undefined, "b", "x")).toBeUndefined();
+  });
+});
+
+describe("startReorder", () => {
+  test("supports vertical axis reordering with clientY and translateY", () => {
+    const listeners = new Map<string, Set<EventListener>>();
+    const prevAdd = globalThis.addEventListener;
+    const prevRemove = globalThis.removeEventListener;
+    globalThis.addEventListener = ((type: string, fn: EventListener) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    }) as typeof globalThis.addEventListener;
+    globalThis.removeEventListener = ((type: string, fn: EventListener) => {
+      listeners.get(type)?.delete(fn);
+    }) as typeof globalThis.removeEventListener;
+
+    try {
+      const mkEl = (top: number, height: number) => {
+        const classes = new Set<string>();
+        return {
+          style: { transform: "" },
+          classList: {
+            add: (c: string) => classes.add(c),
+            remove: (c: string) => classes.delete(c),
+            has: (c: string) => classes.has(c),
+          },
+          getBoundingClientRect: () => ({ top, height, left: 0, width: 100 }),
+        } as unknown as HTMLElement;
+      };
+      const items = [mkEl(0, 30), mkEl(30, 30), mkEl(60, 30)];
+      const moves: [number, number][] = [];
+
+      startReorder(
+        { button: 0, clientX: 10, clientY: 15, pointerId: 1, currentTarget: items[0] },
+        () => items,
+        (from, to) => moves.push([from, to]),
+        "y",
+      );
+
+      for (const fn of listeners.get("pointermove") ?? []) {
+        fn({ pointerId: 1, clientX: 10, clientY: 50 } as PointerEvent);
+      }
+      expect(items[0].style.transform).toBe("translateY(35px)");
+      expect((items[0].classList as unknown as { has: (c: string) => boolean }).has("tab-dragging")).toBe(true);
+
+      for (const fn of listeners.get("pointerup") ?? []) {
+        fn({ type: "pointerup", pointerId: 1, clientX: 10, clientY: 80 } as PointerEvent);
+      }
+      expect(items[0].style.transform).toBe("");
+      expect(moves).toEqual([[0, 2]]);
+    } finally {
+      globalThis.addEventListener = prevAdd;
+      globalThis.removeEventListener = prevRemove;
+    }
   });
 });

@@ -3,9 +3,18 @@
 import { expect, test } from "bun:test";
 import { eventsData, eventsMessage } from "../src/events";
 import type { Sent } from "../src/push/apns";
-import { ASK_SETTLE } from "../src/push/rule";
+import { ASK_SETTLE, HOLD } from "../src/push/rule";
 import type { Creds, Device } from "../src/push/store";
-import { lastActiveAt, markActive, type PushDeps, PushWatcher, type WatchedSession } from "../src/push/watch";
+import {
+  type BotPushDeps,
+  BotPushWatcher,
+  lastActiveAt,
+  markActive,
+  type PushDeps,
+  PushWatcher,
+  type WatchedSession,
+} from "../src/push/watch";
+import type { BotPost } from "../src/schedules";
 
 const T = 1_800_000_000_000;
 const key: Creds = { key: "k", keyId: "ABC123DEFG", teamId: "1A2B3C4D5E" };
@@ -221,4 +230,244 @@ test("while texting is live, the assistant's question isn't pushed", async () =>
   t.list = [{ ...waiting(T + 1000), name: "assistant", assistant: true } as WatchedSession];
   await w.tick();
   expect(t.sent).toEqual([]);
+});
+
+test("PushWatcher resolves channelName for waiting channel coordinator", async () => {
+  const sent: { device: Device; payload: any; collapseId: string }[] = [];
+  let clock = T;
+  const coordName = "coord-0123456789ab-ch_deadbeef";
+  const baseCoord = {
+    name: coordName,
+    kind: "claude",
+    title: coordName,
+    dir: "/home/m/.blimp/coordinators/0123456789ab/ch_deadbeef",
+    coordinator: { workspace: "/Users/m/repo", channelId: "ch_deadbeef" },
+  };
+  let list: WatchedSession[] = [{ ...baseCoord, state: "working", stateSince: T - 5000 } as WatchedSession];
+  const w = new PushWatcher({
+    sessions: async () => list,
+    creds: () => key,
+    devices: () => [phone],
+    send: async (_c, device, payload, collapseId) => {
+      sent.push({ device, payload, collapseId });
+      return { status: 200 };
+    },
+    gone: () => {},
+    reply: async () => undefined,
+    channelName: (ws, chId) => (ws === "/Users/m/repo" && chId === "ch_deadbeef" ? "bugs" : undefined),
+    now: () => clock,
+    active: () => 0,
+    updated: () => undefined,
+    assistantOn: () => true,
+    texting: () => false,
+    log: () => {},
+  });
+  await w.tick();
+  clock = T + ASK_SETTLE;
+  list = [
+    {
+      ...baseCoord,
+      state: "waiting",
+      stateSince: T,
+      prompt: {
+        kind: "permission",
+        tool: "Bash",
+        summary: "Run tests",
+        options: ["Yes", "No"],
+        keys: ["1", "2"],
+        answerable: true,
+        at: T,
+      },
+    } as WatchedSession,
+  ];
+  await w.tick();
+  expect(sent.length).toBe(1);
+  expect(sent[0].collapseId).toBe(coordName);
+  expect(sent[0].payload.aps.alert).toEqual({ title: "#bugs coordinator is waiting", body: "Run tests" });
+  expect(sent[0].payload.workspace).toBe("/Users/m/repo");
+  expect(sent[0].payload.channelId).toBe("ch_deadbeef");
+  expect(sent[0].payload.yes).toEqual({ pick: 0, label: "Yes" });
+});
+
+function setupBot(o: { devices?: Device[]; creds?: Creds; answer?: Sent; channelName?: (ws: string, chId: string) => string | undefined } = {}) {
+  const t = {
+    posts: [] as BotPost[],
+    clock: T,
+    active: 0,
+    creds: ("creds" in o ? o.creds : key) as Creds | undefined,
+    devices: o.devices ?? [phone],
+    sent: [] as { device: Device; payload: any; collapseId: string }[],
+    gone: [] as Device[],
+    logs: [] as string[],
+    reads: 0,
+  };
+  const deps: BotPushDeps = {
+    posts: () => {
+      t.reads++;
+      return t.posts;
+    },
+    creds: () => t.creds,
+    devices: () => t.devices,
+    send: async (_c, device, payload, collapseId) => {
+      t.sent.push({ device, payload, collapseId });
+      return o.answer ?? { status: 200 };
+    },
+    gone: (d) => void t.gone.push(d),
+    channelName: o.channelName ?? ((_ws, chId) => (chId === "ch_deadbeef" ? "bugs" : undefined)),
+    now: () => t.clock,
+    active: () => t.active,
+    log: (l) => void t.logs.push(l),
+  };
+  return { t, w: new BotPushWatcher(deps) };
+}
+
+const botPost = (id: string, status: BotPost["status"], extra: Partial<BotPost> = {}): BotPost => ({
+  id,
+  workspace: "/Users/m/repo",
+  channelId: "ch_deadbeef",
+  jobId: "job_11223344",
+  jobName: "Nightly CI",
+  actionKind: "shell",
+  status,
+  startedAt: T - 10_000,
+  summary: "Check failed",
+  ...(status === "attention" || status === "error" ? { unread: true as const } : {}),
+  ...extra,
+});
+
+test("BotPushWatcher skips disk reads when there are no phones or no creds", async () => {
+  const noPhones = setupBot({ devices: [] });
+  noPhones.t.posts = [botPost("post_11111111", "error")];
+  await noPhones.w.tick();
+  expect(noPhones.t.reads).toBe(0);
+  expect(noPhones.t.sent).toEqual([]);
+
+  const noCreds = setupBot({ creds: undefined });
+  noCreds.t.posts = [botPost("post_11111111", "error")];
+  await noCreds.w.tick();
+  expect(noCreds.t.reads).toBe(0);
+  expect(noCreds.t.sent).toEqual([]);
+});
+
+test("BotPushWatcher seeds initial posts silently and ignores ok and running posts", async () => {
+  const { t, w } = setupBot();
+  t.posts = [botPost("post_00000001", "error"), botPost("post_00000002", "attention")];
+  await w.tick();
+  expect(t.sent).toEqual([]);
+
+  t.clock += 1000;
+  await w.tick();
+  expect(t.sent).toEqual([]);
+
+  // Newly arriving ok & running (even if unread somehow slipped in on mock) never push.
+  t.clock += 1000;
+  t.posts = [
+    ...t.posts,
+    botPost("post_00000003", "ok"),
+    botPost("post_00000004", "running"),
+    { ...botPost("post_00000005", "ok"), unread: true as const },
+    { ...botPost("post_00000006", "running"), unread: true as const },
+  ];
+  await w.tick();
+  expect(t.sent).toEqual([]);
+
+  // running -> ok never pushes.
+  t.clock += 1000;
+  t.posts = t.posts.map((p) => (p.id === "post_00000004" ? { ...p, status: "ok", unread: undefined } : p));
+  await w.tick();
+  expect(t.sent).toEqual([]);
+});
+
+test("BotPushWatcher pushes newly arrived or running->error/attention unread posts to all devices", async () => {
+  const { t, w } = setupBot({ devices: [phone, other] });
+  t.posts = [botPost("post_00000001", "running")];
+  await w.tick();
+  expect(t.sent).toEqual([]);
+
+  t.clock += 1000;
+  t.posts = [
+    botPost("post_00000001", "attention", { unread: true, summary: "2 flaky tests" }),
+    botPost("post_00000002", "error", { unread: true, summary: "exit 1" }),
+    botPost("post_00000003", "error", { unread: undefined }),
+  ];
+  await w.tick();
+  expect(t.sent.length).toBe(4);
+  expect(t.sent.map((x) => x.collapseId)).toEqual([
+    "bot-post_00000001",
+    "bot-post_00000001",
+    "bot-post_00000002",
+    "bot-post_00000002",
+  ]);
+  expect(t.sent[0].payload.aps.alert).toEqual({
+    title: "Nightly CI needs a look",
+    body: "repo · #bugs — 2 flaky tests",
+  });
+  expect(t.sent[2].payload.aps.alert).toEqual({
+    title: "Nightly CI failed",
+    body: "repo · #bugs — exit 1",
+  });
+  expect(t.sent[2].payload.kind).toBe("bot");
+  expect(t.sent[2].payload.postId).toBe("post_00000002");
+
+  // Subsequent ticks do not re-send.
+  t.clock += 1000;
+  await w.tick();
+  expect(t.sent.length).toBe(4);
+});
+
+test("BotPushWatcher holds while Mac is active and drops if seen before hold expires", async () => {
+  const { t, w } = setupBot();
+  t.posts = [botPost("post_00000001", "running"), botPost("post_00000002", "running")];
+  await w.tick();
+
+  t.active = T;
+  t.clock = T + 1000;
+  t.posts = [
+    botPost("post_00000001", "error", { unread: true }),
+    botPost("post_00000002", "attention", { unread: true }),
+  ];
+  await w.tick();
+  expect(t.sent).toEqual([]);
+
+  // Before 2-minute hold expires: still held, repeated ticks deduplicate.
+  t.clock = T + HOLD - 1;
+  await w.tick();
+  expect(t.sent).toEqual([]);
+
+  // User views post_00000001 on Mac during the hold; post_00000002 stays unread.
+  t.posts = [
+    botPost("post_00000001", "error", { unread: undefined, seenAt: T + HOLD - 1 }),
+    botPost("post_00000002", "attention", { unread: true }),
+  ];
+  t.clock = T + HOLD;
+  await w.tick();
+  expect(t.sent.length).toBe(1);
+  expect(t.sent[0].payload.postId).toBe("post_00000002");
+});
+
+test("BotPushWatcher removes gone devices, clamps ASCII collapseId <= 64 bytes, and resets when creds drop", async () => {
+  const { t, w } = setupBot({ answer: { status: 410, reason: "Unregistered" } });
+  await w.tick();
+
+  const weirdId = `post_🔥_${"x".repeat(80)}`;
+  t.clock += 1000;
+  t.posts = [botPost(weirdId, "error", { unread: true })];
+  await w.tick();
+  expect(t.gone).toEqual([phone]);
+  expect(t.logs.join("\n")).toContain("removed");
+  expect(Buffer.byteLength(t.sent[0].collapseId)).toBeLessThanOrEqual(64);
+  expect(/^[\x20-\x7e]+$/.test(t.sent[0].collapseId)).toBe(true);
+
+  // Creds disappear while an unread post is waiting/held, then return -> seeds silently.
+  t.active = t.clock;
+  t.clock += 1000;
+  t.posts = [botPost("post_hold1", "error", { unread: true })];
+  await w.tick();
+  t.creds = undefined;
+  await w.tick();
+  t.creds = key;
+  t.clock += HOLD + 5000;
+  t.posts = [botPost("post_hold1", "error", { unread: true }), botPost("post_new1", "error", { unread: true })];
+  await w.tick();
+  expect(t.sent.length).toBe(1);
 });

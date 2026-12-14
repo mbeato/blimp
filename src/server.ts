@@ -10,15 +10,24 @@ import pkg from "../package.json";
 import { answerOnce } from "./answer";
 import { antigravitySummary } from "./antigravity";
 import { ASSISTANT, assistantDir, assistantOn, setAssistantOn, startAssistant } from "./assistant";
-import { newScan, readLast } from "./chat";
 import { writeMcpConfig } from "./browser/mcp";
 import { browserTabs, closeTab, hasTab, onBrowserChange, openTab, startBrowserGate, viewTab, wakeTab } from "./browser/service";
 import { parseViewSize, type ViewSize } from "./browser/view";
+import { bindThreadChannel, createChannel, deleteChannel, GENERAL_CHANNEL_ID, hasChannel, readChannels, renameChannel, reorderChannels, setThreadPin } from "./channels";
 import { type ChatData, chatData, chatMessage, closeChat, openChat } from "./chatsocket";
+import { codexSummary } from "./codex";
 import { sessionCommands } from "./commands";
-import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishSessionsNow } from "./events";
+import {
+  coordinatorName,
+  killChannelCoordinator,
+  readCoordinatorMessages,
+  setCoordinatorModel,
+  startCoordinators,
+  wakeCoordinator,
+} from "./coordinator";
+import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishBotPostsNow, publishChannelsNow, publishSchedulesNow, publishSessionsNow } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDirAsync, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
-import { conversations, projectFolderName, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
+import { conversations, projectFolderName, readPastMessages, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
 import { appendPrompt, harnessOf, installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
@@ -46,6 +55,21 @@ import { startReports } from "./reports";
 import { sessionPorts } from "./ports";
 import { cleanText } from "./prompt";
 import { checkCommand, sendResult, startRun } from "./runs";
+import {
+  createSchedule,
+  deleteBotPost,
+  deleteChannelSchedules,
+  deleteSchedule,
+  getSchedule,
+  type JobAction,
+  listBotPosts,
+  listSchedules,
+  markBotPostsSeen,
+  moveChannelBotPosts,
+  updateSchedule,
+  validateAction,
+} from "./schedules";
+import { getScheduler, startScheduler, stopScheduler } from "./scheduler";
 import { markSeen, startSeen } from "./seen";
 import { currentWhiteboard, setSiblingsOn, siblingsOn, siblingsTick, startSiblings } from "./siblings";
 import { clearPingsCache, dismissPing, isValidPingId, pingsOn, pingsTick, setPingsOn, startPings } from "./pings";
@@ -228,11 +252,38 @@ function errorResponse(e: any): Response {
 }
 
 const isDir = (p: string) => statSync(p).isDirectory();
+const CHANNEL_ID_RE = /^ch_[0-9a-f]{8}$/;
+const PROMPT_BUILT_IN_KINDS = new Set(["claude", "claude-glm", "codex", "antigravity"]);
+
+function parseChannelFilter(channelId: string | null): string | undefined {
+  if (channelId === null) return undefined;
+  if (channelId !== GENERAL_CHANNEL_ID && !CHANNEL_ID_RE.test(channelId)) {
+    throw new HttpError(400, "invalid channelId");
+  }
+  return channelId;
+}
+
+function validatePromptHarnessKind(action: JobAction): void {
+  if (action.kind !== "prompt") return;
+  const custom = readKindsFile().kinds;
+  if (
+    !PROMPT_BUILT_IN_KINDS.has(action.harnessKind) &&
+    !custom.some((k) => k.id === action.harnessKind && (isClaudeKind(k.id, custom) || isAntigravityKind(k.id, custom)))
+  ) {
+    throw new HttpError(400, `unsupported prompt kind: ${action.harnessKind}`);
+  }
+}
 
 async function bodyPath(req: Request): Promise<string> {
   const { path } = (await req.json()) as Record<string, unknown>;
   if (typeof path !== "string") throw new HttpError(400, "path is required");
   return path;
+}
+
+async function jsonObject(req: Request): Promise<Record<string, unknown>> {
+  const b = await req.json();
+  if (!b || typeof b !== "object" || Array.isArray(b)) throw new HttpError(400, "expected JSON object");
+  return b as Record<string, unknown>;
 }
 
 // The recent folders: not the hidden ones, nor the assistant's folder, which isn't a project (by its path and its
@@ -248,7 +299,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
 
   if (path === "/sessions" && get) return Response.json(listSessions(claudeDir(), await zmxListAsync()));
   if (path === "/sessions" && req.method === "POST") {
-    const { dir, name, resume, shell, kind, prompt, model, effort, worktree, worker } = (await req.json()) as Record<string, unknown>;
+    const { dir, name, resume, shell, kind, prompt, model, effort, worktree, worker, channelId } = await jsonObject(req);
     if (typeof dir !== "string") throw new HttpError(400, "dir is required");
     if (name !== undefined && typeof name !== "string") throw new HttpError(400, "name must be a string");
     if (resume !== undefined && (typeof resume !== "string" || !/^[0-9a-f-]{36}$/.test(resume)))
@@ -268,11 +319,13 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (worktree !== undefined && (typeof worktree !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,49}$/.test(worktree)))
       throw new HttpError(400, "worktree must be 1 to 50 letters, digits, _ and -, starting with a letter or digit");
     if (worker !== undefined && typeof worker !== "boolean") throw new HttpError(400, "worker must be true or false");
+    if (channelId !== undefined && typeof channelId !== "string") throw new HttpError(400, "channelId must be a string");
     const real = guard(dir);
     if (!isDir(real)) throw new HttpError(400, `not a folder: ${dir}`);
+    if (channelId !== undefined && !hasChannel(readChannels(), real, channelId)) throw new HttpError(400, "no such channel");
     const kindsData = readKindsFile();
     const custom = kindsData.kinds;
-    // shell: true is what the app sent before kinds. A resume without a kind checks Claude transcripts first, then Antigravity.
+    // shell: true is what the app sent before kinds. A resume without a kind checks Claude transcripts first, then Antigravity, then Codex.
     let k: string;
     if (shell) k = "shell";
     else if (kind !== undefined) k = kind;
@@ -280,6 +333,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
       const transcript = join(claudeDir(), "projects", projectFolderName(realDir(real)), `${resume}.jsonl`);
       if (existsSync(transcript)) k = resumedKind(real, resume, claudeDir(), kindsData.glm);
       else if (antigravitySummary(resume)) k = resumedAntigravityKind(resume, custom);
+      else if (codexSummary(resume)) k = "codex";
       else k = "claude";
     } else {
       k = "claude";
@@ -288,7 +342,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     const agy = isAntigravityKind(k, custom);
     const h = harnessOf(k, custom);
     const canChat = k !== "codex-login" && chatable(h);
-    if (resume && !claude && !agy) throw new HttpError(400, "only Claude Code or Antigravity can resume a conversation");
+    if (resume && !claude && !agy && k !== "codex") throw new HttpError(400, "only Claude Code, Antigravity or Codex can resume a conversation");
     if (prompt !== undefined && !canChat) throw new HttpError(400, "only an agent session takes a first message");
     // Built-in Claude Code, Antigravity, and Codex take model and effort flags; GLM/Shell/custom kinds set their own or have none.
     const takesModelEffort = k === "claude" || k === "antigravity" || k === "codex";
@@ -308,6 +362,12 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     try {
       for (const d of new Set([dir, real])) setHidden(d, false);
     } catch {}
+    if (typeof channelId === "string" && channelId !== GENERAL_CHANNEL_ID) {
+      try {
+        bindThreadChannel(real, `name:${started}`, channelId, { sessionName: started });
+        publishChannelsNow(server);
+      } catch {}
+    }
     return Response.json({ name: started }, { status: 201 });
   }
 
@@ -698,15 +758,287 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     if (!dir) throw new HttpError(400, "dir is required");
     return Response.json(conversations(dir));
   }
-  // A past conversation's messages, as the chat's history, without starting Claude.
+  // A past conversation's messages, as the chat's history, without starting a session.
   const past = path.match(/^\/conversations\/([0-9a-f-]{36})\/messages$/);
   if (past && get) {
     const dir = q.get("dir");
     if (!dir) throw new HttpError(400, "dir is required");
     const real = realDir(guard(dir));
-    const file = join(claudeDir(), "projects", projectFolderName(real), `${past[1]}.jsonl`);
-    if (!existsSync(file)) throw new HttpError(404, "no such conversation in that folder");
-    return Response.json(await readLast(file, newScan(real), 200));
+    const msgs = await readPastMessages(real, past[1]);
+    if (!msgs) throw new HttpError(404, "no such conversation in that folder");
+    return Response.json(msgs);
+  }
+  // Workspace channels and thread bindings (channels.ts).
+  if (path === "/channels" && get) {
+    const dir = q.get("dir");
+    const store = readChannels();
+    if (dir === null) return Response.json(store);
+    const ws = realDir(guard(dir));
+    const scopedCoords = store.coordinators
+      ? Object.fromEntries(Object.entries(store.coordinators).filter(([, m]) => realDir(m.workspace) === ws))
+      : undefined;
+    return Response.json({
+      workspaces: Object.hasOwn(store.workspaces, ws) ? { [ws]: store.workspaces[ws] } : {},
+      bindings: Object.fromEntries(Object.entries(store.bindings).filter(([, b]) => b.workspace === ws)),
+      ...(scopedCoords && Object.keys(scopedCoords).length ? { coordinators: scopedCoords } : {}),
+    });
+  }
+  if (path === "/channels" && req.method === "POST") {
+    const { dir, name } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    if (!isDir(ws)) throw new HttpError(400, `not a folder: ${dir}`);
+    const ch = createChannel(ws, name);
+    publishChannelsNow(server);
+    return Response.json(ch, { status: 201 });
+  }
+  if (path === "/channels/order" && req.method === "PUT") {
+    const { dir, order } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    const channels = reorderChannels(ws, order);
+    publishChannelsNow(server);
+    return Response.json({ channels });
+  }
+  const coordMsgs = path.match(/^\/channels\/([^/]+)\/coordinator\/messages$/);
+  if (coordMsgs && get) {
+    const channelId = decodeURIComponent(coordMsgs[1]);
+    const dir = q.get("dir");
+    if (!dir) throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    const store = readChannels();
+    if (!hasChannel(store, ws, channelId)) throw new HttpError(404, "no such channel");
+    const rawLimit = q.get("limit");
+    let limit: number | undefined;
+    if (rawLimit !== null) {
+      const n = Number(rawLimit);
+      if (!Number.isInteger(n) || n < 1 || n > 1000) throw new HttpError(400, "limit must be a whole number from 1 to 1000");
+      limit = n;
+    }
+    const name = coordinatorName(ws, channelId);
+    const model = store.coordinators && Object.hasOwn(store.coordinators, name) ? store.coordinators[name]?.model : undefined;
+    const [running, messages] = await Promise.all([
+      sessionExists(name),
+      readCoordinatorMessages(ws, channelId, limit !== undefined ? { limit } : {}),
+    ]);
+    return Response.json({ name, running, ...(model && { model }), messages });
+  }
+  const coordWake = path.match(/^\/channels\/([^/]+)\/coordinator\/wake$/);
+  if (coordWake && req.method === "POST") {
+    const channelId = decodeURIComponent(coordWake[1]);
+    const { dir } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    if (!isDir(ws)) throw new HttpError(400, `not a folder: ${dir}`);
+    const store = readChannels();
+    if (!hasChannel(store, ws, channelId)) throw new HttpError(404, "no such channel");
+    const name = coordinatorName(ws, channelId);
+    const hadMeta = !!(store.coordinators && Object.hasOwn(store.coordinators, name));
+    const res = await wakeCoordinator(ws, channelId);
+    if (res.woke || !hadMeta) publishChannelsNow(server);
+    if (res.woke) publishSessionsNow(server);
+    return Response.json(res);
+  }
+  const coordModel = path.match(/^\/channels\/([^/]+)\/coordinator\/model$/);
+  if (coordModel && req.method === "PUT") {
+    const channelId = decodeURIComponent(coordModel[1]);
+    const { dir, model } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    if (!hasChannel(readChannels(), ws, channelId)) throw new HttpError(404, "no such channel");
+    const name = coordinatorName(ws, channelId);
+    const wasRunning = await sessionExists(name);
+    const res = await setCoordinatorModel(ws, channelId, model as string | null | undefined);
+    publishChannelsNow(server);
+    if (wasRunning && !(await sessionExists(name))) publishSessionsNow(server);
+    return Response.json(res);
+  }
+  const chRoute = path.match(/^\/channels\/([^/]+)$/);
+  if (chRoute && req.method === "PATCH") {
+    const { dir, name } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    const ch = renameChannel(ws, decodeURIComponent(chRoute[1]), name);
+    publishChannelsNow(server);
+    return Response.json(ch);
+  }
+  if (chRoute && req.method === "DELETE") {
+    const dir = q.get("dir");
+    if (!dir) throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    const id = decodeURIComponent(chRoute[1]);
+    deleteChannel(ws, id);
+    const removedJobs = deleteChannelSchedules(ws, id);
+    const movedPosts = moveChannelBotPosts(ws, id);
+    try {
+      await killChannelCoordinator(ws, id);
+    } catch {}
+    publishChannelsNow(server);
+    publishSessionsNow(server);
+    if (removedJobs > 0) publishSchedulesNow(server);
+    if (movedPosts > 0) publishBotPostsNow(server);
+    return new Response(null, { status: 204 });
+  }
+  // Scheduled jobs and bot posts (schedules.ts, scheduler.ts).
+  if (path === "/schedules" && get) {
+    const dir = q.get("dir");
+    const ws = dir === null ? undefined : realDir(guard(dir));
+    const channelId = parseChannelFilter(q.get("channelId"));
+    const schedules = listSchedules({
+      ...(ws !== undefined ? { workspace: ws } : {}),
+      ...(channelId !== undefined ? { channelId } : {}),
+    });
+    const visible = new Set(schedules.map((j) => j.id));
+    const runningIds = getScheduler()
+      .runningIds()
+      .filter((id) => visible.has(id));
+    return Response.json({ schedules, runningIds });
+  }
+  if (path === "/schedules" && req.method === "POST") {
+    const { dir, channelId, name, enabled, schedule, action } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    const ws = realDir(guard(dir));
+    if (!isDir(ws)) throw new HttpError(400, `not a folder: ${dir}`);
+    const targetChannel = channelId === undefined ? GENERAL_CHANNEL_ID : channelId;
+    if (typeof targetChannel !== "string" || !targetChannel) throw new HttpError(400, "invalid channelId");
+    if (!hasChannel(readChannels(), ws, targetChannel)) throw new HttpError(400, "no such channel");
+    const validatedAction = validateAction(action);
+    validatePromptHarnessKind(validatedAction);
+    const job = createSchedule({
+      workspace: ws,
+      channelId: targetChannel,
+      name,
+      enabled,
+      schedule,
+      action: validatedAction,
+    });
+    publishSchedulesNow(server);
+    return Response.json(job, { status: 201 });
+  }
+  const schedRun = path.match(/^\/schedules\/([^/]+)\/run$/);
+  if (schedRun && req.method === "POST") {
+    const post = await getScheduler().runNow(decodeURIComponent(schedRun[1]));
+    return Response.json({ post }, { status: 202 });
+  }
+  const schedRoute = path.match(/^\/schedules\/([^/]+)$/);
+  if (schedRoute && req.method === "PATCH") {
+    const id = decodeURIComponent(schedRoute[1]);
+    const body = await jsonObject(req);
+    const existing = getSchedule(id);
+    if (!existing) throw new HttpError(404, "no such schedule");
+    if (body.channelId !== undefined) {
+      if (typeof body.channelId !== "string" || !body.channelId) throw new HttpError(400, "invalid channelId");
+      if (!hasChannel(readChannels(), existing.workspace, body.channelId)) throw new HttpError(400, "no such channel");
+    }
+    let validatedAction: JobAction | undefined;
+    if (body.action !== undefined) {
+      validatedAction = validateAction(body.action);
+      validatePromptHarnessKind(validatedAction);
+    }
+    const job = updateSchedule(id, {
+      ...(body.name !== undefined ? { name: body.name } : {}),
+      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+      ...(body.channelId !== undefined ? { channelId: body.channelId } : {}),
+      ...(body.schedule !== undefined ? { schedule: body.schedule } : {}),
+      ...(validatedAction !== undefined ? { action: validatedAction } : {}),
+    });
+    publishSchedulesNow(server);
+    return Response.json(job);
+  }
+  if (schedRoute && req.method === "DELETE") {
+    deleteSchedule(decodeURIComponent(schedRoute[1]));
+    publishSchedulesNow(server);
+    return new Response(null, { status: 204 });
+  }
+  if (path === "/bot-posts" && get) {
+    const dir = q.get("dir");
+    const ws = dir === null ? undefined : realDir(guard(dir));
+    const channelId = parseChannelFilter(q.get("channelId"));
+    const rawLimit = q.get("limit");
+    let limit: number | undefined;
+    if (rawLimit !== null) {
+      if (!rawLimit.trim()) throw new HttpError(400, "limit must be a whole number from 1 to 500");
+      const n = Number(rawLimit);
+      if (!Number.isInteger(n) || n < 1 || n > 500) {
+        throw new HttpError(400, "limit must be a whole number from 1 to 500");
+      }
+      limit = n;
+    }
+    return Response.json({
+      posts: listBotPosts({
+        ...(ws !== undefined ? { workspace: ws } : {}),
+        ...(channelId !== undefined ? { channelId } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      }),
+    });
+  }
+  if (path === "/bot-posts/seen" && req.method === "POST") {
+    const { dir, channelId, ids } = await jsonObject(req);
+    if (dir === undefined && ids === undefined) {
+      throw new HttpError(400, "dir or ids is required");
+    }
+    let ws: string | undefined;
+    if (dir !== undefined) {
+      if (typeof dir !== "string") throw new HttpError(400, "dir must be a string");
+      ws = realDir(guard(dir));
+    }
+    let ch: string | undefined;
+    if (channelId !== undefined) {
+      if (typeof channelId !== "string") throw new HttpError(400, "invalid channelId");
+      ch = parseChannelFilter(channelId);
+    }
+    let idList: string[] | undefined;
+    if (ids !== undefined) {
+      if (
+        !Array.isArray(ids) ||
+        !ids.length ||
+        ids.length > 500 ||
+        !ids.every((id) => typeof id === "string" && id.trim().length > 0)
+      ) {
+        throw new HttpError(400, "ids must be a non-empty list of post ids");
+      }
+      idList = ids as string[];
+    }
+    const count = markBotPostsSeen({
+      ...(ws !== undefined ? { workspace: ws } : {}),
+      ...(ch !== undefined ? { channelId: ch } : {}),
+      ...(idList !== undefined ? { ids: idList } : {}),
+    });
+    if (count > 0) publishBotPostsNow(server);
+    return Response.json({ count });
+  }
+  const botPostRoute = path.match(/^\/bot-posts\/([^/]+)$/);
+  if (botPostRoute && req.method === "DELETE") {
+    const id = decodeURIComponent(botPostRoute[1]);
+    if (!deleteBotPost(id)) throw new HttpError(404, "no such bot post");
+    publishBotPostsNow(server);
+    return new Response(null, { status: 204 });
+  }
+  if (path === "/threads/channel" && req.method === "PUT") {
+    const { dir, key, channelId, sessionName } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    if (typeof key !== "string" || typeof channelId !== "string") throw new HttpError(400, "key and channelId are required");
+    if (sessionName !== undefined && typeof sessionName !== "string") throw new HttpError(400, "sessionName must be a string");
+    const ws = realDir(guard(dir));
+    const binding = bindThreadChannel(ws, key, channelId, sessionName ? { sessionName } : {});
+    publishChannelsNow(server);
+    publishSessionsNow(server);
+    return Response.json(binding);
+  }
+  if (path === "/threads/pin" && req.method === "PUT") {
+    const { dir, key, pinned, channelId, sessionName } = await jsonObject(req);
+    if (typeof dir !== "string") throw new HttpError(400, "dir is required");
+    if (typeof key !== "string" || typeof pinned !== "boolean") throw new HttpError(400, "key and pinned are required");
+    if (channelId !== undefined && typeof channelId !== "string") throw new HttpError(400, "channelId must be a string");
+    if (sessionName !== undefined && typeof sessionName !== "string") throw new HttpError(400, "sessionName must be a string");
+    const ws = realDir(guard(dir));
+    const binding = setThreadPin(ws, key, pinned, {
+      ...(typeof channelId === "string" ? { channelId } : {}),
+      ...(sessionName ? { sessionName } : {}),
+    });
+    publishChannelsNow(server);
+    publishSessionsNow(server);
+    return Response.json(binding);
   }
   // The conversation was on screen in an app: its replies so far are seen, in both apps.
   if (path === "/seen" && req.method === "POST") {
@@ -735,7 +1067,8 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
 
   if (path === "/fs/list" && get) {
     const p = q.get("path");
-    return Response.json({ ...(await listDirAsync(guardList(p))), path: resolve(p!) });
+    const real = guardList(p);
+    return Response.json({ ...(await listDirAsync(real)), path: resolve(p!), real });
   }
   if (path === "/fs/file" && get) return readFile(guardFile(q.get("path")));
   if (path === "/fs/file" && req.method === "PUT") {
@@ -926,6 +1259,17 @@ export function serve(): Server {
   }, 1000);
   startReports(); // the assistant's job updates (reports.ts): nothing while it's off or has no jobs
   startMessages(); // texting (messages/texter.ts): nothing while it's off, unless {"messages": {"on": true}}
+  startCoordinators(); // channel coordinator auto-sleep + snapshot updates (coordinator.ts)
+  startScheduler((changed) => {
+    if (changed.schedules) publishSchedulesNow(server);
+    if (changed.botPosts) publishBotPostsNow(server);
+  });
+  const origStop = server.stop.bind(server);
+  server.stop = ((...args: Parameters<typeof server.stop>) => {
+    stopScheduler();
+    getScheduler().setOnChange(undefined);
+    return origStop(...args);
+  }) as typeof server.stop;
   // Phone notifications, and the widgets' pings: nothing runs until there's a push key and a phone that asked, or a
   // widget push token (push/watch.ts).
   startPush();

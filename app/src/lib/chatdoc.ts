@@ -15,8 +15,8 @@ const MIN_NAME = 4;
 const WORDISH = /[\p{L}\p{N}_\-/]/u;
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Where the names (sessions in the app's list) appear in text as whole words, exactly as written, in order. Of two
-// names where one starts the other, the longer one is tried first at each place.
+// Where the names (sessions in the app's list) appear in text as whole words, optionally prefixed with "^",
+// exactly as written, in order. Of two names where one starts the other, the longer one is tried first at each place.
 export function findSessionNames(text: string, names: string[]): { start: number; end: number; name: string }[] {
   const list = [...new Set(names.filter((n) => n.length >= MIN_NAME))].sort((a, b) => b.length - a.length);
   if (!list.length) return [];
@@ -28,15 +28,36 @@ export function findSessionNames(text: string, names: string[]): { start: number
     return !(before && (WORDISH.test(before) || before === ".")) && !(after && (WORDISH.test(after) || (after === "." && WORDISH.test(text[end + 1] ?? ""))));
   };
   for (let m; (m = re.exec(text)); ) {
-    const start = m.index;
-    // The longest name that starts here and stands as a whole word.
-    const name = list.find((n) => text.startsWith(n, start) && whole(start, start + n.length));
+    const nameStart = m.index;
+    const start = nameStart > 0 && text[nameStart - 1] === "^" ? nameStart - 1 : nameStart;
+    // The longest name that starts here and stands as a whole word (including an optional leading "^").
+    const name = list.find((n) => text.startsWith(n, nameStart) && whole(start, nameStart + n.length));
     if (name) {
-      out.push({ start, end: start + name.length, name });
-      re.lastIndex = start + name.length;
-    } else re.lastIndex = start + 1;
+      out.push({ start, end: nameStart + name.length, name });
+      re.lastIndex = nameStart + name.length;
+    } else re.lastIndex = nameStart + 1;
   }
   return out;
+}
+
+// Exact whole-string match for inline `<code>` references (`^session` or `session`), ignoring multi-word
+// commands or sentences inside backticks.
+export function exactSessionName(raw: string, names: string[]): { name: string; hadCaret: boolean } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const found = findSessionNames(trimmed, names);
+  if (found.length === 1 && found[0].start === 0 && found[0].end === trimmed.length) {
+    return { name: found[0].name, hadCaret: trimmed.startsWith("^") };
+  }
+  return null;
+}
+
+// True when text ends with a standalone "^" prefix (e.g. "see ^" before `<code>session</code>`), so converting
+// the following inline code into a chip won't leave a stray caret behind.
+export function hasTrailingStandaloneCaret(text: string): boolean {
+  if (!text.endsWith("^")) return false;
+  const before = text[text.length - 2] ?? "";
+  return !before || (!WORDISH.test(before) && before !== ".");
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;

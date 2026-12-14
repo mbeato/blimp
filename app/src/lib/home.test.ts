@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { Note, Session } from "./api";
-import { home, limitWords, type HomeServer } from "./home";
+import type { BotPost, Note, Session } from "./api";
+import { botPostLabel, home, limitWords, type HomeServer } from "./home";
 
 const s = (name: string, extra: Partial<Session> = {}): Session => ({
   name,
@@ -92,7 +92,7 @@ test("working: the longest-running first; the rest are other, the newest first",
   expect(ids(r.other)).toEqual(["sh", "idle"]);
   // a shell is named as the session list names it
   expect(r.other[0].title).toBe("sh");
-  expect(Object.keys(r)).toEqual(["needs", "done", "working", "limited", "other"]);
+  expect(Object.keys(r)).toEqual(["needs", "done", "working", "limited", "other", "alerts"]);
 });
 
 test("where: the project and its branch; a worktree by its repo's main folder (an older blimpd says none: by its own); the home folder as ~; the assistant", () => {
@@ -135,4 +135,154 @@ test("limitWords: resumes before the reset, limit reset after it, with the day w
   expect(limitWords({}, NOW)).toBe("stopped by a limit");
   expect(limitWords({ until: at(13, 13, 0) }, NOW)).toBe("resumes Dec 13 13:00");
   expect(limitWords({ until: at(8, 23, 30) }, NOW)).toBe("limit reset at Dec 8 23:30");
+});
+
+test("coordinator sessions format where as <workspace> · #<channelName> (and server on multi-server) with clean title", () => {
+  const channels = {
+    workspaces: {
+      "/home/max/repo": {
+        channels: [{ id: "ch_bugs", name: "bugs", createdAt: 1 }],
+        order: ["ch_bugs"],
+      },
+    },
+    bindings: {},
+  };
+  const coordBugs = s("coord-1234567890ab-ch_bugs", {
+    dir: "/home/max/.blimp/coordinators/1234567890ab/ch_bugs",
+    title: "coord-1234567890ab-ch_bugs",
+    state: "waiting",
+    stateSince: 500,
+    prompt: { kind: "permission", summary: "Bash: blimpd start /home/max/repo" },
+    coordinator: { workspace: "/home/max/repo", channelId: "ch_bugs" },
+  });
+  const coordGeneral = s("coord-1234567890ab-general", {
+    dir: "/home/max/.blimp/coordinators/1234567890ab/general",
+    title: "(new session)",
+    state: "working",
+    stateSince: 800,
+    coordinator: { workspace: "/home/max/repo", channelId: "general" },
+  });
+
+  const single = home([server([coordBugs, coordGeneral], { channels })], NOW);
+  expect(single.needs).toHaveLength(1);
+  expect(single.needs[0]).toMatchObject({
+    title: "#bugs coordinator",
+    where: "repo · #bugs",
+    words: "Bash: blimpd start /home/max/repo",
+  });
+  expect(single.needs[0].where).not.toContain(".blimp/coordinators");
+  expect(single.working).toHaveLength(1);
+  expect(single.working[0]).toMatchObject({
+    title: "#general coordinator",
+    where: "repo · #general",
+  });
+
+  const multi = home(
+    [
+      server([coordBugs], { key: "max@one", name: "one", channels }),
+      server([], { key: "max@two", name: "two" }),
+    ],
+    NOW,
+  );
+  expect(multi.needs[0].where).toBe("repo · #bugs · one");
+});
+
+const mkPost = (overrides: Partial<BotPost> = {}): BotPost => ({
+  id: "post_11111111",
+  workspace: "/home/max/repo",
+  channelId: "general",
+  jobId: "job_11111111",
+  jobName: "Nightly tests",
+  actionKind: "shell",
+  status: "error",
+  startedAt: 1000,
+  endedAt: 2000,
+  summary: "3 tests failed",
+  unread: true,
+  ...overrides,
+});
+
+test("botPostLabel formats workspace · #channelName with ~ for home and fallback channelId", () => {
+  const channels = {
+    workspaces: {
+      "/home/max/repo": { channels: [{ id: "ch_bugs", name: "bugs", createdAt: 1 }] },
+    },
+    bindings: {},
+  };
+  expect(botPostLabel(mkPost({ channelId: "ch_bugs" }), channels, "/home/max")).toEqual({
+    channelName: "bugs",
+    workspaceName: "repo",
+    where: "repo · #bugs",
+    title: "Nightly tests",
+  });
+  expect(botPostLabel(mkPost({ workspace: "/home/max/", channelId: "general" }), channels, "/home/max")).toEqual({
+    channelName: "general",
+    workspaceName: "~",
+    where: "~ · #general",
+    title: "Nightly tests",
+  });
+});
+
+test("home() alerts includes ONLY unread attention/error bot posts on connected servers, newest first (quiet when green)", () => {
+  const channels = {
+    workspaces: {
+      "/home/max/repo": { channels: [{ id: "ch_bugs", name: "bugs", createdAt: 1 }] },
+    },
+    bindings: {},
+  };
+  const okPost = mkPost({ id: "post_ok", status: "ok", unread: undefined });
+  const okMalformed = mkPost({ id: "post_ok_bad", status: "ok", unread: true as unknown as undefined });
+  const runningPost = mkPost({ id: "post_run", status: "running", unread: undefined });
+  const seenError = mkPost({ id: "post_seen", status: "error", unread: undefined, seenAt: 3000 });
+  const attnOlder = mkPost({
+    id: "post_attn",
+    status: "attention",
+    unread: true,
+    jobName: "Dependency audit",
+    summary: "2 advisories found",
+    startedAt: 1000,
+    endedAt: 2500,
+    channelId: "ch_bugs",
+  });
+  const errNewer = mkPost({
+    id: "post_err",
+    status: "error",
+    unread: true,
+    jobName: "CI check",
+    summary: "Exit 1 in test suite",
+    startedAt: 2000,
+    endedAt: 4000,
+    channelId: "general",
+  });
+  const offlineErr = mkPost({ id: "post_off", status: "error", unread: true });
+
+  const single = home(
+    [
+      server([], { channels, botPosts: [okPost, okMalformed, runningPost, seenError, attnOlder, errNewer] }),
+      server([], { key: "max@off", name: "off", status: "offline", botPosts: [offlineErr] }),
+      server([], { key: "max@old", name: "old", status: "connected", botPosts: null }),
+    ],
+    NOW,
+  );
+  // Multi-server because 3 entries in servers list; also test single-server directly
+  expect(single.alerts.map((a) => a.post.id)).toEqual(["post_err", "post_attn"]);
+  expect(single.alerts[0]).toMatchObject({
+    id: "max@box/bot/post_err",
+    server: "max@box",
+    title: "CI check",
+    line: "Exit 1 in test suite",
+    where: "repo · #general · box",
+    at: 4000,
+  });
+  expect(single.alerts[1]).toMatchObject({
+    id: "max@box/bot/post_attn",
+    server: "max@box",
+    title: "Dependency audit",
+    line: "2 advisories found",
+    where: "repo · #bugs · box",
+    at: 2500,
+  });
+
+  const oneServer = home([server([], { channels, botPosts: [attnOlder] })], NOW);
+  expect(oneServer.alerts[0].where).toBe("repo · #bugs");
 });

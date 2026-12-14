@@ -131,3 +131,133 @@ let sessionJSON = """
     guard case .append(let m) = e else { Issue.record("not append: \(e)"); return }
     #expect(m.map(\.id) == ["u2"])
 }
+
+@Test func decodesSessionChannelCoordinatorAndWorktreeFieldsLeniently() throws {
+    let coordJSON = """
+    {"name":"coord-111111111111-ch_12345678","created":100,"dir":"/home/u/.blimp/coordinators/111111111111/ch_12345678",
+     "kind":"claude","title":"coord","state":"done","channelId":"ch_12345678","pinned":true,
+     "segmentIds":["seg-1","seg-2"],"coordinator":{"workspace":"/w/repo","channelId":"ch_12345678"}}
+    """
+    let coord = try JSONDecoder().decode(Session.self, from: Data(coordJSON.utf8))
+    #expect(coord.isCoordinator)
+    #expect(coord.coordinator == SessionCoordinator(workspace: "/w/repo", channelId: "ch_12345678"))
+    #expect(coord.canonicalWorkspace == "/w/repo")
+    #expect(coord.channelId == "ch_12345678")
+    #expect(coord.pinned == true)
+    #expect(coord.segmentIds == ["seg-1", "seg-2"])
+
+    let wtJSON = """
+    {"name":"wt-1","created":100,"dir":"/w/repo/.claude/worktrees/wt1","workspaceDir":"/w/repo",
+     "kind":"claude","title":"WT","state":"working"}
+    """
+    let wt = try JSONDecoder().decode(Session.self, from: Data(wtJSON.utf8))
+    #expect(!wt.isCoordinator)
+    #expect(wt.workspaceDir == "/w/repo")
+    #expect(wt.canonicalWorkspace == "/w/repo")
+
+    let malformedJSON = """
+    {"name":"bad-ch","created":1,"dir":"/w/repo","kind":"claude","title":"Bad","state":"done",
+     "workspaceDir":7,"channelId":false,"pinned":"yes","segmentIds":["ok", 9],"coordinator":"nope"}
+    """
+    let bad = try JSONDecoder().decode(Session.self, from: Data(malformedJSON.utf8))
+    #expect(bad.workspaceDir == nil && bad.channelId == nil && bad.pinned == nil && bad.coordinator == nil)
+    #expect(bad.segmentIds == ["ok"])
+    #expect(bad.canonicalWorkspace == "/w/repo")
+}
+
+@Test func decodesJobScheduleJobActionAndCoordinatorResponses() throws {
+    let enc = JSONEncoder()
+    let dec = JSONDecoder()
+
+    let schedules: [JobSchedule] = [.every(minutes: 30), .cron(expr: "0 9 * * 1-5"), .at(at: 1_800_000_000_000)]
+    for sched in schedules {
+        let data = try enc.encode(sched)
+        #expect(try dec.decode(JobSchedule.self, from: data) == sched)
+    }
+
+    let shell = JobAction.shell(command: "bun test")
+    #expect(try dec.decode(JobAction.self, from: enc.encode(shell)) == shell)
+
+    let prompt = JobAction.prompt(
+        prompt: "Audit src/",
+        harnessKind: "claude",
+        model: "sonnet",
+        effort: "high",
+        mode: .reuse,
+        permission: .worker
+    )
+    #expect(try dec.decode(JobAction.self, from: enc.encode(prompt)) == prompt)
+
+    let barePromptJSON = #"{"kind":"prompt","prompt":"Check","harnessKind":"claude"}"#
+    #expect(try dec.decode(JobAction.self, from: Data(barePromptJSON.utf8))
+        == .prompt(prompt: "Check", harnessKind: "claude", model: nil, effort: nil, mode: .fresh, permission: .readonly))
+
+    #expect(try dec.decode(ScheduledJobStatus.self, from: Data(#""attention""#.utf8)) == .attention)
+    #expect(try dec.decode(ScheduledJobStatus.self, from: Data(#""future-status""#.utf8)) == .ok)
+
+    let modelEmpty = try dec.decode(CoordinatorModelResponse.self, from: Data("{}".utf8))
+    #expect(modelEmpty == CoordinatorModelResponse(name: nil, model: nil, restarted: nil))
+    let modelSet = try dec.decode(CoordinatorModelResponse.self, from: Data(#"{"model":"opus"}"#.utf8))
+    #expect(modelSet == CoordinatorModelResponse(name: nil, model: "opus", restarted: nil))
+
+    let wake = try dec.decode(CoordinatorWakeResponse.self, from: Data(#"{"name":"coord-1-general","woke":true,"model":"opus"}"#.utf8))
+    #expect(wake == CoordinatorWakeResponse(name: "coord-1-general", woke: true, model: "opus"))
+
+    let msgs = try dec.decode(
+        CoordinatorMessagesResponse.self,
+        from: Data(#"{"name":"coord-1-general","running":false,"messages":[{"id":"u1","at":100,"role":"user","text":"hi"}]}"#.utf8)
+    )
+    #expect(msgs.name == "coord-1-general" && !msgs.running && msgs.model == nil && msgs.messages.map(\.id) == ["u1"])
+}
+
+@Test func decodesChannelsSchedulesAndBotPostsEventsLeniently() throws {
+    let chJSON = """
+    {"type":"channels",
+     "workspaces":{"/w/repo":{"channels":[{"id":"ch_12345678","name":"bugs","createdAt":10}],"order":["ch_12345678"]}},
+     "bindings":{"sid-1":{"workspace":"/w/repo","channelId":"ch_12345678","pinned":true,"updatedAt":20},"bad":{"workspace":1}},
+     "coordinators":{"coord-1":{"workspace":"/w/repo","channelId":"general","model":"opus","updatedAt":30},"bad":{}}}
+    """
+    guard case .channels(let chState) = EventsMessage.decode(Data(chJSON.utf8)) else {
+        Issue.record("expected channels")
+        return
+    }
+    #expect(chState.workspaces["/w/repo"]?.channels.map(\.name) == ["bugs"])
+    #expect(chState.workspaces["/w/repo"]?.order == ["ch_12345678"])
+    #expect(chState.bindings["sid-1"]?.pinned == true)
+    #expect(chState.bindings["bad"] == nil)
+    #expect(chState.coordinators?["coord-1"]?.model == "opus")
+    #expect(chState.coordinators?["bad"] == nil)
+    #expect(EventsMessage.decode(Data(#"{"type":"channels"}"#.utf8)) == .other)
+
+    let schedJSON = """
+    {"type":"schedules",
+     "schedules":[
+       {"id":"job_1","workspace":"/w/repo","channelId":"general","name":"Tests","enabled":true,
+        "schedule":{"kind":"every","minutes":30},"action":{"kind":"shell","command":"bun test"},
+        "createdAt":10,"updatedAt":20,"lastStatus":"ok","nextRunAt":50},
+       {"id":"bad_job"}
+     ],
+     "runningIds":["job_1"]}
+    """
+    guard case .schedules(let jobs, let runningIds) = EventsMessage.decode(Data(schedJSON.utf8)) else {
+        Issue.record("expected schedules")
+        return
+    }
+    #expect(jobs.map(\.id) == ["job_1"])
+    #expect(runningIds == ["job_1"])
+
+    let postsJSON = """
+    {"type":"bot-posts",
+     "posts":[
+       {"id":"post_1","workspace":"/w/repo","channelId":"general","jobId":"job_1","jobName":"Tests",
+        "actionKind":"shell","status":"error","startedAt":100,"endedAt":200,"summary":"1 failed","exitCode":1,"unread":true},
+       {"id":"broken_post"}
+     ]}
+    """
+    guard case .botPosts(let posts) = EventsMessage.decode(Data(postsJSON.utf8)) else {
+        Issue.record("expected botPosts")
+        return
+    }
+    #expect(posts.map(\.id) == ["post_1"])
+    #expect(posts.first?.status == .error && posts.first?.unread == true && posts.first?.exitCode == 1)
+}

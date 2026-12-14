@@ -1,5 +1,5 @@
 // Pure rules for a chat view: where the "New since you left" divider sits (matching iOS ChatRules.swift),
-// per-session lastShown persistence, "@" mention and "/" slash command trigger/insertion in the message box.
+// per-session lastShown persistence, "@" / "^" mention and "/" slash command trigger/insertion in the message box.
 
 import type { ChatCommand } from "./api";
 import type { ChatMessage } from "./chat";
@@ -59,16 +59,19 @@ export function markLastShown(
   } catch {}
 }
 
-export type MentionMatch = { start: number; end: number; query: string };
+export type MentionTrigger = "@" | "^";
+export type MentionMatch = { trigger: MentionTrigger; start: number; end: number; query: string };
 
-// Finds an active "@" mention ending at caret: the current whitespace-delimited token must start with "@".
+// Finds an active "@" or "^" mention ending at caret: the current whitespace-delimited token must start with "@" or "^".
 export function mentionAt(text: string, caret: number): MentionMatch | null {
   if (caret <= 0) return null;
   const end = Math.min(caret, text.length);
   let i = end;
   while (i > 0 && !/\s/.test(text[i - 1])) i--;
-  if (i >= end || text[i] !== "@") return null;
-  return { start: i, end, query: text.slice(i + 1, end) };
+  if (i >= end) return null;
+  const trigger = text[i];
+  if (trigger !== "@" && trigger !== "^") return null;
+  return { trigger, start: i, end, query: text.slice(i + 1, end) };
 }
 
 // Replaces match with value followed by one space; if a space already follows match.end, reuses it.

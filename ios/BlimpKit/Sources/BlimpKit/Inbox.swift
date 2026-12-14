@@ -29,9 +29,9 @@ public struct InboxLine: Equatable, Identifiable, Sendable {
         return nil
     }
 
-    init(_ s: Session, words: String?, place: String? = nil) {
+    init(_ s: Session, words: String?, place: String? = nil, title: String? = nil) {
         item = .running(s)
-        title = s.title
+        self.title = title ?? s.title
         self.words = words
         activity = s.activity
         since = s.stateSince ?? s.activity
@@ -68,9 +68,9 @@ public struct Inbox: Equatable, Sendable {
     }
 
     /// A running session that waits on you: what it asks, or a question in its note. nil: it doesn't.
-    static func waitingLine(_ s: Session, place: String? = nil) -> InboxLine? {
-        if s.state == .waiting { return InboxLine(s, words: asked(s.prompt) ?? s.note?.text, place: place) }
-        if s.state == .done, s.note?.status == .question { return InboxLine(s, words: s.note?.text, place: place) }
+    static func waitingLine(_ s: Session, place: String? = nil, title: String? = nil) -> InboxLine? {
+        if s.state == .waiting { return InboxLine(s, words: asked(s.prompt) ?? s.note?.text, place: place, title: title) }
+        if s.state == .done, s.note?.status == .question { return InboxLine(s, words: s.note?.text, place: place, title: title) }
         return nil
     }
 
@@ -92,16 +92,82 @@ public struct Inbox: Equatable, Sendable {
         working = Self.oldestFirst(working)
     }
 
+    /// Unread attention or error scheduled-job bot posts for non-hidden workspaces, newest first.
+    public static func botAlerts(botPosts: [BotPost], hidden: Set<String> = []) -> [BotPost] {
+        botPosts
+            .filter { post in
+                guard Channels.isBotAlert(post) else { return false }
+                return !hidden.contains(post.workspace) && !hidden.contains { Channels.sameDir($0, post.workspace) }
+            }
+            .sorted { a, b in
+                let aAt = a.endedAt ?? a.startedAt
+                let bAt = b.endedAt ?? b.startedAt
+                if aAt != bAt { return aAt > bAt }
+                if a.startedAt != b.startedAt { return a.startedAt > b.startedAt }
+                return a.id < b.id
+            }
+    }
+
     /// Needs you, in dir: each of its running sessions that waits on you (as Waiting on you has them), and its
     /// unread past conversations with a question, the oldest wait first; then each running session of another
     /// folder that waits on you, the oldest wait first, with its place. Not one whose folder is hidden (dir's own
     /// never is); the assistant's is listed, as its questions need you too. Only dir's past conversations: the
-    /// phone fetches no other project's.
-    public static func needsYou(sessions: [Session], dir: String, earlier: [Conversation], hidden: Set<String> = []) -> [InboxLine] {
-        let past = unreadPast(dir: dir, sessions: sessions, earlier: earlier).filter { $0.note?.status == .question }.map { InboxLine($0) }
-        let here = oldestFirst(sessions.filter { $0.dir == dir }.compactMap { waitingLine($0) } + past)
-        let away = sessions.filter { $0.dir != dir && !hidden.contains($0.dir) }.compactMap { waitingLine($0, place: WorkText.place($0)) }
-        return here + oldestFirst(away)
+    /// phone fetches no other project's. Waiting channel coordinators display `#<channel> coordinator` and `<workspace> · #<channel>`.
+    public static func needsYou(
+        sessions: [Session],
+        dir: String,
+        earlier: [Conversation],
+        hidden: Set<String> = [],
+        channels: ChannelsState? = nil
+    ) -> [InboxLine] {
+        let past = unreadPast(dir: dir, sessions: sessions, earlier: earlier)
+            .filter { $0.note?.status == .question }
+            .map { InboxLine($0) }
+
+        var here: [InboxLine] = []
+        var away: [InboxLine] = []
+        for s in sessions {
+            let isHere = Channels.sameDir(s.canonicalWorkspace, dir) || s.dir == dir
+            if isHere {
+                if let coord = s.coordinator {
+                    let display = coordinatorDisplay(for: coord, channels: channels)
+                    if let line = waitingLine(s, place: display.place, title: display.title) {
+                        here.append(line)
+                    }
+                } else if let line = waitingLine(s) {
+                    here.append(line)
+                }
+            } else {
+                let isHidden = hidden.contains(s.dir)
+                    || hidden.contains { Channels.sameDir($0, s.canonicalWorkspace) }
+                guard !isHidden else { continue }
+                if let coord = s.coordinator {
+                    let display = coordinatorDisplay(for: coord, channels: channels)
+                    if let line = waitingLine(s, place: display.place, title: display.title) {
+                        away.append(line)
+                    }
+                } else if let line = waitingLine(s, place: WorkText.place(s)) {
+                    away.append(line)
+                }
+            }
+        }
+        return oldestFirst(here + past) + oldestFirst(away)
+    }
+
+    private static func coordinatorDisplay(
+        for coord: SessionCoordinator,
+        channels: ChannelsState?
+    ) -> (title: String, place: String) {
+        let channelName: String
+        if coord.channelId == Channels.generalId {
+            channelName = "general"
+        } else {
+            channelName = Channels.channelsForWorkspace(channels, workspace: coord.workspace)
+                .first(where: { $0.id == coord.channelId })?.name ?? coord.channelId
+        }
+        let normWs = Channels.normalizeDir(coord.workspace)
+        let workspaceName = Drawer.name(of: normWs.isEmpty ? coord.workspace : normWs)
+        return (title: "#\(channelName) coordinator", place: "\(workspaceName) · #\(channelName)")
     }
 
     /// Only what changed since `since` (ms): the lines with activity from then on. Waiting on you stays whole.
@@ -115,7 +181,11 @@ public struct Inbox: Equatable, Sendable {
 
     // dir's unread past conversations that no running session has open, and not still in progress.
     private static func unreadPast(dir: String, sessions: [Session], earlier: [Conversation]) -> [Conversation] {
-        let open = Set(sessions.filter { $0.dir == dir }.compactMap(\.sessionId))
+        var open: Set<String> = []
+        for s in sessions where Channels.sameDir(s.canonicalWorkspace, dir) || s.dir == dir {
+            if let sid = s.sessionId { open.insert(sid) }
+            for seg in s.segmentIds ?? [] { open.insert(seg) }
+        }
         return earlier.filter { $0.unread == true && !open.contains($0.sessionId) && $0.note?.status != .progress }
     }
 
