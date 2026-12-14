@@ -3,7 +3,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import pkg from "../package.json";
@@ -4630,4 +4630,42 @@ describe("schedules", () => {
       ev.ws.close();
     }
   }, 30000);
+
+  test("GET /activity/recent requires auth, merges cross-workspace conversations, and clamps limit", async () => {
+    const actA = join(homeDir, "act-proj-a");
+    const actB = join(homeDir, "act-proj-b");
+    mkdirSync(actA, { recursive: true });
+    mkdirSync(actB, { recursive: true });
+
+    const claudeDir = join(tmp, "claude");
+    const writeT = (dir: string, id: string, mtimeSec: number, title: string) => {
+      const folder = join(claudeDir, "projects", projectFolderName(realDir(dir)));
+      mkdirSync(folder, { recursive: true });
+      const file = join(folder, `${id}.jsonl`);
+      writeFileSync(
+        file,
+        [
+          JSON.stringify({ type: "user", cwd: dir, message: { content: `prompt ${title}` } }),
+          JSON.stringify({ type: "custom-title", customTitle: title }),
+        ].join("\n") + "\n",
+      );
+      utimesSync(file, mtimeSec, mtimeSec);
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    writeT(actA, "aaaaaaaa-1111-4111-8111-111111111111", nowSec - 20, "Activity A");
+    writeT(actB, "bbbbbbbb-2222-4222-8222-222222222222", nowSec - 10, "Activity B");
+
+    // 401 without auth
+    expect((await req("GET", "/activity/recent", undefined, false)).status).toBe(401);
+
+    const res = await req("GET", "/activity/recent?limit=2");
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { items: { workspace: string; title: string; sessionId: string }[]; folders: { dir: string; lastUsed: number }[] };
+    expect(body.items.length).toBeLessThanOrEqual(2);
+    expect(body.items[0]).toMatchObject({ workspace: realDir(actB), title: "Activity B" });
+    expect(body.items[1]).toMatchObject({ workspace: realDir(actA), title: "Activity A" });
+    expect(body.folders.map((f) => f.dir)).toContain(realDir(actA));
+    expect(body.folders.map((f) => f.dir)).toContain(realDir(actB));
+  });
 });

@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { conversations, firstCwd, firstModel, projectFolderName, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "../src/folders";
+import { conversations, firstCwd, firstModel, projectFolderName, recentActivity, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "../src/folders";
 import type { Custom } from "../src/kinds";
 
 // A temp CLAUDE_CONFIG_DIR with three project folders, plus the work folders they point at.
@@ -353,4 +353,73 @@ test("recentFolders excludes any folder under coordinatorsRoot()", () => {
     if (prevSock === undefined) delete process.env.BLIMPD_SOCKET;
     else process.env.BLIMPD_SOCKET = prevSock;
   }
+});
+
+test("recentActivity merges conversations across workspaces newest first, respects limit/exclusions, and includes channel/extra dirs", () => {
+  const actRoot = join(root, "act-suite");
+  const c = join(actRoot, "claude");
+  const wsA = join(actRoot, "alpha");
+  const wsB = join(actRoot, "beta");
+  const wsHidden = join(actRoot, "hidden-ws");
+  const wsCoord = join(actRoot, "coords", "abc", "general");
+  const wsExtra = join(actRoot, "extra-live");
+  for (const d of [wsA, wsB, wsHidden, wsCoord, wsExtra]) mkdirSync(d, { recursive: true });
+
+  const writeT = (dir: string, id: string, mtimeSec: number, title: string, prompt: string) => {
+    const folder = join(c, "projects", projectFolderName(dir));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(
+      join(folder, `${id}.jsonl`),
+      line({ type: "user", cwd: dir, message: { content: prompt } }) +
+        line({ type: "custom-title", customTitle: title }),
+    );
+    utimesSync(join(folder, `${id}.jsonl`), mtimeSec, mtimeSec);
+  };
+
+  writeT(wsA, "10000000-0000-4000-8000-000000000001", 1000, "Alpha Old", "alpha old prompt");
+  writeT(wsA, "10000000-0000-4000-8000-000000000002", 5000, "Alpha New", "alpha new prompt");
+  writeT(wsB, "20000000-0000-4000-8000-000000000001", 3000, "Beta Mid", "beta mid prompt");
+  writeT(wsHidden, "30000000-0000-4000-8000-000000000001", 9000, "Hidden Top", "should not show");
+  writeT(wsCoord, "40000000-0000-4000-8000-000000000001", 8000, "Coord Top", "should not show");
+
+  const chFile = join(actRoot, "channels.json");
+  writeFileSync(
+    chFile,
+    JSON.stringify({
+      workspaces: {
+        [wsB]: { channels: [{ id: "ch_11111111", name: "bugs", createdAt: 1 }] },
+      },
+      bindings: {
+        "20000000-0000-4000-8000-000000000001": { workspace: wsB, channelId: "ch_11111111", updatedAt: 3_000_000 },
+      },
+    }),
+  );
+
+  const res = recentActivity({
+    limit: 2,
+    claudeDir: c,
+    temp: [],
+    hidden: new Set([wsHidden]),
+    opened: [],
+    agyDir: noAgy,
+    cxDir: noCodex,
+    skip: [join(actRoot, "coords")],
+    chFile,
+    extraDirs: [wsExtra],
+    names: {},
+    seen: {},
+    notes: {},
+    markers: {},
+    kinds: { kinds: [], glm: {} },
+  });
+
+  expect(res.items.map((x) => [x.workspace, x.title, x.channelId])).toEqual([
+    [wsA, "Alpha New", "general"],
+    [wsB, "Beta Mid", "ch_11111111"],
+  ]);
+  expect(res.folders.map((f) => f.dir)).toContain(wsA);
+  expect(res.folders.map((f) => f.dir)).toContain(wsB);
+  expect(res.folders.map((f) => f.dir)).toContain(wsExtra);
+  expect(res.folders.map((f) => f.dir)).not.toContain(wsHidden);
+  expect(res.folders.map((f) => f.dir)).not.toContain(wsCoord);
 });

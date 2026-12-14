@@ -21,6 +21,15 @@ import type { Opened } from "./opened";
 import { isUnread, readSeen } from "./seen";
 import { claudeDir, pickTitle, realDir, transcriptTitles, worktreeOwner } from "./sessions";
 
+export type ActivityConversation = Conversation & {
+  workspace: string;
+};
+
+export type RecentActivityResult = {
+  items: ActivityConversation[];
+  folders: { dir: string; lastUsed: number }[];
+};
+
 export type Conversation = {
   sessionId: string;
   title: string;
@@ -184,8 +193,8 @@ export function conversations(
   kinds = readKindsFile(),
   cxDir = codexDir(),
   chFile = channelsFile(),
+  chStore = readChannels(chFile),
 ): Conversation[] {
-  const chStore = readChannels(chFile);
   const claudeRows: Conversation[] = transcripts(join(dir, "projects", projectFolderName(realDir(cwd))))
     .slice(0, 50)
     .map(({ file, mtime }) => {
@@ -457,4 +466,110 @@ export function resumedAntigravityKind(conversationId: string, custom: Custom[] 
     if (match) return match.id;
   }
   return "antigravity";
+}
+
+const MAX_ACTIVITY_WORKSPACES = 25;
+
+// Cross-workspace recent conversations and discovered folders for Home's Activity hub.
+// Reads shared metadata stores once per call and scans up to 25 workspaces (live extraDirs first).
+export function recentActivity(opts: {
+  limit?: number;
+  extraDirs?: string[];
+  claudeDir?: string;
+  temp?: string[];
+  hidden?: Set<string>;
+  opened?: Opened[];
+  agyDir?: string;
+  cxDir?: string;
+  skip?: string[];
+  chFile?: string;
+  names?: ReturnType<typeof shownNames>;
+  seen?: ReturnType<typeof readSeen>;
+  notes?: ReturnType<typeof shownNotes>;
+  markers?: Markers;
+  kinds?: ReturnType<typeof readKindsFile>;
+} = {}): RecentActivityResult {
+  const rawLimit = opts.limit ?? 50;
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(100, Math.floor(rawLimit))) : 50;
+  const cDir = opts.claudeDir ?? claudeDir();
+  const temp = opts.temp ?? tempRoots();
+  const hidden = opts.hidden ?? new Set<string>();
+  const hiddenAll = new Set<string>();
+  for (const h of hidden) {
+    hiddenAll.add(h);
+    hiddenAll.add(realDir(h));
+  }
+  const opened = opts.opened ?? [];
+  const agyDir = opts.agyDir ?? antigravityDir();
+  const cxDir = opts.cxDir ?? codexDir();
+  const skip = opts.skip ?? [coordinatorsRoot()];
+  const skipRoots = [...new Set(skip.flatMap((s) => [s, realDir(s)]))];
+  const isSkipped = (d: string) => skipRoots.some((s) => under(d, s) || under(realDir(d), s));
+  const chFile = opts.chFile ?? channelsFile();
+  const chStore = readChannels(chFile);
+  const names = opts.names ?? shownNames();
+  const seen = opts.seen ?? readSeen();
+  const notes = opts.notes ?? shownNotes();
+  const markers = opts.markers ?? readMarkers();
+  const kinds = opts.kinds ?? readKindsFile();
+
+  const folderMap = new Map<string, number>();
+  const addFolder = (dir: string, lastUsed: number, allowTemp = false) => {
+    if (!dir) return;
+    const canon = realDir(dir);
+    if (!canon || hiddenAll.has(dir) || hiddenAll.has(canon) || isSkipped(canon) || !existsSync(canon)) return;
+    if (!allowTemp && temp.some((t) => under(canon, t))) return;
+    folderMap.set(canon, Math.max(folderMap.get(canon) ?? 0, lastUsed));
+  };
+
+  for (const f of recentFolders(cDir, temp, hiddenAll, opened, agyDir, skip)) {
+    addFolder(f.dir, f.lastUsed, true);
+  }
+  for (const [ws, entry] of Object.entries(chStore.workspaces)) {
+    const latestCh = entry?.channels?.reduce((max, c) => Math.max(max, c.createdAt ?? 0), 0) ?? 0;
+    addFolder(ws, latestCh);
+  }
+  const priorityDirs = new Set<string>();
+  for (const d of opts.extraDirs ?? []) {
+    const canon = realDir(d);
+    if (!canon || hiddenAll.has(d) || hiddenAll.has(canon) || isSkipped(canon) || !existsSync(canon)) continue;
+    priorityDirs.add(canon);
+    addFolder(canon, folderMap.get(canon) ?? 0, true);
+  }
+
+  const folders = [...folderMap]
+    .map(([dir, lastUsed]) => ({ dir, lastUsed }))
+    .sort((a, b) => b.lastUsed - a.lastUsed || a.dir.localeCompare(b.dir))
+    .slice(0, 30);
+
+  const scanOrder: string[] = [];
+  const scanned = new Set<string>();
+  for (const d of priorityDirs) {
+    if (scanOrder.length >= MAX_ACTIVITY_WORKSPACES) break;
+    scanned.add(d);
+    scanOrder.push(d);
+  }
+  for (const f of folders) {
+    if (scanOrder.length >= MAX_ACTIVITY_WORKSPACES) break;
+    if (scanned.has(f.dir)) continue;
+    scanned.add(f.dir);
+    scanOrder.push(f.dir);
+  }
+
+  const byId = new Map<string, ActivityConversation>();
+  for (const ws of scanOrder) {
+    const rows = conversations(ws, cDir, names, seen, notes, agyDir, markers, kinds, cxDir, chFile, chStore);
+    for (const c of rows) {
+      const prev = byId.get(c.sessionId);
+      if (!prev || c.updatedAt > prev.updatedAt) {
+        byId.set(c.sessionId, { ...c, workspace: ws });
+      }
+    }
+  }
+
+  const items = [...byId.values()]
+    .sort((a, b) => b.updatedAt - a.updatedAt || a.sessionId.localeCompare(b.sessionId))
+    .slice(0, limit);
+
+  return { items, folders };
 }

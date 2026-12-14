@@ -27,7 +27,7 @@ import {
 } from "./coordinator";
 import { assistantMessage, browserMessage, closeEvents, type EventsData, eventsData, eventsMessage, openEvents, publishBotPostsNow, publishChannelsNow, publishSchedulesNow, publishSessionsNow } from "./events";
 import { createFile, deleteEntry, download, guard, guardEntry, guardFile, guardList, HttpError, listDirAsync, listFiles, makeDir, MAX_UPLOAD, readFile, realHome, renameEntry, upload, writeFile } from "./files";
-import { conversations, projectFolderName, readPastMessages, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
+import { conversations, projectFolderName, readPastMessages, recentActivity, recentFolders, resumedAntigravityKind, resumedKind, tempRoots } from "./folders";
 import { appendPrompt, harnessOf, installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
@@ -729,6 +729,24 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
 
   if (path === "/ports" && get) return Response.json(await sessionPorts(parseZmxList(await zmxListAsync())));
   if (path === "/folders/recent" && get) return Response.json(recent());
+  if (path === "/activity/recent" && get) {
+    const limitParam = q.get("limit");
+    const limit = limitParam !== null ? Number(limitParam) : 50;
+    const live = listSessions(claudeDir(), await zmxListAsync());
+    const extraDirs = live
+      .filter((s) => !s.assistant && !s.coordinator)
+      .map((s) => s.workspaceDir ?? s.dir);
+    return Response.json(
+      recentActivity({
+        limit,
+        extraDirs,
+        claudeDir: claudeDir(),
+        temp: tempRoots(),
+        hidden: new Set([...readHidden(), assistantDir(), realDir(assistantDir())]),
+        opened: readOpened(),
+      }),
+    );
+  }
   // The projects you hid from the phone's strip; POST { dir, hidden } hides one or shows it again.
   if (path === "/folders/hidden" && get) return Response.json(readHidden());
   if (path === "/folders/hidden" && req.method === "POST") {
