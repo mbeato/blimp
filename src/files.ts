@@ -142,6 +142,11 @@ function resolveSecretCache(home: string, dir: string): SecretCache {
     join(dir, "reddit.json"),
     join(dir, "reddit.json.tmp"),
     join(dir, "integrations.json"),
+    join(dir, "integrations.json.tmp"),
+    join(dir, ".integrations.lock"),
+    join(dir, "oauth-pending.json"),
+    join(dir, "oauth-pending.json.tmp"),
+    join(dir, ".oauth-pending.lock"),
     join(dir, "whiteboard.json"),
     join(dir, "whiteboard.json.tmp"),
     join(home, ".config", "zai", "key"),
@@ -185,7 +190,16 @@ function ownFile(path: string, home: string, dir: string, platform: string): boo
   const slash = real === "/" ? "" : "/";
   const cached = resolveSecretCache(home, dir);
   const list = platform === "darwin" ? cached.darwinPaths : cached.paths;
-  return list.some((s) => s === real || s.startsWith(real + slash) || real.startsWith(s + "/"));
+  if (list.some((s) => s === real || s.startsWith(real + slash) || real.startsWith(s + "/"))) return true;
+  const realDir = caseless(realPath(dir), platform);
+  const prefix = realDir === "/" ? "/" : realDir + "/";
+  if (real.startsWith(prefix)) {
+    const rel = real.slice(prefix.length);
+    if (!rel.includes("/") && (/^\.oauth-refresh-.+\.lock(?:\.reap)?$/i.test(rel) || /^\.(?:integrations|oauth-pending)\.lock\.reap$/i.test(rel))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // guard() for the routes that read or write one file: inside home, and never one of those key

@@ -3,6 +3,7 @@
 // local stdio MCP server without receiving bearer tokens, headers, or private env vars in its config.
 
 import { HttpError } from "../files";
+import { ensureFreshAccessToken } from "./oauth";
 import { getIntegration, integrationsFile, type IntegrationRecord } from "./store";
 
 export type IntegrationTestResult = { ok: true; tools: number; names: string[] } | { ok: false; error: string };
@@ -242,19 +243,34 @@ async function postHttpMcp(
   onMessage: (msg: unknown) => void | Promise<void>,
   signal?: AbortSignal,
   shouldStop?: () => boolean,
+  file = integrationsFile(),
 ): Promise<void> {
-  const headers = new Headers(rec.headers ?? {});
-  headers.set("Content-Type", "application/json");
-  headers.set("Accept", "application/json, text/event-stream");
-  if (rec.bearerToken) headers.set("Authorization", `Bearer ${rec.bearerToken}`);
-  if (state.sessionId) headers.set("Mcp-Session-Id", state.sessionId);
+  const latest = getIntegration(rec.id, file);
+  const activeRec = latest?.kind === "http" ? latest : rec;
 
-  const res = await fetch(rec.url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(body),
-    signal,
-  });
+  const sendPost = async (authToken: string | undefined) => {
+    const headers = new Headers(activeRec.headers ?? {});
+    headers.set("Content-Type", "application/json");
+    headers.set("Accept", "application/json, text/event-stream");
+    if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
+    if (state.sessionId) headers.set("Mcp-Session-Id", state.sessionId);
+
+    return await fetch(activeRec.url, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+  };
+
+  let token = activeRec.oauth ? await ensureFreshAccessToken(activeRec, { file, signal }) : activeRec.bearerToken;
+  let res = await sendPost(token);
+
+  if (res.status === 401 && activeRec.oauth?.refreshToken) {
+    await res.body?.cancel().catch(() => {});
+    token = await ensureFreshAccessToken(activeRec, { file, forceRefresh: true, failedToken: token, signal });
+    res = await sendPost(token);
+  }
 
   const sid = res.headers.get("mcp-session-id");
   if (sid) state.sessionId = sid;
@@ -345,7 +361,7 @@ async function runDisabledMcp(id: string): Promise<number> {
   return 0;
 }
 
-async function runHttpMcp(rec: Extract<IntegrationRecord, { kind: "http" }>): Promise<number> {
+async function runHttpMcp(rec: Extract<IntegrationRecord, { kind: "http" }>, file = integrationsFile()): Promise<number> {
   const { write, flush } = makeStdoutWriter();
   const state: HttpMcpState = {};
   const pending = new Set<Promise<void>>();
@@ -358,7 +374,7 @@ async function runHttpMcp(rec: Extract<IntegrationRecord, { kind: "http" }>): Pr
 
   const dispatch = async (msg: unknown) => {
     try {
-      await postHttpMcp(rec, msg, state, (reply) => write(reply), ac.signal);
+      await postHttpMcp(rec, msg, state, (reply) => write(reply), ac.signal, undefined, file);
     } catch (e) {
       if (ac.signal.aborted) return;
       const message = (e as Error)?.message ?? String(e);
@@ -431,7 +447,7 @@ export async function runIntegrationMcp(id: string, file = integrationsFile()): 
   const rec = getIntegration(id, file);
   if (!rec || !rec.enabled) return await runDisabledMcp(id);
   if (rec.kind === "stdio") return await runStdioMcp(rec);
-  return await runHttpMcp(rec);
+  return await runHttpMcp(rec, file);
 }
 
 const INIT_REQ = {
@@ -454,7 +470,11 @@ function extractTools(result: unknown): { ok: true; tools: number; names: string
   return { ok: true, tools: names.length, names: names.slice(0, 20) };
 }
 
-async function testHttpIntegration(rec: Extract<IntegrationRecord, { kind: "http" }>, timeoutMs: number): Promise<IntegrationTestResult> {
+async function testHttpIntegration(
+  rec: Extract<IntegrationRecord, { kind: "http" }>,
+  timeoutMs: number,
+  file = integrationsFile(),
+): Promise<IntegrationTestResult> {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs);
   const state: HttpMcpState = {};
@@ -470,6 +490,7 @@ async function testHttpIntegration(rec: Extract<IntegrationRecord, { kind: "http
       },
       ac.signal,
       () => matched !== undefined,
+      file,
     );
     if (!matched) throw new Error(`no JSON-RPC response for ${req.method}`);
     return matched;
@@ -478,7 +499,7 @@ async function testHttpIntegration(rec: Extract<IntegrationRecord, { kind: "http
   try {
     const init = await rpcCall(INIT_REQ);
     if (init.error !== undefined) return { ok: false, error: formatRpcError(init.error) };
-    await postHttpMcp(rec, INITIALIZED_NOTIF, state, () => {}, ac.signal);
+    await postHttpMcp(rec, INITIALIZED_NOTIF, state, () => {}, ac.signal, undefined, file);
     const listed = await rpcCall(TOOLS_LIST_REQ);
     if (listed.error !== undefined) return { ok: false, error: formatRpcError(listed.error) };
     return extractTools(listed.result);
@@ -626,6 +647,6 @@ async function testStdioIntegration(rec: Extract<IntegrationRecord, { kind: "std
 export async function testIntegration(id: string, file = integrationsFile(), timeoutMs = 15_000): Promise<IntegrationTestResult> {
   const rec = getIntegration(id, file);
   if (!rec) throw new HttpError(404, `no integration named ${id}`);
-  if (rec.kind === "http") return await testHttpIntegration(rec, timeoutMs);
+  if (rec.kind === "http") return await testHttpIntegration(rec, timeoutMs, file);
   return await testStdioIntegration(rec, timeoutMs);
 }
