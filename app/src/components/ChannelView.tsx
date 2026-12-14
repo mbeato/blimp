@@ -46,6 +46,7 @@ import {
   PinnedThreadsPopover,
   threadStateLabel,
   ThreadPill,
+  threadLogoOf,
   threadPillOf,
   threadRefOf,
 } from "./ThreadPopovers";
@@ -1759,8 +1760,7 @@ export function ChannelView(props: {
                 const state = isLive ? liveThreadState(item.session) : "archived";
                 const extraUnread = state !== "unread" && (isLive ? item.session.unread : item.conversation.unread);
                 const pill = threadPillOf(item);
-                const swatch = modelSwatch((isLive ? item.session.model : item.conversation.model) ?? "");
-                const logo = swatch === "other" ? (pill?.harness ?? "custom") : swatch === "agy" ? "antigravity" : swatch;
+                const logo = threadLogoOf(isLive ? item.session : item.conversation);
                 const preview = threadPreviewText(item);
                 const branch = isLive ? (item.session.work?.branch ?? item.session.git?.branch) : undefined;
                 const pr = isLive ? prWords(item.session.work) : undefined;
