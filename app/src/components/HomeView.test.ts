@@ -196,4 +196,34 @@ test("HomeView renders Assistant header with Back to Activity button when active
   expect(html).toContain("Activity");
   expect(html).toContain("Chief of Staff");
   expect(html).toContain("home-assistant-shell");
+  expect(html).toContain("Back to Activity (⌘[)");
+});
+
+test("HomeView surfaces recent activity fetch errors with a Retry button instead of silent empty state", () => {
+  const link = mkLink({ key: "lab", name: "Lab", status: "connected" });
+  const html = renderToStaticMarkup(
+    createElement(HomeView, {
+      links: [link],
+      homeLink: link,
+      tabs: [homeTab("lab")],
+      shown: true,
+      activityByServer: { lab: { items: [], folders: [], loading: false, error: "502 Bad Gateway" } },
+      serverFilter: "all",
+      onServerFilter: () => {},
+      onBackToActivity: () => {},
+      onRefreshActivity: () => {},
+      onPickSession: () => {},
+      onPickChannel: () => {},
+      onPickArchived: () => {},
+      onOpenFolder: () => {},
+      onRemoveServer: () => {},
+      onOpenPath: () => {},
+      onOpenUrl: () => {},
+      onNotice: () => {},
+    }),
+  );
+
+  expect(html).toContain("502 Bad Gateway");
+  expect(html).toContain("Retry");
+  expect(html).not.toContain("No recent activity across workspaces yet.");
 });

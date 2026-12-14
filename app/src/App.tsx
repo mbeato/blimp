@@ -216,6 +216,8 @@ export function App() {
   const convLoadedRef = useRef(new Set<string>());
   const activityReqRef = useRef(new Map<string, number>());
   const activityFallbackRef = useRef(new Map<string, number>());
+  const prevHomeActivitySigsRef = useRef(new Map<string, string>());
+  const prevHomeActiveRef = useRef(false);
   const prevWsSigsRef = useRef(new Map<string, string>());
   const prevFrontKeyRef = useRef<string | null>(null);
   const frontRef = useRef<Tab | null>(null);
@@ -592,6 +594,8 @@ export function App() {
     );
   };
 
+  const refreshActivityRef = useRef(refreshActivity);
+  refreshActivityRef.current = refreshActivity;
   const refreshAllActivity = () => {
     for (const l of linkList) {
       if (l.status === "connected" && l.api) refreshActivity(l);
@@ -600,19 +604,32 @@ export function App() {
   const refreshAllActivityRef = useRef(refreshAllActivity);
   refreshAllActivityRef.current = refreshAllActivity;
 
-  // Refresh cross-workspace activity whenever Home is active and connected server state changes (or window refocuses).
+  // Refresh cross-workspace activity on Home entry, window focus, or per-server session/bot identity changes (never on busy/idle state ticks).
   const homeActive = layout?.active === 0;
-  const homeActivitySig = linkList
-    .map((l) => {
-      if (l.status !== "connected" || !l.api) return `${l.key}:off`;
-      const sessSig = (l.sessions ?? []).map((s) => `${s.name}:${s.sessionId ?? ""}:${s.state}`).join(",");
-      const botSig = (l.botPosts ?? []).map((p) => `${p.id}:${p.status}`).join(",");
-      return `${l.key}:${l.id}:${sessSig}:${botSig}`;
-    })
-    .join("\x01");
+  const homeActivityEntries = linkList.map((l) => {
+    if (l.status !== "connected" || !l.api) return { key: l.key, sig: "off", connected: false };
+    const sessSig = (l.sessions ?? []).map((s) => `${s.name}:${s.sessionId ?? ""}`).join(",");
+    const botSig = (l.botPosts ?? []).map((p) => `${p.id}:${p.status}`).join(",");
+    return { key: l.key, sig: `${l.id}\n${sessSig}\n${botSig}`, connected: true };
+  });
+  const homeActivitySig = homeActivityEntries.map((e) => `${e.key}\0${e.sig}`).join("\x01");
   useEffect(() => {
-    if (!homeActive) return;
-    refreshAllActivityRef.current();
+    if (!homeActive) {
+      prevHomeActiveRef.current = false;
+      return;
+    }
+    const becameActive = !prevHomeActiveRef.current;
+    prevHomeActiveRef.current = true;
+    const nextSigs = new Map<string, string>();
+    for (const e of homeActivityEntries) {
+      nextSigs.set(e.key, e.sig);
+      if (!e.connected) continue;
+      if (becameActive || prevHomeActivitySigsRef.current.get(e.key) !== e.sig) {
+        const l = links.get(e.key);
+        if (l) refreshActivityRef.current(l);
+      }
+    }
+    prevHomeActivitySigsRef.current = nextSigs;
   }, [homeActive, homeActivitySig]);
   useEffect(() => {
     if (!homeActive) return;
@@ -673,17 +690,18 @@ export function App() {
 
   const open = (server: string, dir: string | null, session?: string, channelId?: string) => {
     setDialog(null);
+    const normDir = dir === null ? null : tabDir(server, dir);
     if (session) takeSession(`${server}/${session}`);
     setLayout((l) => {
       if (!l) return l;
-      const next = openTab(l, server, dir, session, channelId ? { channelId } : undefined);
-      return dir === null && session && !next.show.term ? { ...next, show: { ...next.show, term: true } } : next;
+      const next = openTab(l, server, normDir, session, channelId ? { channelId } : undefined);
+      return normDir === null && session && !next.show.term ? { ...next, show: { ...next.show, term: true } } : next;
     });
     // The assistant's folder isn't a project: opening the assistant (its pinned row, a notification, ⌘K) gives it a
     // tab but never makes it a recent project. blimpd always names it exactly "assistant", so the name alone is enough
     // (the session list may not have arrived yet).
     const assistant = session === "assistant" || (!!session && links.get(server)?.sessions?.find((s) => s.name === session)?.assistant === true);
-    if (dir && !assistant) void rememberProject(server, dir);
+    if (normDir && !assistant) void rememberProject(server, normDir);
   };
 
   // ⌘K in another window picked a session in a folder this window has a tab for.
@@ -780,15 +798,16 @@ export function App() {
     const target = resolveSessionOpenTarget(l, name);
     if (!target || !layout) return;
     if (!target.openChannelOnly && elsewhere.has(`${l.key}/${name}`) && (await focusSession({ server: l.key, dir: target.wsDir, session: name }))) return;
+    const targetDir = tabDir(l.key, target.dir);
     if (!target.assistant) {
-      const here = layout.tabs.some((t) => t.server === l.key && t.dir === target.dir);
+      const here = layout.tabs.some((t) => t.server === l.key && sameDir(t.dir, targetDir));
       if (!here && (await focusProject({ server: l.key, dir: target.wsDir, session: name }))) return;
     }
     if (target.openChannelOnly) {
       void pickChannel(l.key, target.wsDir, target.channelId ?? GENERAL_CHANNEL_ID, { localOnly: true });
       return;
     }
-    open(l.key, target.dir, name, target.channelId);
+    open(l.key, targetDir, name, target.channelId);
   };
   pickSessionRef.current = (l, name) => void pickSession(l, name);
 
@@ -1151,7 +1170,7 @@ export function App() {
   const homeAssistantName = homeTabRef?.activeThread?.kind === "live" ? homeTabRef.activeThread.name : null;
   const homeAssistantResolved =
     homeAssistantName && homeTabLink?.status === "connected" && homeTabLink.sessions
-      ? homeTabLink.sessions.find((s) => s.name === homeAssistantName) ?? null
+      ? homeTabLink.sessions.find((s) => s.name === homeAssistantName && s.assistant === true) ?? null
       : null;
   const homeAssistantEnded =
     !!homeAssistantName &&
@@ -1207,14 +1226,25 @@ export function App() {
   };
   const openAssistantPath = (p: string, line?: number, col?: number) => {
     const srvKey = activeAssistant?.link.key ?? homeLink.key;
-    const matchIdx = layout.tabs.findIndex(
-      (t, idx) => idx > 0 && t.server === srvKey && t.dir && (sameDir(p, t.dir) || p.startsWith(t.dir.replace(/\/+$/, "") + "/")),
-    );
-    if (matchIdx > 0) {
-      const targetTab = layout.tabs[matchIdx];
+    const normP = normalizeDir(p) || p;
+    let bestIdx = -1;
+    let bestLen = -1;
+    layout.tabs.forEach((t, idx) => {
+      if (idx === 0 || t.server !== srvKey || !t.dir) return;
+      const normT = normalizeDir(t.dir) || t.dir;
+      const prefix = normT === "/" ? "/" : normT + "/";
+      if (normP === normT || normP.startsWith(prefix)) {
+        if (normT.length > bestLen) {
+          bestLen = normT.length;
+          bestIdx = idx;
+        }
+      }
+    });
+    if (bestIdx > 0) {
+      const targetTab = layout.tabs[bestIdx];
       const srv = links.get(targetTab.server);
       if (srv && targetTab.dir) {
-        setLayout((l) => l && selectWorkspaceAt(l, matchIdx));
+        setLayout((l) => l && selectWorkspaceAt(l, bestIdx));
         openers.get(wbKey(srv, targetTab.dir))?.current(p, line, col);
         return;
       }

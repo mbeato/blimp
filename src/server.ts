@@ -731,7 +731,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   if (path === "/folders/recent" && get) return Response.json(recent());
   if (path === "/activity/recent" && get) {
     const limitParam = q.get("limit");
-    const limit = limitParam !== null ? Number(limitParam) : 50;
+    const limit = limitParam !== null && limitParam.trim() !== "" ? Number(limitParam) : 50;
     const live = listSessions(claudeDir(), await zmxListAsync());
     const extraDirs = live
       .filter((s) => !s.assistant && !s.coordinator)

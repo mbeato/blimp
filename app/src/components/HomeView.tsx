@@ -38,7 +38,7 @@ function savedViews(server: string): Record<string, View> {
   }
 }
 
-export function HomeView(props: {
+export type HomeViewProps = {
   links: ServerLink[];
   homeLink: ServerLink;
   tabs: Tab[];
@@ -57,23 +57,151 @@ export function HomeView(props: {
   onOpenPath: (path: string, line?: number, col?: number) => void;
   onOpenUrl: (url: string) => void;
   onNotice: (msg: string) => void;
-}) {
-  const settings = useSettings();
-  const [workspaceFilter, setWorkspaceFilter] = useState("all");
-  const [query, setQuery] = useState("");
-  const [, tick] = useState(0);
-  const [views, setViews] = useState<Record<string, View>>(() =>
-    props.activeAssistant ? savedViews(props.activeAssistant.link.key) : {},
-  );
+};
 
+export function HomeView(props: HomeViewProps) {
+  if (props.activeAssistant) {
+    return (
+      <HomeAssistantView
+        link={props.activeAssistant.link}
+        session={props.activeAssistant.session}
+        multiServer={props.links.length > 1}
+        shown={props.shown}
+        onBackToActivity={props.onBackToActivity}
+        onPickSession={props.onPickSession}
+        onOpenPath={props.onOpenPath}
+        onOpenUrl={props.onOpenUrl}
+        onNotice={props.onNotice}
+      />
+    );
+  }
+  return <HomeActivityView {...props} />;
+}
+
+function HomeAssistantView(props: {
+  link: ServerLink;
+  session: Session;
+  multiServer: boolean;
+  shown: boolean;
+  onBackToActivity: () => void;
+  onPickSession: (link: ServerLink, name: string) => void;
+  onOpenPath: (path: string, line?: number, col?: number) => void;
+  onOpenUrl: (url: string) => void;
+  onNotice: (msg: string) => void;
+}) {
+  const { link, session: s } = props;
+  const settings = useSettings();
+  const [views, setViews] = useState<Record<string, View>>(() => savedViews(link.key));
   const termPastes = useRef(new Map<string, (text: string) => void>()).current;
   const chatDrops = useRef(new Map<string, (items: Item[]) => void>()).current;
   const chatPastes = useRef(new Map<string, (text: string) => void>()).current;
 
-  const activeAssistantKey = props.activeAssistant?.link.key ?? "";
   useEffect(() => {
-    if (activeAssistantKey) setViews(savedViews(activeAssistantKey));
-  }, [activeAssistantKey]);
+    setViews(savedViews(link.key));
+  }, [link.key]);
+
+  const view: View = viewFor(s, settings.sessionView, views);
+  const chatShown = view === "chat";
+
+  const setView = (nextView: View) => {
+    const next = pickView(savedViews(link.key), s.name, nextView);
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(pickedKey(link.key), JSON.stringify(next));
+      }
+    } catch {}
+    setViews(next);
+  };
+
+  const uploadAll = async (uploadItems: Item[]): Promise<string[]> => {
+    const api = link.status === "connected" ? link.api : null;
+    if (!api || !uploadItems.length) return [];
+    const base = link.home || s.dir;
+    const blimpDir = joinPath(base, ".blimp");
+    const uploadsDir = joinPath(base, UPLOADS_SUBDIR);
+    await api.fsMkdir(blimpDir).catch(() => {});
+    await api.fsMkdir(uploadsDir).catch(() => {});
+    const listed = await api.fsList(uploadsDir).catch(() => ({ entries: [] }));
+    const taken = new Set(listed.entries.map((e) => e.name));
+    const paths: string[] = [];
+    for (const item of uploadItems) {
+      const as = freePlainUploadName(item.name, taken);
+      taken.add(as);
+      const uploadedPath = await upload(link, uploadsDir, item, "new", as);
+      if (uploadedPath) paths.push(uploadedPath);
+    }
+    return paths;
+  };
+
+  return (
+    <section className="home-view home-assistant-shell" aria-label={sessionTitle(s)}>
+      <header className="thread-head">
+        <div className="thread-crumb">
+          <button
+            type="button"
+            className="thread-back"
+            title="Back to Activity (⌘[)"
+            onClick={props.onBackToActivity}
+          >
+            <span aria-hidden>←</span>
+            <span>Activity</span>
+          </button>
+          <span className={"srow-mark state-" + s.state} aria-hidden>
+            <StateMark s={s} />
+          </span>
+          <span className="thread-crumb-title">{sessionTitle(s)}</span>
+          {props.multiServer && <span className="ch-server-pill">{link.name}</span>}
+        </div>
+        <div className="thread-actions">
+          {hasSwitch(s) && (
+            <ViewSwitch
+              view={view}
+              off={whyNoChat(s)}
+              onPick={(next) => setView(next)}
+            />
+          )}
+        </div>
+      </header>
+      <div className="thread-body">
+        {chatShown ? (
+          <ChatView
+            key={`chat:${link.key}/${s.name}`}
+            link={link}
+            session={s}
+            visible={props.shown}
+            focused={props.shown}
+            onTerminal={() => setView("terminal")}
+            onOpenVisual={() => props.onNotice("Visuals open inside a workspace tab.")}
+            onOpenPath={props.onOpenPath}
+            upload={uploadAll}
+            drops={chatDrops}
+            pastes={chatPastes}
+            sessions={link.sessions ?? []}
+            onOpenSession={(name) => props.onPickSession(link, name)}
+          />
+        ) : (
+          <TerminalView
+            key={`term:${link.key}/${s.name}`}
+            link={link}
+            name={s.name}
+            dir={s.dir}
+            visible={props.shown}
+            focused={props.shown}
+            onOpenPath={props.onOpenPath}
+            onOpenUrl={props.onOpenUrl}
+            pastes={termPastes}
+            onClose={props.onBackToActivity}
+          />
+        )}
+      </div>
+    </section>
+  );
+}
+
+function HomeActivityView(props: HomeViewProps) {
+  const [workspaceFilter, setWorkspaceFilter] = useState("all");
+  const [query, setQuery] = useState("");
+  const [, tick] = useState(0);
 
   useEffect(() => {
     if (!props.shown) return;
@@ -91,105 +219,6 @@ export function HomeView(props: {
     () => (props.serverFilter === "all" ? props.links : props.links.filter((l) => l.key === props.serverFilter)),
     [props.links, props.serverFilter],
   );
-
-  // Assistant detail mode inside Home.
-  if (props.activeAssistant) {
-    const { link, session: s } = props.activeAssistant;
-    const view: View = viewFor(s, settings.sessionView, views);
-    const chatShown = view === "chat";
-    const setView = (nextView: View) => {
-      const next = pickView(savedViews(link.key), s.name, nextView);
-      try {
-        if (typeof localStorage !== "undefined") {
-          localStorage.setItem(pickedKey(link.key), JSON.stringify(next));
-        }
-      } catch {}
-      setViews(next);
-    };
-    const uploadAll = async (uploadItems: Item[]): Promise<string[]> => {
-      const api = link.status === "connected" ? link.api : null;
-      if (!api || !uploadItems.length) return [];
-      const base = link.home || s.dir;
-      const blimpDir = joinPath(base, ".blimp");
-      const uploadsDir = joinPath(base, UPLOADS_SUBDIR);
-      await api.fsMkdir(blimpDir).catch(() => {});
-      await api.fsMkdir(uploadsDir).catch(() => {});
-      const listed = await api.fsList(uploadsDir).catch(() => ({ entries: [] }));
-      const taken = new Set(listed.entries.map((e) => e.name));
-      const paths: string[] = [];
-      for (const item of uploadItems) {
-        const as = freePlainUploadName(item.name, taken);
-        taken.add(as);
-        const uploadedPath = await upload(link, uploadsDir, item, "new", as);
-        if (uploadedPath) paths.push(uploadedPath);
-      }
-      return paths;
-    };
-
-    return (
-      <section className="home-view home-assistant-shell" aria-label={sessionTitle(s)}>
-        <header className="thread-head">
-          <div className="thread-crumb">
-            <button
-              type="button"
-              className="thread-back"
-              title="Back to Activity (Esc)"
-              onClick={props.onBackToActivity}
-            >
-              <span aria-hidden>←</span>
-              <span>Activity</span>
-            </button>
-            <span className={"srow-mark state-" + s.state} aria-hidden>
-              <StateMark s={s} />
-            </span>
-            <span className="thread-crumb-title">{sessionTitle(s)}</span>
-            {multiServer && <span className="ch-server-pill">{link.name}</span>}
-          </div>
-          <div className="thread-actions">
-            {hasSwitch(s) && (
-              <ViewSwitch
-                view={view}
-                off={whyNoChat(s)}
-                onPick={(next) => setView(next)}
-              />
-            )}
-          </div>
-        </header>
-        <div className="thread-body">
-          {chatShown ? (
-            <ChatView
-              key={`chat:${link.key}/${s.name}`}
-              link={link}
-              session={s}
-              visible={props.shown}
-              focused={props.shown}
-              onTerminal={() => setView("terminal")}
-              onOpenVisual={() => props.onNotice("Visuals open inside a workspace tab.")}
-              onOpenPath={props.onOpenPath}
-              upload={uploadAll}
-              drops={chatDrops}
-              pastes={chatPastes}
-              sessions={link.sessions ?? []}
-              onOpenSession={(name) => props.onPickSession(link, name)}
-            />
-          ) : (
-            <TerminalView
-              key={`term:${link.key}/${s.name}`}
-              link={link}
-              name={s.name}
-              dir={s.dir}
-              visible={props.shown}
-              focused={props.shown}
-              onOpenPath={props.onOpenPath}
-              onOpenUrl={props.onOpenUrl}
-              pastes={termPastes}
-              onClose={props.onBackToActivity}
-            />
-          )}
-        </div>
-      </section>
-    );
-  }
 
   const now = Date.now();
   const q = query.trim().toLowerCase();
@@ -272,6 +301,9 @@ export function HomeView(props: {
   );
 
   const anyLoading = filteredLinks.some((l) => l.status === "connected" && props.activityByServer[l.key]?.loading);
+  const activityErrors = filteredLinks
+    .filter((l) => l.status === "connected" && !!props.activityByServer[l.key]?.error)
+    .map((l) => ({ key: l.key, name: l.name, error: props.activityByServer[l.key]!.error! }));
   const offlineLinks = filteredLinks.filter((l) => l.status === "offline");
   const connected = props.links.some((l) => l.status === "connected");
 
@@ -414,6 +446,19 @@ export function HomeView(props: {
               {anyLoading && <span className="home-loading">Refreshing…</span>}
             </div>
 
+            {activityErrors.map((err) => (
+              <div key={err.key} className="server-error home-offline-card" role="alert">
+                <p>
+                  Couldn&apos;t load recent activity{multiServer ? ` from ${err.name}` : ""}: {err.error}
+                </p>
+                <div className="server-error-actions">
+                  <button type="button" onClick={props.onRefreshActivity}>
+                    Retry
+                  </button>
+                </div>
+              </div>
+            ))}
+
             {recentItems.length > 0 ? (
               <div className="home-act-list">
                 {recentItems.map((item) => {
@@ -456,7 +501,7 @@ export function HomeView(props: {
                   );
                 })}
               </div>
-            ) : !anyLoading && !hasLiveItems ? (
+            ) : !anyLoading && activityErrors.length === 0 && !hasLiveItems ? (
               <div className="home-empty">
                 <p>
                   {q || effectiveWsFilter !== "all"
@@ -472,7 +517,7 @@ export function HomeView(props: {
                   </button>
                 )}
               </div>
-            ) : !anyLoading ? (
+            ) : !anyLoading && activityErrors.length === 0 ? (
               <p className="home-recent-empty">No past threads or job runs yet.</p>
             ) : null}
           </section>
