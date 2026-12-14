@@ -6,10 +6,12 @@ import { buildChannelTimeline, type ChannelThreadItem } from "../lib/channels";
 import type { ChatMessage } from "../lib/chat";
 import type { Row } from "../lib/chatrows";
 import type { ServerLink } from "../lib/connection";
+import { LinksContext, type ChatLinks } from "./ChatMessageView";
 import {
   ChannelView,
   CoordinatorTimelineRow,
   canMarkBotPostsSeen,
+  collectChannelLinkTargets,
   coordinatorStatusLabel,
   filterTimelineEntries,
   isAwaitingCoordinatorStartup,
@@ -602,6 +604,189 @@ describe("ChannelView rendering", () => {
     );
     expect(peerHtml).toContain('class="ch-coord-entry ch-coord-sub"');
     expect(peerHtml).not.toContain("ch-msg ch-msg-user");
+  });
+
+  test("CoordinatorTimelineRow renders ^session and ^archived-uuid in user messages as titled .chat-sess chips", () => {
+    const archivedUuid = "11111111-1111-1111-1111-111111111111";
+    const liveSess = mkSession({ name: "repo-wait", title: "Migrate schema", state: "waiting" });
+    const archivedItem: ChannelThreadItem = {
+      kind: "archived",
+      key: `archived:${archivedUuid}`,
+      channelId: "ch_bugs",
+      pinned: false,
+      createdAt: 100,
+      updatedAt: 200,
+      title: "Fix flaky CI",
+      conversation: mkConv({ sessionId: archivedUuid, title: "Fix flaky CI", unread: true }),
+    };
+    const targets = collectChannelLinkTargets({
+      sessions: [liveSess],
+      dir: "/w/repo",
+      workspaceThreads: [archivedItem],
+      items: [],
+    });
+    const links: ChatLinks = {
+      names: [...targets.keys()],
+      mark: (n) => targets.get(n)?.mark ?? "idle",
+      title: (n) => targets.get(n)?.title ?? n,
+      open: () => {},
+    };
+
+    const userHtml = renderToStaticMarkup(
+      createElement(
+        LinksContext.Provider,
+        { value: links },
+        createElement(CoordinatorTimelineRow, {
+          row: {
+            kind: "message",
+            m: {
+              id: "u-ref",
+              at: 1_700_000_000_000,
+              role: "user",
+              text: `Compare ^repo-wait with ^${archivedUuid}`,
+            },
+          },
+          jobsById: new Map(),
+          openVisual: () => {},
+          fileUrl: () => null,
+        }),
+      ),
+    );
+
+    expect(userHtml).toContain('class="chat-sess"');
+    expect(userHtml).toContain('data-session="repo-wait"');
+    expect(userHtml).toContain('title="Open Migrate schema"');
+    expect(userHtml).toContain('<span class="chat-sess-label">Migrate schema</span>');
+    expect(userHtml).toContain(`data-session="${archivedUuid}"`);
+    expect(userHtml).toContain('title="Open Fix flaky CI"');
+    expect(userHtml).toContain('<span class="chat-sess-label">Fix flaky CI</span>');
+    expect(userHtml).not.toContain("^repo-wait");
+    expect(userHtml).not.toContain(`^${archivedUuid}`);
+  });
+});
+
+describe("collectChannelLinkTargets", () => {
+  test("collects live sessions, sessionId/segmentIds aliases, and archived threads, prioritizing live and excluding coordinators/assistants/other workspaces", () => {
+    const liveSid = "22222222-2222-4222-8222-222222222222";
+    const segSid = "33333333-3333-4333-8333-333333333333";
+    const archivedSid = "44444444-4444-4444-8444-444444444444";
+    const blankArchivedSid = "55555555-5555-4555-8555-555555555555";
+
+    const liveMain = mkSession({
+      name: "repo-wait",
+      title: "Migrate schema",
+      state: "waiting",
+      dir: "/w/repo/.worktrees/schema",
+      workspaceDir: "/w/repo",
+      sessionId: liveSid,
+      segmentIds: [segSid, "   ", ""],
+    });
+    const liveBlank = mkSession({
+      name: "repo-blank",
+      title: "   ",
+      state: "working",
+      dir: "/w/repo/",
+    });
+    const coord = mkSession({
+      name: "coord-1234567890ab-general",
+      dir: "/home/max/.blimp/coordinators/1234567890ab/general",
+      coordinator: { workspace: "/w/repo", channelId: "general" },
+      title: "Coordinator",
+    });
+    const assistant = mkSession({
+      name: "assistant",
+      dir: "/w/repo",
+      assistant: true,
+      title: "Assistant",
+    });
+    const otherWs = mkSession({
+      name: "other-repo-1",
+      dir: "/w/other-repo",
+      title: "Other repo",
+    });
+
+    const dupArchivedItem: ChannelThreadItem = {
+      kind: "archived",
+      key: `archived:${liveSid}`,
+      channelId: "general",
+      pinned: false,
+      createdAt: 10,
+      updatedAt: 20,
+      title: "Stale archived duplicate",
+      conversation: mkConv({ sessionId: liveSid, title: "Stale archived duplicate", unread: false }),
+    };
+    const archivedItem: ChannelThreadItem = {
+      kind: "archived",
+      key: `archived:${archivedSid}`,
+      channelId: "ch_bugs",
+      pinned: false,
+      createdAt: 10,
+      updatedAt: 30,
+      title: "Fix flaky CI",
+      conversation: mkConv({ sessionId: archivedSid, title: "Fix flaky CI", unread: true, harness: "codex" }),
+    };
+    const blankTitleArchivedItem: ChannelThreadItem = {
+      kind: "archived",
+      key: `archived:${blankArchivedSid}`,
+      channelId: "general",
+      pinned: false,
+      createdAt: 10,
+      updatedAt: 40,
+      title: "   ",
+      conversation: mkConv({ sessionId: blankArchivedSid, title: "", unread: false, harness: undefined }),
+    };
+
+    const targets = collectChannelLinkTargets({
+      sessions: [liveMain, liveBlank, coord, assistant, otherWs],
+      dir: "/w/repo",
+      workspaceThreads: [dupArchivedItem, archivedItem],
+      items: [blankTitleArchivedItem],
+    });
+
+    expect(targets.get("repo-wait")).toEqual({
+      id: "repo-wait",
+      title: "Migrate schema",
+      mark: "waiting",
+      ref: { kind: "live", name: "repo-wait" },
+    });
+    // Live sessionId and segmentIds alias to the same live ThreadRef
+    expect(targets.get(liveSid)).toEqual({
+      id: liveSid,
+      title: "Migrate schema",
+      mark: "waiting",
+      ref: { kind: "live", name: "repo-wait" },
+    });
+    expect(targets.get(segSid)).toEqual({
+      id: segSid,
+      title: "Migrate schema",
+      mark: "waiting",
+      ref: { kind: "live", name: "repo-wait" },
+    });
+    // Blank live title falls back to s.name
+    expect(targets.get("repo-blank")).toEqual({
+      id: "repo-blank",
+      title: "repo-blank",
+      mark: "working",
+      ref: { kind: "live", name: "repo-blank" },
+    });
+    // Archived item maps sessionId -> archived ThreadRef
+    expect(targets.get(archivedSid)).toEqual({
+      id: archivedSid,
+      title: "Fix flaky CI",
+      mark: "unread",
+      ref: { kind: "archived", sessionId: archivedSid, harness: "codex" },
+    });
+    // Blank archived title falls back to sessionId, harness falls back to claude
+    expect(targets.get(blankArchivedSid)).toEqual({
+      id: blankArchivedSid,
+      title: blankArchivedSid,
+      mark: "idle",
+      ref: { kind: "archived", sessionId: blankArchivedSid, harness: "claude" },
+    });
+    // Excludes coordinators, assistants, and other workspaces
+    expect(targets.has("coord-1234567890ab-general")).toBe(false);
+    expect(targets.has("assistant")).toBe(false);
+    expect(targets.has("other-repo-1")).toBe(false);
   });
 });
 

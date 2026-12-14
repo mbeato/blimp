@@ -15,8 +15,8 @@ import {
   buildChannelTimeline,
   coordinatorModelFor,
   findChannelCoordinator,
+  sameDir,
   schedulesForChannel,
-  workspaceSessions,
   type ChannelThreadItem,
   type ChannelTimelineEntry,
 } from "../lib/channels";
@@ -34,7 +34,7 @@ import { ChannelComposer, fetchServerCatalog, type CatalogSnapshot } from "./Cha
 import { ChatActivity, ChatJobs } from "./ChatActivity";
 import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCards";
 import { Icon } from "./ChatIcons";
-import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
+import { ChatMessageView, LinkedText, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { ChannelJobsPopover, JobEditorDialog, type JobEditorPayload } from "./JobsManager";
 import { PromptCard } from "./PromptCard";
 import {
@@ -73,6 +73,76 @@ const EMPTY_JOBS = new Map<string, Job>();
 
 const markOf = (s: Session): Mark =>
   s.state === "waiting" ? "waiting" : s.unread ? "unread" : s.state === "working" ? "working" : "idle";
+
+export type ChannelLinkTarget = {
+  id: string;
+  title: string;
+  mark: Mark;
+  ref: ThreadRef;
+};
+
+/** Collects clickable live session names/IDs and archived thread UUIDs for a workspace channel feed. */
+export function collectChannelLinkTargets(opts: {
+  sessions?: Session[] | null;
+  dir: string;
+  workspaceThreads?: ChannelThreadItem[];
+  items?: ChannelThreadItem[];
+}): Map<string, ChannelLinkTarget> {
+  const targets = new Map<string, ChannelLinkTarget>();
+  const liveByName = new Map<string, Session>();
+
+  for (const s of opts.sessions ?? []) {
+    if (!s.name || s.coordinator || s.assistant || !sameDir(s.workspaceDir ?? s.dir, opts.dir)) continue;
+    if (!liveByName.has(s.name)) liveByName.set(s.name, s);
+  }
+  for (const list of [opts.workspaceThreads, opts.items]) {
+    for (const item of list ?? []) {
+      if (item.kind !== "live") continue;
+      const s = item.session;
+      if (!s.name || s.coordinator || s.assistant || liveByName.has(s.name)) continue;
+      liveByName.set(s.name, s);
+    }
+  }
+
+  const liveEntries: ChannelLinkTarget[] = [];
+  for (const s of liveByName.values()) {
+    const entry: ChannelLinkTarget = {
+      id: s.name,
+      title: sessionTitle(s).trim() || s.name,
+      mark: markOf(s),
+      ref: { kind: "live", name: s.name },
+    };
+    targets.set(s.name, entry);
+    liveEntries.push(entry);
+  }
+
+  let idx = 0;
+  for (const s of liveByName.values()) {
+    const entry = liveEntries[idx++];
+    for (const rawId of [s.sessionId, ...(s.segmentIds ?? [])]) {
+      const id = rawId?.trim();
+      if (!id || targets.has(id)) continue;
+      targets.set(id, { ...entry, id });
+    }
+  }
+
+  for (const list of [opts.workspaceThreads, opts.items]) {
+    for (const item of list ?? []) {
+      if (item.kind !== "archived") continue;
+      const c = item.conversation;
+      const id = c.sessionId?.trim();
+      if (!id || targets.has(id)) continue;
+      targets.set(id, {
+        id,
+        title: item.title?.trim() || c.title?.trim() || id,
+        mark: c.unread ? "unread" : "idle",
+        ref: { kind: "archived", sessionId: id, harness: c.harness ?? "claude" },
+      });
+    }
+  }
+
+  return targets;
+}
 
 export type CoordinatorSendPlan =
   | { kind: "direct" }
@@ -824,34 +894,34 @@ export function ChannelView(props: {
   }, [fastTick]);
   const retrySecs = reconnecting && chatState.retryAt ? Math.max(0, Math.ceil((chatState.retryAt - now) / 1000)) : 0;
 
-  // Map every non-coordinator workspace session for clickable ^session chips in coordinator replies.
-  const wsLinkSessions = useMemo(() => {
-    const byName = new Map<string, Session>();
-    for (const s of workspaceSessions(props.link.sessions ?? [], props.dir)) {
-      byName.set(s.name, s);
-    }
-    for (const list of [props.workspaceThreads, props.items]) {
-      for (const item of list ?? []) {
-        if (item.kind !== "live") continue;
-        const s = item.session;
-        if (!s.name || s.coordinator || s.assistant || byName.has(s.name)) continue;
-        byName.set(s.name, s);
-      }
-    }
-    return [...byName.values()];
-  }, [props.link.sessions, props.dir, props.workspaceThreads, props.items]);
-
-  const linkKey = wsLinkSessions.map((s) => `${s.name}:${markOf(s)}:${sessionTitle(s)}`).join("\n");
-  const links = useMemo<ChatLinks>(() => {
-    const marks = new Map(wsLinkSessions.map((s) => [s.name, markOf(s)]));
-    const titles = new Map(wsLinkSessions.map((s) => [s.name, sessionTitle(s)]));
-    return {
-      names: [...marks.keys()],
-      mark: (n) => marks.get(n) ?? "idle",
-      title: (n) => titles.get(n) ?? n,
-      open: (n) => openThreadRef.current({ kind: "live", name: n }),
-    };
-  }, [linkKey]);
+  // Map every live session name/ID and archived thread UUID in this workspace for clickable ^thread chips.
+  const linkTargets = useMemo(
+    () =>
+      collectChannelLinkTargets({
+        sessions: props.link.sessions,
+        dir: props.dir,
+        workspaceThreads: props.workspaceThreads,
+        items: props.items,
+      }),
+    [props.link.sessions, props.dir, props.workspaceThreads, props.items],
+  );
+  const linkTargetsRef = useRef(linkTargets);
+  linkTargetsRef.current = linkTargets;
+  const linkKey = [...linkTargets.values()]
+    .map((t) => `${t.id}\0${t.mark}\0${t.title}\0${t.ref.kind}\0${t.ref.kind === "live" ? t.ref.name : t.ref.sessionId}`)
+    .join("\n");
+  const links = useMemo<ChatLinks>(
+    () => ({
+      names: [...linkTargets.keys()],
+      mark: (n) => linkTargetsRef.current.get(n)?.mark ?? "idle",
+      title: (n) => linkTargetsRef.current.get(n)?.title ?? n,
+      open: (n) => {
+        const target = linkTargetsRef.current.get(n);
+        if (target) openThreadRef.current(target.ref);
+      },
+    }),
+    [linkKey],
+  );
 
   const hasOpenPath = !!props.onOpenPath;
   const openPath = useMemo(
@@ -1780,7 +1850,7 @@ export function ChannelView(props: {
                           <span className="ch-msg-time">{o.state === "failed" ? "Failed" : "Sending…"}</span>
                         </div>
                         <div className={"chat-msg user pending" + (o.state === "failed" ? " failed" : "")}>
-                          {o.text || o.files.map(baseName).join(", ")}
+                          {o.text ? <LinkedText text={o.text} /> : o.files.map(baseName).join(", ")}
                           {o.state === "failed" && (
                             <div className="chat-error">
                               <span>{o.error}</span>
@@ -1807,7 +1877,7 @@ export function ChannelView(props: {
                           <span className="ch-msg-time">Sending…</span>
                         </div>
                         <div className="chat-msg user pending">
-                          {p.text || p.files.map(baseName).join(", ")}
+                          {p.text ? <LinkedText text={p.text} /> : p.files.map(baseName).join(", ")}
                         </div>
                       </div>
                     </article>
@@ -1891,7 +1961,7 @@ export function ChannelView(props: {
                           </div>
                           {queued.map((q, i) => (
                             <div key={i} className="chat-msg user pending queued">
-                              {q}
+                              <LinkedText text={q} />
                             </div>
                           ))}
                         </div>

@@ -40,6 +40,26 @@ export function findSessionNames(text: string, names: string[]): { start: number
   return out;
 }
 
+// Exact whole-string match for inline `<code>` references (`^session` or `session`), ignoring multi-word
+// commands or sentences inside backticks.
+export function exactSessionName(raw: string, names: string[]): { name: string; hadCaret: boolean } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const found = findSessionNames(trimmed, names);
+  if (found.length === 1 && found[0].start === 0 && found[0].end === trimmed.length) {
+    return { name: found[0].name, hadCaret: trimmed.startsWith("^") };
+  }
+  return null;
+}
+
+// True when text ends with a standalone "^" prefix (e.g. "see ^" before `<code>session</code>`), so converting
+// the following inline code into a chip won't leave a stray caret behind.
+export function hasTrailingStandaloneCaret(text: string): boolean {
+  if (!text.endsWith("^")) return false;
+  const before = text[text.length - 2] ?? "";
+  return !before || (!WORDISH.test(before) && before !== ".");
+}
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 // A folded run of steps in a few plain words: "Read 5 files, edited 3, ran 4 commands", in the order each kind

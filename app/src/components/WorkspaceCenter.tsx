@@ -716,7 +716,15 @@ export function WorkspaceCenter(props: {
             setView(ref.name, "terminal");
           }
           const target = ref.kind === "live" ? wsSessionsRef.current.find((x) => x.name === ref.name) : undefined;
-          const targetCh = target ? sessionChannelId(target, linkRef.current.channels, dirRef.current) : channel.id;
+          const conv =
+            ref.kind === "archived"
+              ? conversationsRef.current.find((c) => c.sessionId === ref.sessionId)
+              : undefined;
+          const targetCh = target
+            ? sessionChannelId(target, linkRef.current.channels, dirRef.current)
+            : conv
+              ? convChannelId(conv, linkRef.current.channels, dirRef.current)
+              : channel.id;
           props.onOpenThread(ref, targetCh);
         }}
         onStarted={(sessionName, initialView) => {
