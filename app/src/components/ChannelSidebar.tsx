@@ -4,7 +4,7 @@ import type { Channel, Conversation } from "../lib/api";
 import { channelBadges, channelsForWorkspace, GENERAL_CHANNEL_ID } from "../lib/channels";
 import { errorText, type ServerLink } from "../lib/connection";
 import { baseName } from "../lib/files";
-import { home } from "../lib/home";
+import { home, workspaceDisplayName, type HomeWorkspaceSummary } from "../lib/home";
 import { byOrder, moved, startReorder } from "../lib/reorder";
 import { tildify } from "../lib/sessions";
 import { AssistantGroup } from "./AssistantGroup";
@@ -17,10 +17,17 @@ export type ChannelSidebarProps =
       mode: "home";
       links: ServerLink[];
       homeLink: ServerLink;
+      activeView: "activity" | "assistant";
+      workspaces: HomeWorkspaceSummary[];
       onSelectServer: (link: ServerLink) => void;
       onAddServer: () => void;
       onManageServers: () => void;
+      onSelectActivity: () => void;
+      onSelectWorkspace: (ws: HomeWorkspaceSummary) => void;
       onPickSession: (link: ServerLink, name: string) => void;
+      onOpenFolder: () => void;
+      onNewWindow: () => void;
+      onShortcuts: () => void;
     }
   | {
       mode: "workspace";
@@ -43,20 +50,14 @@ export function ChannelSidebar(props: ChannelSidebarProps) {
 
 function HomeSidebar(props: Extract<ChannelSidebarProps, { mode: "home" }>) {
   const summary = home(props.links, Date.now());
-  const totalActive =
-    summary.needs.length + summary.done.length + summary.working.length + summary.limited.length + summary.other.length;
+  const needsCount = summary.needs.length + summary.alerts.length;
+  const connected = props.links.some((l) => l.status === "connected");
+  const multiServer = props.links.length > 1;
 
   const homeSessions = props.homeLink.status === "connected" ? (props.homeLink.sessions ?? []) : [];
   const extraAssistants = props.links.filter(
     (l) => l !== props.homeLink && l.status === "connected" && l.sessions?.some((s) => s.assistant === true),
   );
-
-  const pickLine = (serverKey: string, name: string) => {
-    const link = props.links.find((l) => l.key === serverKey);
-    if (link) props.onPickSession(link, name);
-  };
-
-  const extraCount = summary.limited.length + summary.other.length;
 
   return (
     <>
@@ -77,107 +78,95 @@ function HomeSidebar(props: Extract<ChannelSidebarProps, { mode: "home" }>) {
       </div>
 
       <div className="ch-home-scroll">
+        <div className="ch-home-nav">
+          <button
+            type="button"
+            className={"ch-row ch-home-nav-row" + (props.activeView === "activity" ? " active" : "")}
+            aria-current={props.activeView === "activity" ? "page" : undefined}
+            onClick={props.onSelectActivity}
+          >
+            <svg className="ch-home-nav-icon" width="14" height="14" viewBox="0 0 16 16" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2 8.5h2.5l2-4.5 3 8 2-3.5H14" />
+            </svg>
+            <span className="ch-name">Activity</span>
+            {needsCount > 0 && (
+              <span className="ch-home-nav-badge" title={`${needsCount} needing attention`}>
+                {needsCount > 99 ? "99+" : needsCount}
+              </span>
+            )}
+          </button>
+        </div>
+
         <AssistantGroup sessions={homeSessions} onOpen={(name) => props.onPickSession(props.homeLink, name)} />
         {extraAssistants.map((l) => (
           <AssistantGroup key={l.key} sessions={l.sessions ?? []} onOpen={(name) => props.onPickSession(l, name)} />
         ))}
 
-        <section className="ch-home-summary" aria-label="Cross-project sessions">
-          <div className="ch-home-summary-head">
-            <span>Active sessions</span>
-            <span className="ch-badge-count">{totalActive}</span>
+        <section className="ch-home-workspaces" aria-label="Workspaces">
+          <div className="ch-section-head">
+            <span className="ch-section-label">Workspaces</span>
+            <button
+              type="button"
+              className="icon-button small ch-section-add"
+              aria-label="Open Folder"
+              disabled={!connected}
+              title={connected ? "Open Folder… (⌘O)" : "Not connected"}
+              onClick={props.onOpenFolder}
+            >
+              <Icon name="plus" />
+            </button>
           </div>
-
-          {totalActive > 0 && (
-            <div className="ch-home-stats">
-              {summary.needs.length > 0 && <span className="ch-home-stat waiting">{summary.needs.length} waiting</span>}
-              {summary.done.length > 0 && <span className="ch-home-stat unread">{summary.done.length} unread</span>}
-              {summary.working.length > 0 && <span className="ch-home-stat">{summary.working.length} working</span>}
-              {summary.limited.length > 0 && <span className="ch-home-stat">{summary.limited.length} limited</span>}
-            </div>
-          )}
-
-          {summary.needs.length > 0 && (
-            <div className="ch-home-group" role="group" aria-label="Needs you">
-              <div className="ch-home-group-title waiting">Needs you</div>
-              {summary.needs.map((l) => (
+          {props.workspaces.length > 0 ? (
+            <div className="ch-home-ws-list">
+              {props.workspaces.map((ws) => (
                 <button
-                  key={l.id}
+                  key={ws.key}
                   type="button"
-                  className="ch-home-row"
-                  title={`${l.title}\n${l.where}${l.words ? `\n${l.words}` : ""}`}
-                  onClick={() => pickLine(l.server, l.name)}
+                  className={"ch-row ch-home-ws-row" + (ws.unread ? " unread" : "")}
+                  title={`${ws.where}${multiServer ? ` · ${ws.serverName}` : ""}${ws.openTabIndex !== null ? " (open in rail)" : ""}`}
+                  onClick={() => props.onSelectWorkspace(ws)}
                 >
-                  <span className="ch-home-row-top">
-                    <span className="srow-mark" aria-hidden>
-                      <span className="ask">?</span>
-                    </span>
-                    <span className="ch-home-row-title">{l.title}</span>
+                  <span className={"ch-home-ws-pin" + (ws.openTabIndex !== null ? " open" : "")} aria-hidden />
+                  <span className="ch-home-ws-main">
+                    <span className="ch-name">{ws.name}</span>
+                    {multiServer && <span className="ch-home-ws-srv">{ws.serverName}</span>}
                   </span>
-                  <span className="ch-home-row-where">{l.where}</span>
+                  {(ws.waiting || ws.unread || ws.activeCount > 0) && (
+                    <span className="ch-badges">
+                      {ws.waiting && <span className="ch-state-dot waiting" title="Waiting for you" aria-label="Waiting for you" />}
+                      {ws.unread && <span className="unread-dot" title="Unread" aria-label="Unread" />}
+                      {ws.activeCount > 0 && (
+                        <span className="ch-badge-count" title={`${ws.activeCount} active`}>
+                          {ws.activeCount}
+                        </span>
+                      )}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
-          )}
-
-          {summary.done.length > 0 && (
-            <div className="ch-home-group" role="group" aria-label="Finished, not read">
-              <div className="ch-home-group-title">Unread</div>
-              {summary.done.map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  className="ch-home-row"
-                  title={`${l.title}\n${l.where}${l.words ? `\n${l.words}` : ""}`}
-                  onClick={() => pickLine(l.server, l.name)}
-                >
-                  <span className="ch-home-row-top">
-                    <span className="srow-mark" aria-hidden>
-                      <span className="unread-dot" />
-                    </span>
-                    <span className="ch-home-row-title">{l.title}</span>
-                  </span>
-                  <span className="ch-home-row-where">{l.where}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {summary.working.length > 0 && (
-            <div className="ch-home-group" role="group" aria-label="Working">
-              <div className="ch-home-group-title">Working</div>
-              {summary.working.map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  className="ch-home-row"
-                  title={`${l.title}\n${l.where}`}
-                  onClick={() => pickLine(l.server, l.name)}
-                >
-                  <span className="ch-home-row-top">
-                    <span className="srow-mark state-working" aria-hidden>
-                      <span className="state-dot" />
-                    </span>
-                    <span className="ch-home-row-title">{l.title}</span>
-                  </span>
-                  <span className="ch-home-row-where">{l.where}</span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          {extraCount > 0 && (
-            <div className="ch-home-more">
-              +{extraCount} {extraCount === 1 ? "other session" : "other sessions"}
-            </div>
-          )}
-
-          {totalActive === 0 && (
+          ) : (
             <div className="ch-home-empty">
-              {props.links.some((l) => l.status === "connected") ? "No active sessions." : "Connecting…"}
+              {connected ? "Open a folder to add a workspace." : "Connecting…"}
             </div>
           )}
         </section>
+      </div>
+
+      <div className="ch-home-foot">
+        <button type="button" className="ch-home-foot-btn" disabled={!connected} onClick={props.onOpenFolder}>
+          <span>Open Folder…</span>
+          <span className="menu-key">⌘O</span>
+        </button>
+        <div className="ch-home-foot-links">
+          <button type="button" className="link-button" onClick={props.onNewWindow}>
+            New Window
+          </button>
+          <span aria-hidden>·</span>
+          <button type="button" className="link-button" onClick={props.onShortcuts}>
+            Shortcuts
+          </button>
+        </div>
       </div>
     </>
   );
@@ -276,7 +265,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
   const liveSessions = props.link.status === "connected" && props.link.sessions ? props.link.sessions : [];
   const liveBotPosts = props.link.status === "connected" ? props.link.botPosts : null;
 
-  const workspaceName = baseName(props.dir) || props.dir;
+  const workspaceName = workspaceDisplayName(props.dir, props.link.home);
   const canCreate = props.link.channels !== null && !!props.link.api;
   const newChannelTitle =
     props.link.channels === null

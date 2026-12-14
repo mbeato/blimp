@@ -160,7 +160,7 @@ test("ChannelSidebar workspace mode disables + with update tooltip when link.cha
   expect(html).toContain('data-channel-id="general"');
 });
 
-test("ChannelSidebar home mode renders ServerSwitcher, AssistantGroup, and cross-project sessions summary", () => {
+test("ChannelSidebar home mode renders ServerSwitcher, Activity nav, AssistantGroup, and Workspaces list", () => {
   const assistant = mkSession({
     name: "assistant",
     assistant: true,
@@ -175,17 +175,11 @@ test("ChannelSidebar home mode renders ServerSwitcher, AssistantGroup, and cross
     state: "waiting",
     prompt: { kind: "permission" },
   });
-  const working = mkSession({
-    name: "rc-1",
-    dir: "/home/max/recense-next",
-    title: "Index notes",
-    state: "working",
-  });
 
   const homeLink = mkLink({
     key: "lab",
     name: "Lab",
-    sessions: [assistant, waiting, working],
+    sessions: [assistant, waiting],
   });
 
   const html = renderToStaticMarkup(
@@ -193,20 +187,54 @@ test("ChannelSidebar home mode renders ServerSwitcher, AssistantGroup, and cross
       mode: "home",
       links: [homeLink],
       homeLink,
+      activeView: "activity",
+      workspaces: [
+        {
+          key: "lab\n/home/max/blimp",
+          server: "lab",
+          serverName: "Lab",
+          dir: "/home/max/blimp",
+          name: "blimp",
+          where: "~/blimp",
+          openTabIndex: 1,
+          lastUsed: 5000,
+          waiting: true,
+          unread: false,
+          activeCount: 1,
+        },
+        {
+          key: "lab\n/home/max",
+          server: "lab",
+          serverName: "Lab",
+          dir: "/home/max",
+          name: "~",
+          where: "~",
+          openTabIndex: null,
+          lastUsed: 4000,
+          waiting: false,
+          unread: true,
+          activeCount: 0,
+        },
+      ],
       onSelectServer: () => {},
       onAddServer: () => {},
       onManageServers: () => {},
+      onSelectActivity: () => {},
+      onSelectWorkspace: () => {},
       onPickSession: () => {},
+      onOpenFolder: () => {},
+      onNewWindow: () => {},
+      onShortcuts: () => {},
     }),
   );
 
   expect(html).toContain('aria-label="Servers"');
+  expect(html).toContain("Activity");
   expect(html).toContain("Chief of Staff");
-  expect(html).toContain("Active sessions");
-  expect(html).toContain("1 waiting");
-  expect(html).toContain("1 working");
-  expect(html).toContain("Approve migration");
-  expect(html).toContain("Index notes");
+  expect(html).toContain("Workspaces");
+  expect(html).toContain("blimp");
+  expect(html).toContain(">~<");
+  expect(html).toContain("Open Folder");
 });
 
 const mkBotPost = (overrides: Partial<BotPost> = {}): BotPost => ({

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Prompt } from "../lib/api";
 import { answerBody, buttonsChange, buttonsState, failureWords, rowAnswer, rowTimes, stopBody, type RowTimes } from "../lib/answer";
 import type { ServerLink } from "../lib/connection";
-import { home, type HomeLine } from "../lib/home";
+import { home, type HomeBotAlert, type HomeLine } from "../lib/home";
 import { openWebLink } from "../lib/links";
 import { relTime } from "../lib/time";
 import { overlapLabel, overlapTooltip, prWords, shownPr } from "../lib/work";
@@ -34,6 +34,8 @@ export function HomeList(props: {
   shown: boolean;
   onPick: (link: ServerLink, name: string) => void;
   onPickChannel?: (link: ServerLink, workspace: string, channelId: string) => void;
+  filterLine?: (line: HomeLine) => boolean;
+  filterAlert?: (alert: HomeBotAlert) => boolean;
 }) {
   const [, tick] = useState(0);
   const [sent, setSent] = useState<Record<string, Sent>>({});
@@ -47,7 +49,15 @@ export function HomeList(props: {
   });
   const times = useRef(new Map<string, RowTimes>());
   const now = Date.now();
-  const list = home(props.links, now);
+  const rawList = home(props.links, now);
+  const list = {
+    needs: props.filterLine ? rawList.needs.filter(props.filterLine) : rawList.needs,
+    done: props.filterLine ? rawList.done.filter(props.filterLine) : rawList.done,
+    working: props.filterLine ? rawList.working.filter(props.filterLine) : rawList.working,
+    limited: props.filterLine ? rawList.limited.filter(props.filterLine) : rawList.limited,
+    other: props.filterLine ? rawList.other.filter(props.filterLine) : rawList.other,
+    alerts: props.filterAlert ? rawList.alerts.filter(props.filterAlert) : rawList.alerts,
+  };
 
   // The ages, at least once a minute while Home is in front.
   useEffect(() => {
