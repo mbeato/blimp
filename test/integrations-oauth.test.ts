@@ -450,15 +450,29 @@ describe("PKCE flow, callback parsing, auth methods, and loopback server", () =>
       code: "abc123",
       state: "st-9",
       isUrl: true,
+      hasParams: true,
     });
     expect(parseAuthCallbackInput("code=bare-1&state=st-2")).toEqual({
       code: "bare-1",
       state: "st-2",
       isUrl: false,
+      hasParams: true,
+    });
+    expect(parseAuthCallbackInput("code=bare-empty-state&state=")).toEqual({
+      code: "bare-empty-state",
+      state: "",
+      isUrl: false,
+      hasParams: true,
     });
     expect(parseAuthCallbackInput("  raw-code-xyz  ")).toEqual({
       code: "raw-code-xyz",
       isUrl: false,
+      hasParams: false,
+    });
+    expect(parseAuthCallbackInput("opaque_my_code=abc123")).toEqual({
+      code: "opaque_my_code=abc123",
+      isUrl: false,
+      hasParams: false,
     });
     expect(() => parseAuthCallbackInput("   ")).toThrow(/empty/);
     expect(() => parseAuthCallbackInput("http://127.0.0.1:8765/callback?error=access_denied&error_description=User+denied")).toThrow(
@@ -1062,7 +1076,7 @@ describe("CLI integration set --oauth-* and integration auth", () => {
       expect(loopJson.out).not.toContain("cli-access-tok");
 
       // Loopback timeout & non-loopback redirectUri rejection.
-      await expect(runLoopbackOAuth("srv", { file, redirectUri: "https://remote.test/cb" })).rejects.toThrow(/127\.0\.0\.1/);
+      await expect(runLoopbackOAuth("srv", { file, redirectUri: "https://remote.test/cb" })).rejects.toThrow(/non-loopback/);
       await expect(runLoopbackOAuth("srv", { file, timeoutMs: 40 })).rejects.toThrow(/Timed out/);
 
       // forceRefresh skips redundant refresh when another caller already rotated failedToken on disk.
@@ -1179,5 +1193,502 @@ describe("CLI integration set --oauth-* and integration auth", () => {
     } finally {
       srv.stop(true);
     }
+  });
+});
+
+describe("security & concurrency regression suite (verify-pr findings)", () => {
+  test("concurrent multi-process store writes preserve both integrations without clobbering", async () => {
+    const { dir, file } = freshDir();
+    saveIntegration("slack", { kind: "http", url: "https://mcp.slack.com", oauth: { clientId: "s" } }, file);
+    saveIntegration("gmail", { kind: "http", url: "https://mcp.google.com", oauth: { clientId: "g" } }, file);
+
+    const storeMod = join(import.meta.dir, "..", "src", "integrations", "store.ts");
+    const runWorker = (id: string) =>
+      Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { updateIntegrationOAuth } from ${JSON.stringify(storeMod)};
+           for (let i = 0; i < 12; i++) {
+             updateIntegrationOAuth(${JSON.stringify(id)}, { accessToken: ${JSON.stringify(id)} + "-" + i }, ${JSON.stringify(file)});
+           }`,
+        ],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+
+    const p1 = runWorker("slack");
+    const p2 = runWorker("gmail");
+    expect(await p1.exited).toBe(0);
+    expect(await p2.exited).toBe(0);
+    expect((getIntegration("slack", file) as any).oauth.accessToken).toBe("slack-11");
+    expect((getIntegration("gmail", file) as any).oauth.accessToken).toBe("gmail-11");
+    expect(existsSync(join(dir, ".integrations.lock"))).toBe(false);
+    expect(existsSync(join(dir, "integrations.json.tmp"))).toBe(false);
+  });
+
+  test("stale store/reap locks reclaim cleanly and non-ENOENT lock errors fail fast", () => {
+    const { dir, file } = freshDir();
+    saveIntegration("slack", { kind: "http", url: "https://mcp.slack.com" }, file);
+
+    const lockPath = join(dir, ".integrations.lock");
+    const reapPath = `${lockPath}.reap`;
+    writeFileSync(lockPath, JSON.stringify({ token: "dead", pid: 999999, createdAt: 1 }));
+    writeFileSync(reapPath, "");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lockPath, old, old);
+    utimesSync(reapPath, old, old);
+
+    const updated = updateIntegrationOAuth("slack", { clientId: "reclaimed" }, file);
+    expect(updated.kind === "http" ? updated.oauth?.clientId : undefined).toBe("reclaimed");
+    expect(existsSync(lockPath)).toBe(false);
+    expect(existsSync(reapPath)).toBe(false);
+
+    // Non-ENOENT error (e.g. file path instead of directory) fails immediately rather than spinning.
+    const badParent = join(dir, "not-a-dir");
+    writeFileSync(badParent, "file");
+    expect(() => saveIntegration("x", { kind: "http", url: "https://mcp.test" }, join(badParent, "integrations.json"))).toThrow();
+  });
+
+  test("SSRF loopback/metadata blocking, redirect rejection (302/307), issuer check, and discovery order", async () => {
+    // 1. Remote https:// MCP server cannot discover http(s)://127.0.0.1, localhost, [::1], or 169.254.169.254.
+    for (const evilEndpoint of [
+      "http://127.0.0.1:8080/auth",
+      "https://127.0.0.1:8080/auth",
+      "https://localhost:8443/auth",
+      "https://[::1]/auth",
+      "https://169.254.169.254/latest/meta-data",
+      "https://0.0.0.0/auth",
+    ]) {
+      const fetchFn = (async (input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/.well-known/oauth-protected-resource")) {
+          return Response.json({ authorization_servers: ["https://auth.example.com"] });
+        }
+        if (url.includes("/.well-known/oauth-authorization-server")) {
+          return Response.json({
+            issuer: "https://auth.example.com",
+            authorization_endpoint: evilEndpoint,
+            token_endpoint: "https://auth.example.com/token",
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      }) as typeof fetch;
+      await expect(discoverOAuthMetadata("https://mcp.example.com/mcp", { fetchFn })).rejects.toThrow();
+    }
+
+    // 2. Real Bun.serve 302/307 redirects on discovery, DCR, and token endpoints are rejected.
+    let base = "";
+    const srv = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/.well-known/oauth-protected-resource/redir") {
+          return Response.redirect(`${base}/evil`, 302);
+        }
+        if (u.pathname === "/register") {
+          return new Response(null, { status: 307, headers: { Location: `${base}/evil` } });
+        }
+        if (u.pathname === "/token") {
+          return Response.redirect(`${base}/evil`, 302);
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    base = `http://127.0.0.1:${srv.port}`;
+    try {
+      await expect(discoverOAuthMetadata(`${base}/redir`)).rejects.toThrow();
+      await expect(registerDynamicClient(`${base}/register`, "http://127.0.0.1:8765/callback")).rejects.toThrow();
+      const { file } = freshDir();
+      saveIntegration(
+        "redir-tok",
+        {
+          kind: "http",
+          url: `${base}/mcp`,
+          oauth: {
+            clientId: "cid",
+            authorizationEndpoint: `${base}/auth`,
+            tokenEndpoint: `${base}/token`,
+          },
+        },
+        file,
+      );
+      const rec = updateIntegrationOAuth("redir-tok", { refreshToken: "rt", expiresAt: Date.now() - 1000 }, file);
+      if (rec.kind !== "http") throw new Error("expected http");
+      await expect(ensureFreshAccessToken(rec, { file })).rejects.toThrow();
+    } finally {
+      srv.stop(true);
+    }
+
+    // 3. Path-scoped AS candidate order and doc.issuer validation.
+    const seenAsUrls: string[] = [];
+    const orderedFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://mcp.example.com/.well-known/oauth-protected-resource") {
+        return Response.json({ authorization_servers: ["https://auth.example.com/tenant1"] });
+      }
+      seenAsUrls.push(url);
+      if (url === "https://auth.example.com/.well-known/openid-configuration/tenant1") {
+        return Response.json({
+          issuer: "https://auth.example.com/tenant1",
+          authorization_endpoint: "https://auth.example.com/tenant1/auth",
+          token_endpoint: "https://auth.example.com/tenant1/token",
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+    const meta = await discoverOAuthMetadata("https://mcp.example.com", { fetchFn: orderedFetch });
+    expect(meta.authorizationEndpoint).toBe("https://auth.example.com/tenant1/auth");
+    expect(seenAsUrls).toEqual([
+      "https://auth.example.com/.well-known/oauth-authorization-server/tenant1",
+      "https://auth.example.com/.well-known/openid-configuration/tenant1",
+    ]);
+
+    const badIssuerFetch = (async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://mcp.example.com/.well-known/oauth-protected-resource") {
+        return Response.json({ authorization_servers: ["https://auth.example.com/t1"] });
+      }
+      return Response.json({
+        issuer: "https://evil.example.com",
+        authorization_endpoint: "https://auth.example.com/auth",
+        token_endpoint: "https://auth.example.com/token",
+      });
+    }) as typeof fetch;
+    await expect(discoverOAuthMetadata("https://mcp.example.com", { fetchFn: badIssuerFetch })).rejects.toThrow(/issuer mismatch/);
+  });
+
+  test("runLoopbackOAuth preserves saved redirectUri, rejects saved https:// redirectUri, and ignores stray wrong-state hits", async () => {
+    const { file } = freshDir();
+    let base = "";
+    const srv = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/token" && req.method === "POST") {
+          return Response.json({ access_token: "loop-safe-tok", expires_in: 3600 });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    base = `http://127.0.0.1:${srv.port}`;
+
+    try {
+      // Saved non-loopback https:// redirectUri is rejected without clobbering integrations.json.
+      saveIntegration(
+        "webcb",
+        {
+          kind: "http",
+          url: `${base}/mcp`,
+          oauth: {
+            clientId: "cid",
+            authorizationEndpoint: `${base}/auth`,
+            tokenEndpoint: `${base}/token`,
+            redirectUri: "https://app.example.com/oauth/cb",
+          },
+        },
+        file,
+      );
+      await expect(runLoopbackOAuth("webcb", { file })).rejects.toThrow(/--start/);
+      const preserved = getIntegration("webcb", file);
+      expect(preserved?.kind === "http" ? preserved.oauth?.redirectUri : undefined).toBe("https://app.example.com/oauth/cb");
+
+      // Saved loopback without port preserves saved redirectUri in integrations.json and ignores stray wrong-state requests.
+      saveIntegration(
+        "loopback-keep",
+        {
+          kind: "http",
+          url: `${base}/mcp`,
+          oauth: {
+            clientId: "cid",
+            authorizationEndpoint: `${base}/auth`,
+            tokenEndpoint: `${base}/token`,
+            redirectUri: "http://localhost/custom-cb",
+          },
+        },
+        file,
+      );
+      let strayRes!: Response;
+      let errStrayRes!: Response;
+      let realRes!: Response;
+      const view = await runLoopbackOAuth("loopback-keep", {
+        file,
+        timeoutMs: 5000,
+        onAuthorizeUrl: (authorizeUrl) => {
+          void (async () => {
+            const authU = new URL(authorizeUrl);
+            const cbBase = authU.searchParams.get("redirect_uri")!;
+            expect(cbBase).toMatch(/^http:\/\/localhost:\d+\/custom-cb$/);
+            strayRes = await fetch(`${cbBase}?code=evil&state=wrong-state`);
+            errStrayRes = await fetch(`${cbBase}?error=access_denied`);
+            realRes = await fetch(`${cbBase}?code=good&state=${authU.searchParams.get("state")!}`);
+          })();
+        },
+      });
+      expect(strayRes.status).toBe(400);
+      expect(errStrayRes.status).toBe(400);
+      expect(realRes.status).toBe(200);
+      expect(view.kind === "http" ? view.oauth?.authorized : false).toBe(true);
+      expect(view.kind === "http" ? view.oauth?.redirectUri : undefined).toBe("http://localhost/custom-cb");
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("query-string state CSRF checks and bare code containing code= work properly", async () => {
+    const { file } = freshDir();
+    const fetchFn = (async () => Response.json({ access_token: "qs-tok" })) as typeof fetch;
+    saveIntegration(
+      "qs",
+      {
+        kind: "http",
+        url: "https://mcp.example.com",
+        oauth: {
+          clientId: "cid",
+          authorizationEndpoint: "https://auth.example.com/auth",
+          tokenEndpoint: "https://auth.example.com/token",
+        },
+      },
+      file,
+    );
+    const started = await startOAuthFlow("qs", { file, fetchFn });
+    await expect(finishOAuthFlow("qs", "?code=abc", { file, expectedState: started.state, fetchFn })).rejects.toThrow("OAuth state mismatch");
+    await expect(finishOAuthFlow("qs", "code=abc&state=", { file, expectedState: started.state, fetchFn })).rejects.toThrow(
+      "OAuth state mismatch",
+    );
+
+    const view = await finishOAuthFlow("qs", "opaque_code=secret-val", { file, fetchFn });
+    expect(view.kind === "http" ? view.oauth?.authorized : false).toBe(true);
+  });
+
+  test("testIntegration aborts stalled refresh on timeout, reloads rotated token across requests, and runHttpMcp picks up late OAuth", async () => {
+    const { dir, file } = freshDir();
+    const sock = join(dir, "blimpd.sock");
+    let srvBase = "";
+    let tokGen = 0;
+    let currentTok = "expired-0";
+    let unauthCount = 0;
+    let initAuth = "";
+    let notifAuth = "";
+    let listAuth = "";
+    let stallToken = false;
+
+    const srv = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === "/token" && req.method === "POST") {
+          if (stallToken) await Bun.sleep(1500);
+          tokGen++;
+          currentTok = `fresh-tok-${tokGen}`;
+          return Response.json({ access_token: currentTok, refresh_token: `rt-${tokGen}`, expires_in: 3600 });
+        }
+        if (u.pathname === "/mcp" && req.method === "POST") {
+          const auth = req.headers.get("authorization") ?? "";
+          if (auth !== `Bearer ${currentTok}`) {
+            unauthCount++;
+            return new Response("Unauthorized", { status: 401 });
+          }
+          const body = await req.json();
+          if (body.method === "initialize") {
+            initAuth = auth;
+            return Response.json({
+              jsonrpc: "2.0",
+              id: body.id,
+              result: { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "ok", version: "1" } },
+            });
+          }
+          if (body.method === "notifications/initialized") {
+            notifAuth = auth;
+            return new Response(null, { status: 202 });
+          }
+          if (body.method === "tools/list") {
+            listAuth = auth;
+            return Response.json({ jsonrpc: "2.0", id: body.id, result: { tools: [{ name: "tool_a" }] } });
+          }
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+    srvBase = `http://127.0.0.1:${srv.port}`;
+
+    try {
+      // 1. Stalled refresh aborts within testIntegration timeoutMs.
+      saveIntegration(
+        "stall",
+        {
+          kind: "http",
+          url: `${srvBase}/mcp`,
+          oauth: { clientId: "cid", authorizationEndpoint: `${srvBase}/auth`, tokenEndpoint: `${srvBase}/token` },
+        },
+        file,
+      );
+      updateIntegrationOAuth("stall", { accessToken: "old", refreshToken: "rt", expiresAt: Date.now() - 1000 }, file);
+      stallToken = true;
+      const t0 = Date.now();
+      const stalled = await testIntegration("stall", file, 80);
+      expect(stalled.ok).toBe(false);
+      expect(Date.now() - t0).toBeLessThan(800);
+
+      // 2. 401 on INIT_REQ refreshes once and reloads token for INITIALIZED_NOTIF + TOOLS_LIST_REQ without extra 401s.
+      stallToken = false;
+      currentTok = "server-expects-new";
+      updateIntegrationOAuth("stall", { accessToken: "revoked-local", refreshToken: "rt-1", expiresAt: Date.now() + 3_600_000 }, file);
+      unauthCount = 0;
+      const okRes = await testIntegration("stall", file);
+      expect(okRes).toEqual({ ok: true, tools: 1, names: ["tool_a"] });
+      expect(unauthCount).toBe(1);
+      expect(initAuth).toBe(`Bearer ${currentTok}`);
+      expect(notifAuth).toBe(`Bearer ${currentTok}`);
+      expect(listAuth).toBe(`Bearer ${currentTok}`);
+
+      // 3. runHttpMcp starts WITHOUT OAuth configured, then OAuth is added on disk -> next request sends OAuth token!
+      saveIntegration("late-oauth", { kind: "http", url: `${srvBase}/mcp` }, file);
+      currentTok = "late-added-token";
+      const proc = Bun.spawn([process.execPath, MAIN, "integration-mcp", "late-oauth"], {
+        env: { ...process.env, BLIMPD_SOCKET: sock },
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
+      proc.stdin.flush();
+      const r1 = await readLines(proc.stdout, 1);
+      expect(r1[0].error.message).toContain("401");
+
+      saveIntegration(
+        "late-oauth",
+        {
+          kind: "http",
+          url: `${srvBase}/mcp`,
+          oauth: { clientId: "cid", authorizationEndpoint: `${srvBase}/auth`, tokenEndpoint: `${srvBase}/token` },
+        },
+        file,
+      );
+      updateIntegrationOAuth("late-oauth", { accessToken: "late-added-token" }, file);
+
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "initialize", params: {} }) + "\n");
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }) + "\n");
+      proc.stdin.end();
+      const r2 = await readLines(proc.stdout, 2);
+      expect(r2[0]).toMatchObject({ id: 2, result: { serverInfo: { name: "ok" } } });
+      expect(r2[1]).toMatchObject({ id: 3, result: { tools: [{ name: "tool_a" }] } });
+      expect(await proc.exited).toBe(0);
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test("store credential rotation, extraAuthParams safety, CLI flag-swallowing, pre-stdin checks, and clock injection", async () => {
+    const { home, file } = freshDir();
+
+    // secretPaths and SECRET_FILES block temp & lock files.
+    const blimp = join(home, ".blimp");
+    mkdirSync(blimp, { recursive: true });
+    for (const f of ["integrations.json.tmp", ".integrations.lock", "oauth-pending.json.tmp", ".oauth-pending.lock"]) {
+      expect(secretPaths(home, blimp)).toContain(join(blimp, f));
+      expect(httpStatus(() => guardFile(join(blimp, f), home, blimp))).toBe(403);
+    }
+    expect(httpStatus(() => guardFile(join(blimp, ".oauth-refresh-slack.lock"), home, blimp))).toBe(403);
+    expect(SECRET_FILES).toContain("Read(~/.blimp/integrations.json.tmp)");
+    expect(SECRET_FILES).toContain("Read(~/.blimp/.integrations.lock)");
+    expect(SECRET_FILES).toContain("Read(~/.blimp/oauth-pending.json.tmp)");
+    expect(SECRET_FILES).toContain("Read(~/.blimp/.oauth-pending.lock)");
+    expect(SECRET_FILES).toContain("Read(~/.blimp/.oauth-refresh-*.lock)");
+
+    // store.ts clears stale tokens on clientId/tokenEndpoint change and clears tokenAuthMethod on clearClientSecret.
+    saveIntegration(
+      "rot",
+      {
+        kind: "http",
+        url: "https://mcp.test",
+        oauth: {
+          clientId: "cid-1",
+          clientSecret: "sec-1",
+          authorizationEndpoint: "https://auth.test/auth",
+          tokenEndpoint: "https://auth.test/token1",
+          tokenAuthMethod: "client_secret_basic",
+          extraAuthParams: {
+            state: "evil-state",
+            code_challenge: "evil-challenge",
+            response_type: "token",
+            prompt: "select_account",
+          },
+        },
+      },
+      file,
+    );
+    updateIntegrationOAuth("rot", { accessToken: "old-at", refreshToken: "old-rt", expiresAt: 9_999_999 }, file);
+
+    // extraAuthParams cannot overwrite core PKCE/state/response_type params in startOAuthFlow.
+    const started = await startOAuthFlow("rot", { file });
+    const authU = new URL(started.authorizeUrl);
+    expect(authU.searchParams.get("state")).toBe(started.state);
+    expect(authU.searchParams.get("response_type")).toBe("code");
+    expect(authU.searchParams.get("code_challenge")).not.toBe("evil-challenge");
+    expect(authU.searchParams.get("prompt")).toBe("select_account");
+
+    // clearClientSecret clears clientSecret and tokenAuthMethod.
+    saveIntegration("rot", { kind: "http", url: "https://mcp.test", oauth: { clearClientSecret: true } }, file);
+    const afterClearSec = getIntegration("rot", file);
+    expect(afterClearSec?.kind === "http" ? afterClearSec.oauth?.clientSecret : "bad").toBeUndefined();
+    expect(afterClearSec?.kind === "http" ? afterClearSec.oauth?.tokenAuthMethod : "bad").toBeUndefined();
+    expect(afterClearSec?.kind === "http" ? afterClearSec.oauth?.accessToken : undefined).toBe("old-at");
+
+    // Changing clientId clears stale tokens.
+    saveIntegration("rot", { kind: "http", url: "https://mcp.test", oauth: { clientId: "cid-2" } }, file);
+    const afterCidChange = getIntegration("rot", file);
+    expect(afterCidChange?.kind === "http" ? afterCidChange.oauth?.accessToken : "bad").toBeUndefined();
+    expect(afterCidChange?.kind === "http" ? afterCidChange.oauth?.refreshToken : "bad").toBeUndefined();
+
+    // Changing tokenEndpoint clears stale tokens.
+    updateIntegrationOAuth("rot", { accessToken: "at-2", refreshToken: "rt-2", expiresAt: 555 }, file);
+    saveIntegration("rot", { kind: "http", url: "https://mcp.test", oauth: { tokenEndpoint: "https://auth.test/token2" } }, file);
+    const afterTokUrlChange = getIntegration("rot", file);
+    expect(afterTokUrlChange?.kind === "http" ? afterTokUrlChange.oauth?.accessToken : "bad").toBeUndefined();
+    expect(afterTokUrlChange?.kind === "http" ? afterTokUrlChange.oauth?.refreshToken : "bad").toBeUndefined();
+
+    // CLI flag-swallowing guards (including --flag=val) and pre-stdin pending readiness check.
+    saveIntegration(
+      "nopend",
+      {
+        kind: "http",
+        url: "https://mcp.test",
+        oauth: {
+          clientId: "cid-1",
+          authorizationEndpoint: "https://auth.test/auth",
+          tokenEndpoint: "https://auth.test/token",
+        },
+      },
+      file,
+    );
+    for (const [argv, nowFn] of [
+      [["set", "fs1", "--url", "https://mcp.test", "--oauth-client-id", "--oauth-auth-url=https://a.test", "--oauth-client-secret-stdin"], undefined],
+      [["set", "fs2", "--url", "https://mcp.test", "--oauth-client-secret", "--url", "--bearer-stdin"], undefined],
+      [["set", "fs3", "--url", "https://mcp.test", "--oauth-scope", "--oauth-auth-url=https://a.test", "--oauth-client-secret-stdin"], undefined],
+      [["auth", "rot", "--scope", "--redirect-uri=http://127.0.0.1/cb"], undefined],
+      [["auth", "nopend", "--finish-stdin"], undefined],
+      [["auth", "rot", "--finish-stdin"], () => Date.now() + 20 * 60_000],
+    ] as Array<[string[], (() => number) | undefined]>) {
+      const r = await invokeCli(argv, { file, home, stdin: "should-not-be-read\n", now: nowFn });
+      expect(r.code, `expected fail for ${JSON.stringify(argv)}`).toBe(1);
+      expect(r.stdinCalls).toBe(0);
+    }
+
+    // formatView respects injected opts.now across list and enable/disable.
+    updateIntegrationOAuth("rot", { accessToken: "tok", expiresAt: 5000 }, file);
+    const outFresh: string[] = [];
+    runIntegrations([], { file, home, now: () => 4000, out: (s) => outFresh.push(s), err: () => {} });
+    expect(outFresh.join("\n")).toContain("oauth: authorized");
+
+    const outExp: string[] = [];
+    runIntegrations([], { file, home, now: () => 6000, out: (s) => outExp.push(s), err: () => {} });
+    expect(outExp.join("\n")).toContain("oauth: expired");
+
+    const disExp = await invokeCli(["disable", "rot"], { file, home, now: () => 6000 });
+    expect(disExp.out).toContain("oauth: expired");
   });
 });

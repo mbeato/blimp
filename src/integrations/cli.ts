@@ -3,7 +3,7 @@
 // harness configs via integrations/sync.ts, and never prints bearer tokens, header values, or env values.
 
 import { type IntegrationTestResult, testIntegration } from "./bridge";
-import { finishOAuthFlow, runLoopbackOAuth, startOAuthFlow } from "./oauth";
+import { finishOAuthFlow, hasActivePendingOAuthFlow, runLoopbackOAuth, startOAuthFlow } from "./oauth";
 import { checkIntegrationId, getIntegration, type IntegrationInput, type IntegrationView, listIntegrations, removeIntegration, saveIntegration, toggleIntegration, validateUrl } from "./store";
 import { syncIntegrations } from "./sync";
 
@@ -119,7 +119,7 @@ examples:
 
 const formatArg = (arg: string) => (arg === "" || /\s/.test(arg) ? JSON.stringify(arg) : arg);
 
-function formatView(view: IntegrationView): string {
+function formatView(view: IntegrationView, now: () => number = Date.now): string {
   const status = view.enabled ? "enabled" : "disabled";
   const meta: string[] = [];
   let target: string;
@@ -128,7 +128,7 @@ function formatView(view: IntegrationView): string {
     if (view.hasBearerToken) meta.push("bearer");
     if (view.oauth) {
       if (!view.oauth.authorized) meta.push("oauth: needs auth");
-      else if (view.oauth.expiresAt !== undefined && view.oauth.expiresAt <= Date.now()) meta.push("oauth: expired");
+      else if (view.oauth.expiresAt !== undefined && view.oauth.expiresAt <= now()) meta.push("oauth: expired");
       else meta.push("oauth: authorized");
     }
     if (view.headerNames.length) meta.push(`headers: ${view.headerNames.join(", ")}`);
@@ -258,7 +258,7 @@ function runList(args: string[], opts: IntegrationCliOptions | undefined, usage:
     } else if (!integrations.length) {
       out("no integrations configured");
     } else {
-      for (const view of integrations) out(formatView(view));
+      for (const view of integrations) out(formatView(view, opts?.now));
     }
     return 0;
   } catch (e) {
@@ -300,7 +300,7 @@ async function finishSyncAndTest(
     if (json) {
       out(JSON.stringify(view, null, 2));
     } else {
-      out(`${action} ${formatView(view)}`);
+      out(`${action} ${formatView(view, opts?.now)}`);
       out("synced harness configs (new sessions pick it up automatically)");
     }
     return 0;
@@ -317,7 +317,7 @@ async function finishSyncAndTest(
     out(JSON.stringify({ integration: view, test: result }, null, 2));
     return result.ok ? 0 : 1;
   }
-  out(`${action} ${formatView(view)}`);
+  out(`${action} ${formatView(view, opts?.now)}`);
   if (result.ok) {
     out(formatTestOk(view.id, result));
     return 0;
@@ -393,16 +393,19 @@ async function runSet(args: string[], opts?: IntegrationCliOptions): Promise<num
     } else if (VALUE_FLAGS.has(flag)) {
       if (i + 1 >= flagArgs.length) return fail(`blimpd integration: missing value for ${flag}`);
       val = flagArgs[++i];
+      const valFlag = val.includes("=") ? val.slice(0, val.indexOf("=")) : val;
       if (
         (flag === "--header-stdin" ||
           flag === "--remove-header" ||
           flag === "--env-stdin" ||
           flag === "--remove-env" ||
+          flag === "--oauth-client-id" ||
+          flag === "--oauth-client-secret" ||
           flag === "--oauth-scope" ||
           flag === "--oauth-redirect-uri" ||
           flag === "--oauth-auth-url" ||
           flag === "--oauth-token-url") &&
-        (VALUE_FLAGS.has(val) || BOOL_FLAGS.has(val))
+        (VALUE_FLAGS.has(valFlag) || BOOL_FLAGS.has(valFlag))
       ) {
         return fail(`blimpd integration: missing value for ${flag}`);
       }
@@ -784,7 +787,8 @@ async function runAuth(args: string[], opts?: IntegrationCliOptions): Promise<nu
     } else if (AUTH_VALUE_FLAGS.has(flag)) {
       if (i + 1 >= args.length) return fail(`blimpd integration auth: missing value for ${flag}`);
       val = args[++i];
-      if (AUTH_VALUE_FLAGS.has(val) || AUTH_BOOL_FLAGS.has(val)) {
+      const valFlag = val.includes("=") ? val.slice(0, val.indexOf("=")) : val;
+      if (AUTH_VALUE_FLAGS.has(valFlag) || AUTH_BOOL_FLAGS.has(valFlag)) {
         return fail(`blimpd integration auth: missing value for ${flag}`);
       }
     } else if (!AUTH_BOOL_FLAGS.has(flag)) {
@@ -932,6 +936,12 @@ async function runAuth(args: string[], opts?: IntegrationCliOptions): Promise<nu
 
   let view: IntegrationView;
   if (finishVal !== undefined || finishStdin) {
+    if (!existing.oauth?.tokenEndpoint || !existing.oauth?.clientId) {
+      return fail(`blimpd: OAuth is not configured for "${validId}" — start with: blimpd integration auth ${validId}`);
+    }
+    if (!hasActivePendingOAuthFlow(validId, { file: opts?.file, now: opts?.now })) {
+      return fail(`blimpd: No active pending OAuth flow for "${validId}" (missing or expired) — start again with: blimpd integration auth ${validId}`);
+    }
     let callbackInput = finishVal;
     if (finishStdin) {
       let raw: string;
@@ -1019,7 +1029,7 @@ export async function runIntegration(args: string[], opts?: IntegrationCliOption
       return 1;
     }
     if (parsed.json) out(JSON.stringify(view, null, 2));
-    else out(`${action} ${formatView(view)}`);
+    else out(`${action} ${formatView(view, opts?.now)}`);
     return 0;
   }
   if (sub === "test") {

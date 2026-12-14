@@ -245,14 +245,17 @@ async function postHttpMcp(
   shouldStop?: () => boolean,
   file = integrationsFile(),
 ): Promise<void> {
+  const latest = getIntegration(rec.id, file);
+  const activeRec = latest?.kind === "http" ? latest : rec;
+
   const sendPost = async (authToken: string | undefined) => {
-    const headers = new Headers(rec.headers ?? {});
+    const headers = new Headers(activeRec.headers ?? {});
     headers.set("Content-Type", "application/json");
     headers.set("Accept", "application/json, text/event-stream");
     if (authToken) headers.set("Authorization", `Bearer ${authToken}`);
     if (state.sessionId) headers.set("Mcp-Session-Id", state.sessionId);
 
-    return await fetch(rec.url, {
+    return await fetch(activeRec.url, {
       method: "POST",
       headers,
       body: JSON.stringify(body),
@@ -260,12 +263,12 @@ async function postHttpMcp(
     });
   };
 
-  let token = rec.oauth ? await ensureFreshAccessToken(rec, { file }) : rec.bearerToken;
+  let token = activeRec.oauth ? await ensureFreshAccessToken(activeRec, { file, signal }) : activeRec.bearerToken;
   let res = await sendPost(token);
 
-  if (res.status === 401 && rec.oauth?.refreshToken) {
+  if (res.status === 401 && activeRec.oauth?.refreshToken) {
     await res.body?.cancel().catch(() => {});
-    token = await ensureFreshAccessToken(rec, { file, forceRefresh: true, failedToken: token });
+    token = await ensureFreshAccessToken(activeRec, { file, forceRefresh: true, failedToken: token, signal });
     res = await sendPost(token);
   }
 
@@ -371,9 +374,7 @@ async function runHttpMcp(rec: Extract<IntegrationRecord, { kind: "http" }>, fil
 
   const dispatch = async (msg: unknown) => {
     try {
-      const latest = rec.oauth ? getIntegration(rec.id, file) : undefined;
-      const activeRec = latest?.kind === "http" ? latest : rec;
-      await postHttpMcp(activeRec, msg, state, (reply) => write(reply), ac.signal, undefined, file);
+      await postHttpMcp(rec, msg, state, (reply) => write(reply), ac.signal, undefined, file);
     } catch (e) {
       if (ac.signal.aborted) return;
       const message = (e as Error)?.message ?? String(e);
