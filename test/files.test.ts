@@ -98,6 +98,18 @@ describe("guardFile", () => {
     expect(status(() => guardFile(join(blimp, "whiteboard.json"), home, blimp))).toBe(403);
     expect(secretPaths(home, blimp)).toContain(join(blimp, "whiteboard.json.tmp"));
     expect(status(() => guardFile(join(blimp, "whiteboard.json.tmp"), home, blimp))).toBe(403);
+    for (const name of [
+      "integrations.json",
+      "integrations.json.tmp",
+      ".integrations.lock",
+      "oauth-pending.json",
+      "oauth-pending.json.tmp",
+      ".oauth-pending.lock",
+      ".oauth-refresh-slack.lock",
+    ]) {
+      expect(status(() => guardFile(join(blimp, name), home, blimp))).toBe(403);
+      expect(status(() => guardEntry(join(blimp, name), home, blimp))).toBe(403);
+    }
   });
 
   test("a symlink to one is refused", () => {
