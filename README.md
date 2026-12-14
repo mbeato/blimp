@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="brand/blimp-silver.svg">
-    <img src="brand/blimp-ink.svg" width="104" alt="">
-  </picture>
+  <img src="app/src-tauri/icons/128x128@2x.png" width="128" height="128" alt="">
 </p>
 <h1 align="center">blimp</h1>
 <p align="center"><strong>Run coding agents on your server. Pick up where you left off on your Mac.</strong></p>
