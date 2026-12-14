@@ -3,8 +3,12 @@
 // A plain browser (development, e2e tests) has one window and does everything in it.
 
 import { invoke } from "@tauri-apps/api/core";
-import { inTauri } from "./connection";
-import { decodeLayout, encodeLayout, newLayout, openTab, type Layout } from "./tabs";
+import { channelsForWorkspace, GENERAL_CHANNEL_ID, sessionChannelId, workspaceSessions } from "./channels";
+import { inTauri, type ServerLink } from "./connection";
+import {
+  backToChannel, decodeLayout, encodeLayout, newLayout, openTab, openThread, selectChannel,
+  selectWorkspaceAt, tabKey, type Layout, type Tab,
+} from "./tabs";
 
 // A place to open: a folder on a server (dir missing: Home), with a session or channel to show there.
 // A new window starts from one, and ⌘K in another window hands one over.
@@ -65,8 +69,42 @@ export function layoutQuery(l: Layout, base = ""): string {
   return q.toString();
 }
 
-export function writeLayout(l: Layout) {
-  history.replaceState(null, "", `?${layoutQuery(l, location.search)}`);
+// Moving a thread between channels or changing a panel doesn't visit another place.
+export function sameVisit(a: Tab, b: Tab): boolean {
+  if (tabKey(a) !== tabKey(b)) return false;
+  const x = a.activeThread;
+  const y = b.activeThread;
+  if (x?.kind === "live") return y?.kind === "live" && x.name === y.name;
+  if (x?.kind === "archived") return y?.kind === "archived" && x.sessionId === y.sessionId && x.harness === y.harness;
+  return !y && (a.dir === null || (a.channelId ?? GENERAL_CHANNEL_ID) === (b.channelId ?? GENERAL_CHANNEL_ID));
+}
+
+// History supplies only the destination. Keep today's tabs, panel choices and session groups.
+export function restoreVisit(l: Layout, to: Tab, link?: Pick<ServerLink, "status" | "sessions" | "channels">): Layout {
+  const i = l.tabs.findIndex((t) => tabKey(t) === tabKey(to));
+  if (i < 0) return l;
+  const next = selectWorkspaceAt(l, i);
+  const connected = link?.status === "connected";
+  let channelId = to.channelId ?? GENERAL_CHANNEL_ID;
+  if (to.dir && connected && link.channels && !channelsForWorkspace(link.channels, to.dir).some((c) => c.id === channelId)) {
+    channelId = GENERAL_CHANNEL_ID;
+  }
+  let thread = to.activeThread;
+  if (thread?.kind === "live" && connected && link.sessions) {
+    const name = thread.name;
+    const sessions = to.dir ? workspaceSessions(link.sessions, to.dir) : link.sessions;
+    const session = sessions.find((s) => s.name === name);
+    if (!session) thread = undefined;
+    else if (to.dir) channelId = sessionChannelId(session, link.channels, to.dir);
+  }
+  if (thread) return openThread(next, i, thread, channelId);
+  return to.dir ? selectChannel(next, i, channelId) : backToChannel(next, i);
+}
+
+export function writeLayout(l: Layout, push = false) {
+  const url = `?${layoutQuery(l, location.search)}`;
+  if (push) history.pushState(null, "", url);
+  else history.replaceState(null, "", url);
 }
 
 // The key Rust matches windows by: (server, folder). A window has one per tab.

@@ -43,6 +43,99 @@ function writeConv(dir: string, sid: string, lines: unknown[]): string {
   return file;
 }
 
+test("Back and Forward retrace sessions and channels without undoing panel changes", async ({ page }) => {
+  const dir = fixtureDir(`ch-history-${pid}`);
+  fakeClaude(sWait, dir, [asked("First task")]);
+  fakeClaude(sWork, dir, [asked("Second task")]);
+  try {
+    await openApp(page, { dir, view: "chat" });
+    const wb = frontTab(page);
+    const channel = wb.locator(".ch-topbar-name");
+    const title = wb.locator(".thread-shell:not([hidden]) .thread-crumb-title");
+    const first = channelSessionRow(page, sWait).locator(".ch-thread-main");
+    const second = channelSessionRow(page, sWork).locator(".ch-thread-main");
+    await expect(channel).toHaveText("general");
+    const start = await page.evaluate(() => history.length);
+    await first.click();
+    await first.click();
+    const draft = frontChat(page).getByLabel("Message", { exact: true });
+    await draft.fill("unfinished");
+    await second.click();
+    await wb.getByRole("button", { name: "New channel" }).first().click();
+    await wb.getByLabel("New channel name").fill("bugs");
+    await wb.getByLabel("New channel name").press("Enter");
+    await expect(channel).toHaveText("bugs");
+    const files = wb.locator(".layout-toggles").getByRole("button", { name: "Files", exact: true });
+    await files.click();
+    await expect(files).toHaveAttribute("aria-pressed", "false");
+    expect(await page.evaluate(() => history.length)).toBe(start + 3);
+
+    // Put both sessions below the fold, as they would be in a long sidebar.
+    await wb.locator(".ch-list").evaluate((el) => {
+      el.style.maxHeight = "60px";
+      el.scrollTop = 0;
+    });
+    await expect(second).not.toBeInViewport();
+    await page.goBack();
+    await expect(title).toHaveText("Second task");
+    await expect(second).toBeInViewport();
+    await expect(files).toHaveAttribute("aria-pressed", "false");
+    await page.goBack();
+    await expect(title).toHaveText("First task");
+    await expect(draft).toHaveValue("unfinished");
+    await page.goBack();
+    await expect(channel).toHaveText("general");
+    await page.goForward();
+    await expect(title).toHaveText("First task");
+    await page.goForward();
+    await expect(title).toHaveText("Second task");
+    await page.goForward();
+    await expect(channel).toHaveText("bugs");
+
+    await wb.locator(".ch-list").evaluate((el) => el.style.removeProperty("max-height"));
+    await page.goBack();
+    await expect(title).toHaveText("Second task");
+    await first.click();
+    await expect(title).toHaveText("First task");
+    await page.goForward();
+    await expect(title).toHaveText("First task");
+    await page.reload();
+    await expect(title).toHaveText("First task");
+  } finally {
+    killSession(sWait);
+    killSession(sWork);
+  }
+});
+
+test("desktop mouse side buttons retrace a session and Home in both directions", async ({ page }) => {
+  const dir = fixtureDir("ch-mouse");
+  fakeClaude(sRail, dir, [asked("Mouse task")]);
+  // Only the mouse event runs in desktop mode. Server connections still use the test browser.
+  const sideButton = (button: 3 | 4) => page.evaluate((button) => {
+    const w = window as Window & { isTauri?: boolean };
+    w.isTauri = true;
+    document.body.dispatchEvent(new MouseEvent("mousedown", { button, bubbles: true, cancelable: true }));
+    delete w.isTauri;
+  }, button);
+  try {
+    await openApp(page, { dir, view: "chat" });
+    const row = channelSessionRow(page, sRail).locator(".ch-thread-main");
+    await row.click();
+    await homeTile(page).click();
+    await expect(homeTile(page)).toHaveAttribute("aria-current", "page");
+    await sideButton(3);
+    await expect(row).toHaveAttribute("aria-selected", "true");
+    await sideButton(3);
+    await expect(frontTab(page).locator(".ch-topbar-name")).toHaveText("general");
+    await sideButton(4);
+    await expect(row).toHaveAttribute("aria-selected", "true");
+    await sideButton(4);
+    await expect(homeTile(page)).toHaveAttribute("aria-current", "page");
+  } finally {
+    killSession(sRail);
+  }
+});
+
 test("channel create, pin + move, smart badges, collapse persistence, Pins popover, rename, and delete preserving pin", async ({ page }) => {
   const dir = fixtureDir("ch-crud");
   fakeClaude(sCrud, dir, [asked("Fix checkout race"), said("Looking at locks.")]);

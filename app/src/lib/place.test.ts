@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { layoutFor, placeFromQuery, placeQuery, setOwnership } from "./place";
+import { layoutFor, placeFromQuery, placeQuery, restoreVisit, sameVisit, setOwnership } from "./place";
+import { closeTab, moveTab, openTab, openThread, selectChannel, setBrowserMode } from "./tabs";
 import { addRecent, dropRecent } from "./recent";
 
 test("a place round-trips through a query and keeps the browser build's own keys", () => {
@@ -37,6 +38,49 @@ test("a place opens as Home plus the folder's tab, with the session shown", () =
   const s = layoutFor({ server: "s", dir: "/h/a", session: "x", scoped: true });
   expect(s.tabs[1].panes).toEqual(["x"]);
   expect(s.tabs[1].owned).toEqual(["x"]);
+});
+
+test("only changing workspace, channel or thread makes a new visit", () => {
+  const l = layoutFor({ server: "s", dir: "/a" });
+  const general = l.tabs[1];
+  expect(sameVisit(general, selectChannel(l, 1, "general").tabs[1])).toBe(true);
+  expect(sameVisit(general, setBrowserMode(l, 1, true).tabs[1])).toBe(true);
+  expect(sameVisit(general, selectChannel(l, 1, "bugs").tabs[1])).toBe(false);
+  expect(sameVisit(general, l.tabs[0])).toBe(false);
+  const live = openTab(l, "s", "/a", "one");
+  expect(sameVisit(live.tabs[1], openTab(live, "s", "/a", "one", { channelId: "bugs" }).tabs[1])).toBe(true);
+  expect(sameVisit(live.tabs[1], openTab(live, "s", "/a", "two").tabs[1])).toBe(false);
+});
+
+test("history restores the thread in the current workspace order and leaves closed workspaces closed", () => {
+  const l = layoutFor({ server: "s", dir: "/a" });
+  const ref = { kind: "archived", sessionId: "abc", harness: "claude" } as const;
+  const visit = openThread(l, 1, ref, "bugs").tabs[1];
+  const now = moveTab(openTab(l, "s", "/b", "other"), 1, 2);
+  const back = restoreVisit(now, visit);
+  expect(back.active).toBe(2);
+  expect(back.tabs[2]).toMatchObject({ dir: "/a", channelId: "bugs", activeThread: ref });
+  expect(back.tabs[1]).toBe(now.tabs[1]);
+  const closed = closeTab(now, 2);
+  expect(restoreVisit(closed, visit)).toBe(closed);
+});
+
+test("Home history switches between Assistant and Activity", () => {
+  const l = layoutFor({ server: "s" });
+  const assistant = openTab(l, "s", null, "assistant").tabs[0];
+  const back = restoreVisit(l, assistant);
+  expect(back.tabs[0].activeThread).toEqual(assistant.activeThread);
+  expect(restoreVisit(back, l.tabs[0]).tabs[0].activeThread).toBeUndefined();
+});
+
+test("an ended session falls back to its channel, or general if the channel was deleted", () => {
+  const l = layoutFor({ server: "s", dir: "/a", session: "current" });
+  const visit = openTab(l, "s", "/a", "ended", { channelId: "bugs" }).tabs[1];
+  const link = { status: "connected" as const, sessions: [], channels: { workspaces: {}, bindings: {} } };
+  const back = restoreVisit(l, visit, { ...link, channels: null });
+  expect(back.tabs[1].activeThread).toBeUndefined();
+  expect(back.tabs[1].channelId).toBe("bugs");
+  expect(restoreVisit(l, visit, link).tabs[1].channelId).toBe("general");
 });
 
 test("setOwnership in browser mode returns empty ownership", async () => {

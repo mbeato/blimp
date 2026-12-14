@@ -325,6 +325,11 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
   const liveByChannel = liveSessionsByChannel(liveSessions, props.link.channels, props.dir);
   const activeLiveName = props.activeThread?.kind === "live" ? props.activeThread.name : null;
 
+  // History and jump-to-session can select a row outside the visible part of the list.
+  useEffect(() => {
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [effectiveActiveId, activeLiveName]);
+
   const workspaceName = workspaceDisplayName(props.dir, props.link.home);
   const canCreate = props.link.channels !== null && !!props.link.api;
   const newChannelTitle =

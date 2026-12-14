@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { AddServerDialog } from "./components/AddServerDialog";
 import { BrowserWorkspace, type PageOpener } from "./components/BrowserWorkspace";
 import { ChannelSidebar } from "./components/ChannelSidebar";
@@ -42,7 +42,9 @@ import {
   openWindow,
   projectKey,
   readLayout,
+  restoreVisit,
   restoreWindows,
+  sameVisit,
   saveWindowLayout,
   setOwnership,
   setViewing,
@@ -364,11 +366,44 @@ export function App() {
   const waitingCount = connected.reduce((n, l) => n + (l.sessions?.filter((s) => s.state === "waiting").length ?? 0), 0);
   useEffect(() => void setBadge(settings.dockBadge ? waitingCount : 0), [waitingCount, settings.dockBadge]);
 
-  // The URL keeps the tabs, so a reload stays put. For the next launch, the Mac app keeps every
-  // window's tabs (and where the window is); a browser keeps its one window's.
+  // Keep the whole layout for reload, but only add history steps for new destinations.
+  const previousVisit = useRef<Tab | null>(null);
+  useLayoutEffect(() => {
+    const from = previousVisit.current;
+    previousVisit.current = front;
+    if (!layout || !front) return;
+    const push = !!from && !sameVisit(from, front) && layout.tabs.some((t) => tabKey(t) === tabKey(from));
+    writeLayout(layout, push);
+    const pop = () => {
+      const saved = readLayout();
+      if (!saved) return;
+      const to = saved.tabs[saved.active];
+      const next = restoreVisit(layout, to, links.get(to.server));
+      if (next === layout) return writeLayout(layout);
+      previousVisit.current = null; // Replace this entry on render so Forward stays available.
+      const thread = next.tabs[next.active].activeThread;
+      if (thread?.kind === "live") takeSession(`${to.server}/${thread.name}`);
+      setLayout(next);
+    };
+    window.addEventListener("popstate", pop);
+    return () => window.removeEventListener("popstate", pop);
+  }, [layout]);
+
+  // A browser handles mouse Back/Forward itself. The desktop webview needs the side buttons wired up.
+  useEffect(() => {
+    const mouse = (e: MouseEvent) => {
+      if ((e.button !== 3 && e.button !== 4) || !inTauri()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      history.go(e.button === 3 ? -1 : 1);
+    };
+    window.addEventListener("mousedown", mouse, true);
+    return () => window.removeEventListener("mousedown", mouse, true);
+  }, []);
+
+  // For the next launch, the Mac app keeps every window's tabs (and where the window is).
   useEffect(() => {
     if (!layout) return;
-    writeLayout(layout);
     if (inTauri()) saveWindowLayout(layout);
     else void rememberLayout(layout);
   }, [layout]);
