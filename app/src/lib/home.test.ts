@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test";
-import type { BotPost, Note, Session } from "./api";
-import { botPostLabel, home, limitWords, type HomeServer } from "./home";
+import { ApiError, type ActivityConversation, type BotPost, type Note, type Session } from "./api";
+import {
+  botPostLabel,
+  buildHomeActivity,
+  buildHomeWorkspaces,
+  fetchServerActivity,
+  home,
+  limitWords,
+  workspaceDisplayName,
+  type HomeServer,
+} from "./home";
+import { homeTab, type Tab } from "./tabs";
 
 const s = (name: string, extra: Partial<Session> = {}): Session => ({
   name,
@@ -285,4 +295,218 @@ test("home() alerts includes ONLY unread attention/error bot posts on connected 
 
   const oneServer = home([server([], { channels, botPosts: [attnOlder] })], NOW);
   expect(oneServer.alerts[0].where).toBe("repo · #bugs");
+});
+
+test("workspaceDisplayName returns ~ for home dir and basename otherwise", () => {
+  expect(workspaceDisplayName("/home/max", "/home/max")).toBe("~");
+  expect(workspaceDisplayName("/home/max/", "/home/max")).toBe("~");
+  expect(workspaceDisplayName("/home/max/blimp", "/home/max")).toBe("blimp");
+  expect(workspaceDisplayName("/")).toBe("/");
+});
+
+test("buildHomeActivity merges conversations and bot posts newest first, deduplicates live/alerts/bot-threads, and filters", () => {
+  const channels = {
+    workspaces: {
+      "/home/max/blimp": { channels: [{ id: "ch_bugs", name: "bugs", createdAt: 1 }] },
+    },
+    bindings: {},
+  };
+  const liveSession = s("live-1", {
+    dir: "/home/max/blimp",
+    sessionId: "live-uuid",
+    segmentIds: ["seg-uuid"],
+    state: "working",
+  });
+  const okPost = mkPost({
+    id: "post_ok",
+    workspace: "/home/max/blimp",
+    channelId: "ch_bugs",
+    jobName: "Nightly build",
+    status: "ok",
+    summary: "All tests green",
+    startedAt: 5000,
+    endedAt: 6000,
+    threadSessionId: "bot-thread-unpinned",
+  });
+  const alertPost = mkPost({
+    id: "post_alert",
+    workspace: "/home/max/blimp",
+    channelId: "ch_bugs",
+    jobName: "Broken job",
+    status: "error",
+    unread: true,
+    summary: "Failed",
+    startedAt: 7000,
+    endedAt: 8000,
+  });
+  const pinnedBotPost = mkPost({
+    id: "post_pinned_owner",
+    workspace: "/home/max/blimp",
+    channelId: "general",
+    status: "ok",
+    startedAt: 1000,
+    endedAt: 1500,
+    threadSessionId: "bot-thread-pinned",
+  });
+
+  const convs: ActivityConversation[] = [
+    {
+      workspace: "/home/max/blimp",
+      sessionId: "live-uuid",
+      title: "Live dup",
+      updatedAt: 9999,
+      harness: "claude",
+    },
+    {
+      workspace: "/home/max/blimp",
+      sessionId: "seg-uuid",
+      title: "Segment dup",
+      updatedAt: 9998,
+      harness: "claude",
+    },
+    {
+      workspace: "/home/max/blimp",
+      sessionId: "bot-thread-unpinned",
+      title: "Unpinned bot thread",
+      updatedAt: 5900,
+      harness: "claude",
+      channelId: "ch_bugs",
+    },
+    {
+      workspace: "/home/max/blimp",
+      sessionId: "bot-thread-pinned",
+      title: "Pinned bot thread",
+      updatedAt: 4000,
+      harness: "claude",
+      pinned: true,
+    },
+    {
+      workspace: "/home/max",
+      sessionId: "home-conv",
+      title: "Home dir notes",
+      updatedAt: 7500,
+      harness: "codex",
+      openingPrompt: "Check dotfiles",
+    },
+  ];
+
+  const srv = server([liveSession], { channels, botPosts: [okPost, alertPost, pinnedBotPost] });
+  const all = buildHomeActivity({
+    servers: [srv],
+    activityByServer: { [srv.key]: { items: convs, folders: [] } },
+  });
+
+  // Excludes live-uuid, seg-uuid, bot-thread-unpinned, and unread alertPost; keeps home-conv, okPost, pinned bot thread, pinnedBotPost
+  expect(all.map((i) => i.title)).toEqual([
+    "Home dir notes",
+    "Nightly build",
+    "Pinned bot thread",
+    "Nightly tests",
+  ]);
+  expect(all[0]).toMatchObject({
+    kind: "conversation",
+    workspace: "/home/max",
+    workspaceName: "~",
+    channelName: "general",
+    preview: "Check dotfiles",
+  });
+  expect(all[1]).toMatchObject({
+    kind: "bot",
+    workspaceName: "blimp",
+    channelName: "bugs",
+    preview: "All tests green",
+  });
+
+  // Workspace filter
+  const onlyHome = buildHomeActivity({
+    servers: [srv],
+    activityByServer: { [srv.key]: { items: convs, folders: [] } },
+    workspaceFilter: `${srv.key}\n/home/max`,
+  });
+  expect(onlyHome.map((i) => i.title)).toEqual(["Home dir notes"]);
+
+  // Query filter matches title, workspace, channel, or preview
+  const qBugs = buildHomeActivity({
+    servers: [srv],
+    activityByServer: { [srv.key]: { items: convs, folders: [] } },
+    query: "bugs",
+  });
+  expect(qBugs.map((i) => i.title)).toEqual(["Nightly build"]);
+});
+
+test("buildHomeWorkspaces merges open tabs, server folders, channel workspaces, and live sessions with status rollups", () => {
+  const channels = {
+    workspaces: {
+      "/home/max/configured": { channels: [{ id: "ch_ops", name: "ops", createdAt: 100 }] },
+    },
+    bindings: {},
+  };
+  const srv = server(
+    [
+      s("w1", { dir: "/home/max/blimp", state: "waiting", prompt: { kind: "permission" }, updatedAt: 5000 }),
+      s("h1", { dir: "/home/max", state: "done", unread: true, updatedAt: 4000 }),
+    ],
+    { channels },
+  );
+  const tabs: Tab[] = [
+    homeTab(srv.key),
+    { server: srv.key, dir: "/home/max/blimp", panes: [], focus: 0, groups: [] },
+  ];
+  const ws = buildHomeWorkspaces({
+    servers: [srv],
+    tabs,
+    activityByServer: {
+      [srv.key]: {
+        items: [],
+        folders: [
+          { dir: "/home/max", lastUsed: 4000 },
+          { dir: "/home/max/recent-only", lastUsed: 3000 },
+        ],
+      },
+    },
+  });
+
+  expect(ws.map((w) => w.name)).toEqual(["blimp", "~", "recent-only", "configured"]);
+  expect(ws[0]).toMatchObject({ dir: "/home/max/blimp", openTabIndex: 1, waiting: true, activeCount: 1 });
+  expect(ws[1]).toMatchObject({ dir: "/home/max", name: "~", openTabIndex: null, unread: true, activeCount: 1 });
+  expect(ws[2]).toMatchObject({ dir: "/home/max/recent-only", openTabIndex: null, waiting: false, unread: false });
+  expect(ws[3]).toMatchObject({ dir: "/home/max/configured", openTabIndex: null });
+});
+
+test("fetchServerActivity uses /activity/recent and falls back cleanly on 404 from older blimpd", async () => {
+  const direct = await fetchServerActivity({
+    recentActivity: async () => ({
+      items: [{ workspace: "/w/a", sessionId: "1", title: "A", updatedAt: 100, harness: "claude" }],
+      folders: [{ dir: "/w/a", lastUsed: 100 }],
+    }),
+    recentFolders: async () => {
+      throw new Error("should not call fallback");
+    },
+    conversations: async () => [],
+  });
+  expect(direct.usedFallback).toBe(false);
+  expect(direct.items.map((i) => i.title)).toEqual(["A"]);
+
+  const fb = await fetchServerActivity({
+    recentActivity: async () => {
+      throw new ApiError(404, "not found");
+    },
+    recentFolders: async () => [
+      { dir: "/w/a", lastUsed: 200 },
+      { dir: "/w/b", lastUsed: 100 },
+    ],
+    conversations: async (dir) =>
+      dir === "/w/a"
+        ? [{ sessionId: "s1", title: "From A", updatedAt: 150, harness: "claude" }]
+        : [{ sessionId: "s2", title: "From B", updatedAt: 250, harness: "codex" }],
+  });
+  expect(fb.usedFallback).toBe(true);
+  expect(fb.items.map((i) => [i.workspace, i.title])).toEqual([
+    ["/w/b", "From B"],
+    ["/w/a", "From A"],
+  ]);
+  expect(fb.folders).toEqual([
+    { dir: "/w/a", lastUsed: 200 },
+    { dir: "/w/b", lastUsed: 100 },
+  ]);
 });

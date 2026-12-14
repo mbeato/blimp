@@ -297,6 +297,8 @@ export type Conversation = {
   channelId?: string;
   pinned?: true;
 };
+export type ActivityConversation = Conversation & { workspace: string };
+export type RecentActivityResponse = { items: ActivityConversation[]; folders: RecentFolder[] };
 export type DirEntry = { name: string; kind: "file" | "dir"; size: number; mtime: number };
 export type DirListing = { path: string; real?: string; entries: DirEntry[] };
 export type FileBody = { bytes: Uint8Array<ArrayBuffer>; mtime: number; contentType: string };
@@ -491,6 +493,12 @@ export class Api {
 
   recentFolders() {
     return this.json<RecentFolder[]>("/folders/recent");
+  }
+
+  recentActivity(limit?: number) {
+    return this.json<RecentActivityResponse>("/activity/recent", {
+      query: limit !== undefined ? { limit } : undefined,
+    });
   }
 
   conversations(dir: string) {
