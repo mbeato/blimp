@@ -140,16 +140,22 @@ EOF
 
 echo "Target: $dev_name ($dev_transport) [team $team_id, $config]"
 
-if ! command -v xcodegen >/dev/null 2>&1; then
-  "$root/ios/install-xcodegen.sh"
-fi
-
-# Persistent .noindex DerivedData so Spotlight skips it and rebuilds stay incremental.
-dd="$HOME/Library/Caches/blimp-iphone-dev.noindex/dd"
+# Persistent .noindex cache so Spotlight skips it and rebuilds stay incremental.
+cache_root="$HOME/Library/Caches/blimp-iphone-dev.noindex"
+dd="$cache_root/dd"
 mkdir -p "$dd"
 
+xcodegen_bin=$(command -v xcodegen || true)
+if [ -z "$xcodegen_bin" ]; then
+  xcodegen_bin="$cache_root/xcodegen/bin/xcodegen"
+  if [ ! -x "$xcodegen_bin" ]; then
+    echo "Downloading xcodegen..."
+    RUNNER_TEMP="$cache_root" GITHUB_PATH=/dev/null "$root/ios/install-xcodegen.sh" >/dev/null
+  fi
+fi
+
 cd "$root/ios"
-xcodegen generate >/dev/null
+"$xcodegen_bin" generate >/dev/null
 
 echo "Building iPhone app (incremental)..."
 build_log=$(mktemp "${TMPDIR:-/tmp}/blimp-ios-build.XXXXXX")
