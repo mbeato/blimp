@@ -106,7 +106,8 @@ export type Session = {
   updatedAt?: number; // ms
   state: SessionState;
   stateSince?: number; // ms
-  unread?: boolean; // Claude replied since this app or the phone last had it on screen (older blimpd: absent)
+  unread?: boolean; // Claude, agy, or Codex replied since this app or the phone last had it on screen (older blimpd: absent)
+  seenAt?: number; // ms, newest reply seen across devices (older blimpd: absent)
   prompt?: Prompt; // what a waiting Claude asks, and since when
   note?: Note; // Haiku's note on its last turn (older blimpd, or names off: absent)
   jobs?: Job[]; // background work Claude started, running or ended in the last 30 min (older blimpd, or none: absent)

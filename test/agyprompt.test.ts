@@ -174,9 +174,8 @@ describe("agyPrompt", () => {
     expect(p.keys).toEqual(["1", "2", "4"]);
     // The card shows all of it, from the log.
     expect(p.input).toContain("print(time.time() - t0)");
-    // Another command with another start isn't it.
+    // When sameCommand fails on a Run this command? dialog (different prefix or shorter than shown), return undefined instead of falling through.
     expect(agyPrompt(approval, run(long.replace("builder@", "root@")), screen("approval-hidden.txt"))).toBeUndefined();
-    // Nor a shorter one that only is the part shown.
     expect(agyPrompt(approval, run(long.split("\n").slice(0, 3).join("\n")), screen("approval-hidden.txt"))).toBeUndefined();
   });
 
@@ -194,11 +193,157 @@ describe("agyPrompt", () => {
     expect(p.input).not.toContain("abc123secret");
   });
 
-  test("not answerable in strict Bash mode: wrong command, no screen, or missing expected row", () => {
-    expect(agyPrompt(approval, run("printf other > out.txt"), screen("approval.txt"))).toBeUndefined();
+  test("Bash approvals return undefined when Run this command? disagrees with the pending call, keep non-Persist rows when matched, and return undefined on missing screen", () => {
     expect(agyPrompt(approval, run("printf hello > out.txt"), screen("working.txt"))).toBeUndefined();
-    // A row missing (agy changed its wording): not answerable.
-    expect(agyPrompt(approval, run("printf hello > out.txt"), screen("approval.txt").replace("No, cancel", "No"))).toBeUndefined();
+
+    // Mismatched Run this command? dialog (e.g. stale step 1 still on screen while pending call is step 2) returns undefined instead of falling through.
+    expect(agyPrompt(approval, run("printf other > out.txt"), screen("approval.txt"))).toBeUndefined();
+    const staleStep1Screen = [
+      "Requesting permission for:",
+      "   ls -la",
+      "Run this command?",
+      "> 1. Yes, run command",
+      "  2. Yes, and always allow in this conversation for commands that start with 'ls -la'",
+      "  3. Yes, and always allow for commands that start with 'ls -la' (Persist to settings.json)",
+      "  4. No, cancel",
+      "  ↑/↓ Navigate",
+    ].join("\n");
+    expect(agyPrompt({ kind: "approval", tool: "Bash", step: 7 }, run("npm test", "Run tests"), staleStep1Screen)).toBeUndefined();
+
+    // Altered choice wording (missing standard "No, cancel") keeps all non-Persist rows 1..9.
+    const altered = agyPrompt(approval, run("printf hello > out.txt"), screen("approval.txt").replace("No, cancel", "No"))!;
+    expect(altered).toEqual({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Write hello to out.txt",
+      input: "printf hello > out.txt",
+      options: [
+        "Yes, run command",
+        "Yes, and always allow in this conversation for commands that start with 'printf hello > out.txt'",
+        "No",
+      ],
+      keys: ["1", "2", "4"],
+      answerable: true,
+    });
+  });
+
+  test("Bash BypassSandbox, 2-option Bash, truncated Bash without (N lines hidden), and different TUI framing", () => {
+    // 1. BypassSandbox: "Run this command outside the sandbox?" + leading whitespace + 2 choices
+    const bypassScreen = [
+      "Command",
+      "─".repeat(60),
+      "  Requesting permission for:",
+      "   rm -rf /tmp/sandbox-bypass",
+      "",
+      "Run this command outside the sandbox?",
+      "❯ 1. Yes, run outside sandbox",
+      "  2. No, cancel",
+      "  Esc to cancel",
+    ].join("\n");
+    expect(parseAgyApproval(bypassScreen)).toEqual({
+      command: "rm -rf /tmp/sandbox-bypass",
+      rows: [
+        { n: 1, label: "Yes, run outside sandbox" },
+        { n: 2, label: "No, cancel" },
+      ],
+    });
+    expect(agyPrompt(approval, run("rm -rf /tmp/sandbox-bypass", "Clean temp dir"), bypassScreen)).toEqual({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Clean temp dir",
+      input: "rm -rf /tmp/sandbox-bypass",
+      options: ["Yes, run outside sandbox", "No, cancel"],
+      keys: ["1", "2"],
+      answerable: true,
+      risky: true,
+    });
+
+    // 2. Standard "Run this command?" with only 2 kept rows (no ALWAYS row, Persist row dropped)
+    const twoOptionBash = [
+      "Requesting permission for:",
+      "   ls -la",
+      "Run this command?",
+      "> 1. Yes, run command",
+      "  2. Yes, always allow (Persist to settings.json)",
+      "  3. No, cancel",
+    ].join("\n");
+    expect(agyPrompt(approval, run("ls -la", ""), twoOptionBash)).toEqual({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Run a command",
+      input: "ls -la",
+      options: ["Yes, run command", "No, cancel"],
+      keys: ["1", "3"],
+      answerable: true,
+    });
+
+    // 3. Single-line trailing-ellipsis truncated Bash command (…, ⋯, ...) matches via sameCommand and parses as Bash approval
+    const fullCmd = 'python3 -c "import os; os.system(\'rm -rf /tmp/build\')"';
+    const truncatedScreen = [
+      "Requesting permission for:",
+      '   python3 -c "import os; os.sys…',
+      "",
+      "Run this command?",
+      "❯ 1. Yes, run command",
+      "",
+      "  2. No, cancel",
+      "  Enter to confirm",
+    ].join("\n");
+    expect(agyPrompt(approval, run(fullCmd, "Run cleanup script"), truncatedScreen)).toEqual({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Run cleanup script",
+      input: fullCmd,
+      options: ["Yes, run command", "No, cancel"],
+      keys: ["1", "2"],
+      answerable: true,
+      risky: true,
+    });
+    for (const marker of ["...", "…", "⋯"]) {
+      const longCmd = "python3 scripts/deploy.py --env staging --dry-run";
+      const stdTruncated = [
+        "Requesting permission for:",
+        `   python3 scripts/deploy.py --env ${marker}`,
+        "Run this command?",
+        "> 1. Yes, run command",
+        "  2. Yes, and always allow in this conversation for commands that start with 'python3 scripts/deploy.py'",
+        "  3. Yes, and always allow for commands that start with 'python3 scripts/deploy.py' (Persist to settings.json)",
+        "  4. No, cancel",
+      ].join("\n");
+      expect(agyPrompt(approval, run(longCmd, "Dry-run deploy"), stdTruncated)).toEqual({
+        kind: "permission",
+        tool: "Bash",
+        summary: "Dry-run deploy",
+        input: longCmd,
+        options: ["Yes, run command", "Yes, and always allow in this conversation", "No, cancel"],
+        keys: ["1", "2", "4"],
+        answerable: true,
+        risky: true,
+      });
+      expect(agyPrompt(approval, run("python3 scripts/other.py --env staging", "Other"), stdTruncated)).toBeUndefined();
+    }
+
+    // 4. Different TUI framing without "Requesting permission for:" and without "?" heading
+    const altBashScreen = [
+      "Command",
+      "─".repeat(60),
+      "Execute command outside sandbox",
+      "  git push --force origin main",
+      "❯ 1. Allow once",
+      "  2. Always allow (Persist to settings.json)",
+      "  3. Deny",
+      "esc to cancel",
+    ].join("\n");
+    expect(agyPrompt(approval, run("git push --force origin main", ""), altBashScreen)).toEqual({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Bash: git push --force origin main",
+      input: "git push --force origin main",
+      options: ["Allow once", "Deny"],
+      keys: ["1", "3"],
+      answerable: true,
+      risky: true,
+    });
   });
 
   test("non-Bash tool approvals (file access, edit, MCP) and call-less approvals fall back to parseAgyGenericApproval and drop Persist rows", () => {
@@ -429,11 +574,40 @@ describe("agyPrompt", () => {
       answer: "Tokyo",
     });
 
-    for (const stopLine of ["─".repeat(40), "  ● Agent(sub) running", "  esc to cancel"]) {
+    for (const stopLine of ["─".repeat(40), "  ● Agent(sub) running", "  esc to cancel", "  Enter to confirm", "  ↑/↓ Navigate"]) {
       const tight = ["Question 1/1: Pick?", "> 1. a", "  2. Write-in...", stopLine].join("\n");
       expect(parseAgyQuestion(tight)?.rows.at(-1)?.label).toBe("Write-in...");
     }
     expect(parseAgyQuestion(["Question 1/1: Pick?", "> 1. a", "  2. Write-in...", "  ? for shortcuts"].join("\n"))).toBeUndefined();
+  });
+
+  test("parseAgyQuestion & agyPrompt handle ❯ cursor, X/✓/✔ checkboxes, spaced rows, and ask_question without Write-in...", () => {
+    const spacedNoWriteIn = [
+      "Question",
+      "─".repeat(60),
+      "Question 1/1: Pick colours?",
+      "",
+      "  1. [X] red",
+      "",
+      "❯ 2. [✓] blue",
+      "",
+      "  3. [✔] green",
+      "  4. [ ] yellow",
+      "  enter Submit · esc Skip",
+    ].join("\n");
+    expect(parseAgyQuestion(spacedNoWriteIn)).toEqual({
+      q: 1,
+      of: 1,
+      rows: [
+        { n: 1, label: "red", ticked: true },
+        { n: 2, label: "blue", ticked: true },
+        { n: 3, label: "green", ticked: true },
+        { n: 4, label: "yellow", ticked: false },
+      ],
+      cursor: 2,
+    });
+    const call = ask([{ question: "Pick colours?", options: ["red", "blue", "green", "yellow"], is_multi_select: true }]);
+    expect(agyPrompt(question, call, spacedNoWriteIn)).toMatchObject({ kind: "question", answerable: true });
   });
 });
 
@@ -539,6 +713,19 @@ describe("parseAgyTrust and agyTrustSteps", () => {
       cursor: "no",
       options: ["Yes, I trust this folder", "No, exit"],
     });
+
+    const numberedYes = trustScreen
+      .replace("> Yes, I trust this folder", "> 1. Yes, I trust this folder")
+      .replace("  No, exit", "  2. No, exit");
+    expect(parseAgyTrust(numberedYes)).toEqual({
+      folder: "/tmp/blimp-trust-probe-oqvlj_bx",
+      cursor: "yes",
+      options: ["Yes, I trust this folder", "No, exit"],
+    });
+    const numberedNo = trustScreen
+      .replace("> Yes, I trust this folder", "  1. Yes, I trust this folder")
+      .replace("  No, exit", "❯ 2. No, exit");
+    expect(parseAgyTrust(numberedNo)?.cursor).toBe("no");
   });
 
   test("joins wrapped folder paths and falls back to empty folder when Accessing workspace: is absent", () => {
@@ -594,5 +781,94 @@ describe("parseAgyGenericApproval", () => {
     expect(parseAgyGenericApproval(screen("question-single.txt"))).toBeUndefined();
     expect(parseAgyGenericApproval(screen("working.txt"))).toBeUndefined();
     expect(parseAgyGenericApproval("Allow?\n> 1. Only one\n\n")).toBeUndefined();
+  });
+
+  test("handles non-? headings, preview/diff lines between heading and 1., ❯/indented/spaced rows, and excludes ask_question without Write-in", () => {
+    const diffWithQuestion = [
+      "Edit",
+      "─".repeat(60),
+      "Allow editing /tmp/app.ts?",
+      "  - const a = 1;",
+      "  + const a = 2;",
+      "   ❯ 1. Yes, apply edit",
+      "",
+      "     2. No, cancel",
+      "  enter Confirm",
+    ].join("\n");
+    expect(parseAgyGenericApproval(diffWithQuestion)).toEqual({
+      question: "Allow editing /tmp/app.ts?",
+      body: "- const a = 1;\n+ const a = 2;",
+      rows: [
+        { n: 1, label: "Yes, apply edit" },
+        { n: 2, label: "No, cancel" },
+      ],
+    });
+
+    const nonQuestionWithDiff = [
+      "Patch",
+      "─".repeat(60),
+      "Approve file changes",
+      "  - old line",
+      "  + new line",
+      "1. Apply patch",
+      "2. Reject patch",
+      "Esc to cancel",
+    ].join("\n");
+    expect(parseAgyGenericApproval(nonQuestionWithDiff)).toEqual({
+      question: "Approve file changes",
+      body: "- old line\n+ new line",
+      rows: [
+        { n: 1, label: "Apply patch" },
+        { n: 2, label: "Reject patch" },
+      ],
+    });
+
+    // Non-sequential prose numbers should not become options.
+    expect(parseAgyGenericApproval("Allow?\n1. First\n3. Skipped\n")).toBeUndefined();
+
+    // Ordinary numbered prose without cursor, Requesting permission for:, or dialog footer returns undefined.
+    expect(parseAgyGenericApproval("Plan:\n1. Clean temp\n2. Rebuild")).toBeUndefined();
+    expect(parseAgyGenericApproval("Plan:\n1. Clean temp\n2. Rebuild\n\nStarting step 1...\nesc to cancel")).toBeUndefined();
+    expect(
+      parseAgyGenericApproval(
+        "Requesting permission for:\n  ls\nAllow?\n> 1. Yes\n  2. No\n● Running...\nPlan:\n1. Clean temp\n2. Rebuild",
+      ),
+    ).toBeUndefined();
+
+    // Dialogs with any single interactive signal (cursor, Requesting permission for:, or dialog footer) still parse.
+    expect(parseAgyGenericApproval("Allow edit?\n> 1. Yes\n  2. No")).toEqual({
+      question: "Allow edit?",
+      body: "",
+      rows: [
+        { n: 1, label: "Yes" },
+        { n: 2, label: "No" },
+      ],
+    });
+    expect(parseAgyGenericApproval("Requesting permission for:\n  /tmp/a.txt\nAllow?\n1. Yes\n2. No")).toEqual({
+      question: "Allow?",
+      body: "/tmp/a.txt",
+      rows: [
+        { n: 1, label: "Yes" },
+        { n: 2, label: "No" },
+      ],
+    });
+    expect(parseAgyGenericApproval("Allow?\n1. Yes\n2. No\n\n  ↑/↓ Navigate · enter Confirm")).toEqual({
+      question: "Allow?",
+      body: "",
+      rows: [
+        { n: 1, label: "Yes" },
+        { n: 2, label: "No" },
+      ],
+    });
+
+    // ask_question even without Write-in... is excluded.
+    const askNoWriteIn = [
+      "Question",
+      "─".repeat(60),
+      "Question 1/1: Pick one?",
+      "❯ 1. Alpha",
+      "  2. Beta",
+    ].join("\n");
+    expect(parseAgyGenericApproval(askNoWriteIn)).toBeUndefined();
   });
 });

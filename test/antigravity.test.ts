@@ -24,6 +24,7 @@ import {
   pendingFromLog,
   readConversationsMemo,
   rememberConversation,
+  trustAntigravityFolder,
 } from "../src/antigravity";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-")));
@@ -704,6 +705,88 @@ describe("antigravityTrusts", () => {
     expect(antigravityTrusts(work, dir)).toBeUndefined();
     settings({ trustedWorkspaces: "x" });
     expect(antigravityTrusts(work, dir)).toBeUndefined();
+  });
+});
+
+describe("trustAntigravityFolder", () => {
+  test("no-ops when agyDir does not exist, creates settings.json when missing, preserves keys, and is idempotent", () => {
+    const missingAgy = join(root, "missing-trust-agy");
+    const folder = join(root, "trust-target");
+    const folderLink = join(root, "trust-target-link");
+    mkdirSync(folder, { recursive: true });
+    symlinkSync(folder, folderLink);
+
+    // Missing agyDir -> returns false without creating stray directories
+    expect(trustAntigravityFolder(folder, missingAgy)).toBe(false);
+    expect(fs.existsSync(missingAgy)).toBe(false);
+
+    // Existing agyDir without settings.json -> creates settings.json (0o600) with realPath(folder)
+    const agy1 = join(root, "trust-create-agy");
+    mkdirSync(agy1, { recursive: true });
+    expect(trustAntigravityFolder(folderLink, agy1)).toBe(true);
+    const settingsFile1 = join(agy1, "settings.json");
+    expect(statSync(settingsFile1).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(settingsFile1, "utf8"))).toEqual({ trustedWorkspaces: [folder] });
+    expect(antigravityTrusts(folder, agy1)).toBe(true);
+    expect(fs.readdirSync(agy1).some((n) => n.includes(".tmp"))).toBe(false);
+
+    // Idempotent: second call (even via symlink) does not duplicate or rewrite
+    const renameSpy = spyOn(fs, "renameSync");
+    try {
+      expect(trustAntigravityFolder(folder, agy1)).toBe(true);
+      expect(trustAntigravityFolder(folderLink, agy1)).toBe(true);
+      expect(renameSpy).not.toHaveBeenCalled();
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    // Preserves existing keys and appends to existing trustedWorkspaces
+    const agy2 = join(root, "trust-merge-agy");
+    mkdirSync(agy2, { recursive: true });
+    const other = join(root, "trust-other");
+    writeFileSync(
+      join(agy2, "settings.json"),
+      JSON.stringify({ permissions: { allow: ["Bash"] }, theme: "dark", trustedWorkspaces: [other] }),
+    );
+    expect(trustAntigravityFolder(folder, agy2)).toBe(true);
+    expect(JSON.parse(readFileSync(join(agy2, "settings.json"), "utf8"))).toEqual({
+      permissions: { allow: ["Bash"] },
+      theme: "dark",
+      trustedWorkspaces: [other, folder],
+    });
+
+    // Adds trustedWorkspaces when settings.json exists without it, preserving other keys
+    const agy3 = join(root, "trust-add-key-agy");
+    mkdirSync(agy3, { recursive: true });
+    writeFileSync(join(agy3, "settings.json"), JSON.stringify({ permissions: { deny: ["x"] } }));
+    expect(trustAntigravityFolder(folder, agy3)).toBe(true);
+    expect(JSON.parse(readFileSync(join(agy3, "settings.json"), "utf8"))).toEqual({
+      permissions: { deny: ["x"] },
+      trustedWorkspaces: [folder],
+    });
+
+    // Invalid JSON, non-object JSON, non-array trustedWorkspaces, or read-only errors return false without throwing
+    const agyBad = join(root, "trust-bad-agy");
+    mkdirSync(agyBad, { recursive: true });
+    const badFile = join(agyBad, "settings.json");
+    writeFileSync(badFile, "{not json");
+    expect(trustAntigravityFolder(folder, agyBad)).toBe(false);
+    expect(readFileSync(badFile, "utf8")).toBe("{not json");
+
+    writeFileSync(badFile, "[]");
+    expect(trustAntigravityFolder(folder, agyBad)).toBe(false);
+
+    writeFileSync(badFile, JSON.stringify({ trustedWorkspaces: "not-an-array" }));
+    expect(trustAntigravityFolder(folder, agyBad)).toBe(false);
+
+    const agyRo = join(root, "trust-ro-agy");
+    mkdirSync(agyRo, { recursive: true });
+    chmodSync(agyRo, 0o555);
+    try {
+      expect(trustAntigravityFolder(folder, agyRo)).toBe(false);
+    } finally {
+      chmodSync(agyRo, 0o755);
+    }
   });
 });
 

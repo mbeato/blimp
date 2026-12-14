@@ -106,6 +106,7 @@ function spawnAttach(ws: ServerWebSocket<AttachData>) {
   // The zmx client exits when the session ends, switches models (1012), or the user detaches (ctrl+\).
   // The app needs to know which: an ended session is gone, a detached one can be attached again, switching reconnects.
   proc.exited.then(async () => {
+    d.proc = undefined;
     proc.terminal?.close();
     if (d.closed) return;
     const swappingNow = isSwapping(d.name);
@@ -122,7 +123,9 @@ export function attachMessage(ws: ServerWebSocket<AttachData>, msg: string | Buf
   const term = ws.data.proc?.terminal;
   if (!term || ws.data.closed) return;
   if (typeof msg !== "string") {
-    term.write(msg);
+    try {
+      term.write(msg);
+    } catch {}
     return;
   }
   let m: any;
@@ -133,7 +136,11 @@ export function attachMessage(ws: ServerWebSocket<AttachData>, msg: string | Buf
   }
   if (m?.type === "resize") {
     const { cols, rows } = termSize(m.cols, m.rows);
-    term.resize(cols, rows);
+    try {
+      term.resize(cols, rows);
+    } catch {
+      return;
+    }
     setSize(ws.data.name, cols, rows);
   }
 }

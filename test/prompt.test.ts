@@ -677,3 +677,87 @@ test("screenPermissionPrompt recovers a bare Notification permission wait from t
     answerable: true,
   });
 });
+
+test("parseScreenOptions and screenPermissionPrompt support alternate permission question wording without false-positives", () => {
+  for (const question of [
+    "Do you want to allow this command?",
+    "Would you like to run this outside the sandbox?",
+    "Allow MCP tool github:create_issue?",
+    "Approve write to /Users/mbeato/app/src/index.ts?",
+    "Continue with elevated permissions?",
+  ]) {
+    const scr = [
+      "Tool execution",
+      "rm -rf /tmp/alt-perm",
+      "",
+      question,
+      "❯ 1. Yes",
+      "  2. Yes, always allow",
+      "  3. No",
+      "Esc to cancel",
+    ].join("\n");
+    expect(parseScreenOptions(scr)).toEqual(["Yes", "Yes, always allow", "No"]);
+    expect(screenPermissionPrompt(scr)).toEqual({
+      kind: "permission",
+      tool: "Permission",
+      summary: "Tool execution",
+      input: "Tool execution\nrm -rf /tmp/alt-perm",
+      options: ["Yes", "Yes, always allow", "No"],
+      keys: ["1", "2", "3"],
+      answerable: true,
+      risky: true,
+    });
+  }
+
+  // Fallback with no context lines above uses the question itself as summary.
+  expect(screenPermissionPrompt("─".repeat(40) + "\nAllow MCP tool github:create_issue?\n❯ 1. Yes\n  2. No")).toEqual({
+    kind: "permission",
+    tool: "Permission",
+    summary: "Allow MCP tool github:create_issue?",
+    options: ["Yes", "No"],
+    keys: ["1", "2"],
+    answerable: true,
+  });
+
+  // Never false-positives on normal prose (even ending in ?) without ❯ cursor.
+  expect(parseScreenOptions("Which steps should we run?\n1. Build\n2. Test\n")).toEqual([]);
+  // Never false-positives on scrollback followed by a composer prompt (both literal and fallback prompts).
+  expect(parseScreenOptions("Allow tool?\n❯ 1. Yes\n  2. No\n" + "─".repeat(40) + "\n❯ \n" + "─".repeat(40) + "\n? for shortcuts")).toEqual([]);
+  const staleLiteral = "Bash command\nls\nDo you want to proceed?\n❯ 1. Yes\n  2. No\n" + "─".repeat(40) + "\n❯ \n" + "─".repeat(40) + "\n? for shortcuts";
+  expect(parseScreenOptions(staleLiteral)).toEqual([]);
+  expect(screenPermissionPrompt(staleLiteral)).toBeUndefined();
+  const stalePlan = "Ready?\nWould you like to proceed?\n❯ 1. Yes\n  2. No\n❯ ";
+  expect(parseScreenOptions(stalePlan)).toEqual([]);
+  expect(screenPermissionPrompt(stalePlan)).toBeUndefined();
+  // A newer prompt below the composer wins over a stale Do you want to proceed? block above it.
+  const newerBelowComposer = [
+    "Do you want to proceed?",
+    "❯ 1. Old yes",
+    "  2. Old no",
+    "─".repeat(40),
+    "❯ ",
+    "─".repeat(40),
+    "MCP tool",
+    "Allow MCP tool github:create_issue?",
+    "❯ 1. Allow once",
+    "  2. Deny",
+    "Esc to cancel",
+  ].join("\n");
+  expect(parseScreenOptions(newerBelowComposer)).toEqual(["Allow once", "Deny"]);
+  expect(screenPermissionPrompt(newerBelowComposer)).toEqual({
+    kind: "permission",
+    tool: "Permission",
+    summary: "MCP tool",
+    input: "MCP tool",
+    options: ["Allow once", "Deny"],
+    keys: ["1", "2"],
+    answerable: true,
+  });
+  // Never false-positives on AskUserQuestion dialogs (both [☐☒] tab bars and 2.1.341 "Ask ·" headers).
+  expect(parseScreenOptions(COLOR)).toEqual([]);
+  expect(parseScreenOptions(REVIEW)).toEqual([]);
+  expect(parseScreenOptions(TOPPINGS(1, "----"))).toEqual([]);
+  expect(parseScreenOptions(v341("single"))).toEqual([]);
+  expect(parseScreenOptions(v341("multi"))).toEqual([]);
+  expect(parseScreenOptions(v341("two-review"))).toEqual([]);
+});

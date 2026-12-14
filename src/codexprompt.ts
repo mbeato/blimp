@@ -187,7 +187,7 @@ function parseCodexRows(
   return { rows, ...(cursor !== undefined && { cursor }), start: first, end: i };
 }
 
-const APPROVAL_HEADER = /^(?:Would you like to .+\?|Do you want to approve .+\?|Approval needed in .+)$/;
+const APPROVAL_HEADER = /^(?:Would you like to .+\?|Do you want to approve .+\?|Approval needed in .+|(?:Allow|Approve|Confirm|Run) .+\?)$/;
 const SHORTCUT_HINT = /\s+\((y|p|a|n|esc)\)$/i;
 const ESC_ROW_TEXT = "No, and tell Codex what to do differently";
 
@@ -209,7 +209,7 @@ export function parseCodexApproval(
       header = t;
       break;
     }
-    if (/^(?:Would you like to |Do you want to approve )/.test(t) && !t.endsWith("?")) {
+    if (/^(?:Would you like to |Do you want to approve |(?:Allow|Approve|Confirm|Run) )/.test(t) && !t.endsWith("?")) {
       const next = lines[i + 1]?.trim() ?? "";
       if (next.endsWith("?") && !/^(?:Environment|Reason):|^\$\s/.test(next) && !CODEX_ROW.test(lines[i + 1] ?? "")) {
         headerIdx = i;
@@ -220,9 +220,11 @@ export function parseCodexApproval(
     }
   }
   if (headerIdx < 0 || hasComposerBelow(lines, headerIdx)) return;
+  if (lines.slice(Math.max(0, headerIdx - 4), headerIdx).some((l) => QUESTION_HEAD.test(l))) return;
 
   const parsed = parseCodexRows(lines, headerEnd + 1);
-  if (!parsed || hasStaleTailAfterRows(lines, parsed.end)) return;
+  if (!parsed || parsed.rows.length < 2 || hasStaleTailAfterRows(lines, parsed.end)) return;
+  if (lines.slice(parsed.end).some((l) => /^\s*(?:tab (?:to add notes|or esc to clear notes)\b|enter to submit answer\b)/i.test(l))) return;
 
   const body = lines
     .slice(headerEnd + 1, parsed.start)

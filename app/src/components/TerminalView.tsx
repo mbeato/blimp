@@ -256,12 +256,16 @@ export function TerminalView(props: {
       // zmx sends the current screen first, so start from a clean terminal: before connecting,
       // never after data has arrived (that would wipe the screen zmx just drew).
       t.reset();
-      const sock = new WebSocket(api.attachUrl(props.name, t.cols, t.rows));
+      const attached = { cols: t.cols, rows: t.rows };
+      const sock = new WebSocket(api.attachUrl(props.name, attached.cols, attached.rows));
       sock.binaryType = "arraybuffer";
       ws = sock;
       sock.onopen = () => {
         attempt = 0;
         everOpened = true;
+        if (t.cols !== attached.cols || t.rows !== attached.rows) {
+          sock.send(JSON.stringify({ type: "resize", cols: t.cols, rows: t.rows }));
+        }
         for (const d of early) sock.send(d);
         early = [];
         setPhase("live");

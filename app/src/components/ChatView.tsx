@@ -16,7 +16,7 @@ import {
   markLastShown,
   mentionAt,
   readLastShown,
-  sinceYouLeftFirst,
+  resolveSinceYouLeft,
   slashAt,
 } from "../lib/chatrules";
 import { sessionTitle } from "../lib/sessions";
@@ -231,13 +231,20 @@ export function ChatView(props: {
   // blimpd serves a file's bytes only with the token in a header, which an <img> can't send: the name only.
   const fileUrl = useCallback(() => null, []);
 
-  // "New since you left" divider: snapshot lastShown + unread when a visit begins (becoming visible or regaining
-  // window focus), before /seen clears unread or markLastShown advances the timestamp.
+  // "New since you left" divider: snapshot lastShown (max of local + server seenAt) and unread when a visit
+  // begins (becoming visible or regaining window focus), before /seen clears unread or markLastShown advances.
   const sessionKey = `${props.link.key}/${session.name}`;
   const sessionKeyRef = useRef(sessionKey);
   sessionKeyRef.current = sessionKey;
   const unreadRef = useRef(session.unread === true);
   unreadRef.current = session.unread === true;
+  const seenAtRef = useRef(session.seenAt);
+  seenAtRef.current = session.seenAt;
+  const visitFrom = (key: string) => {
+    const local = readLastShown()[key];
+    const serverSeen = seenAtRef.current;
+    return local !== undefined && serverSeen !== undefined ? Math.max(local, serverSeen) : (local ?? serverSeen);
+  };
   const [sinceId, setSinceId] = useState<string | undefined>(undefined);
   const visit = useRef<{ from: number | undefined; unread: boolean; placed: boolean }>({
     from: undefined,
@@ -252,13 +259,16 @@ export function ChatView(props: {
   useEffect(() => {
     if (!props.visible) return;
     visit.current = {
-      from: readLastShown()[sessionKey],
+      from: visitFrom(sessionKey),
       unread: visit.current.unread || unreadRef.current,
       placed: false,
     };
+    setSinceId(undefined);
+    stick.current = true;
+    setAway(false);
     setVisitSeq((n) => n + 1);
     return () => {
-      if (visit.current.placed) markLastShown(sessionKey);
+      if (visit.current.placed || !visit.current.unread) markLastShown(sessionKey);
       visit.current.unread = false;
     };
   }, [props.visible, sessionKey]);
@@ -267,7 +277,7 @@ export function ChatView(props: {
     const onBlur = () => markLastShown(sessionKeyRef.current);
     const onFocus = () => {
       visit.current = {
-        from: readLastShown()[sessionKeyRef.current],
+        from: visitFrom(sessionKeyRef.current),
         unread: unreadRef.current,
         placed: false,
       };
@@ -281,9 +291,9 @@ export function ChatView(props: {
     };
   }, [props.visible]);
   useEffect(() => {
-    if (!props.visible || state.messages.length === 0) return;
+    if (!props.visible || state.messages.length === 0 || state.phase !== "live" || client.current?.state.phase !== "live") return;
     if (!visit.current.placed) {
-      setSinceId(sinceYouLeftFirst(state.messages, visit.current.from, visit.current.unread));
+      setSinceId(resolveSinceYouLeft(state.messages, visit.current.from, visit.current.unread));
       visit.current.placed = true;
       markLastShown(sessionKey);
       return;
@@ -291,7 +301,26 @@ export function ChatView(props: {
     if (!awayRef.current && (typeof document === "undefined" || document.hasFocus())) {
       markLastShown(sessionKey);
     }
-  }, [props.visible, sessionKey, state.messages, visitSeq]);
+  }, [props.visible, sessionKey, state.messages, state.phase, visitSeq]);
+  useLayoutEffect(() => {
+    if (!props.visible || !sinceId) return;
+    const el = scroller.current;
+    const sep = items.current?.querySelector(".chat-since") as HTMLElement | null;
+    if (!el || !sep) return;
+    const sepTop = sep.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    const targetTop = Math.max(0, sepTop - 12);
+    if (el.scrollHeight - el.clientHeight > targetTop + NEAR_END) {
+      stick.current = false;
+      el.scrollTop = targetTop;
+      look();
+      setAwayAt(count.current);
+      setAway(true);
+    } else {
+      stick.current = true;
+      setAway(false);
+      toEnd();
+    }
+  }, [props.visible, sinceId, visitSeq]);
 
   // The message box. What's typed and attached stays while the socket reconnects, and while the terminal shows.
   const box = useRef<HTMLTextAreaElement>(null);

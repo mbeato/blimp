@@ -1,9 +1,10 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mergeById, readAppended, readLast } from "../src/chat";
-import { codexMessagesFromLine, newCodexScan } from "../src/codexchat";
+import { codexLastReplied, codexMessagesFromLine, newCodexScan } from "../src/codexchat";
 
 const tmp = mkdtempSync(join(tmpdir(), "blimp-codexchat-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -402,5 +403,89 @@ describe("readLast and readAppended with newCodexScan", () => {
     const resetMsgs = readAppended(file, scan);
     expect(resetMsgs).toEqual([{ id: "u2", at: Date.parse(t1), role: "user", text: "Fresh" }]);
     expect(scan.codexModel).toBeUndefined();
+  });
+});
+
+describe("codexLastReplied", () => {
+  test("returns latest non-empty assistant response_item timestamp, skipping empty/non-assistant/tool items", () => {
+    const file = join(tmp, "replied-basic.jsonl");
+    const t1 = "2026-12-11T10:00:01.000Z";
+    const t2 = "2026-12-11T10:00:05.000Z";
+    const t3 = "2026-12-11T10:00:09.000Z";
+    writeFileSync(
+      file,
+      [
+        line("event_msg", { type: "item_completed", item: { type: "UserMessage", content: [{ type: "input_text", text: "hi" }] } }, t1),
+        line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "first" }] }, t1),
+        line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "second" }] }, t2),
+        line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "   \n " }] }, t3),
+        line("response_item", { type: "message", role: "assistant", content: [{ type: "reasoning", text: "thinking" }] }, t3),
+        line("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: "follow up" }] }, t3),
+        line("response_item", { type: "function_call", call_id: "c1", name: "exec_command", arguments: "{}" }, t3),
+        line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "bad ts" }] }, "not-a-date"),
+      ].join("\n") + "\n",
+    );
+    expect(codexLastReplied(file)).toBe(Date.parse(t2));
+    expect(codexLastReplied(join(tmp, "missing.jsonl"))).toBeUndefined();
+    expect(codexLastReplied("")).toBeUndefined();
+
+    const emptyFile = join(tmp, "replied-empty.jsonl");
+    writeFileSync(emptyFile, "");
+    expect(codexLastReplied(emptyFile)).toBeUndefined();
+  });
+
+  test("caches by (file, mtimeMs, size) and invalidates on append or rewrite", () => {
+    const file = join(tmp, "replied-cache.jsonl");
+    const t1 = "2026-12-11T11:00:00.000Z";
+    const t2 = "2026-12-11T11:05:00.000Z";
+    writeFileSync(file, line("event_msg", { type: "item_completed", item: { type: "UserMessage", content: "hi" } }, t1) + "\n");
+
+    expect(codexLastReplied(file)).toBeUndefined();
+    const spy = spyOn(fs, "openSync");
+    try {
+      expect(codexLastReplied(file)).toBeUndefined();
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+
+    appendFileSync(file, line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] }, t1) + "\n");
+    expect(codexLastReplied(file)).toBe(Date.parse(t1));
+
+    const spy2 = spyOn(fs, "openSync");
+    try {
+      expect(codexLastReplied(file)).toBe(Date.parse(t1));
+      expect(spy2).not.toHaveBeenCalled();
+    } finally {
+      spy2.mockRestore();
+    }
+
+    writeFileSync(file, line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "updated" }] }, t2) + "\n");
+    utimesSync(file, 4000, 4000);
+    expect(codexLastReplied(file)).toBe(Date.parse(t2));
+  });
+
+  test("scans backwards past >64 KB chunk boundaries", () => {
+    const t1 = "2026-12-11T12:00:00.000Z";
+    const t2 = "2026-12-11T12:05:00.000Z";
+    const f1 = join(tmp, "replied-far.jsonl");
+    writeFileSync(
+      f1,
+      [
+        line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "earlier reply" }] }, t1),
+        line("response_item", { type: "function_call_output", call_id: "c1", output: "é".repeat(70 * 1024) }, t2),
+      ].join("\n") + "\n",
+    );
+    expect(codexLastReplied(f1)).toBe(Date.parse(t1));
+
+    const f2 = join(tmp, "replied-huge.jsonl");
+    writeFileSync(
+      f2,
+      [
+        line("event_msg", { type: "item_completed", item: { type: "UserMessage", content: "hi" } }, t1),
+        line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "🚀".repeat(25 * 1024) }] }, t2),
+      ].join("\n") + "\n",
+    );
+    expect(codexLastReplied(f2)).toBe(Date.parse(t2));
   });
 });

@@ -15,6 +15,7 @@ import {
   newSessionName,
   parseZmxList,
   rememberKind,
+  repliedAtForSession,
   sessionDir,
   titleFromTranscript,
   transcriptTitle,
@@ -895,7 +896,7 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
     }
   });
 
-  test("a waiting agy question is read again until it can be answered, for at most 2 s; then it keeps what it got", async () => {
+  test("a waiting agy prompt is retried immediately for 2 s, then throttled to every 1 s until answerable", async () => {
     const { agyPromptFor } = await import("../src/sessions");
     const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-ask-")));
     try {
@@ -904,24 +905,72 @@ describe("live Antigravity sessions, harness/pill, and markers", () => {
       const logs = join(agyDir, "brain", sid, ".system_generated", "logs");
       mkdirSync(logs, { recursive: true });
       const ask = { name: "ask_question", args: { questions: [{ question: "Which drink?", options: ["tea", "milk"], is_multi_select: false }] } };
-      writeFileSync(join(logs, "transcript_full.jsonl"), JSON.stringify({ step_index: 8, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [ask] }) + "\n");
+      const runCall = { name: "run_command", args: { CommandLine: "printf hi", toolSummary: "Print hi" } };
+      writeFileSync(
+        join(logs, "transcript_full.jsonl"),
+        JSON.stringify({ step_index: 8, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [ask] }) +
+          "\n" +
+          JSON.stringify({ step_index: 10, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [runCall] }) +
+          "\n",
+      );
       const drawn = ["Question 1/1: Which drink?", "", "> 1. tea", "  2. milk", "  3. Write-in...", "", "  ↑/↓ Navigate · enter Select · esc Skip", "esc to cancel"].join("\n");
       let screen = "> Ask me a drink\n⣾  Working...";
       const pending = { kind: "question" as const, step: 9 };
-      // Not drawn yet: a question card that can't be answered, read again next time.
+      // Not drawn yet: a question card that can't be answered, read again immediately within 2 s.
       const first = agyPromptFor("ask-1", pending, sid, agyDir, () => screen, 1_000);
       expect(first).toMatchObject({ at: 1_000, prompt: { kind: "question", answerable: false, at: 1_000 } });
       screen = drawn;
       expect(agyPromptFor("ask-1", pending, sid, agyDir, () => screen, 1_500).prompt).toMatchObject({ kind: "question", answerable: true, at: 1_000 });
       // Answerable once: kept for the wait, the screen no longer read.
       expect(agyPromptFor("ask-1", pending, sid, agyDir, () => "", 1_800).prompt).toMatchObject({ answerable: true });
-      // Still not drawn after 2 s: it stays not answerable for the wait.
+
+      // Still not drawn after 2 s: does NOT latch permanently; throttled to every 1000 ms until drawn.
       const late = "> Ask me a drink\n⣾  Working...";
-      agyPromptFor("ask-2", pending, sid, agyDir, () => late, 10_000);
-      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => late, 12_100).prompt).toMatchObject({ answerable: false });
-      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => drawn, 12_200).prompt).toMatchObject({ answerable: false });
-      // A screen that is no approval or question at all: no prompt, but the wait's start is known.
-      expect(agyPromptFor("ask-3", { kind: "approval", tool: "Bash", step: 9 }, sid, agyDir, () => late, 20_000)).toEqual({ at: 20_000 });
+      let ask2Reads = 0;
+      let ask2Screen = late;
+      const readAsk2 = () => {
+        ask2Reads++;
+        return ask2Screen;
+      };
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, readAsk2, 10_000).prompt).toMatchObject({ answerable: false });
+      expect(ask2Reads).toBe(1);
+      // At 12_100 (> 2s, >= 1000ms since 10_000): retries.
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, readAsk2, 12_100).prompt).toMatchObject({ answerable: false });
+      expect(ask2Reads).toBe(2);
+      // At 12_200 (< 1000ms since 12_100): throttled, screen not read even if drawn now.
+      ask2Screen = drawn;
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, readAsk2, 12_200).prompt).toMatchObject({ answerable: false });
+      expect(ask2Reads).toBe(2);
+      // At 13_200 (>= 1000ms since 12_100): retries and recovers answerable: true, then latches done.
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, readAsk2, 13_200).prompt).toMatchObject({ kind: "question", answerable: true, at: 10_000 });
+      expect(ask2Reads).toBe(3);
+      expect(agyPromptFor("ask-2", pending, sid, agyDir, () => "", 14_500).prompt).toMatchObject({ answerable: true });
+
+      // Approval not drawn yet: returns no prompt initially, throttles after 2s, and recovers once drawn.
+      const approvalScreen = [
+        "Requesting permission for:",
+        "   printf hi",
+        "Run this command?",
+        "> 1. Yes, run command",
+        "  2. No, cancel",
+      ].join("\n");
+      let appReads = 0;
+      let appScreen = late;
+      const readApp = () => {
+        appReads++;
+        return appScreen;
+      };
+      expect(agyPromptFor("ask-3", { kind: "approval", tool: "Bash", step: 11 }, sid, agyDir, readApp, 20_000)).toEqual({ at: 20_000 });
+      expect(agyPromptFor("ask-3", { kind: "approval", tool: "Bash", step: 11 }, sid, agyDir, readApp, 22_100)).toEqual({ at: 20_000 });
+      expect(appReads).toBe(2);
+      appScreen = approvalScreen;
+      expect(agyPromptFor("ask-3", { kind: "approval", tool: "Bash", step: 11 }, sid, agyDir, readApp, 22_500)).toEqual({ at: 20_000 });
+      expect(appReads).toBe(2);
+      expect(agyPromptFor("ask-3", { kind: "approval", tool: "Bash", step: 11 }, sid, agyDir, readApp, 23_200)).toMatchObject({
+        at: 20_000,
+        prompt: { kind: "permission", tool: "Bash", answerable: true, at: 20_000 },
+      });
+      expect(appReads).toBe(3);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -1991,7 +2040,7 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
     }
   });
 
-  test("warmSessionScreens and listSessions recover a bare Claude Notification(permission_prompt) wait from screen, retrying up to 2s", async () => {
+  test("warmSessionScreens and listSessions recover a bare Claude Notification(permission_prompt) wait from screen, throttling to 1s after 2s instead of latching", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-bare-notif-")));
     const zDir = mkdtempSync(join(tmpdir(), "blimp-bare-notif-zmx-"));
     chmodSync(zDir, 0o700);
@@ -2001,6 +2050,7 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
     mkdirSync(join(home, "sessions"));
     mkdirSync(join(home, "status"));
     const now = Date.now();
+    setSystemTime(now);
     writeFileSync(join(home, "sessions", "910.json"), JSON.stringify({ sessionId: "s-bare-1", cwd: home, status: "waiting" }));
     writeFileSync(join(home, "sessions", "911.json"), JSON.stringify({ sessionId: "s-bare-2", cwd: home, status: "waiting" }));
     writeFileSync(join(home, "status", "bare-ready.json"), JSON.stringify({ state: "waiting", at: now, event: "Notification" }));
@@ -2020,12 +2070,13 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
       "❯ 1. Yes",
       "  2. No",
     ].join("\n");
+    let bareOldScreen = "still loading...";
 
     const warmed: string[] = [];
     const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
       const args = cmd as string[];
       if (args[1] === "history") warmed.push(args[2]);
-      return fakeProc(args[2] === "bare-ready" ? readyScreen : "still loading...");
+      return fakeProc(args[2] === "bare-ready" ? readyScreen : bareOldScreen);
     });
     const syncSpy = spyOn(Bun, "spawnSync");
     try {
@@ -2078,8 +2129,10 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
       expect(first["bare-old"].prompt).toBeUndefined();
       expect(first["bare-shell"].prompt).toBeUndefined();
 
-      // After 2s passed for bare-old, it was cached as undefined so neither warmSessionScreens nor listSessions retries it.
+      // Within 1000ms after checkedAt (>2s past hook.at), bare-old is throttled so neither warmSessionScreens nor listSessions retries it.
       warmed.length = 0;
+      bareOldScreen = readyScreen;
+      setSystemTime(now + 200);
       await warmSessionScreens(
         zmxOut,
         home,
@@ -2090,9 +2143,397 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
         join(home, "no-kinds.json"),
       );
       expect(warmed).toEqual([]);
+      expect(list()["bare-old"].prompt).toBeUndefined();
+      expect(syncSpy).not.toHaveBeenCalled();
+
+      // After 1000ms elapses, bare-old retries and recovers from the screen instead of staying latched as undefined.
+      setSystemTime(now + 1100);
+      await warmSessionScreens(
+        zmxOut,
+        home,
+        join(home, "status"),
+        join(home, "no-agy"),
+        join(home, "no-memo.json"),
+        join(home, "no-conv.json"),
+        join(home, "no-kinds.json"),
+      );
+      expect(warmed).toEqual(["bare-old"]);
+      expect(list()["bare-old"].prompt).toMatchObject({
+        kind: "permission",
+        tool: "Permission",
+        options: ["Yes", "No"],
+        keys: ["1", "2"],
+        answerable: true,
+      });
+      expect(syncSpy).not.toHaveBeenCalled();
+
+      // Once recovered, bare-old stays latched done and is not warmed again.
+      warmed.length = 0;
+      setSystemTime(now + 3000);
+      await warmSessionScreens(
+        zmxOut,
+        home,
+        join(home, "status"),
+        join(home, "no-agy"),
+        join(home, "no-memo.json"),
+        join(home, "no-conv.json"),
+        join(home, "no-kinds.json"),
+      );
+      expect(warmed).toEqual([]);
+    } finally {
+      setSystemTime();
+      spawnSpy.mockRestore();
+      syncSpy.mockRestore();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(home, { recursive: true, force: true });
+      rmSync(zDir, { recursive: true, force: true });
+    }
+  });
+
+  test("promptFor, codexPromptFor, agyPromptFor, and agyTrustFor do not permanently latch after 2s and use 120-line screen tail", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-retry-120-")));
+    const zDir = mkdtempSync(join(tmpdir(), "blimp-retry-120-zmx-"));
+    chmodSync(zDir, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = zDir;
+
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    const agyDir = join(home, "antigravity");
+    mkdirSync(join(agyDir, "log"), { recursive: true });
+    writeFileSync(join(agyDir, "settings.json"), JSON.stringify({ trustedWorkspaces: [] }));
+    const agyAskConv = "77777777-0000-0000-0000-000000000704";
+    const agyAskLogs = join(agyDir, "brain", agyAskConv, ".system_generated", "logs");
+    mkdirSync(agyAskLogs, { recursive: true });
+    writeFileSync(
+      join(agyAskLogs, "transcript_full.jsonl"),
+      JSON.stringify({ step_index: 14, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command", args: { CommandLine: "ls", toolSummary: "List files" } }] }) + "\n",
+    );
+    const memoFile = join(home, "session-kinds.json");
+    writeFileSync(memoFile, JSON.stringify({ "r-claude": "claude", "r-codex": "codex", "r-agy-trust": "antigravity", "r-agy-ask": "antigravity" }));
+
+    const base = Date.now();
+    setSystemTime(base);
+    const createdSec = Math.floor(base / 1000) - 60;
+    makeAgyFixture(agyDir, [{ id: agyAskConv, title: "Tall screen", status: "CASCADE_RUN_STATUS_RUNNING", updatedAt: new Date(base).toISOString() }]);
+    writeFileSync(join(agyDir, "log", "cli-20261214_000000.log"), logText(agyLog.start(704), agyLog.input, agyLog.surfaceBash(15)));
+    writeFileSync(join(home, "sessions", "701.json"), JSON.stringify({ sessionId: "s-rc", cwd: home, status: "waiting" }));
+    writeFileSync(
+      join(home, "status", "r-claude.json"),
+      JSON.stringify({
+        state: "waiting",
+        at: base,
+        event: "PermissionRequest",
+        prompt: { kind: "permission", tool: "Bash", summary: "Ran ls", options: ["Yes", "No"], keys: ["1", "\x1b"], answerable: true },
+      }),
+    );
+    writeFileSync(
+      join(home, "status", "r-codex.json"),
+      JSON.stringify({
+        state: "waiting",
+        at: base,
+        event: "PermissionRequest",
+        prompt: { kind: "permission", tool: "Bash", summary: "Ran ls", options: ["Yes, proceed", "No"], keys: ["1", "\x1b"], answerable: true },
+      }),
+    );
+    writeFileSync(
+      join(home, "status", "r-agy-ask.json"),
+      JSON.stringify({ state: "working", at: base, since: base, sessionId: agyAskConv, event: "UserPromptSubmit" }),
+    );
+
+    const workTrust = join(home, "work-trust");
+    mkdirSync(workTrust);
+    const zmxOut = [
+      `  name=r-claude\tpid=701\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=claude`,
+      `  name=r-codex\tpid=702\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+      `  name=r-agy-trust\tpid=703\tclients=1\tcreated=${createdSec}\tcwd=${workTrust}\tcmd=agy`,
+      `  name=r-agy-ask\tpid=704\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=agy`,
+    ].join("\n");
+
+    // Tall screens (>70 lines) verify the 120-line readScreenSync tail in promptFor, codexPromptFor, agyPromptFor, and agyTrustFor.
+    const pad70 = Array.from({ length: 70 }, (_, i) => `  footer pad ${i}`).join("\n");
+    const claudeReady = ["Allow running ls?", "❯ 1. Yes", "  2. Yes, always", "  3. No", "", "Esc to cancel", pad70].join("\n");
+    const codexReady = ["Allow this command?", "  $ ls", "› 1. Yes, proceed (y)", "  2. No, cancel (esc)", "", "  Press enter to confirm or esc to cancel", pad70].join("\n");
+    const agyTrustReady = [
+      "Accessing workspace:",
+      "",
+      workTrust,
+      "",
+      "Do you trust the contents of this project?",
+      "> 1. Yes, I trust this folder",
+      "  2. No, exit",
+      "",
+      "  ↑/↓ Navigate · enter Confirm",
+      pad70,
+    ].join("\n");
+    const agyAskReady = [
+      "Requesting permission for:",
+      "   ls",
+      "Run this command?",
+      "> 1. Yes, run command",
+      "  2. No, cancel",
+      "",
+      "  ↑/↓ Navigate",
+      pad70,
+    ].join("\n");
+
+    let ready = false;
+    const warmed: string[] = [];
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
+      const args = cmd as string[];
+      if (args[1] === "history") warmed.push(args[2]);
+      if (!ready) return fakeProc("loading...");
+      return fakeProc(
+        args[2] === "r-claude"
+          ? claudeReady
+          : args[2] === "r-codex"
+            ? codexReady
+            : args[2] === "r-agy-ask"
+              ? agyAskReady
+              : agyTrustReady,
+      );
+    });
+    const syncSpy = spyOn(Bun, "spawnSync");
+    try {
+      const { listSessions } = await import("../src/sessions");
+      const warmAndList = async () => {
+        warmed.length = 0;
+        await warmSessionScreens(zmxOut, home, join(home, "status"), agyDir, memoFile, join(home, "no-conv.json"), join(home, "no-kinds.json"), join(home, "no-codex"));
+        return Object.fromEntries(
+          listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, agyDir, join(home, "no-conv.json"), join(home, "no-markers.json"), join(home, "no-kinds.json"), {}, join(home, "no-threads.json"), join(home, "no-codex")).map((r) => [r.name, r]),
+        );
+      };
+
+      // t = 0: initial check, still loading -> fallback prompts for Claude/Codex, undefined for agyAsk/agyTrust.
+      const t0 = await warmAndList();
+      expect(warmed.sort()).toEqual(["r-agy-ask", "r-agy-trust", "r-claude", "r-codex"]);
+      expect(t0["r-claude"].prompt?.options).toEqual(["Yes", "No"]);
+      expect(t0["r-codex"].prompt?.options).toEqual(["Yes, proceed", "No"]);
+      expect(t0["r-agy-trust"].prompt).toBeUndefined();
+      expect(t0["r-agy-ask"].prompt).toBeUndefined();
+
+      // t = 2_100 (> 2s, >= 1000ms since t = 0): retries immediately across all four.
+      setSystemTime(base + 2_100);
+      await warmAndList();
+      expect(warmed.sort()).toEqual(["r-agy-ask", "r-agy-trust", "r-claude", "r-codex"]);
+
+      // t = 2_300 (< 1000ms since t = 2_100): throttled, no warming or sync calls.
+      ready = true;
+      setSystemTime(base + 2_300);
+      const t23 = await warmAndList();
+      expect(warmed).toEqual([]);
+      expect(t23["r-claude"].prompt?.options).toEqual(["Yes", "No"]);
+      expect(t23["r-codex"].prompt?.options).toEqual(["Yes, proceed", "No"]);
+      expect(t23["r-agy-trust"].prompt).toBeUndefined();
+      expect(t23["r-agy-ask"].prompt).toBeUndefined();
+
+      // t = 3_200 (>= 1000ms since t = 2_100): retries and parses all four 80+-line screens!
+      setSystemTime(base + 3_200);
+      const t32 = await warmAndList();
+      expect(warmed.sort()).toEqual(["r-agy-ask", "r-agy-trust", "r-claude", "r-codex"]);
+      expect(t32["r-claude"].prompt?.options).toEqual(["Yes", "Yes, always", "No"]);
+      expect(t32["r-codex"].prompt?.options).toEqual(["Yes, proceed", "No, cancel"]);
+      expect(t32["r-agy-trust"].prompt).toMatchObject({ kind: "trust", folder: workTrust, answerable: true });
+      expect(t32["r-agy-ask"].prompt).toMatchObject({ kind: "permission", tool: "Bash", summary: "List files", options: ["Yes, run command", "No, cancel"], answerable: true });
+      expect(syncSpy).not.toHaveBeenCalled();
+
+      // Once enriched/parsed, all four stay latched done and do not re-warm.
+      setSystemTime(base + 5_000);
+      await warmAndList();
+      expect(warmed).toEqual([]);
+    } finally {
+      setSystemTime();
+      spawnSpy.mockRestore();
+      syncSpy.mockRestore();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(home, { recursive: true, force: true });
+      rmSync(zDir, { recursive: true, force: true });
+    }
+  });
+
+  test("shouldWarmScreen warms at 900 ms while shouldCheckScreen throttles un-warmed checks until 1000 ms", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-warm-900-")));
+    const zDir = mkdtempSync(join(tmpdir(), "blimp-warm-900-zmx-"));
+    chmodSync(zDir, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = zDir;
+
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    const base = 1_700_000_000_000;
+    setSystemTime(base);
+    const createdSec = Math.floor(base / 1000) - 60;
+    writeFileSync(join(home, "sessions", "920.json"), JSON.stringify({ sessionId: "s-920", cwd: home, status: "waiting" }));
+    writeFileSync(join(home, "sessions", "921.json"), JSON.stringify({ sessionId: "s-921", cwd: home, status: "waiting" }));
+    writeFileSync(join(home, "status", "w-900.json"), JSON.stringify({ state: "waiting", at: base, event: "Notification" }));
+    writeFileSync(join(home, "status", "w-1000.json"), JSON.stringify({ state: "waiting", at: base, event: "Notification" }));
+    const zmxOut = [
+      `  name=w-900\tpid=920\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=claude`,
+      `  name=w-1000\tpid=921\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=claude`,
+    ].join("\n");
+    const readyScreen = ["Allow running ls?", "❯ 1. Yes", "  2. No", "", "Esc to cancel"].join("\n");
+
+    let ready = false;
+    const warmed: string[] = [];
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
+      const args = cmd as string[];
+      if (args[1] === "history") warmed.push(args[2]);
+      return fakeProc(ready ? readyScreen : "still loading...");
+    });
+    const syncSpy = spyOn(Bun, "spawnSync").mockImplementation(() => ({
+      exitedDueToTimeout: false,
+      stdout: Buffer.from(ready ? readyScreen : "still loading..."),
+    }) as any);
+    try {
+      const { listSessions } = await import("../src/sessions");
+      const list = () =>
+        Object.fromEntries(
+          listSessions(
+            home,
+            zmxOut,
+            join(home, "status"),
+            join(home, "no-memo.json"),
+            {},
+            { since: 0, seen: {} },
+            {},
+            false,
+            false,
+            {},
+            {},
+            join(home, "no-agy"),
+            join(home, "no-conv.json"),
+            join(home, "no-markers.json"),
+            join(home, "no-kinds.json"),
+          ).map((r) => [r.name, r]),
+        );
+
+      // t = 0 and t = 2_100: unrendered screen sets checkedAt = base + 2_100 (> 2s fast window).
+      await warmSessionScreens(zmxOut, home, join(home, "status"), join(home, "no-agy"), join(home, "no-memo.json"), join(home, "no-conv.json"), join(home, "no-kinds.json"));
       list();
+      setSystemTime(base + 2_100);
+      await warmSessionScreens(zmxOut, home, join(home, "status"), join(home, "no-agy"), join(home, "no-memo.json"), join(home, "no-conv.json"), join(home, "no-kinds.json"));
+      list();
+
+      // At +850 ms (< 900 ms): warmSessionScreens skips warming.
+      ready = true;
+      warmed.length = 0;
+      setSystemTime(base + 2_950);
+      await warmSessionScreens(zmxOut, home, join(home, "status"), join(home, "no-agy"), join(home, "no-memo.json"), join(home, "no-conv.json"), join(home, "no-kinds.json"));
+      expect(warmed).toEqual([]);
+
+      // At +900 ms: without warming, shouldCheckScreen keeps w-1000 throttled until 1000 ms;
+      // warming only w-900 warms at 900 ms and lets listSessions parse w-900 from the warm cache without spawnSync.
+      syncSpy.mockClear();
+      setSystemTime(base + 3_000);
+      expect(list()["w-1000"].prompt).toBeUndefined();
+      expect(syncSpy).not.toHaveBeenCalled();
+
+      const only900Out = `  name=w-900\tpid=920\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=claude`;
+      await warmSessionScreens(only900Out, home, join(home, "status"), join(home, "no-agy"), join(home, "no-memo.json"), join(home, "no-conv.json"), join(home, "no-kinds.json"));
+      expect(warmed).toEqual(["w-900"]);
+      const at900 = list();
+      expect(at900["w-900"].prompt).toMatchObject({ kind: "permission", options: ["Yes", "No"], answerable: true });
+      expect(at900["w-1000"].prompt).toBeUndefined();
+      expect(syncSpy).not.toHaveBeenCalled();
+
+      // At +1000 ms (base + 3_100): un-warmed w-1000 passes shouldCheckScreen's 1000 ms throttle.
+      setSystemTime(base + 3_100);
+      expect(list()["w-1000"].prompt).toMatchObject({ kind: "permission", options: ["Yes", "No"], answerable: true });
+      expect(syncSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      setSystemTime();
+      spawnSpy.mockRestore();
+      syncSpy.mockRestore();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(home, { recursive: true, force: true });
+      rmSync(zDir, { recursive: true, force: true });
+    }
+  });
+
+  test("agyTrustFor cache key includes z.created so reusing a session name in the same untrusted dir invalidates the latched prompt", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-trust-reused-")));
+    const zDir = mkdtempSync(join(tmpdir(), "blimp-agy-trust-reused-zmx-"));
+    chmodSync(zDir, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = zDir;
+
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    const work = join(home, "work");
+    mkdirSync(work);
+    const agyDir = join(home, "antigravity");
+    mkdirSync(agyDir, { recursive: true });
+    writeFileSync(join(agyDir, "settings.json"), JSON.stringify({ trustedWorkspaces: [] }));
+    const memoFile = join(home, "session-kinds.json");
+    writeFileSync(memoFile, JSON.stringify({ "agy-reuse": "antigravity" }));
+
+    const base = 1_700_010_000_000;
+    setSystemTime(base);
+    const trustScreen = [
+      "Accessing workspace:",
+      "",
+      work,
+      "",
+      "Do you trust the contents of this project?",
+      "> 1. Yes, I trust this folder",
+      "  2. No, exit",
+      "  ↑/↓ Navigate · enter Confirm",
+    ].join("\n");
+    let currentScreen = trustScreen;
+    const warmed: string[] = [];
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
+      const args = cmd as string[];
+      if (args[1] === "history") warmed.push(args[2]);
+      return fakeProc(currentScreen);
+    });
+    const syncSpy = spyOn(Bun, "spawnSync");
+    try {
+      const { listSessions } = await import("../src/sessions");
+      const runList = (created: number) =>
+        listSessions(
+          home,
+          `  name=agy-reuse\tpid=930\tclients=1\tcreated=${created}\tcwd=${work}\tcmd=agy`,
+          join(home, "status"),
+          memoFile,
+          {},
+          { since: 0, seen: {} },
+          {},
+          false,
+          false,
+          {},
+          {},
+          agyDir,
+          join(home, "no-conv.json"),
+          join(home, "no-markers.json"),
+          join(home, "no-kinds.json"),
+        )[0];
+
+      // First session latches done: true on the trust prompt.
+      const created1 = Math.floor(base / 1000) - 10;
+      await warmSessionScreens(`  name=agy-reuse\tpid=930\tclients=1\tcreated=${created1}\tcwd=${work}\tcmd=agy`, home, join(home, "status"), agyDir, memoFile, join(home, "no-conv.json"), join(home, "no-kinds.json"));
+      expect(warmed).toEqual(["agy-reuse"]);
+      expect(runList(created1).prompt).toMatchObject({ kind: "trust", folder: work, answerable: true, at: created1 * 1000 });
+
+      // Same name + same untrusted dir with same created stays latched done (does not re-warm).
+      warmed.length = 0;
+      setSystemTime(base + 2_000);
+      await warmSessionScreens(`  name=agy-reuse\tpid=930\tclients=1\tcreated=${created1}\tcwd=${work}\tcmd=agy`, home, join(home, "status"), agyDir, memoFile, join(home, "no-conv.json"), join(home, "no-kinds.json"));
+      expect(warmed).toEqual([]);
+
+      // New session reusing the same name + dir (new created timestamp) invalidates the cache and reads the new screen.
+      const created2 = created1 + 20;
+      currentScreen = "Starting Antigravity...";
+      await warmSessionScreens(`  name=agy-reuse\tpid=930\tclients=1\tcreated=${created2}\tcwd=${work}\tcmd=agy`, home, join(home, "status"), agyDir, memoFile, join(home, "no-conv.json"), join(home, "no-kinds.json"));
+      expect(warmed).toEqual(["agy-reuse"]);
+      const reused = runList(created2);
+      expect(reused.prompt).toBeUndefined();
+      expect(reused.note).toMatchObject({ status: "question", text: "Asks whether to trust this folder", at: created2 * 1000 });
       expect(syncSpy).not.toHaveBeenCalled();
     } finally {
+      setSystemTime();
       spawnSpy.mockRestore();
       syncSpy.mockRestore();
       if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
@@ -2403,6 +2844,134 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
       else process.env.ZMX_DIR = prevZmxDir;
       rmSync(home, { recursive: true, force: true });
       rmSync(zDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("cross-harness unread, seenAt, and repliedAtForSession", () => {
+  test("Antigravity and Codex live sessions report unread after new reply and seenAt once seen, and repliedAtForSession resolves all 3 harnesses", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-seen-harnesses-")));
+    try {
+      const cDir = join(home, "claude");
+      const aDir = join(home, "antigravity");
+      const cxDir = join(home, "codex");
+      const statusDir = join(home, "status");
+      const proj = join(home, "proj");
+      mkdirSync(join(cDir, "projects", "proj"), { recursive: true });
+      mkdirSync(statusDir, { recursive: true });
+      mkdirSync(proj, { recursive: true });
+
+      const claudeId = "10000000-0000-4000-8000-000000000001";
+      const agyId = "20000000-0000-4000-8000-000000000002";
+      const codexId = "30000000-0000-4000-8000-000000000003";
+
+      const tClaude = Date.parse("2026-12-12T10:00:00.000Z");
+      const tAgy = Date.parse("2026-12-12T10:05:00.000Z");
+      const tCodex = Date.parse("2026-12-12T10:10:00.000Z");
+
+      // Claude transcript
+      writeFileSync(
+        join(cDir, "projects", "proj", `${claudeId}.jsonl`),
+        JSON.stringify({ type: "assistant", timestamp: new Date(tClaude).toISOString(), message: { content: [{ type: "text", text: "claude reply" }] } }) + "\n",
+      );
+
+      // Antigravity DB + transcript
+      makeAgyFixture(aDir, [{ id: agyId, title: "Agy task", status: "CASCADE_RUN_STATUS_IDLE", updatedAt: new Date(tAgy).toISOString() }]);
+      const agyLogs = join(aDir, "brain", agyId, ".system_generated", "logs");
+      mkdirSync(agyLogs, { recursive: true });
+      writeFileSync(
+        join(agyLogs, "transcript.jsonl"),
+        [
+          JSON.stringify({ step_index: 1, type: "USER_INPUT", created_at: "2026-12-12T10:04:00.000Z", content: "ask" }),
+          JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", created_at: new Date(tAgy).toISOString(), content: "agy reply" }),
+        ].join("\n") + "\n",
+      );
+
+      // Codex DB + rollout
+      const rolloutDir = join(cxDir, "sessions", "2026", "12", "12");
+      mkdirSync(rolloutDir, { recursive: true });
+      const rolloutFile = join(rolloutDir, `rollout-2026-12-12-${codexId}.jsonl`);
+      writeFileSync(
+        rolloutFile,
+        [
+          JSON.stringify({ timestamp: "2026-12-12T10:09:00.000Z", type: "event_msg", payload: { type: "item_completed", item: { type: "UserMessage", content: "ask" } } }),
+          JSON.stringify({ timestamp: new Date(tCodex).toISOString(), type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "codex reply" }] } }),
+        ].join("\n") + "\n",
+      );
+      const db = new Database(join(cxDir, "state_5.sqlite"));
+      db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT, model TEXT, updated_at_ms INTEGER)");
+      db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?)").run(codexId, rolloutFile, proj, "Codex task", "gpt-6.2-astra", tCodex);
+      db.close();
+
+      // Verify repliedAtForSession across all 3 harnesses
+      expect(repliedAtForSession(claudeId, cDir, aDir, cxDir)).toBe(tClaude);
+      expect(repliedAtForSession(agyId, cDir, aDir, cxDir)).toBe(tAgy);
+      expect(repliedAtForSession(codexId, cDir, aDir, cxDir)).toBe(tCodex);
+      expect(repliedAtForSession("99999999-9999-4999-8999-999999999999", cDir, aDir, cxDir)).toBeUndefined();
+      expect(repliedAtForSession("../bad", cDir, aDir, cxDir)).toBeUndefined();
+
+      const createdSec = 1_796_000_000;
+      const hookAt = Date.parse("2026-12-12T09:50:00.000Z");
+      writeFileSync(join(statusDir, "agy-1.json"), JSON.stringify({ state: "done", at: hookAt, sessionId: agyId }));
+      writeFileSync(join(statusDir, "cx-1.json"), JSON.stringify({ state: "done", at: hookAt, sessionId: codexId }));
+
+      const zmxOut = [
+        `  name=agy-1\tpid=81\tclients=0\tcreated=${createdSec}\tcwd=${proj}\tcmd=agy`,
+        `  name=cx-1\tpid=82\tclients=0\tcreated=${createdSec}\tcwd=${proj}\tcmd=codex`,
+      ].join("\n");
+
+      const { listSessions } = await import("../src/sessions");
+      const listWith = (seen: { since: number; seen: Record<string, number> }) =>
+        Object.fromEntries(
+          listSessions(
+            cDir,
+            zmxOut,
+            statusDir,
+            join(home, "no-kind-memo.json"),
+            {},
+            seen,
+            {},
+            true,
+            false,
+            {},
+            {},
+            aDir,
+            join(home, "no-conv.json"),
+            join(home, "no-markers.json"),
+            join(home, "no-kinds.json"),
+            {},
+            join(home, "no-threads.json"),
+            cxDir,
+            join(home, "no-channels.json"),
+          ).map((s) => [s.name, s]),
+        );
+
+      const sinceBefore = Date.parse("2026-12-12T09:00:00.000Z");
+      const unreadMap = listWith({ since: sinceBefore, seen: {} });
+      expect(unreadMap["agy-1"].unread).toBe(true);
+      expect(unreadMap["agy-1"].seenAt).toBeUndefined();
+      expect(unreadMap["cx-1"].unread).toBe(true);
+      expect(unreadMap["cx-1"].seenAt).toBeUndefined();
+
+      const seenMap = listWith({ since: sinceBefore, seen: { [agyId]: tAgy, [codexId]: tCodex } });
+      expect(seenMap["agy-1"].unread).toBe(false);
+      expect(seenMap["agy-1"].seenAt).toBe(tAgy);
+      expect(seenMap["cx-1"].unread).toBe(false);
+      expect(seenMap["cx-1"].seenAt).toBe(tCodex);
+
+      // Subsequent reply after seenAt flips unread back to true while keeping seenAt
+      const tAgy2 = Date.parse("2026-12-12T10:15:00.000Z");
+      const tCodex2 = Date.parse("2026-12-12T10:20:00.000Z");
+      appendFileSync(join(agyLogs, "transcript.jsonl"), JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", created_at: new Date(tAgy2).toISOString(), content: "follow up" }) + "\n");
+      appendFileSync(rolloutFile, JSON.stringify({ timestamp: new Date(tCodex2).toISOString(), type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "follow up" }] } }) + "\n");
+
+      const reUnreadMap = listWith({ since: sinceBefore, seen: { [agyId]: tAgy, [codexId]: tCodex } });
+      expect(reUnreadMap["agy-1"].unread).toBe(true);
+      expect(reUnreadMap["agy-1"].seenAt).toBe(tAgy);
+      expect(reUnreadMap["cx-1"].unread).toBe(true);
+      expect(reUnreadMap["cx-1"].seenAt).toBe(tCodex);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });
