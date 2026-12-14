@@ -6,6 +6,8 @@ import { buildChannelTimeline, type ChannelThreadItem } from "../lib/channels";
 import type { ChatMessage } from "../lib/chat";
 import type { Row } from "../lib/chatrows";
 import type { ServerLink } from "../lib/connection";
+import { Icon } from "./ChatIcons";
+import { HarnessLogo } from "./HarnessLogo";
 import { LinksContext, type ChatLinks } from "./ChatMessageView";
 import {
   ChannelView,
@@ -215,6 +217,8 @@ describe("ChannelView rendering", () => {
     expect(html).toContain(">Archived<");
     expect(html).toMatch(/class="ch-thread-bar archived"><span class="ch-state"><svg /);
     expect(html).toContain(">Sonnet<");
+    expect(html).toMatch(/clickable unread archived"[^>]*><div class="ch-msg-av harness-claude"[^>]*><svg class="harness-logo"/);
+    expect(html).not.toMatch(/class="ch-thread-meta"><span [^>]*><svg/);
     expect(html).toContain('aria-label="Unpin Fix flaky CI"');
 
     // Live waiting thread message (flush Slack style)
@@ -474,7 +478,7 @@ describe("ChannelView rendering", () => {
       createdAt: now - 30_000,
       updatedAt: now - 5_000,
       title: "Polish dark mode",
-      session: mkSession({ name: "s-work", title: "Polish dark mode", state: "working" }),
+      session: mkSession({ name: "s-work", title: "Polish dark mode", state: "working", kind: "codex", harness: "codex" }),
     };
     const unreadItem: ChannelThreadItem = {
       kind: "live",
@@ -484,7 +488,10 @@ describe("ChannelView rendering", () => {
       createdAt: now - 20_000,
       updatedAt: now - 2_000,
       title: "Fix drawer edge-swipe",
-      session: mkSession({ name: "s-unread", title: "Fix drawer edge-swipe", state: "done", unread: true }),
+      session: mkSession({
+        name: "s-unread", title: "Fix drawer edge-swipe", state: "done", unread: true,
+        kind: "antigravity", harness: undefined, model: "gemini-4-neon",
+      }),
     };
     const readyItem: ChannelThreadItem = {
       kind: "live",
@@ -494,7 +501,7 @@ describe("ChannelView rendering", () => {
       createdAt: now - 10_000,
       updatedAt: now - 1_000,
       title: "Audit cron DST",
-      session: mkSession({ name: "s-ready", title: "Audit cron DST", state: "done", unread: false }),
+      session: mkSession({ name: "s-ready", title: "Audit cron DST", state: "done", unread: false, kind: "custom", harness: "custom" }),
     };
 
     const html = renderToStaticMarkup(
@@ -514,6 +521,13 @@ describe("ChannelView rendering", () => {
         onNotice: () => {},
       }),
     );
+
+    const avatars = Array.from(html.matchAll(/class="ch-msg-av[^"]*"[^>]*>(.*?)<\/div>/g), (m) => m[1]);
+    expect(avatars).toEqual([
+      renderToStaticMarkup(createElement(HarnessLogo, { harness: "codex", size: 16 })),
+      renderToStaticMarkup(createElement(HarnessLogo, { harness: "antigravity", size: 16 })),
+      renderToStaticMarkup(createElement(Icon, { name: "msg" })),
+    ]);
 
     expect(html).toContain("ch-msg ch-msg-thread clickable working");
     expect(html).toContain('class="ch-thread-bar working"');

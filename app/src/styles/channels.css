@@ -1228,6 +1228,11 @@
   color: var(--fg-dim);
 }
 
+.ch-msg-av.harness-claude { color: var(--pill-claude-fg); }
+.ch-msg-av.harness-glm { color: var(--pill-glm-fg); }
+.ch-msg-av.harness-codex { color: var(--pill-codex-fg); }
+.ch-msg-av.harness-antigravity { color: var(--pill-agy-fg); }
+
 .ch-msg-body {
   min-width: 0;
 }

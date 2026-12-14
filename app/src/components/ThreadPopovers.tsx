@@ -29,10 +29,10 @@ export function threadPillOf(item: ChannelThreadItem): Pill | null {
   return null;
 }
 
-export function ThreadPill({ pill }: { pill: Pill }) {
+export function ThreadPill({ pill, showLogo = true }: { pill: Pill; showLogo?: boolean }) {
   return (
     <span className={`harness-pill harness-${pill.harness}`} title={pill.text}>
-      <HarnessLogo harness={pill.harness} />
+      {showLogo && <HarnessLogo harness={pill.harness} />}
       <span>{shortPillText(pill)}</span>
     </span>
   );

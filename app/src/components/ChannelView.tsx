@@ -34,6 +34,7 @@ import { ChannelComposer, fetchServerCatalog, type CatalogSnapshot } from "./Cha
 import { ChatActivity, ChatJobs } from "./ChatActivity";
 import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCards";
 import { Icon } from "./ChatIcons";
+import { HarnessLogo } from "./HarnessLogo";
 import { ChatMessageView, LinkedText, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
 import { ChannelJobsPopover, JobEditorDialog, type JobEditorPayload } from "./JobsManager";
 import { DraftMark } from "./DraftMark";
@@ -1758,6 +1759,8 @@ export function ChannelView(props: {
                 const state = isLive ? liveThreadState(item.session) : "archived";
                 const extraUnread = state !== "unread" && (isLive ? item.session.unread : item.conversation.unread);
                 const pill = threadPillOf(item);
+                const swatch = modelSwatch((isLive ? item.session.model : item.conversation.model) ?? "");
+                const logo = swatch === "other" ? (pill?.harness ?? "custom") : swatch === "agy" ? "antigravity" : swatch;
                 const preview = threadPreviewText(item);
                 const branch = isLive ? (item.session.work?.branch ?? item.session.git?.branch) : undefined;
                 const pr = isLive ? prWords(item.session.work) : undefined;
@@ -1809,8 +1812,8 @@ export function ChannelView(props: {
                         setCtx({ item, x: e.clientX, y: e.clientY });
                       }}
                     >
-                      <div className="ch-msg-av" aria-hidden>
-                        <Icon name="msg" />
+                      <div className={`ch-msg-av harness-${logo}`} aria-hidden>
+                        {logo !== "custom" ? <HarnessLogo harness={logo} size={16} /> : <Icon name="msg" />}
                       </div>
                       <div className="ch-msg-body">
                         <div className="ch-msg-head">
@@ -1823,7 +1826,7 @@ export function ChannelView(props: {
                           )}
                           {extraUnread && <span className="unread-dot" title="Unread" aria-label="Unread" />}
                           <span className="ch-thread-meta">
-                            {pill && <ThreadPill pill={pill} />}
+                            {pill && <ThreadPill pill={pill} showLogo={false} />}
                             <time className="ch-msg-time">{relTime(item.updatedAt, now)}</time>
                           </span>
                         </div>
