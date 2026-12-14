@@ -436,13 +436,14 @@ Every path must resolve, after following symlinks, to the home folder or somethi
 
 ### Names
 
-Claude writes its AI title once, from the first message, so it says how a session started, not what it does now. blimpd names Claude sessions itself (`src/names.ts`): every 5 s it looks at the running `claude` and `claude-glm` sessions and asks a small model for a name in 2 to 4 words.
+Claude writes its AI title once, from the first message, so it says how a session started, not what it does now. blimpd names Claude sessions itself (`src/names.ts`): every 5 s it looks at the running `claude` and `claude-glm` sessions and asks a small model for a name in 2 to 3 words.
 
 - **When:** a session with at least one prompt and one reply, whose state is `done` or `waiting` (never mid-turn), and without a `/rename` title. A first name at once; a new one once 3 more prompts have come and the last name is 20 minutes old. One call at a time across blimpd, at most 30 an hour; a session whose call failed (or whose answer wasn't a name) waits 10 minutes.
 - **The call:** `$SHELL -l -i -c 'echo blimp-name:; exec claude "$@"' claude -p --model haiku --no-session-persistence --strict-mcp-config --tools "" --max-turns 1 --settings '{"disableAllHooks":true}'`, so the login shell finds `claude` as it does for sessions; only what follows the `blimp-name:` line counts (a profile may print things). The conversation goes on stdin, which is then closed, never in the arguments (`ps` shows those). It runs in an empty private temp folder (no CLAUDE.md, removed after), without blimpd's `CLAUDE*` and `ZMX_SESSION` variables, and is killed after 60 s. No tools, MCPs or hooks, and nothing saved. It uses your own Claude sign-in (`--bare` would skip it), so a little of your Claude usage.
 - **What the model reads:** the /rename or AI title if any, the first prompt, the last 3 prompts, and Claude's last reply, each cut to ~300 characters; no tool calls, tool output or system lines (read with `src/chat.ts`, only the lines added since the last check).
-- **The answer:** one line, 1 to 6 words, at most 40 characters once quotes and trailing punctuation are off; anything else is ignored and the old title stays. It's shown as plain text.
+- **The answer:** one line, 1 to 3 words, at most 40 characters once quotes and trailing punctuation are off; anything else is ignored and the old title stays. It's shown as plain text.
 - **Where:** `<socket dir>/names.json`, `{ [sessionId]: { name, at, prompts } }` (`at` in ms, `prompts` the prompt count then), written through a temp file and a rename, mode 600, the 500 newest kept. `GET /sessions` and `GET /conversations` show it after a /rename title and before the AI title.
+- The desktop channel sidebar shortens longer automatic titles locally to at most three words. Manual names and run commands keep their text. Hovering shows the original title and any pending question.
 - **Off:** `<socket dir>/config.json` = `{ "names": false }`. Read at every check, so it needs no restart. While it's off nothing is called, and titles are Claude's own again.
 
 ### Notes

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Session } from "../lib/api";
+import { waitingSummary } from "../lib/channels";
 import { readFrame } from "../lib/chat";
 import { errorText, type ServerLink } from "../lib/connection";
 import { openWindow } from "../lib/place";
@@ -101,13 +102,13 @@ export function SessionPreview({ link, session, rect }: { link: ServerLink; sess
   }, [api, session.name, chat]);
   return createPortal(
     <div className="session-preview" role="tooltip"
-      style={{ left: Math.max(8, Math.min(rect.right + 10, innerWidth - 328)), top: Math.max(8, Math.min(rect.top, innerHeight - 198)) }}>
+      style={{ left: Math.max(8, Math.min(rect.right + 10, innerWidth - 328)), top: Math.max(8, Math.min(rect.top, innerHeight - 236)) }}>
       <div>
         <LiveThreadMark session={session} />
         <strong>{sessionTitle(session)}</strong>
         {session.pill && <ThreadPill pill={session.pill} />}
       </div>
-      <p>{reply || session.waitingFor || session.note?.text || session.run?.command || session.status || session.name}</p>
+      <p>{session.state === "waiting" ? waitingSummary(session) : reply || session.note?.text || session.run?.command || session.status || session.name}</p>
     </div>,
     document.body,
   );

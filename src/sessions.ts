@@ -84,6 +84,7 @@ export type Session = ZmxSession & {
   sessionId?: string;
   transcript?: string; // its conversation's file, for another session to read
   title: string;
+  customTitle?: true; // The user named this session with /rename.
   status: string; // busy | idle | waiting | shell, or "" when Claude isn't running
   waitingFor?: string;
   updatedAt?: number; // ms
@@ -986,6 +987,7 @@ export function listSessions(
       sessionId,
       ...(transcript && { transcript }),
       title,
+      ...(scan?.custom && { customTitle: true as const }),
       status: isCodex ? "" : (info.status ?? ""),
       waitingFor: isCodex ? undefined : info.waitingFor,
       updatedAt,
