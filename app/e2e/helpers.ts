@@ -159,7 +159,13 @@ export async function openApp(page: Page, place: { dir?: string; session?: strin
     };
   });
   const { base, token } = e2e();
-  const q = new URLSearchParams({ blimpd: base, token, ...(place.dir && { server: "localhost", dir: place.dir }), ...(place.session && { session: place.session }) });
+  const q = new URLSearchParams({
+    blimpd: base,
+    token,
+    ...((place.dir || place.session) && { server: "localhost" }),
+    ...(place.dir && { dir: place.dir }),
+    ...(place.session && { session: place.session }),
+  });
   await page.goto(`/?${q}`);
 }
 
@@ -167,22 +173,28 @@ export const cspViolations = (page: Page) => page.evaluate(() => (window as any)
 
 export const notifications = (page: Page) => page.evaluate(() => (window as any).__notifications as { title: string; body?: string }[]);
 
-// A running session's row in the front tab's session list.
+// A running session's row in Home's session list (.srow) or a workspace's Active Sessions Dock (.desk-row).
 export const sessionRow = (page: Page, name: string) => page.locator(`.wb:not([hidden]) .srow[data-session="${name}"]`);
+export const deskRow = (page: Page, name: string) => page.locator(`.wb:not([hidden]) .desk-row[data-desk-session="${name}"]`);
 
-// Opens the folder as the window's project; the terminal pane shows the session (or the folder's
-// only one).
+// Opens the folder as the window's project and shows the session's terminal (or opens the folder's
+// first active session from the Desk when no session is specified).
 export async function openSessionTab(page: Page, dir: string, session?: string, opts: { webgl?: boolean } = {}) {
   await openApp(page, { dir, session, ...opts });
+  if (!session && dir !== e2e().fixtures) {
+    const first = frontTab(page).locator(".desk-row .desk-row-main").first();
+    await first.waitFor({ state: "visible", timeout: 10_000 });
+    await first.click();
+  }
   const term = frontTerm(page);
   await expect(term.locator(".xterm")).toBeVisible();
   return term;
 }
 
-// The tab in front's workbench (other tabs stay mounted, hidden), and its focused split's terminal
-// (or its only one).
+// The tab in front's workbench (other tabs stay mounted, hidden), and its focused terminal
+// (works in both Home's TerminalPane and a workspace's WorkspaceCenter).
 export const frontTab = (page: Page) => page.locator(".wb:not([hidden])");
-export const frontTerm = (page: Page) => frontTab(page).locator(".tpane-terms .term:not([hidden])").first();
+export const frontTerm = (page: Page) => frontTab(page).locator(".term:not([hidden])").first();
 
 // A zmx session that looks like Claude Code to blimpd, with a conversation file the test can append to.
 // Returns the conversation's file. lines: Claude Code's own log entries. cmd: what the session runs (cat: echoes).
@@ -328,8 +340,13 @@ export const frontChat = (page: Page) => frontTab(page).locator(".chat:not([hidd
 // A split's terminal, by session.
 export const splitTerm = (page: Page, name: string) => frontTab(page).locator(`.tsplit[data-split="${name}"] .term`);
 
-// The project tabs along the top.
-export const projectTab = (page: Page, name: string) => page.locator(".ptabs").getByRole("tab", { name, exact: true });
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// The Workspace Rail tiles along the left edge (Home + open workspaces).
+export const homeTile = (page: Page) => page.locator(".ws-rail .ws-home");
+export const wsTile = (page: Page, name: string) =>
+  page.locator(".ws-rail").getByRole("button", { name: new RegExp(`^${escapeRe(name)}(?:$|,| on )`) });
+export const projectTab = (page: Page, name: string) => (name === "Home" ? homeTile(page) : wsTile(page, name));
 
 // Modifier for ⌘-click on terminal links (followsLink checks /Mac/.test(navigator.userAgent);
 // Playwright's WebKit reports a Mac user agent even on Linux, where Playwright's "ControlOrMeta"

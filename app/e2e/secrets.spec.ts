@@ -3,19 +3,23 @@
 // Settings > Models lists the saved names with Remove.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { e2e, fixtureDir, killSession, openSessionTab, screenText, sessionRow, startSession, zmxEnv } from "./helpers";
+import { e2e, killSession, openSessionTab, screenText, sessionRow, startSession, zmxEnv } from "./helpers";
 
 const name = `blimpe2e-secret-${process.pid}`;
 // Several lines, like a PEM or SSH key: a password field would join them into one.
 const VALUE = "-----BEGIN KEY-----\nsk-e2e-do-not-show-0123456789\n-----END KEY-----";
 
-test.afterAll(() => killSession(name));
+test.afterEach(async ({ context }) => {
+  for (const p of context.pages()) await p.close().catch(() => {});
+  killSession(name);
+  rmSync(join(dirname(e2e().statusDir), "secrets", "API_KEY"), { force: true });
+});
 
 test("Give a Secret saves the value on the server and tells Claude where it is, never showing it", async ({ page }) => {
-  const dir = fixtureDir("secret");
+  const dir = e2e().fixtures;
   startSession(name, dir, ["sh", "-c", "exec cat -v", "claude"]);
   // A Claude that blimpd knows (its status file names a conversation): only those get the item.
   const claude = process.env.BLIMP_E2E_CLAUDE!;

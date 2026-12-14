@@ -4,12 +4,22 @@
 
 import { createServer } from "node:net";
 import { expect, test } from "@playwright/test";
-import { cspViolations, e2e, fixtureDir, frontTab, killSession, openSessionTab, startSession } from "./helpers";
+import { cspViolations, e2e, frontTab, killSession, openSessionTab, startSession } from "./helpers";
 
 const pid = process.pid;
 const first = `blimpe2e-portsa-${pid}`;
 const second = `blimpe2e-portsb-${pid}`;
-test.afterAll(() => [first, second].forEach(killSession));
+test.afterEach(async ({ context }) => {
+  for (const p of context.pages()) await p.close().catch(() => {});
+  const { base, token, fixtures } = e2e();
+  const tabs = (await fetch(`${base}/browser/tabs`, { headers: { Authorization: `Bearer ${token}` } })
+    .then((r) => (r.ok ? r.json() : []))
+    .catch(() => [])) as { id: string; folder: string }[];
+  for (const t of tabs.filter((x) => x.folder === fixtures)) {
+    await fetch(`${base}/browser/tabs/${encodeURIComponent(t.id)}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+  }
+  [first, second].forEach(killSession);
+});
 
 const freePort = () =>
   new Promise<number>((resolve) => {
@@ -27,7 +37,7 @@ const web = (name: string, port: number) => [
 ];
 
 test("a session's port is listed, a new one is announced, and either opens in a browser tab", async ({ page }) => {
-  const dir = fixtureDir("ports");
+  const dir = e2e().fixtures;
   const [p1, p2] = [await freePort(), await freePort()];
   startSession(first, dir, web("first", p1));
   await expect.poll(() => fetch(`http://127.0.0.1:${p1}/`).then((r) => r.ok, () => false), { timeout: 10_000 }).toBe(true);

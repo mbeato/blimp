@@ -2,18 +2,27 @@
 // codex first on its PATH (setup.ts) and its own home, so no real key or ~/.codex is touched.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { e2e, fixtureDir, frontTab, killSession, openSessionTab, PREFIX, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
+import { e2e, frontTab, killSession, openSessionTab, PREFIX, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
 
 const pid = process.pid;
 const seed = `${PREFIX}kinds-${pid}`;
 const zmxNames = () =>
   execFileSync("zmx", ["list", "--short"], { env: zmxEnv(), encoding: "utf8", timeout: 10_000 }).split("\n").filter(Boolean);
-// Sessions blimpd starts here are named after the folder, blimpe2e-kinds-<pid>-<time>.
-test.afterAll(() => {
-  for (const n of zmxNames()) if (n.startsWith(seed)) killSession(n);
+// Sessions blimpd starts here are named after Home (home-<time>).
+test.afterEach(async ({ context }) => {
+  for (const p of context.pages()) await p.close().catch(() => {});
+  for (const n of zmxNames()) {
+    if (n.startsWith(seed)) killSession(n);
+    else if (n.startsWith("home-")) {
+      try {
+        execFileSync("zmx", ["kill", n], { env: zmxEnv(), stdio: "ignore", timeout: 10_000 });
+      } catch {}
+    }
+  }
+  rmSync(join(e2e().fixtures, ".config", "zai", "key"), { force: true });
 });
 
 const chevron = (page: any) => frontTab(page).getByRole("button", { name: "More kinds of session" });
@@ -21,7 +30,7 @@ const chevron = (page: any) => frontTab(page).getByRole("button", { name: "More 
 const closeMenu = (page: any) => frontTab(page).locator(".menu-scrim").click();
 
 test("the chevron lists the server's kinds; Codex starts a session labelled Codex; GLM is greyed without a key", async ({ page }) => {
-  const dir = fixtureDir(seed);
+  const dir = e2e().fixtures;
   startSession(seed, dir);
   await openSessionTab(page, dir, seed);
 
@@ -34,7 +43,7 @@ test("the chevron lists the server's kinds; Codex starts a session labelled Code
   await menu.getByRole("menuitem", { name: /^Codex/ }).click();
   await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length).toBe(1);
   const name = zmxNames().find((n) => !before.includes(n))!;
-  expect(name.startsWith(`${seed}-`)).toBe(true);
+  expect(name.startsWith("home-")).toBe(true);
   const row = frontTab(page).locator(`.srow[data-session="${name}"]`);
   await expect(row.locator(".harness-pill")).toHaveText("Codex");
   await expect(row.locator(".srow-title")).toHaveText(name);
@@ -45,8 +54,8 @@ test("the chevron lists the server's kinds; Codex starts a session labelled Code
 });
 
 test("Settings > Models: a pasted key makes GLM available, Remove takes it away; Codex sign-in starts its session", async ({ page }) => {
-  const dir = fixtureDir(seed);
-  if (!zmxNames().includes(seed)) startSession(seed, dir);
+  const dir = e2e().fixtures;
+  startSession(seed, dir);
   await openSessionTab(page, dir, seed);
   const keyFile = join(e2e().fixtures, ".config", "zai", "key");
 

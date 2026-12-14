@@ -4,24 +4,26 @@
 // blimpe2e-* and only those sessions are ever ended.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
+  deskRow,
   e2e,
   fixtureDir,
   frontTab,
   frontTerm,
+  homeTile,
   killSession,
   killTestSessions,
   linkMod,
   openApp,
   openSessionTab,
-  projectTab,
   screenText,
   sessionRow,
   startSession,
   startSessionPty,
+  wsTile,
   zmxEnv,
 } from "./helpers";
 
@@ -50,8 +52,8 @@ test("Home: the tree shows home, Open Folder makes a new folder and opens it, an
   const ws = frontTab(page);
   await expect(ws.locator(".welcome-page h1")).toHaveText("blimp");
   await expect(ws.locator(".tree").getByText("wbhome-existing")).toBeVisible();
-  await expect(page.locator(".ptab")).toHaveCount(1);
-  await expect(projectTab(page, "Home")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".ws-rail .ws-tile")).toHaveCount(1);
+  await expect(homeTile(page)).toHaveAttribute("aria-current", "page");
 
   await page.keyboard.press("Meta+o");
   const dialog = page.locator(".dialog");
@@ -64,21 +66,21 @@ test("Home: the tree shows home, Open Folder makes a new folder and opens it, an
   expect(statSync(join(fixtures, "wbhome-made")).isDirectory()).toBe(true);
   await dialog.getByRole("button", { name: "Open", exact: true }).click();
 
-  // A new tab, in front.
-  await expect(projectTab(page, "wbhome-made")).toHaveAttribute("aria-selected", "true");
-  await expect(projectTab(page, "wbhome-made")).toHaveAttribute("title", "~/wbhome-made");
+  // A new workspace tile, in front, landing on #general.
+  await expect(wsTile(page, "wbhome-made")).toHaveAttribute("aria-current", "page");
+  await expect(wsTile(page, "wbhome-made")).toHaveAttribute("title", /~\/wbhome-made/);
   await expect(ws.locator(".wb-tree .pane-title")).toHaveText("Files");
   await expect(ws.locator(".wb-tree .pane-title")).toHaveAttribute("title", join(fixtures, "wbhome-made"));
   await expect(ws.locator(".welcome-page")).toHaveCount(0);
-  // An empty folder: the terminal pane offers to start something.
-  await expect(ws.locator(".tpane-terms").getByRole("button", { name: "New shell" })).toBeVisible();
+  await expect(ws.locator(".ch-view")).toBeVisible();
+  await expect(ws.locator(".ch-topbar-name")).toHaveText("general");
 
-  await projectTab(page, "Home").click();
+  await homeTile(page).click();
   await expect(ws.locator(".welcome-recent")).toContainText("wbhome-made");
-  // Opening it again brings its tab forward rather than a second one.
+  // Opening it again brings its tile forward rather than a second one.
   await ws.locator(".welcome-recent").getByRole("button", { name: "wbhome-made" }).click();
-  await expect(projectTab(page, "wbhome-made")).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator(".ptab")).toHaveCount(2);
+  await expect(wsTile(page, "wbhome-made")).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".ws-rail .ws-tile")).toHaveCount(2);
 });
 
 test("the tree makes new files and folders where you last clicked", async ({ page }) => {
@@ -118,56 +120,70 @@ test("the tree makes new files and folders where you last clicked", async ({ pag
 });
 
 test("the session list: only this folder's sessions; New shell; trash ends a session after asking; Earlier", async ({ page }) => {
-  const dir = fixtureDir(`blimpe2e-wblist-${pid}`);
+  const dir = e2e().fixtures;
   const sub = fixtureDir(`blimpe2e-wblist-${pid}/sub`);
   startSession(listed, dir);
   startSession(other, sub);
-  // An earlier conversation in this folder, as Claude keeps it.
+  // An earlier conversation in Home, as Claude keeps it.
   const projects = join(process.env.BLIMP_E2E_CLAUDE!, "projects", dir.replace(/[^A-Za-z0-9]/g, "-"));
   mkdirSync(projects, { recursive: true });
+  const convFile = join(projects, "0d3e5c1a-1111-4222-8333-944455556666.jsonl");
   writeFileSync(
-    join(projects, "0d3e5c1a-1111-4222-8333-944455556666.jsonl"),
+    convFile,
     JSON.stringify({ type: "user", cwd: dir, message: { role: "user", content: "an earlier chat about tests" } }) + "\n",
   );
+  let shell = "";
+  try {
+    await openApp(page);
+    await expect(sessionRow(page, listed)).toBeVisible();
+    // Started in a subfolder: not listed here, as `claude --resume` wouldn't.
+    await expect(sessionRow(page, other)).toHaveCount(0);
+    // Earlier is folded at first, and unfolds with a click (kept over a reload).
+    const fold = frontTab(page).locator(".slist-fold");
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await expect(fold).toContainText("1");
+    await expect(page.locator(".srow-main.earlier")).toHaveCount(0);
+    await fold.click();
+    await expect(page.locator(".srow-main.earlier")).toContainText("an earlier chat about tests");
+    // + is New Claude session itself; the chevron beside it has the other kinds.
+    await expect(frontTab(page).getByRole("button", { name: "New Claude session", exact: true })).toBeVisible();
 
-  await openSessionTab(page, dir);
-  await expect(sessionRow(page, listed)).toBeVisible();
-  // Started in a subfolder: not listed here, as `claude --resume` wouldn't.
-  await expect(sessionRow(page, other)).toHaveCount(0);
-  // Earlier is folded at first, and unfolds with a click (kept over a reload).
-  const fold = frontTab(page).locator(".slist-fold");
-  await expect(fold).toHaveAttribute("aria-expanded", "false");
-  await expect(fold).toContainText("1");
-  await expect(page.locator(".srow-main.earlier")).toHaveCount(0);
-  await fold.click();
-  await expect(page.locator(".srow-main.earlier")).toContainText("an earlier chat about tests");
-  // + is New Claude session itself; the chevron beside it has the other kinds.
-  await expect(frontTab(page).getByRole("button", { name: "New Claude session", exact: true })).toBeVisible();
+    // Shell from the chevron's kinds: listed with its name, shown in the terminal.
+    const before = zmxNames();
+    await page.getByRole("button", { name: "More kinds of session" }).click();
+    await page.getByRole("menuitem", { name: "Shell", exact: true }).click();
+    await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length).toBe(1);
+    shell = zmxNames().find((n) => !before.includes(n))!;
+    expect(shell.startsWith("home-")).toBe(true);
+    const row = sessionRow(page, shell);
+    await expect(row).toHaveClass(/selected/);
+    await expect(row.locator(".srow-title")).toHaveText(shell);
+    const term = frontTerm(page);
+    await term.locator(".xterm").click();
+    await page.keyboard.type("echo shell-$((40+2))\n");
+    await expect.poll(() => term.locator(".xterm-rows").innerText()).toContain("shell-42");
 
-  // Shell from the chevron's kinds: listed with its name, shown in the terminal.
-  const before = zmxNames();
-  await page.getByRole("button", { name: "More kinds of session" }).click();
-  await page.getByRole("menuitem", { name: "Shell", exact: true }).click();
-  await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length).toBe(1);
-  const shell = zmxNames().find((n) => !before.includes(n))!;
-  expect(shell.startsWith(`blimpe2e-wblist-${pid}-`)).toBe(true);
-  const row = sessionRow(page, shell);
-  await expect(row).toHaveClass(/selected/);
-  await expect(row.locator(".srow-title")).toHaveText(shell);
-  const term = frontTerm(page);
-  await term.locator(".xterm").click();
-  await page.keyboard.type("echo shell-$((40+2))\n");
-  await expect.poll(() => term.locator(".xterm-rows").innerText()).toContain("shell-42");
-
-  // Trash on a shell asks first; End ends it on the server.
-  await row.hover();
-  await row.getByRole("button", { name: `End ${shell}` }).click();
-  await row.getByRole("button", { name: "End", exact: true }).click();
-  await expect(row).toHaveCount(0);
-  expect(zmxNames()).not.toContain(shell);
-  // The pane moves on to the folder's other session.
-  await expect(sessionRow(page, listed)).toHaveClass(/selected/);
-  killSession(other);
+    // Trash on a shell asks first; End ends it on the server.
+    await row.hover();
+    await row.getByRole("button", { name: `End ${shell}` }).click();
+    await row.getByRole("button", { name: "End", exact: true }).click();
+    await expect(row).toHaveCount(0);
+    expect(zmxNames()).not.toContain(shell);
+    shell = "";
+    // The pane moves on to the folder's other session.
+    await expect(sessionRow(page, listed)).toHaveClass(/selected/);
+  } finally {
+    for (const n of zmxNames()) {
+      if (n.startsWith("home-") || n === shell) {
+        try {
+          execFileSync("zmx", ["kill", n], { env: zmxEnv(), stdio: "ignore", timeout: 10_000 });
+        } catch {}
+      }
+    }
+    rmSync(convFile, { force: true });
+    killSession(listed);
+    killSession(other);
+  }
 });
 
 test("⌘-click on a path in the terminal opens the file at that line", async ({ page }) => {
@@ -228,19 +244,19 @@ test("⌘K to a session in another folder opens it in a tab, and back to the fir
 
   const jump = async (name: string) => {
     await page.keyboard.press("Meta+k");
-    await page.getByPlaceholder("Jump to a session").fill(name);
+    await page.getByPlaceholder("Jump to workspace, channel, or thread…").fill(name);
     await page.keyboard.press("Enter");
   };
   await jump(jumpB);
-  await expect(projectTab(page, "wbjump-b")).toHaveAttribute("aria-selected", "true");
-  await expect(sessionRow(page, jumpB)).toHaveClass(/selected/);
+  await expect(wsTile(page, "wbjump-b")).toHaveAttribute("aria-current", "page");
+  await expect(deskRow(page, jumpB)).toHaveClass(/\bactive\b/);
   const layout = JSON.parse(new URL(page.url()).searchParams.get("layout")!);
   expect(layout.tabs.map((t: { dir: string | null }) => t.dir)).toEqual([null, a, b]);
   expect(layout.tabs[2].panes).toEqual([jumpB]);
 
-  // Back to a: its tab, not a new one, with its terminal as it was.
+  // Back to a: its tile, not a new one, with its terminal as it was.
   await jump(jumpA);
-  await expect(page.locator(".ptab")).toHaveCount(3);
-  await expect(projectTab(page, "wbjump-a")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".ws-rail .ws-tile")).toHaveCount(3);
+  await expect(wsTile(page, "wbjump-a")).toHaveAttribute("aria-current", "page");
   await expect.poll(() => screenText(frontTerm(page))).toContain("kept-in-a");
 });

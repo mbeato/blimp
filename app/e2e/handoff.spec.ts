@@ -3,17 +3,30 @@
 // it. blimpd then starts the new session through the test blimpd's fake claude (setup.ts).
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { e2e, fixtureDir, frontTab, killSession, openApp, PREFIX, screenText, sessionRow, splitTerm, startSession, zmxEnv } from "./helpers";
+import { e2e, frontTab, killSession, notWaiting, openApp, PREFIX, screenText, sessionRow, splitTerm, startSession, zmxEnv } from "./helpers";
 
 const seed = `${PREFIX}handoff-${process.pid}`;
 const zmxNames = () =>
   execFileSync("zmx", ["list", "--short"], { env: zmxEnv(), encoding: "utf8", timeout: 10_000 }).split("\n").filter(Boolean);
-// The new session is named after the folder, blimpe2e-handoff-<pid>-<time>.
-test.afterAll(() => {
-  for (const n of zmxNames()) if (n.startsWith(seed)) killSession(n);
+const killAll = () => {
+  for (const n of zmxNames()) {
+    if (n.startsWith(seed)) {
+      killSession(n);
+      notWaiting(n);
+    } else if (n.startsWith("home-")) {
+      try {
+        execFileSync("zmx", ["kill", n], { env: zmxEnv(), stdio: "ignore", timeout: 10_000 });
+      } catch {}
+    }
+  }
+};
+test.afterEach(async ({ context }) => {
+  for (const p of context.pages()) await p.close().catch(() => {});
+  killAll();
+  rmSync(join(e2e().fixtures, "notes"), { recursive: true, force: true });
 });
 
 const line = (o: object) => JSON.stringify({ timestamp: new Date().toISOString(), ...o }) + "\n";
@@ -36,7 +49,7 @@ const usage = (used: number) =>
   line({ type: "assistant", message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text: "ok" }], usage: { input_tokens: used, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
 
 test("a session past half its context window has a thin bar under its row, red from 80%", async ({ page }) => {
-  const dir = fixtureDir(seed);
+  const dir = e2e().fixtures;
   const half = `${seed}-a`;
   const full = `${seed}-b`;
   const low = `${seed}-c`;
@@ -55,11 +68,10 @@ test("a session past half its context window has a thin bar under its row, red f
   const box = (await bar(half).boundingBox())!;
   const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest(".srow-main, .ctx-meter")?.className, { x: box.x + 5, y: box.y + 1 });
   expect(hit).toContain("srow-main");
-  for (const n of [half, full, low]) killSession(n);
 });
 
 test("Continue in New Session: Claude writes the handoff, then the new session opens to its right, reading it", async ({ page }) => {
-  const dir = fixtureDir(seed);
+  const dir = e2e().fixtures;
   const parent = `${seed}-p`;
   const transcript = fakeClaude(parent, dir, [line({ type: "user", message: { role: "user", content: "fix the login page" } })]);
   await openApp(page, { dir, session: parent });
@@ -81,7 +93,7 @@ test("Continue in New Session: Claude writes the handoff, then the new session o
   const child = frontTab(page).locator(".srow:has(.srow-parent)");
   await expect(child).toHaveCount(1, { timeout: 15_000 });
   const name = (await child.getAttribute("data-session"))!;
-  expect(name.startsWith(`${seed}-`)).toBe(true);
+  expect(name.startsWith("home-")).toBe(true);
   await expect(child.locator(".srow-parent")).toHaveAttribute("title", "Continued from fix the login page");
   await expect(row.locator(".srow-doing .srow-words")).toHaveText("Handed off");
   // On screen beside the parent, on its right, started with the file to read.
@@ -92,7 +104,7 @@ test("Continue in New Session: Claude writes the handoff, then the new session o
 });
 
 test("Continue in New Session is only for Claude sessions", async ({ page }) => {
-  const dir = fixtureDir(seed);
+  const dir = e2e().fixtures;
   const shell = `${seed}-sh`;
   startSession(shell, dir);
   await openApp(page, { dir, session: shell });
@@ -102,7 +114,7 @@ test("Continue in New Session is only for Claude sessions", async ({ page }) => 
 });
 
 test("Continue in New Session while Claude asks something says to answer it first", async ({ page }) => {
-  const dir = fixtureDir(seed);
+  const dir = e2e().fixtures;
   const asking = `${seed}-q`;
   fakeClaude(asking, dir, [line({ type: "user", message: { role: "user", content: "deploy it" } })]);
   const { statusDir } = e2e();

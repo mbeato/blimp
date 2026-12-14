@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
-import { agyAsked, agySaid, asked, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, sessionRow, startSession, waiting } from "./helpers";
+import { agyAsked, agySaid, asked, deskRow, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, startSession, waiting } from "./helpers";
 
 const name = `blimpe2e-chat-${process.pid}`;
 const shell = `blimpe2e-chatsh-${process.pid}`;
@@ -102,21 +102,22 @@ test("the chat names the selected session and keeps its controls inside a narrow
   await openApp(page, { dir, session: frame, view: "chat" });
   const tab = frontTab(page);
   const chat = frontChat(page);
-  await expect(tab.getByRole("heading", { name: title })).toBeVisible();
+  await expect(tab.locator(".thread-head .thread-crumb-title")).toHaveText(title);
+  await expect(deskRow(page, frame).locator(".ch-state-dot")).toBeVisible();
   const bar = tab.locator(".runbar");
   await expect(bar).toBeVisible();
   const commands = (await bar.boundingBox())!;
-  const header = (await tab.locator(".session-head").boundingBox())!;
+  const header = (await tab.locator(".thread-head").boundingBox())!;
   expect(commands.y).toBeGreaterThanOrEqual(header.y + header.height);
   expect((await chat.boundingBox())!.y).toBeGreaterThanOrEqual(commands.y + commands.height);
   const hints = chat.locator(".chat-box-tools .chat-hints");
   await expect(hints).toContainText("! shell");
   await expect(hints).toBeVisible();
-  const row = sessionRow(page, frame);
-  await expect(row.locator(".srow-side .harness-logo")).toBeVisible();
-  await expect(row.locator(".srow-side")).not.toContainText(/Idle|Working/);
-  const titleBox = (await row.locator(".srow-title").boundingBox())!;
-  expect((await row.locator(".srow-side").boundingBox())!.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+  const row = deskRow(page, frame);
+  await expect(row.locator(".desk-row-title")).toHaveText(title);
+  await expect(row.locator(".desk-row-sub")).not.toContainText(/Idle|Working/);
+  const titleBox = (await row.locator(".desk-row-title").boundingBox())!;
+  expect((await row.locator(".desk-row-sub").boundingBox())!.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
   await page.setViewportSize({ width: 790, height: 680 });
   await expect(hints).toBeHidden();
   await chat.getByLabel("Message").press("!");
@@ -167,6 +168,10 @@ test("with the setting on Terminal, a Claude session opens as a terminal with ch
 test("a shell has no switch and no chat", async ({ page }) => {
   const dir = fixtureDir("chat");
   startSession(shell, dir);
+  const { base, token } = e2e();
+  await expect
+    .poll(async () => ((await (await fetch(`${base}/sessions`, { headers: { Authorization: `Bearer ${token}` } })).json()) as { name: string }[]).some((s) => s.name === shell))
+    .toBe(true);
   await openApp(page, { dir, session: shell, view: "chat" });
   await expect(frontTerm(page).locator(".xterm")).toBeVisible();
   await expect(frontTab(page).locator(`.tsplit[data-split="${shell}"] .view-switch`)).toHaveCount(0);
@@ -198,13 +203,13 @@ test("a message is refused while the session asks something, and can be sent aga
   writeFileSync(status, JSON.stringify({ state: "waiting", at: Date.now(), event: "Notification" }));
   try {
     const chat = frontChat(page);
-    await expect(sessionRow(page, name).locator(".ask")).toBeVisible({ timeout: 5000 });
+    await expect(deskRow(page, name).locator(".ch-state-dot.waiting")).toBeVisible({ timeout: 5000 });
     await chat.getByLabel("Message").fill("not now");
     await expect(chat.getByRole("button", { name: "Send" })).toBeEnabled();
     await chat.getByLabel("Message").press("Enter");
     await expect(chat.locator(".chat-msg.user.failed")).toContainText("Answer it first");
     rmSync(status);
-    await expect(sessionRow(page, name).locator(".ask")).toHaveCount(0, { timeout: 5000 });
+    await expect(deskRow(page, name).locator(".ch-state-dot.waiting")).toHaveCount(0, { timeout: 5000 });
     await chat.getByRole("button", { name: "Send again" }).click();
     await expect(chat.locator(".chat-msg.user.failed")).toHaveCount(0);
   } finally {
@@ -436,7 +441,7 @@ test("a session named in Claude's text is a chip that opens that session, but no
   await expect(chat.locator(".chat-msg.assistant code")).toHaveText(linked);
   await chip.click();
   // The same as a click on its row in the list: the session is shown, in the split that has the keyboard.
-  await expect(sessionRow(page, linked)).toHaveClass(/\bselected\b/);
+  await expect(deskRow(page, linked)).toHaveClass(/\bactive\b/);
   await expect(frontChat(page)).toHaveAttribute("data-chat", linked);
 });
 
@@ -594,9 +599,9 @@ test("New since you left divider appears above the first new message in an unrea
 
   await openApp(page, { dir, session: sinceOther, view: "chat" });
   await page.bringToFront();
-  const row = sessionRow(page, sinceSess);
-  await expect(row.locator(".unread-dot")).toBeVisible({ timeout: 5000 });
-  await row.locator(".srow-main").click();
+  const row = deskRow(page, sinceSess);
+  await expect(row.locator(".ch-state-dot.unread")).toBeVisible({ timeout: 5000 });
+  await row.locator(".desk-row-main").click();
 
   const chat = frontChat(page);
   const divider = chat.locator(".chat-since .chat-sep.new");
@@ -674,7 +679,7 @@ test("code blocks render syntax highlight tokens and Copy copies the exact raw c
 
   const dir = fixtureDir("chat-syntax");
   const rawCode = 'const answer = 42;\n// greeting\nexport function greet(name: string) {\n  return "hello " + name;\n}\n';
-  fakeClaude(syntaxSess, dir, [asked("Show a TS example"), said("```ts\n" + rawCode + "```")]);
+  fakeClaude(syntaxSess, dir, [asked("Show a TS example"), said("Example:\n\n```ts\n" + rawCode + "```")]);
   await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
   await openApp(page, { dir, session: syntaxSess, view: "chat" });
 

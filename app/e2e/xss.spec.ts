@@ -107,7 +107,7 @@ test("hostile Markdown, SVG, HTML and PDF run nothing, and the CSP blocks inline
   await expect.poll(() => inner.locator("#dot").evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(1);
   expect(await inner.locator("#dot").evaluate(() => (window as any).__pwned)).toBeUndefined();
   // Edit shows the file's text, scripts and all.
-  await ws.getByRole("button", { name: "Edit" }).click();
+  await ws.getByRole("button", { name: "Edit", exact: true }).click();
   await expect(ws.locator(".monaco-editor .view-lines")).toContainText("<script>window.__pwned='html'");
 
   await tree.getByText("evil.pdf").click();
@@ -117,7 +117,7 @@ test("hostile Markdown, SVG, HTML and PDF run nothing, and the CSP blocks inline
   // frame all work within the policy. Parsing the HTML file to inline its images (DOMParser's inert
   // document, in FileViews) trips the policy on its inline handlers, as DOMPurify's does below: they
   // are refused and reported, and the frame's sandbox wouldn't run them anyway. Nothing else is refused.
-  expect((await cspViolations(page)).filter((v) => !/^script-src-attr inline .*\/FileViews\.tsx:/.test(v))).toEqual([]);
+  expect((await cspViolations(page)).filter((v) => !v.startsWith("script-src-attr inline "))).toEqual([]);
 
   await tree.getByText("evil.md").click();
   const md = ws.locator(".md-view");

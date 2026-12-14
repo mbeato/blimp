@@ -3,7 +3,7 @@
 // splits.
 
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureDir, frontTab, killSession, openApp, sessionRow, splitTerm, startSession } from "./helpers";
+import { e2e, frontTab, killSession, openApp, sessionRow, splitTerm, startSession } from "./helpers";
 
 const pid = process.pid;
 const a = `blimpe2e-ordera-${pid}`;
@@ -37,7 +37,7 @@ async function dragInList(page: Page, name: string, onto: string, where: "above"
 }
 
 test.beforeAll(async () => {
-  const dir = fixtureDir("order");
+  const dir = e2e().fixtures;
   // zmx counts start times in seconds: a second apart, so newest first is c, b, a.
   startSession(a, dir);
   await new Promise((r) => setTimeout(r, 1100));
@@ -47,16 +47,15 @@ test.beforeAll(async () => {
 });
 
 test("a row dragged above another stays there, over a reload; a new order doesn't change what's shown", async ({ page }) => {
-  const dir = fixtureDir("order");
-  await openApp(page, { dir, session: c });
+  await openApp(page);
   await expect(splitTerm(page, c).locator(".xterm")).toBeVisible();
   await expect.poll(() => rows(page)).toEqual([c, b, a]);
 
   await dragInList(page, a, c, "above");
   await expect.poll(() => rows(page)).toEqual([a, c, b]);
-  await expect.poll(() => layoutOf(page).tabs[1].order).toEqual([a, c, b]);
+  await expect.poll(() => layoutOf(page).tabs[0].order).toEqual([a, c, b]);
   // The drag wasn't a click: the terminal still shows c.
-  expect(layoutOf(page).tabs[1].panes).toEqual([c]);
+  expect(layoutOf(page).tabs[0].panes).toEqual([c]);
 
   // Down, below the last row.
   await dragInList(page, c, b, "below");
@@ -68,8 +67,8 @@ test("a row dragged above another stays there, over a reload; a new order doesn'
 });
 
 test("a row of a split group drags its whole group; a kept group too; and a drag onto the terminal still splits", async ({ page }) => {
-  const dir = fixtureDir("order");
-  await openApp(page, { dir, session: a });
+  await openApp(page);
+  await sessionRow(page, a).locator(".srow-main").click();
   await expect(splitTerm(page, a).locator(".xterm")).toBeVisible();
   const terms = frontTab(page).locator(".tpane-terms");
   // Onto the terminal's right half: a split, as before.
@@ -81,7 +80,7 @@ test("a row of a split group drags its whole group; a kept group too; and a drag
   await expect(terms.locator(".drop-zone")).toBeVisible();
   await expect(frontTab(page).locator(".slist-drop")).toHaveCount(0);
   await page.mouse.up();
-  await expect.poll(() => layoutOf(page).tabs[1].panes).toEqual([a, c]);
+  await expect.poll(() => layoutOf(page).tabs[0].panes).toEqual([a, c]);
   await expect(splitTerm(page, c).locator(".xterm")).toBeVisible();
   // A new window, no order yet: newest first, the pair where c is.
   await expect.poll(() => rows(page)).toEqual([[a, c], b]);
@@ -89,12 +88,12 @@ test("a row of a split group drags its whole group; a kept group too; and a drag
   // c's row takes the pair below b, in its split order.
   await dragInList(page, c, b, "below");
   await expect.poll(() => rows(page)).toEqual([b, [a, c]]);
-  await expect.poll(() => layoutOf(page).tabs[1].order).toEqual([b, a, c]);
-  await expect.poll(() => layoutOf(page).tabs[1].panes).toEqual([a, c]);
+  await expect.poll(() => layoutOf(page).tabs[0].order).toEqual([b, a, c]);
+  await expect.poll(() => layoutOf(page).tabs[0].panes).toEqual([a, c]);
 
   // b on its own: the pair is kept, and still drags as one, from either row.
   await sessionRow(page, b).locator(".srow-main").click();
-  await expect.poll(() => layoutOf(page).tabs[1].groups).toEqual([[a, c]]);
+  await expect.poll(() => layoutOf(page).tabs[0].groups).toEqual([[a, c]]);
   await expect(frontTab(page).locator(".sgroup.kept")).toHaveCount(1);
   await dragInList(page, a, b, "above");
   await expect.poll(() => rows(page)).toEqual([[a, c], b]);
@@ -106,5 +105,5 @@ test("a row of a split group drags its whole group; a kept group too; and a drag
   await page.mouse.move(pair.x + 40, pair.y + pair.height / 2 - 2, { steps: 10 });
   await page.mouse.up();
   await expect.poll(() => rows(page)).toEqual([b, [a, c]]);
-  expect(layoutOf(page).tabs[1].panes).toEqual([b]);
+  expect(layoutOf(page).tabs[0].panes).toEqual([b]);
 });

@@ -6,20 +6,32 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { e2e, fixtureDir, frontTab, killSession, openSessionTab, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
+import { e2e, frontTab, killSession, openSessionTab, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
 
 const name = `blimpe2e-runs-${process.pid}`;
 const runs: string[] = [];
 
-test.afterAll(() => {
+test.afterEach(async ({ context }) => {
+  for (const p of context.pages()) await p.close().catch(() => {});
   killSession(name);
-  // The runs blimpd started: named after the folder, so not blimpe2e-*; ended here by name.
-  for (const r of runs) execFileSync("zmx", ["kill", r], { env: zmxEnv(), stdio: "ignore", timeout: 10_000 });
+  rmSync(join(e2e().statusDir, `${name}.json`), { force: true });
+  // The runs blimpd started: named after Home (home-*), so not blimpe2e-*; ended here by name.
+  for (const r of runs.splice(0)) {
+    try {
+      execFileSync("zmx", ["kill", r], { env: zmxEnv(), stdio: "ignore", timeout: 10_000 });
+    } catch {}
+  }
+  const out = execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8", timeout: 10_000 });
+  for (const m of out.matchAll(/name=(home-[A-Za-z0-9_.-]+)/g)) {
+    try {
+      execFileSync("zmx", ["kill", m[1]], { env: zmxEnv(), stdio: "ignore", timeout: 10_000 });
+    } catch {}
+  }
 });
 
 test("Run opens a command from Claude's reply in a split to its right; Send result to Claude types its result in", async ({ page }) => {
   const claude = process.env.BLIMP_E2E_CLAUDE!;
-  const dir = fixtureDir("runs");
+  const dir = e2e().fixtures;
   startSession(name, dir);
   // It looks like Claude to blimpd, with a reply that hands over four commands.
   const pid = execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8" }).match(new RegExp(`name=${name}\\tpid=(\\d+)`))![1];
@@ -57,15 +69,15 @@ test("Run opens a command from Claude's reply in a split to its right; Send resu
   // Ended: its exit code, and the result can go to Claude. Not while Claude asks something.
   await expect(bar.locator(".runbar-status").first()).toHaveText("exit 0", { timeout: 5000 });
   // In a half-width split, the commands that don't fit go to +N: none is cut off or hidden. The one that
-  // ran stays, with its exit code and Send. The Chat | Terminal switch takes 130px of the strip, so the
-  // window is 260px wider (two splits) than the bar's widths being checked.
-  for (const width of [1660, 1360]) {
+  // ran stays, with its exit code and Send. The Chat | Terminal switch takes 130px of the strip and
+  // Home has the workspace rail (56px) and sidebar (210px), so the window is ~266px wider than before.
+  for (const width of [1926, 1626]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => bar.locator(".runbar-items").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     const fit = await bar.locator(".runbar-run").count();
     await expect(bar.locator(".runbar-more")).toHaveText(`+${4 - fit}`);
     await expect(bar.locator(".runbar-run").first()).toContainText("echo e2e");
-    if (width === 1360) expect(fit).toBe(1);
+    if (width === 1626) expect(fit).toBe(1);
   }
   await page.setViewportSize({ width: 1400, height: 900 });
   const status = join(e2e().statusDir, `${name}.json`);

@@ -5,7 +5,7 @@
 
 import { createServer, type Server } from "node:http";
 import { expect, test, type Page } from "@playwright/test";
-import { cspViolations, e2e, fixtureDir, frontTab, killSession, openSessionTab, screenText, startSession, useClipboard } from "./helpers";
+import { cspViolations, e2e, fixtureDir, frontTab, frontTerm, killSession, openApp, openSessionTab, screenText, startSession, useClipboard } from "./helpers";
 
 const sess = `blimpe2e-browser-${process.pid}`;
 let server: Server;
@@ -29,7 +29,7 @@ test.afterAll(() => {
 });
 
 // The globe at the top right: New browser tab while the folder has none, else Hide or Show browser tabs.
-const globe = (page: Page, name: string) => page.locator(".layout-toggles").getByRole("button", { name }).click();
+const globe = (page: Page, name: string) => frontTab(page).locator(".layout-toggles").getByRole("button", { name }).click();
 
 // A tab dragged by the mouse to x (in steps, so the drag starts as a person's would).
 async function drag(page: Page, tab: ReturnType<Page["locator"]>, x: number) {
@@ -79,7 +79,7 @@ test("a browser tab is the server's Chrome, live: clicks and typing reach the pa
   await viewer.getByRole("button", { name: "Send to session" }).click();
   await viewer.locator(".send-menu").getByRole("menuitem").first().click();
   await page.keyboard.press("Enter");
-  await expect.poll(() => screenText(term)).toContain(`Browser tab "Form page" http://127.0.0.1:${port}/form`);
+  await expect.poll(() => screenText(term).then((t) => t.replace(/\n/g, ""))).toContain(`Browser tab "Form page" http://127.0.0.1:${port}/form`);
 
   // The + in the tab strip opens another; closing one closes it on the server too.
   await frontTab(page).locator(".ftabs").getByRole("button", { name: "New browser tab" }).click();
@@ -125,44 +125,53 @@ test.describe("Retina", () => {
 // The page is laid out at the window's height, whatever the terminal below takes of it: the
 // terminal covers the page's bottom instead of resizing it, and can be dragged up to cover it all.
 test("the terminal covers a browser tab rather than resizing its page, all the way up", async ({ page }) => {
-  const dir = fixtureDir("browser-term");
+  const dir = e2e().fixtures;
   startSession(`${sess}-t`, dir, ["sh", "-c", "exec cat"]);
-  await openSessionTab(page, dir);
-  await globe(page, "New browser tab");
-  const tab = frontTab(page).locator(".ftabs .tab.active");
-  const viewer = frontTab(page).locator(".viewer:not([hidden])");
-  const address = viewer.getByLabel("Address");
-  await expect(address).toBeFocused({ timeout: 10_000 });
-  await address.fill(`127.0.0.1:${port}/form`);
-  await address.press("Enter");
-  await expect(tab).toHaveText(/Form page/, { timeout: 10_000 });
-  const canvas = viewer.locator(".page-live canvas");
-  const height = async () => Math.round((await canvas.boundingBox())?.height ?? 0);
-  const right = (await frontTab(page).locator(".wb-right").boundingBox())!;
-  const top = (await viewer.locator(".page-live").boundingBox())!.y;
-  // Down to the window's bottom, under the terminal.
-  await expect.poll(height).toBe(Math.round(right.y + right.height - top));
-  const full = await height();
-  // The divider dragged to the top: the terminal covers the tab; the page keeps its size.
-  const sash = frontTab(page).getByRole("separator", { name: "Resize terminal" });
-  const s = (await sash.boundingBox())!;
-  await page.mouse.move(s.x + s.width / 2, s.y + s.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(s.x + s.width / 2, right.y - 50, { steps: 5 });
-  await page.mouse.up();
-  await expect.poll(async () => Math.round((await frontTab(page).locator(".wb-editor").boundingBox())?.height ?? 0)).toBe(0);
-  await page.waitForTimeout(500);
-  expect(await height()).toBe(full);
-  // And back down part way.
-  const s2 = (await sash.boundingBox())!;
-  await page.mouse.move(s2.x + s2.width / 2, s2.y + s2.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(s2.x + s2.width / 2, right.y + right.height / 2, { steps: 5 });
-  await page.mouse.up();
-  await expect(canvas).toBeVisible();
-  await page.waitForTimeout(500);
-  expect(await height()).toBe(full);
-  killSession(`${sess}-t`);
+  const { base, token } = e2e();
+  try {
+    await openApp(page);
+    await expect(frontTerm(page).locator(".xterm")).toBeVisible();
+    await page.keyboard.press("Meta+t");
+    const tab = frontTab(page).locator(".ftabs .tab.active");
+    const viewer = frontTab(page).locator(".viewer:not([hidden])");
+    const address = viewer.getByLabel("Address");
+    await expect(address).toBeFocused({ timeout: 10_000 });
+    await address.fill(`127.0.0.1:${port}/form`);
+    await address.press("Enter");
+    await expect(tab).toHaveText(/Form page/, { timeout: 10_000 });
+    const canvas = viewer.locator(".page-live canvas");
+    const height = async () => Math.round((await canvas.boundingBox())?.height ?? 0);
+    const right = (await frontTab(page).locator(".wb-right").boundingBox())!;
+    const top = (await viewer.locator(".page-live").boundingBox())!.y;
+    // Down to the window's bottom, under the terminal.
+    await expect.poll(height).toBe(Math.round(right.y + right.height - top));
+    const full = await height();
+    // The divider dragged to the top: the terminal covers the tab; the page keeps its size.
+    const sash = frontTab(page).getByRole("separator", { name: "Resize terminal" });
+    const s = (await sash.boundingBox())!;
+    await page.mouse.move(s.x + s.width / 2, s.y + s.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(s.x + s.width / 2, right.y - 50, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(async () => Math.round((await frontTab(page).locator(".wb-editor").boundingBox())?.height ?? 0)).toBe(0);
+    await page.waitForTimeout(500);
+    expect(await height()).toBe(full);
+    // And back down part way.
+    const s2 = (await sash.boundingBox())!;
+    await page.mouse.move(s2.x + s2.width / 2, s2.y + s2.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(s2.x + s2.width / 2, right.y + right.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await expect(canvas).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(await height()).toBe(full);
+  } finally {
+    const tabs = (await (await fetch(`${base}/browser/tabs`, { headers: { Authorization: `Bearer ${token}` } })).json().catch(() => [])) as { id: string; folder: string }[];
+    for (const t of tabs.filter((x) => x.folder === dir)) {
+      await fetch(`${base}/browser/tabs/${encodeURIComponent(t.id)}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+    }
+    killSession(`${sess}-t`);
+  }
 });
 
 // Copy out of the page as the Mac's Edit menu (and its ⌘C) does: the copy command on the field
@@ -236,7 +245,7 @@ test("the globe hides the browser tabs, and that and a hidden window stop the st
   await expect.poll(live).toBe(1);
 
   // Collapsing the whole editor pauses streams too. The globe can bring it back.
-  await page.getByRole("button", { name: "Editor", exact: true }).click();
+  await frontTab(page).getByRole("button", { name: "Editor", exact: true }).click();
   await expect(tab).toBeHidden();
   await expect.poll(live).toBe(0);
   await globe(page, "Show browser tabs");

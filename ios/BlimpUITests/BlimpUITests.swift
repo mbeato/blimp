@@ -42,18 +42,23 @@ final class BlimpUITests: XCTestCase {
         try until(connect, "isHittable == true", "Connect with the keyboard up")
         connect.tap()
 
-        // A project's inbox; the drawer lists blimp-demo's session by title, with a reply not seen yet
-        // (the stand-ins' replies came after blimpd started)
+        // A project's channel view; #general lists blimp-demo's live and archived threads, and Active Threads shows
+        // demo-chat by title with a reply not seen yet (the stand-ins' replies came after blimpd started)
         try wait(homeButton(), "Home")
         shot("1-inbox")
         try pickProject("blimp-demo")
-        try openDrawer()
-        let chatRow = element("session-demo-chat")
-        try wait(chatRow, "the demo-chat row")
+        try wait(element("threadCard-live:demo-chat"), "demo-chat in #general")
+        try wait(element("threadCard-archived:e2e00000-0000-0000-0000-000000000004"), "the past conversation in #general")
+        try wait(labeled("Fix the login redirect"), "the past conversation's title in #general")
+        let threads = element("threadsButton")
+        try wait(threads, "Threads button in #general")
+        threads.tap()
+        let sheet = element("activeThreadsSheet")
+        try wait(sheet, "Active Threads sheet")
+        let chatRow = element("activeThreadRow-demo-chat")
+        try scrollTo(chatRow, in: sheet, direction: .down, "the demo-chat row in Active Threads")
         try until(chatRow, "label CONTAINS 'Add a dark mode toggle to settings'", "the demo-chat row's title")
         try until(chatRow, "label CONTAINS 'New reply'", "demo-chat's reply to be unread")
-        try showEarlier()
-        try wait(labeled("Fix the login redirect"), "the past conversation in the drawer")
         shot("1-drawer")
 
         // The chat: the transcript's prompt and reply
@@ -114,17 +119,32 @@ final class BlimpUITests: XCTestCase {
         try wait(message("message.assistant", "Shipped: Thanks, ship it"), "the reply to it")
         shot("3-sent")
 
-        // Read now: its row has no blue dot any more. The keyboard goes as the drawer comes out.
+        // The keyboard goes as the drawer opens. Read now: its row in Active Threads has no blue dot any more.
         try focus(input)
         try openDrawer()
         try until(app.keyboards.firstMatch, "exists == false", "the keyboard to go as the drawer opens")
+        try closeDrawer()
+        let back = element("inboxBack")
+        try wait(back, "back arrow to #general")
+        back.tap()
+        try until(element("channelTitle"), "label == '#general'", "#general after back")
+        try wait(threads, "Threads button after back")
+        threads.tap()
+        try wait(sheet, "Active Threads sheet after reading demo-chat")
+        try scrollTo(chatRow, in: sheet, direction: .down, "the demo-chat row after reading")
         try until(chatRow, "NOT (label CONTAINS 'New reply')", "demo-chat to be read once open")
+        let done = element("activeThreadsDone")
+        try wait(done, "Done in Active Threads")
+        done.tap()
+        try until(sheet, "exists == false", "Active Threads sheet to close")
 
         // The waiting session, marked as asking: its permission prompt as buttons
         try pickProject("api-server")
-        try openDrawer()
-        let askRow = element("session-demo-ask")
-        try wait(askRow, "the demo-ask row")
+        try wait(threads, "Threads button in api-server")
+        threads.tap()
+        try wait(sheet, "Active Threads sheet in api-server")
+        let askRow = element("activeThreadRow-demo-ask")
+        try scrollTo(askRow, in: sheet, direction: .down, "the demo-ask row in Active Threads")
         try until(askRow, "label CONTAINS 'Asking you something'", "demo-ask's asking mark")
         askRow.tap()
         let yes = app.buttons["choice-Yes"]
@@ -194,42 +214,55 @@ final class BlimpUITests: XCTestCase {
 
     // MARK: - Start and end a session
 
-    /// The inbox's box: Send starts Claude in the project with the message as its first prompt (the job checks
-    /// its arguments). Press and hold its row in the drawer to end it.
+    /// #general's box: @claude + prompt starts Claude in the project with the message as its first prompt (the job
+    /// checks its arguments). Archiving from Active Threads and confirming End ends it.
     func test4StartAndEnd() throws {
         try launchPaired()
         try pickProject("blimp-demo")
-        try openDrawer()
-        let before = Set(newRows().map(\.identifier))
-        try closeDrawer()
-        try until(element("screenTitle"), "label BEGINSWITH 'Inbox'", "the inbox")
-        try wait(app.buttons["Talk"], "the mic in the inbox's box")
+        try until(element("channelTitle"), "label == '#general'", "#general channel title")
+        try until(element("projectTitle"), "label == 'blimp-demo'", "blimp-demo project title")
+        let before = Set(newRows().map { "activeThreadRow-" + String($0.identifier.dropFirst("threadCard-live:".count)) })
+        try wait(app.buttons["Talk"], "the mic in #general's box")
         shot("10-blank")
         let input = element("messageField")
+        try type("@", into: input)
+        let claude = element("mentionItem-m:claude")
+        try wait(claude, "Claude option in the @ mention strip")
+        if !claude.isHittable {
+            try scrollTo(claude, in: element("mentionStrip"), direction: .left, "Claude option in the @ mention strip")
+        }
+        claude.tap()
         try type("Write the changelog", into: input)
         let send = app.buttons["sendButton"]
         try until(send, "isEnabled == true", "Send to be enabled")
         send.tap()
         // The chat becomes the new session: nothing in it yet, ready to type into
+        let back = element("inboxBack")
+        try wait(back, "the new session's back button", timeout: 40)
         try wait(labeled("No messages yet"), "the new session's chat", timeout: 40)
         try wait(app.buttons["Talk"], "the new session's mic")
         shot("11-started")
-        // The drawer lists it
-        try openDrawer()
-        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'session-blimp-demo-' AND NOT (identifier IN %@)", Array(before) as NSArray)).firstMatch
-        try wait(row, "the new session in the drawer")
-        let id = row.identifier
+        // Back to #general, then Active Threads lists it
+        back.tap()
+        try until(element("channelTitle"), "label == '#general'", "#general after back")
+        let threads = element("threadsButton")
+        try wait(threads, "Threads button in #general")
+        threads.tap()
+        let sheet = element("activeThreadsSheet")
+        try wait(sheet, "Active Threads sheet")
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'activeThreadRow-blimp-demo-' AND NOT (identifier IN %@)", Array(before) as NSArray)).firstMatch
+        try scrollTo(row, in: sheet, direction: .down, "the new session in Active Threads")
+        let sessionName = String(row.identifier.dropFirst("activeThreadRow-".count))
         shot("12-drawer-started")
 
-        // End it: press and hold, End session, confirm
-        row.press(forDuration: 1.2)
-        let end = app.buttons["End session"]
-        try wait(end, "End session on the row's menu")
-        end.tap()
+        // Archive it: dismisses Active Threads and shows the End confirmation dialog
+        let archive = element("activeThreadArchive-" + sessionName)
+        try wait(archive, "Archive on the new session's row")
+        archive.tap()
         try wait(labeled("End this session?"), "the end question")
         shot("13-end-confirm")
         try confirmEnd()
-        try until(element(id), "exists == false", "the ended session to leave the drawer")
+        try until(element("threadCard-live:" + sessionName), "exists == false", "the ended session to leave #general")
         shot("14-ended")
     }
 
@@ -240,10 +273,8 @@ final class BlimpUITests: XCTestCase {
     func test5Resume() throws {
         try launchPaired()
         try pickProject("blimp-demo")
-        try openDrawer()
-        try showEarlier()
-        let past = element("past-e2e00000-0000-0000-0000-000000000004")
-        try wait(past, "the past conversation in the drawer")
+        let past = element("threadCard-archived:e2e00000-0000-0000-0000-000000000004")
+        try scrollTo(past, direction: .up, "the past conversation in #general")
         shot("15-drawer-past")
         past.tap()
         try wait(message("message.assistant", "the page you came from"), "the past conversation's messages")
@@ -282,11 +313,15 @@ final class BlimpUITests: XCTestCase {
         send.tap()
         try wait(message("message.assistant", "Shipped: After the restart"), "the reply after the restart")
         shot("18-reconnected")
-        // The drawer: the list is back and online
-        try openDrawer()
-        try wait(element("session-demo-chat"), "the session list after the restart")
+        // Back to #general and the drawer: the channel and drawer are back and online
+        let back = element("inboxBack")
+        try wait(back, "back arrow to #general")
+        back.tap()
+        try wait(element("threadCard-live:demo-chat"), "demo-chat in #general after the restart")
         try until(labeled("Can't reach the server"), "exists == false", "the app to be online")
         try until(labeled("Reconnecting…"), "exists == false", "the app to be online")
+        try openDrawer()
+        try wait(element("channel-general"), "the channel list after the restart")
         shot("19-drawer-after-restart")
     }
 
@@ -335,13 +370,17 @@ final class BlimpUITests: XCTestCase {
     // MARK: - Folder trust
 
     /// demo-trust is Claude Code asking whether to trust its folder, before anything else (no hook, no status
-    /// file): blimpd reads it off the screen. It's marked as asking in the drawer; Yes in the chat, and Claude starts.
+    /// file): blimpd reads it off the screen. It's marked as asking in Active Threads; Yes in the chat, and Claude starts.
     func test8TrustFolder() throws {
         try launchPaired()
         try pickProject("api-server")
-        try openDrawer()
-        let row = element("session-demo-trust")
-        try wait(row, "the demo-trust row")
+        let threads = element("threadsButton")
+        try wait(threads, "Threads button in api-server")
+        threads.tap()
+        let sheet = element("activeThreadsSheet")
+        try wait(sheet, "Active Threads sheet")
+        let row = element("activeThreadRow-demo-trust")
+        try scrollTo(row, in: sheet, direction: .down, "the demo-trust row in Active Threads")
         try until(row, "label CONTAINS 'Asking you something'", "demo-trust's asking mark")
         shot("24-drawer-trust")
         row.tap()
@@ -356,15 +395,17 @@ final class BlimpUITests: XCTestCase {
         try wait(labeled("No messages yet"), "the new conversation's empty chat")
         try wait(element("messageField"), "the message field")
         shot("26-trusted")
-        // The names in the drawer (demo-quiz's is blimpd's, a long-ish one), and as its chat's title
-        try openDrawer()
+        // The names in Active Threads (demo-quiz's is blimpd's, a long-ish one)
+        element("inboxBack").tap()
+        try until(element("channelTitle"), "label == '#general'", "#general after back")
+        try wait(threads, "Threads button after back")
+        threads.tap()
+        try wait(sheet, "Active Threads sheet for names")
         let quiz = labeled("Configure Integration Test Pipeline Runs")
-        try wait(quiz, "demo-quiz's name in the drawer")
+        try scrollTo(quiz, in: sheet, direction: .down, "demo-quiz's name in Active Threads")
         shot("27-drawer-names")
-        quiz.tap()
-        try wait(message("message.user", "Set up the test pipeline"), "demo-quiz's chat")
-        try wait(labeled("Configure Integration Test Pipeline Runs"), "demo-quiz's name above its chat")
-        shot("29-chat-name")
+        element("activeThreadsDone").tap()
+        try until(sheet, "exists == false", "Active Threads sheet to close")
     }
 
     // MARK: - The drawer from a swipe
@@ -428,23 +469,20 @@ final class BlimpUITests: XCTestCase {
         try until(app.buttons["sendButton"], "exists == false", "the box to be empty again")
     }
 
-    // MARK: - The inbox
+    // MARK: - The channel view
 
-    /// A project opens to its inbox: blimp-demo's demo-chat waits on you, in the words blimpd's note call got from
-    /// the stand-in claude (a question), and a tap opens its chat. Its top right is the context gauge (when it shows),
-    /// then the speaker, and no Recap, Inbox or ••• menu. ‹ goes back. (Last: it
-    /// runs after test1 has read demo-chat, which a question note keeps listed.)
+    /// A project opens to its #general channel: blimp-demo's demo-chat card opens its chat. Its top right is the
+    /// context gauge (when it shows), then the speaker, and no Recap, Inbox or ••• menu. ‹ goes back to #general.
     func testInbox() throws {
         try launchPaired()
         try pickProject("blimp-demo")
-        try until(element("screenTitle"), "label BEGINSWITH 'Inbox'", "the inbox")
-        let line = element("inbox-session-demo-chat")
-        try wait(line, "demo-chat in the inbox", timeout: 60)
-        try until(line, "label CONTAINS 'follow the system setting'", "demo-chat's note", timeout: 60)
-        if element("inbox-digest").exists { throw failed("no paragraph on top of the inbox") }
+        try until(element("channelTitle"), "label == '#general'", "the channel title")
+        try until(element("projectTitle"), "label == 'blimp-demo'", "the project title")
+        let card = element("threadCard-live:demo-chat")
+        try wait(card, "demo-chat in #general", timeout: 60)
         shot("31-inbox")
-        line.tap()
-        try wait(message("message.user", "Add a dark mode toggle to settings"), "demo-chat's chat from the inbox")
+        card.tap()
+        try wait(message("message.user", "Add a dark mode toggle to settings"), "demo-chat's chat from #general")
         // The top right: the gauge (from half full), then the speaker; no Recap, Inbox or ••• menu
         let speaker = app.buttons.matching(NSPredicate(format: "label == 'Read aloud' OR label == 'Stop reading aloud'")).firstMatch
         try wait(speaker, "the speaker at the top right")
@@ -460,85 +498,94 @@ final class BlimpUITests: XCTestCase {
         let back = element("inboxBack")
         try wait(back, "the back arrow at the top left")
         if element("drawerButton").exists { throw failed("no ☰ in a chat") }
-        try until(back, "label CONTAINS 'blimp-demo'", "the back arrow to name the project")
+        try until(back, "label CONTAINS '#general'", "the back arrow to name #general")
         if back.frame.maxX > title.frame.minX { throw failed("the back arrow left of the title") }
         back.tap()
-        try until(element("screenTitle"), "label BEGINSWITH 'Inbox'", "the inbox again from the chat")
+        try until(element("projectTitle"), "label == 'blimp-demo'", "blimp-demo again from the chat")
+        try until(element("channelTitle"), "label == '#general'", "#general again from the chat")
     }
 
     // MARK: - Needs you
 
-    /// blimp-demo's inbox lists its demo-perm under Needs you, with its command, and so does api-server's, after its
-    /// own, saying it's in blimp-demo; Allow answers it from blimp-demo's row (blimpd's answer route, no chat opened),
-    /// and the row says Answered. The job checks demo-perm got 1. (After testInbox, by name: nothing else answers
-    /// demo-perm; testNeedsYouFromAnotherProject, next by name, only opens its chat.)
+    /// blimp-demo's urgent strip lists demo-perm with its command; tapping opens its chat where Yes answers it
+    /// (the job checks demo-perm got 1). (After testInbox, by name: nothing else answers demo-perm;
+    /// testNeedsYouFromAnotherProject, next by name, only opens its chat.)
     func testNeedsYouAllowFromTheInbox() throws {
         try launchPaired()
-        try pickProject("api-server")
-        let line = element("inbox-session-demo-perm")
-        // Another project's wait, below api-server's own: its row names its project (the e2e folders aren't git
-        // checkouts, so no branch)
-        try scrollTo(line, "demo-perm under Needs you in api-server's inbox")
-        try until(line, "label CONTAINS 'in blimp-demo'", "demo-perm's row to say it's in blimp-demo")
-        shot("35a-needs-you-elsewhere")
         try pickProject("blimp-demo")
-        try wait(line, "demo-perm under Needs you in its project's inbox")
-        // Until, not one read: the row may still be api-server's while the inbox redraws
-        try until(line, "NOT (label CONTAINS 'in blimp-demo')", "no place on a row of the project on screen")
+        let header = element("channelUrgentHeader")
+        try wait(header, "the urgent strip header")
+        header.tap()
+        let strip = element("channelUrgentStrip")
+        try wait(strip, "the expanded urgent strip")
+        let line = element("urgentNeed-session-demo-perm")
+        try scrollTo(line, in: strip, direction: .down, "demo-perm in the urgent strip")
         try until(line, "label CONTAINS 'npm run build'", "demo-perm's command on its row")
-        let allow = element("inbox-allow-demo-perm")
-        try wait(allow, "Allow on demo-perm's row")
-        try wait(element("inbox-deny-demo-perm"), "Deny on demo-perm's row")
         shot("35-needs-you")
-        try tap(allow, until: "exists == true", on: labeled("Answered"), "the answer from the row to be typed") {
-            allow.isEnabled && self.hostFile("perm.in").isEmpty && !self.labeled("Not sent").exists
+        line.tap()
+        let yes = app.buttons["choice-Yes"]
+        try wait(yes, "the Yes button in demo-perm")
+        try tap(yes, until: "isEnabled == false", "Yes to stay off once answered") {
+            yes.exists && yes.isEnabled && self.hostFile("perm.in").isEmpty && !self.labeled("Not sent").exists
         }
-        try until(allow, "isEnabled == false", "Allow to stay off once answered")
         shot("36-needs-you-answered")
     }
 
-    /// From api-server's inbox, a tap on demo-perm's row (in blimp-demo) opens its chat in its own project: the back
-    /// arrow names blimp-demo and goes to blimp-demo's inbox. Nothing is answered here. (By name after
-    /// testNeedsYouAllowFromTheInbox: demo-perm's status file still says it waits, so Needs you still lists it.)
+    /// From api-server's urgent strip, a tap on demo-perm's row (in blimp-demo) opens its chat in its own project:
+    /// the back arrow names #general and goes to blimp-demo's #general. Nothing is answered here.
     func testNeedsYouFromAnotherProject() throws {
         try launchPaired()
         try pickProject("api-server")
-        let line = element("inbox-session-demo-perm")
-        try scrollTo(line, "demo-perm under Needs you in api-server's inbox")
-        try until(line, "label CONTAINS 'in blimp-demo'", "demo-perm's row to say it's in blimp-demo")
+        let header = element("channelUrgentHeader")
+        try wait(header, "the urgent strip header in api-server")
+        header.tap()
+        let strip = element("channelUrgentStrip")
+        try wait(strip, "the expanded urgent strip in api-server")
+        let line = element("urgentNeed-session-demo-perm")
+        try scrollTo(line, in: strip, direction: .down, "demo-perm under Needs you in api-server's urgent strip")
+        try until(line, "label CONTAINS 'blimp-demo'", "demo-perm's row to say it's in blimp-demo")
+        shot("35a-needs-you-elsewhere")
         let chat = message("message.user", "Build it")
-        try tap(line, until: "exists == true", on: chat, "demo-perm's chat from api-server's inbox") {
+        try tap(line, until: "exists == true", on: chat, "demo-perm's chat from api-server's urgent strip") {
             line.isHittable && !chat.exists
         }
         let back = element("inboxBack")
-        try until(back, "label CONTAINS 'blimp-demo'", "the back arrow to name demo-perm's project")
+        try until(back, "label CONTAINS '#general'", "the back arrow to name demo-perm's channel")
+        try until(element("screenTitle"), "label CONTAINS 'blimp-demo'", "the chat title to name demo-perm's project")
         shot("37a-needs-you-other-project-chat")
         back.tap()
-        try until(element("screenTitle"), "label BEGINSWITH 'Inbox'", "an inbox from the back arrow")
-        try until(element("screenTitle"), "label CONTAINS 'blimp-demo'", "blimp-demo's inbox from the back arrow")
+        try until(element("projectTitle"), "label == 'blimp-demo'", "blimp-demo from the back arrow")
+        try until(element("channelTitle"), "label == '#general'", "#general from the back arrow")
         shot("37b-needs-you-back-in-its-project")
     }
 
     // MARK: - New session
 
-    /// The drawer's New session button, from a chat: the drawer closes and the project's inbox shows with its box ready to
-    /// type into (the keyboard up). Nothing starts until Send, so the job's count of sessions started holds. (By name
-    /// after Needs you.)
+    /// The drawer lists channels and New channel; typing "@" in ChannelView's box opens the mention strip with Claude
+    /// and starts nothing until Send.
     func testNewSessionFromTheDrawer() throws {
         try launchPaired()
-        try openSession("demo-chat", in: "blimp-demo")
-        try wait(message("message.user", "Add a dark mode toggle to settings"), "demo-chat's chat")
+        try pickProject("blimp-demo")
         let started = hostFile("claude.args")
         try openDrawer()
-        let new = element("drawerNewSession")
-        try wait(new, "New session in the drawer")
+        try wait(element("channel-general"), "#general in the drawer")
+        try wait(element("drawerNewChannel"), "New channel in the drawer")
         shot("36a-drawer-new-session")
-        new.tap()
-        try until(element("drawerStrip"), "exists == false", "the drawer to close on New session")
-        try until(element("screenTitle"), "label BEGINSWITH 'Inbox'", "the inbox from New session")
-        try until(element("messageField"), "hasKeyboardFocus == true", "the inbox's box to take the keyboard")
+        try closeDrawer()
+        let input = element("messageField")
+        try type("@", into: input)
+        try wait(element("mentionStrip"), "the @ mention strip")
+        let claude = element("mentionItem-m:claude")
+        try wait(claude, "Claude in the @ mention strip")
+        if !claude.isHittable {
+            try scrollTo(claude, in: element("mentionStrip"), direction: .left, "Claude in the @ mention strip")
+        }
         shot("36b-new-session-box")
-        if hostFile("claude.args") != started { throw failed("nothing started by New session") }
+        if hostFile("claude.args") != started { throw failed("nothing started without tapping Send") }
+        // Empty again, so no later test finds "@" in the channel box
+        try focus(input)
+        input.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
+        try until(app.buttons["sendButton"], "exists == false", "the box to be empty again")
     }
 
     // MARK: - The server browser
@@ -627,7 +674,7 @@ final class BlimpUITests: XCTestCase {
     // MARK: - The project strip
 
     /// From a chat in blimp-demo, api-server's icon in the drawer's strip: the drawer stays open with
-    /// api-server's sessions, and behind it is api-server's inbox. (By name after the server browser.)
+    /// api-server's channels, and behind it is api-server's #general channel. (By name after the server browser.)
     func testSwitchProjectFromTheStrip() throws {
         try launchPaired()
         try openSession("demo-chat", in: "blimp-demo")
@@ -638,11 +685,11 @@ final class BlimpUITests: XCTestCase {
         icon.tap()
         try until(element("drawerProject"), "label == 'api-server'", "the drawer to show api-server")
         if !element("drawerStrip").exists { throw failed("the drawer to stay open on a project") }
-        if element("session-demo-chat").exists { throw failed("blimp-demo's sessions to leave the drawer") }
         shot("39-strip")
         try closeDrawer()
-        try until(element("screenTitle"), "label BEGINSWITH 'Inbox'", "an inbox behind the drawer, not the chat")
-        try until(element("screenTitle"), "label CONTAINS 'api-server'", "api-server's inbox")
+        try until(element("projectTitle"), "label == 'api-server'", "api-server behind the drawer, not the chat")
+        try until(element("channelTitle"), "label == '#general'", "#general behind the drawer")
+        try wait(element("threadsButton"), "Threads button on api-server's channel view")
     }
 
     /// + at the foot of the drawer's column: the folder browser opens at home, and goes through to the job's work
@@ -899,16 +946,17 @@ final class BlimpUITests: XCTestCase {
 
     // MARK: - Helpers
 
-    /// Picks a project from the drawer's strip; its inbox shows behind the drawer, which stays open with its
-    /// sessions, and is closed after.
+    /// Picks a project from the drawer's strip; its #general channel shows behind the drawer, which stays open,
+    /// and is closed after.
     private func pickProject(_ name: String) throws {
         try openDrawer()
         let icon = element("strip-" + name)
         try wait(icon, "\(name) in the project strip")
         icon.tap()
-        try until(element("drawerProject"), "label == '\(name)'", "the drawer to show \(name)'s sessions")
+        try until(element("drawerProject"), "label == '\(name)'", "the drawer to show \(name)")
         try closeDrawer()
-        try until(element("screenTitle"), "label CONTAINS '\(name)'", "the title to show \(name)")
+        try until(element("projectTitle"), "label == '\(name)'", "the title to show \(name)")
+        try until(element("channelTitle"), "label == '#general'", "the channel title to show #general")
     }
 
     private func openDrawer() throws {
@@ -953,12 +1001,28 @@ final class BlimpUITests: XCTestCase {
         }
     }
 
-    /// Scrolls the inbox up until `e` (a row below the screen) is there and can be tapped. The list is lazy, as the
-    /// folder browser's is (browse): a slow drag that holds before lifting doesn't fling past it.
-    private func scrollTo(_ e: XCUIElement, _ what: String) throws {
+    private enum ScrollDirection { case down, up, left }
+
+    /// Scrolls `container` (or the screen) until `e` is there and can be tapped. A slow drag that holds before
+    /// lifting doesn't fling past rows in lazy lists.
+    private func scrollTo(_ e: XCUIElement, in container: XCUIElement? = nil, direction: ScrollDirection = .down, _ what: String) throws {
         if !(e.waitForExistence(timeout: 5) && e.isHittable) {
-            let from = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
-            let to = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            let target: XCUIElement = container ?? app!
+            let fromVec: CGVector
+            let toVec: CGVector
+            switch direction {
+            case .down:
+                fromVec = CGVector(dx: 0.5, dy: 0.75)
+                toVec = CGVector(dx: 0.5, dy: 0.35)
+            case .up:
+                fromVec = CGVector(dx: 0.5, dy: 0.35)
+                toVec = CGVector(dx: 0.5, dy: 0.75)
+            case .left:
+                fromVec = CGVector(dx: 0.85, dy: 0.5)
+                toVec = CGVector(dx: 0.15, dy: 0.5)
+            }
+            let from = target.coordinate(withNormalizedOffset: fromVec)
+            let to = target.coordinate(withNormalizedOffset: toVec)
             for _ in 0..<10 where !(e.exists && e.isHittable) {
                 from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
             }
@@ -966,20 +1030,16 @@ final class BlimpUITests: XCTestCase {
         try until(e, "isHittable == true", what, timeout: 10)
     }
 
-    /// Unfolds Earlier in the open drawer (folded at first, and kept as it was left).
-    private func showEarlier() throws {
-        let earlier = element("drawerEarlier")
-        try wait(earlier, "Earlier in the drawer")
-        if earlier.label.contains("folded") { earlier.tap() }
-        try until(earlier, "label CONTAINS 'open'", "Earlier to unfold")
-    }
-
-    /// Opens a session from the drawer of its project.
+    /// Opens a session from Active Threads of its project.
     private func openSession(_ name: String, in project: String) throws {
         try pickProject(project)
-        try openDrawer()
-        let row = element("session-" + name)
-        try wait(row, "the \(name) row in the drawer")
+        let threads = element("threadsButton")
+        try wait(threads, "Threads button in #general")
+        threads.tap()
+        let sheet = element("activeThreadsSheet")
+        try wait(sheet, "Active Threads sheet")
+        let row = element("activeThreadRow-" + name)
+        try scrollTo(row, in: sheet, direction: .down, "the \(name) row in Active Threads")
         row.tap()
     }
 
@@ -1043,9 +1103,9 @@ final class BlimpUITests: XCTestCase {
         try wait(home, "Home after Face ID")
     }
 
-    /// Rows of sessions the app started in blimp-demo (named blimp-demo-<time>), in the open drawer.
+    /// Cards of sessions the app started in blimp-demo (named blimp-demo-<time>), in #general.
     private func newRows() -> [XCUIElement] {
-        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'session-blimp-demo-'")).allElementsBoundByIndex
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'threadCard-live:blimp-demo-'")).allElementsBoundByIndex
     }
 
     /// The question's own End.

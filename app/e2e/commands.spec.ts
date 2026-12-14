@@ -23,17 +23,17 @@ test("⇧⌘] and ⇧⌘[ move through the project tabs and wrap around", async 
   const layout = { tabs: [tab(null), tab(a), tab(b)], active: 1, show: { files: true, term: true, sessions: true, browsers: true } };
   const { base, token } = e2e();
   await page.goto(`/?${new URLSearchParams({ blimpd: base, token, layout: JSON.stringify(layout) })}`);
-  await expect(projectTab(page, "cmd-tabs-a")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "cmd-tabs-a")).toHaveAttribute("aria-current", "page");
 
   await page.keyboard.press("Meta+Shift+BracketRight");
-  await expect(projectTab(page, "cmd-tabs-b")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "cmd-tabs-b")).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("Meta+Shift+BracketRight");
-  await expect(projectTab(page, "Home")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "Home")).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("Meta+Shift+BracketLeft");
-  await expect(projectTab(page, "cmd-tabs-b")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "cmd-tabs-b")).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("Meta+Shift+BracketLeft");
-  await expect(projectTab(page, "cmd-tabs-a")).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator(".ptab")).toHaveCount(3);
+  await expect(projectTab(page, "cmd-tabs-a")).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".ws-rail .ws-tile")).toHaveCount(3);
 });
 
 test("⌘+, ⌘- and ⌘0 change the terminal and editor text size settings", async ({ page }) => {

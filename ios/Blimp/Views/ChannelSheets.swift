@@ -41,7 +41,7 @@ struct ActiveThreadsSheet: View {
         NavigationStack {
             TimelineView(.everyMinute) { context in
                 let nowMs = context.date.timeIntervalSince1970 * 1000
-                Group {
+                VStack(spacing: 0) {
                     if groups.total == 0 {
                         ContentUnavailableView {
                             Label("No Active Threads", systemImage: "text.bubble")
@@ -78,6 +78,8 @@ struct ActiveThreadsSheet: View {
                         .listStyle(.insetGrouped)
                     }
                 }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("activeThreadsSheet")
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if hasMultipleChannels {
@@ -105,7 +107,6 @@ struct ActiveThreadsSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-        .accessibilityIdentifier("activeThreadsSheet")
     }
 
     private func channelName(for id: String) -> String {

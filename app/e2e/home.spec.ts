@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { e2e, fixtureDir, frontTerm, killSession, openApp, openSessionTab, projectTab, sessionRow, startSession, zmxEnv } from "./helpers";
+import { deskRow, e2e, fixtureDir, frontTerm, killSession, openApp, openSessionTab, projectTab, startSession, zmxEnv } from "./helpers";
 
 const made: string[] = [];
 const named = (s: string) => {
@@ -74,8 +74,8 @@ test("a waiting session is under Needs you with its folder and command; Allow an
 
   // a click on the row, not on a button
   await row.locator(".home-words").click();
-  await expect(projectTab(page, "homeperm")).toHaveAttribute("aria-selected", "true");
-  await expect(sessionRow(page, name)).toHaveClass(/selected/);
+  await expect(projectTab(page, "homeperm")).toHaveAttribute("aria-current", "page");
+  await expect(deskRow(page, name)).toHaveClass(/\bactive\b/);
   await expect(frontTerm(page).locator(".xterm")).toBeVisible();
   killSession(name);
 });
@@ -154,7 +154,7 @@ test("the bottom bar's waiting count goes to Home", async ({ page }) => {
   await expect(count).toBeVisible({ timeout: 5000 });
   await expect(count).toHaveAttribute("title", /Go to Home$/);
   await count.click();
-  await expect(projectTab(page, "Home")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "Home")).toHaveAttribute("aria-current", "page");
   await expect(homeRow(page, name)).toBeVisible();
   killSession(name);
 });
@@ -191,7 +191,7 @@ test("Home shows a row under each heading", async ({ page }) => {
   await expect(risky.getByRole("button", { name: "Cancel: Fix login redirect" })).toBeFocused();
   // a click in the answers that misses a button (a double click's second on "Allow this?") stays on Home
   await risky.locator(".home-confirm").click();
-  await expect(projectTab(page, "Home")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "Home")).toHaveAttribute("aria-current", "page");
   await expect(risky).toContainText("Allow this?");
   await risky.getByRole("button", { name: "Cancel: Fix login redirect" }).click();
   await expect(risky.getByRole("button", { name: "Allow: Fix login redirect" })).toBeVisible();

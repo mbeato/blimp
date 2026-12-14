@@ -10,7 +10,11 @@ import { e2e, fixtureDir, killSession, notifications, openApp, sessionRow, start
 const name = `blimpe2e-jobs-${process.pid}`;
 const other = `blimpe2e-jobs2-${process.pid}`;
 
-test.afterAll(() => (killSession(name), killSession(other)));
+test.afterEach(async ({ context }) => {
+  for (const p of context.pages()) await p.close().catch(() => {});
+  killSession(name);
+  killSession(other);
+});
 
 // Transcript lines as Claude Code writes them (test/fixtures/activity-lines.json has real ones).
 const at = (ms = 0) => new Date(Date.now() + ms).toISOString();
@@ -36,9 +40,9 @@ const finished = (task: string, output: string) => ({
 });
 
 // A session that blimpd takes for Claude, with a transcript where it started a background build.
-function fakeClaude(name: string, folder: string) {
+function fakeClaude(name: string) {
   const claude = process.env.BLIMP_E2E_CLAUDE!;
-  const dir = fixtureDir(folder);
+  const dir = e2e().fixtures;
   startSession(name, dir);
   const pid = execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8" }).match(new RegExp(`name=${name}\\tpid=(\\d+)`))![1];
   const sid = crypto.randomUUID();
@@ -55,7 +59,7 @@ function fakeClaude(name: string, folder: string) {
 }
 
 test("a background job shows on its row and in its popover, and notifies when it finishes", async ({ page }) => {
-  const { dir, transcript, output } = fakeClaude(name, "jobs");
+  const { dir, transcript, output } = fakeClaude(name);
 
   // On screen in a focused window: a wait wouldn't notify, a finished job still does.
   await openApp(page, { dir, session: name });
@@ -84,7 +88,7 @@ test("a background job shows on its row and in its popover, and notifies when it
 });
 
 test("the jobs popover goes for good when its jobs do, and \"1 job\" stays clear of the trash button", async ({ page }) => {
-  const { dir, transcript, output } = fakeClaude(other, "jobs2");
+  const { dir, transcript, output } = fakeClaude(other);
   await openApp(page, { dir, session: other });
   await page.bringToFront();
   const row = sessionRow(page, other);

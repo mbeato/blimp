@@ -3,17 +3,19 @@
 // enough for the list, its names and its states.
 
 import { expect, test, type Page } from "@playwright/test";
-import { fixtureDir, killSession, openApp, openSessionTab, startSession } from "./helpers";
+import { fixtureDir, frontTab, homeTile, killSession, openApp, openSessionTab, startSession, wsTile } from "./helpers";
 
 const session = `blimpe2e-servers-${process.pid}`;
 test.beforeAll(() => startSession(session, fixtureDir("servers")));
 test.afterAll(() => killSession(session));
 
-const switcher = (page: Page) => page.getByRole("button", { name: "Servers", exact: true });
-const homeServer = (page: Page) => page.locator(".ptab.home .ptab-home-server");
+const switcher = (page: Page) => frontTab(page).getByRole("button", { name: "Servers", exact: true });
+const homeServer = (page: Page) => frontTab(page).locator(".ch-home-server .ch-head-title");
 // Home's server and its state (the dot's shape) as one string, e.g. "localhost, connected".
 const shown = (page: Page) =>
-  page.locator(".ptab.home").evaluate((t) => `${t.querySelector(".ptab-home-server")!.textContent}, ${t.querySelector(".srv-dot")!.className.replace(/.*srv-/, "")}`);
+  frontTab(page)
+    .locator(".ch-home-head")
+    .evaluate((h) => `${h.querySelector(".ch-home-server .ch-head-title")!.textContent}, ${h.querySelector(".ch-home-server .srv-dot")!.className.replace(/.*srv-/, "")}`);
 const saved = (page: Page) => page.evaluate(() => JSON.parse(localStorage.getItem("blimp.servers") ?? "null"));
 
 // The saved list before the app loads; kept over a reload once the app has saved its own.
@@ -23,13 +25,15 @@ const seed = (page: Page, list: object[]) =>
 test("the Home tab shows its server; its chevron's menu lists it with its sessions, and Add server refuses one already saved", async ({ page }) => {
   const dir = fixtureDir("servers");
   await openSessionTab(page, dir);
+  const ws = wsTile(page, "servers");
+  await homeTile(page).click();
   await expect.poll(() => shown(page)).toBe("localhost, connected");
-  const home = page.locator(".ptabs").getByRole("tab", { name: "Home", exact: true });
+  const home = homeTile(page);
 
-  // The chevron opens the list and leaves the project tab in front.
+  // The chevron opens the list and leaves Home in front.
   await switcher(page).click();
   await expect(switcher(page)).toHaveAttribute("aria-expanded", "true");
-  await expect(home).toHaveAttribute("aria-selected", "false");
+  await expect(home).toHaveAttribute("aria-current", "page");
   const menu = page.getByRole("menu", { name: "Servers" });
   const row = menu.getByRole("menuitem", { name: /localhost/ });
   await expect(row).toHaveAttribute("aria-current", "true");
@@ -38,13 +42,14 @@ test("the Home tab shows its server; its chevron's menu lists it with its sessio
   await expect(menu).toHaveCount(0);
   await expect(switcher(page)).toBeFocused();
 
-  // A click outside closes it too, and doesn't go to the tab under it.
+  // A click outside closes it too, and doesn't switch to the tile under it.
   await switcher(page).click();
-  const box = (await home.boundingBox())!;
+  const box = (await ws.boundingBox())!;
   await page.mouse.click(box.x + 4, box.y + 4);
   await expect(menu).toHaveCount(0);
   await expect(switcher(page)).toBeFocused();
-  await expect(home).toHaveAttribute("aria-selected", "false");
+  await expect(home).toHaveAttribute("aria-current", "page");
+  await expect(ws).not.toHaveAttribute("aria-current", "page");
 
   await switcher(page).click();
   await menu.getByRole("menuitem", { name: "Add server…" }).click();
@@ -74,8 +79,9 @@ test("Manage servers: a new name shows on Home and on the tabs, the address stay
   await seed(page, [{ host: "localhost" }, { host: "other" }]);
   const dir = fixtureDir("servers");
   await openSessionTab(page, dir);
-  await expect(page.locator(".ptab.active .ptab-server")).toHaveText("localhost");
+  await expect(frontTab(page).locator(".ch-server-pill")).toHaveText("localhost");
 
+  await homeTile(page).click();
   await switcher(page).click();
   await expect(page.getByRole("menu", { name: "Servers" }).getByRole("menuitem")).toHaveCount(4);
   await page.getByRole("menuitem", { name: "Manage servers…" }).click();
@@ -84,7 +90,7 @@ test("Manage servers: a new name shows on Home and on the tabs, the address stay
   await first.getByLabel("Name").fill("Lab");
   await first.getByLabel("Name").press("Enter");
   await expect.poll(() => shown(page)).toBe("Lab, connected");
-  await expect(page.locator(".ptab.active .ptab-server")).toHaveText("Lab");
+  await expect(wsTile(page, "servers")).toHaveAccessibleName(/on Lab/);
   await expect(first.locator(".srv-address")).toHaveText("localhost");
   await expect(first.locator(".srv-state")).toContainText(/^connected · blimpd \S+ · \d+ sessions?$/);
 
@@ -98,8 +104,8 @@ test("Manage servers: a new name shows on Home and on the tabs, the address stay
   await expect(dialog.locator(".srv-block")).toHaveCount(1);
   expect(await saved(page)).toEqual([{ host: "localhost", name: "Lab" }]);
   await page.keyboard.press("Escape");
-  // One server left: the project tabs no longer name it, but Home does.
-  await expect(page.locator(".ptab-server")).toHaveCount(0);
+  // One server left: the workspace tabs no longer name it, but Home does.
+  await expect(page.locator(".ch-server-pill")).toHaveCount(0);
   await expect(homeServer(page)).toHaveText("Lab");
 
   await page.reload();
@@ -138,6 +144,6 @@ test("with several servers saved, ⌘K says which server each session is on", as
   await openSessionTab(page, dir);
   await page.keyboard.press("Meta+k");
   const palette = page.locator(".dialog.palette");
-  await expect(palette.locator(".list-side", { hasText: "Lab · ~/servers" }).first()).toBeVisible();
-  await expect(palette.locator(".list-side", { hasText: "other · ~/servers" }).first()).toBeVisible();
+  await expect(palette.locator(".list-side", { hasText: "#general · servers · Lab" }).first()).toBeVisible();
+  await expect(palette.locator(".list-side", { hasText: "#general · servers · other" }).first()).toBeVisible();
 });

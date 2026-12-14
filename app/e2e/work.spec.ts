@@ -2,7 +2,7 @@
 // requests, and ⌘K shows the branch beside the folder. Two sessions on one branch show no warning.
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { e2e, fixtureDir, killSession, openApp, sessionRow, startSession, zmxEnv } from "./helpers";
@@ -10,7 +10,13 @@ import { e2e, fixtureDir, killSession, openApp, sessionRow, startSession, zmxEnv
 const a = `blimpe2e-worka-${process.pid}`;
 const b = `blimpe2e-workb-${process.pid}`;
 
-test.afterAll(() => (killSession(a), killSession(b)));
+test.afterEach(async ({ context }) => {
+  for (const p of context.pages()) await p.close().catch(() => {});
+  killSession(a);
+  killSession(b);
+  rmSync(join(e2e().fixtures, "work"), { recursive: true, force: true });
+  rmSync(join(dirname(process.env.BLIMP_E2E_CLAUDE!), "bin", "gh"), { force: true });
+});
 
 test("two sessions on one branch that edited the same file show their branch and no warning; the PR opens from the menu", async ({ page }) => {
   const claude = process.env.BLIMP_E2E_CLAUDE!;
@@ -20,11 +26,12 @@ test("two sessions on one branch that edited the same file show their branch and
     `#!/bin/sh\nprintf '[{"number":42,"title":"Make %s work","state":"OPEN","url":"https://github.com/o/r/pull/42"},{"number":41,"title":"Try it","state":"CLOSED","url":"https://github.com/o/r/pull/41"},{"number":40,"title":"Start it","state":"MERGED","url":"https://github.com/o/r/pull/40"}]\\n' "$4"\n`,
     { mode: 0o755 },
   );
-  const dir = fixtureDir("work");
-  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdio: "ignore" });
+  const dir = e2e().fixtures;
+  const repo = fixtureDir("work");
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
   git("init", "-q", "-b", "feat");
-  writeFileSync(join(dir, "a.ts"), "a");
-  git("add", ".");
+  writeFileSync(join(repo, "a.ts"), "a");
+  git("add", "a.ts");
   git("commit", "-q", "-m", "a");
 
   startSession(a, dir);
@@ -39,7 +46,7 @@ test("two sessions on one branch that edited the same file show their branch and
     const at = new Date().toISOString();
     const lines = [
       { type: "custom-title", customTitle: title },
-      { type: "assistant", timestamp: at, cwd: dir, message: { content: [{ type: "tool_use", id: `t-${name}`, name: "Edit", input: { file_path: join(dir, "a.ts") } }] } },
+      { type: "assistant", timestamp: at, cwd: repo, message: { content: [{ type: "tool_use", id: `t-${name}`, name: "Edit", input: { file_path: join(repo, "a.ts") } }] } },
     ];
     writeFileSync(join(claude, "projects", "work", `${sid}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
   }
@@ -77,7 +84,7 @@ test("two sessions on one branch that edited the same file show their branch and
   // ⌘K: the branch beside the folder.
   await page.keyboard.press("Meta+k");
   const option = page.getByRole("option").filter({ hasText: "Fix the parser" });
-  await expect(option.locator(".list-side")).toHaveText("~/work · feat");
+  await expect(option.locator(".list-side")).toHaveText("#general · home · feat");
   await page.keyboard.press("Escape");
 
   // Right-clicked low in the window, the menu with every item (a PR each: 9 here) still fits inside it.

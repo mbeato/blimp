@@ -127,7 +127,7 @@ test("a file dropped on a terminal goes to ~/.blimp/uploads under a plain name, 
   expect(readFileSync(want, "utf8")).toBe("png!");
   // Typed in as a paste; Enter so cat prints it back.
   await page.keyboard.press("Enter");
-  await expect.poll(() => screenText(term)).toContain(want);
+  await expect.poll(() => screenText(term).then((t) => t.replace(/\n/g, ""))).toContain(want);
 });
 
 test("a screenshot pasted on a terminal goes to ~/.blimp/uploads, and its path is typed in", async ({ page }) => {
@@ -145,5 +145,5 @@ test("a screenshot pasted on a terminal goes to ~/.blimp/uploads, and its path i
   const name = readdirSync(uploads).find((n) => /^Screenshot-.*\.png$/.test(n))!;
   expect(readFileSync(join(uploads, name), "utf8")).toBe("png!");
   await page.keyboard.press("Enter");
-  await expect.poll(() => screenText(term)).toContain(join(uploads, name));
+  await expect.poll(() => screenText(term).then((t) => t.replace(/\n/g, ""))).toContain(join(uploads, name));
 });
