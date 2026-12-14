@@ -38,7 +38,7 @@ export const COMMANDS: Command[] = [
   { id: "toggle-view", title: "Show Chat or Terminal", menu: "View", key: { key: "j", shift: true } },
   { id: "back-to-channel", title: "Back to Channel", menu: "View", key: { key: "[", code: "BracketLeft" } },
   { id: "toggle-sessions", title: "Sessions", menu: "View", key: { key: "b", alt: true, code: "KeyB" } },
-  { id: "toggle-browsers", title: "Browser Tabs", menu: "View" },
+  { id: "toggle-browsers", title: "Browser", menu: "View", key: { key: "b", shift: true, code: "KeyB" } },
   { id: "palette", title: "Jump to Session…", menu: "View", key: { key: "k" }, pageOnly: true },
   { id: "text-bigger", title: "Bigger Text", menu: "View", key: { key: "+", code: "Equal", chars: ["=", "+"], anyShift: true } },
   { id: "text-smaller", title: "Smaller Text", menu: "View", key: { key: "-", code: "Minus", chars: ["-"] } },

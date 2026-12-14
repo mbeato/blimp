@@ -143,7 +143,7 @@ export function WorkspaceCenter(props: {
   loadingConvs: boolean;
   onRefreshConvs: () => void;
   onSelectChannel: (channelId: string) => void;
-  onOpenThread: (ref: ThreadRef, channelId?: string) => void;
+  onOpenThread: (ref: ThreadRef, channelId?: string, opts?: { preserveBrowserMode?: boolean }) => void;
   onBackToChannel: () => void;
   onOpenPath: (path: string, line?: number, col?: number) => void;
   onOpenPort: (p: Pick<Port, "port" | "host">) => void;
@@ -378,6 +378,7 @@ export function WorkspaceCenter(props: {
           harness: archived.harness ?? lastHarnessesRef.current.get(activeLiveName) ?? "claude",
         },
         convChannelId(archived, link.channels, dir),
+        { preserveBrowserMode: true },
       );
     } else {
       props.onBackToChannel();

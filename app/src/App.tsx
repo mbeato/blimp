@@ -1,5 +1,6 @@
-import { lazy, Suspense, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { AddServerDialog } from "./components/AddServerDialog";
+import { BrowserWorkspace, type PageOpener } from "./components/BrowserWorkspace";
 import { ChannelSidebar } from "./components/ChannelSidebar";
 import { HomeView } from "./components/HomeView";
 import { ManageServersDialog } from "./components/ManageServersDialog";
@@ -11,7 +12,7 @@ import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { StatusBar } from "./components/StatusBar";
 import { TransferList } from "./components/TransferList";
 import { UpdateBars } from "./components/UpdateBars";
-import { Workbench, type FileDrop, type Opener, type PageOpener } from "./components/Workbench";
+import { Workbench, type FileDrop, type Opener } from "./components/Workbench";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { WorkspaceRail } from "./components/WorkspaceRail";
 import type { Conversation, Harness, Session } from "./lib/api";
@@ -69,6 +70,7 @@ import {
   releaseSession,
   selectChannel,
   selectWorkspaceAt,
+  setBrowserMode,
   setPageOrder,
   stepTab,
   tabKey,
@@ -89,7 +91,7 @@ type DialogKind = "palette" | "open" | "add" | "manage" | "settings" | "shortcut
 
 /** Sessions on screen in the front tab for seen-tracking and notification suppression. */
 export function viewingForFrontTab(front: Tab | null, sessions?: Session[] | null): string[] {
-  if (!front) return [];
+  if (!front || front.browserMode) return [];
   if (front.dir === null) {
     return front.activeThread?.kind === "live" ? [`${front.server}/${front.activeThread.name}`] : [];
   }
@@ -101,7 +103,7 @@ export function viewingForFrontTab(front: Tab | null, sessions?: Session[] | nul
 
 /** Channel keys (`<server>/<dir>#<channelId>`) currently viewed in the front tab without an open thread. */
 export function viewingChannelsForFrontTab(front: Tab | null): string[] {
-  if (!front || !front.dir || front.activeThread) return [];
+  if (!front || !front.dir || front.activeThread || front.browserMode) return [];
   const dir = normalizeDir(front.dir) || front.dir;
   const channelId = front.channelId ?? GENERAL_CHANNEL_ID;
   return [`${front.server}/${dir}#${channelId}`];
@@ -192,6 +194,7 @@ export function App() {
   const pageOpeners = useRef(new Map<string, { current: PageOpener }>()).current;
   // Per tab: what its own commands do (Quick Open, Save, Close Tab), run while it's in front.
   const wbCommands = useRef(new Map<string, { current: Record<string, Action> }>()).current;
+  const browserCommands = useRef(new Map<string, { current: Record<string, Action> }>()).current;
   // UpdateBars' Check for Updates….
   const checkUpdates = useRef(() => {});
   const refFor = <T,>(m: Map<string, { current: T }>, k: string, init: T) => {
@@ -848,10 +851,9 @@ export function App() {
   const toggle = (k: keyof Show) => setLayout((l) => {
     if (!l) return l;
     const show = { ...l.show, [k]: !l.show[k] };
-    // Keep a work surface visible. Browser tabs live in the editor pane.
+    // Keep a work surface visible.
     if (k === "editor" && !show.editor) show.term = true;
     if (k === "term" && !show.term) show.editor = true;
-    if (k === "browsers" && !show.editor) show.editor = show.browsers = true;
     return { ...l, show };
   });
 
@@ -1035,6 +1037,18 @@ export function App() {
   }, []);
   const frontActions = link && root ? refFor(actions, wbKey(link, root), noActions) : null;
   const frontPages = !!root && !!link?.browserTabs.some((b) => b.folder === root);
+  const setTabBrowserMode = (key: string, open: boolean) =>
+    setLayout((l) => {
+      if (!l) return l;
+      const idx = l.tabs.findIndex((y) => tabKey(y) === key);
+      return idx > 0 ? setBrowserMode(l, idx, open) : l;
+    });
+  const toggleFrontBrowser = () => {
+    if (!front || front.dir === null || !frontKey) return;
+    if (front.browserMode) setLayout((l) => l && setBrowserMode(l, l.active, false));
+    else if (frontPages) setLayout((l) => l && setBrowserMode(l, l.active, true));
+    else newBrowserTab();
+  };
 
   // What each command does in this window now, whether it's on, and (for the panels) whether it's
   // checked. A command missing here isn't offered in this window.
@@ -1075,8 +1089,20 @@ export function App() {
       "check-updates": canUpdate() ? { run: () => checkUpdates.current() } : undefined,
       // No server saved: nothing to jump to, and the Add server form has no room for it.
       palette: { run: () => setDialog((d) => (d === "palette" ? null : "palette")), enabled: !!servers?.length },
-      "new-claude": { run: () => frontActions?.current.newClaude(), enabled: !!frontActions },
-      "new-shell": { run: () => frontActions?.current.startKind("shell"), enabled: !!frontActions },
+      "new-claude": {
+        run: () => {
+          setLayout((l) => (l ? setBrowserMode(l, l.active, false) : l));
+          frontActions?.current.newClaude();
+        },
+        enabled: !!frontActions,
+      },
+      "new-shell": {
+        run: () => {
+          setLayout((l) => (l ? setBrowserMode(l, l.active, false) : l));
+          frontActions?.current.startKind("shell");
+        },
+        enabled: !!frontActions,
+      },
       "new-browser-tab": { run: () => newBrowserTab(), enabled: !!frontKey },
       "new-window": { run: () => newWindow() },
       "open-folder": { run: () => setDialog("open"), enabled: connected.length > 0, off: () => setNotice("No server is connected yet.") },
@@ -1085,10 +1111,10 @@ export function App() {
       "toggle-editor": { run: () => toggle("editor"), checked: show?.editor },
       "toggle-terminal": { run: () => toggle("term"), checked: show?.term },
       // On only for a focused split whose session can be shown as chat.
-      "toggle-view": { run: () => frontActions?.current.toggleView(), enabled: !!frontActions?.current.canToggleView() },
-      "back-to-channel": { run: () => setLayout((l) => l && backToChannel(l, l.active)), enabled: !!front?.activeThread },
+      "toggle-view": { run: () => frontActions?.current.toggleView(), enabled: !front?.browserMode && !!frontActions?.current.canToggleView() },
+      "back-to-channel": { run: () => setLayout((l) => l && backToChannel(l, l.active)), enabled: !front?.browserMode && !!front?.activeThread },
       "toggle-sessions": { run: () => toggle("sessions"), checked: show?.sessions },
-      "toggle-browsers": { run: () => toggle("browsers"), enabled: frontPages, checked: show?.editor && show.browsers },
+      "toggle-browsers": { run: () => toggleFrontBrowser(), enabled: !!frontKey, checked: !!front?.browserMode },
       "text-bigger": { run: () => void changeSettings(textSize(getSettings(), 1)) },
       "text-smaller": { run: () => void changeSettings(textSize(getSettings(), -1)) },
       "text-reset": { run: () => void changeSettings(textSize(getSettings(), 0)) },
@@ -1111,7 +1137,24 @@ export function App() {
       report: { run: () => openWebLink(`${REPO}/issues/new`) },
       // close-window: Rust closes the window (the menu); not in a browser.
     };
-    return all[id] ?? (frontKey ? wbCommands.get(frontKey)?.current[id] : undefined);
+    if (id in all) return all[id];
+    if (!frontKey) return undefined;
+    if (front?.browserMode) {
+      if (id === "close-tab") return browserCommands.get(frontKey)?.current["close-tab"];
+      if (id === "save") return { run: () => {}, enabled: false };
+      if (id === "quick-open") {
+        const qo = wbCommands.get(frontKey)?.current["quick-open"];
+        if (!qo) return undefined;
+        return {
+          ...qo,
+          run: (from) => {
+            setLayout((l) => (l ? setBrowserMode(l, l.active, false) : l));
+            requestAnimationFrame(() => qo.run(from));
+          },
+        };
+      }
+    }
+    return wbCommands.get(frontKey)?.current[id];
   };
 
   // The Mac menu bar (lib/menu.ts). This window describes it while it has focus: about 100 ms
@@ -1244,7 +1287,7 @@ export function App() {
       const targetTab = layout.tabs[bestIdx];
       const srv = links.get(targetTab.server);
       if (srv && targetTab.dir) {
-        setLayout((l) => l && selectWorkspaceAt(l, bestIdx));
+        setLayout((l) => (l ? setBrowserMode(selectWorkspaceAt(l, bestIdx), bestIdx, false) : l));
         openers.get(wbKey(srv, targetTab.dir))?.current(p, line, col);
         return;
       }
@@ -1256,6 +1299,7 @@ export function App() {
     setLayout((l) => {
       if (!l) return l;
       if (i === 0 && l.active === 0 && l.tabs[0]?.activeThread) return backToChannel(l, 0);
+      if (i === l.active && l.tabs[i]?.browserMode) return setBrowserMode(l, i, false);
       return selectWorkspaceAt(l, i);
     });
   const close = (i: number) => setLayout((l) => l && closeTab(l, i));
@@ -1369,8 +1413,12 @@ export function App() {
           const wsConvs = convsByWorkspace[pk] ?? [];
           const wsLoadingConvs = !!loadingConvsByWorkspace[pk];
           const activeChannelId = t.channelId ?? GENERAL_CHANNEL_ID;
-          const tabHasPages = l.browserTabs.some((b) => b.folder === r);
-          const tabGlobe = !tabHasPages ? "New browser tab (⌘T)" : show.editor && show.browsers ? "Hide browser tabs" : "Show browser tabs";
+          const browserMode = !!t.browserMode;
+          const tabPageCount = l.browserTabs.filter((b) => b.folder === r).length;
+          const tabGlobe =
+            tabPageCount === 0
+              ? "New browser tab (⌘T)"
+              : `Open Browser — ${tabPageCount} ${tabPageCount === 1 ? "tab" : "tabs"} (⇧⌘B)`;
           const compactWorkbenchToggles = (
             <div className="layout-toggles">
               <LayoutToggle
@@ -1402,104 +1450,122 @@ export function App() {
               />
               <button
                 type="button"
-                className="icon-button small"
+                className={"icon-button small globe-btn" + (tabPageCount > 0 ? " has-pages" : "")}
                 title={tabGlobe}
                 aria-label={tabGlobe}
-                aria-pressed={tabHasPages ? show.editor && show.browsers : undefined}
-                onClick={() => (tabHasPages ? toggle("browsers") : pageOpeners.get(key)?.current())}
+                onClick={() => (tabPageCount > 0 ? setTabBrowserMode(tabKey(t), true) : pageOpeners.get(key)?.current())}
               >
                 <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden fill="none" stroke="currentColor">
                   <circle cx="8" cy="8" r="5.5" />
                   <path d="M2.5 8h11M8 2.5c-2 2-2 9 0 11M8 2.5c2 2 2 9 0 11" />
                 </svg>
+                {tabPageCount > 0 && (
+                  <span className="globe-badge" aria-hidden>
+                    {tabPageCount}
+                  </span>
+                )}
               </button>
             </div>
           );
 
           return (
-            <Workbench
-              key={key}
-              link={l}
-              root={r}
-              front={isFront}
-              showFiles={show.files}
-              showEditor={show.editor}
-              onShowEditor={() => setLayout((cur) => cur && { ...cur, show: { ...cur.show, editor: true } })}
-              showTerm={show.term}
-              showBrowsers={show.browsers}
-              pageOrder={t.pageOrder}
-              onPageOrder={(o) => setLayout((x) => x && setPageOrder(x, x.tabs.findIndex((y) => tabKey(y) === tabKey(t)), o))}
-              onShowBrowsers={() => setLayout((cur) => cur && { ...cur, show: { ...cur.show, editor: true, browsers: true } })}
-              opener={opener}
-              onDrop={refFor(fileDrops, key, () => {})}
-              pages={refFor(pageOpeners, key, () => {})}
-              commands={refFor(wbCommands, key, {})}
-              onCommands={() => menuSoon(false)}
-              pane={refFor(actions, key, noActions)}
-              onShowFiles={() => setLayout((cur) => cur && { ...cur, show: { ...cur.show, files: true } })}
-              onNotice={setNotice}
-              sidebar={
-                show.sessions ? (
-                  <ChannelSidebar
-                    mode="workspace"
+            <Fragment key={key}>
+              <Workbench
+                link={l}
+                root={r}
+                front={isFront && !browserMode}
+                showFiles={show.files}
+                showEditor={show.editor}
+                onShowEditor={() => setLayout((cur) => cur && { ...cur, show: { ...cur.show, editor: true } })}
+                showTerm={show.term}
+                opener={opener}
+                onDrop={refFor(fileDrops, key, () => {})}
+                commands={refFor(wbCommands, key, {})}
+                onCommands={() => menuSoon(false)}
+                pane={refFor(actions, key, noActions)}
+                onShowFiles={() => setLayout((cur) => cur && { ...cur, show: { ...cur.show, files: true } })}
+                onNotice={setNotice}
+                sidebar={
+                  show.sessions ? (
+                    <ChannelSidebar
+                      mode="workspace"
+                      link={l}
+                      dir={r}
+                      multiServer={linkList.length > 1}
+                      activeChannelId={activeChannelId}
+                      conversations={wsConvs}
+                      onSelectChannel={(channelId) =>
+                        setLayout((x) => {
+                          const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
+                          return x && idx >= 0 ? selectChannel(x, idx, channelId) : x;
+                        })
+                      }
+                      onNotice={setNotice}
+                    />
+                  ) : null
+                }
+                center={
+                  <WorkspaceCenter
                     link={l}
                     dir={r}
-                    multiServer={linkList.length > 1}
-                    activeChannelId={activeChannelId}
+                    channelId={activeChannelId}
+                    activeThread={t.activeThread}
+                    front={isFront && !browserMode}
+                    showDesk={show.desk}
                     conversations={wsConvs}
+                    loadingConvs={wsLoadingConvs}
+                    onRefreshConvs={() => refreshConvs(l, r)}
                     onSelectChannel={(channelId) =>
                       setLayout((x) => {
                         const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
                         return x && idx >= 0 ? selectChannel(x, idx, channelId) : x;
                       })
                     }
+                    onOpenThread={(ref, channelId, opts) => {
+                      if (ref.kind === "live") takeSession(`${t.server}/${ref.name}`);
+                      setLayout((x) => {
+                        const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
+                        return x && idx >= 0 ? openThread(x, idx, ref, channelId, opts) : x;
+                      });
+                    }}
+                    onBackToChannel={() =>
+                      setLayout((x) => {
+                        const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
+                        return x && idx >= 0 ? backToChannel(x, idx) : x;
+                      })
+                    }
+                    onOpenPath={(p, line, col) => opener.current(p, line, col)}
+                    onOpenPort={(p) => pageOpeners.get(key)?.current(p)}
+                    onOpenUrl={(u) => pageOpeners.get(key)?.current(u)}
+                    onModels={() => {
+                      setSettingsAt("models");
+                      setDialog("settings");
+                    }}
                     onNotice={setNotice}
+                    actions={refFor(actions, key, noActions)}
+                    workbenchControls={compactWorkbenchToggles}
                   />
-                ) : null
-              }
-              center={
-                <WorkspaceCenter
-                  link={l}
-                  dir={r}
-                  channelId={activeChannelId}
-                  activeThread={t.activeThread}
-                  front={isFront}
-                  showDesk={show.desk}
-                  conversations={wsConvs}
-                  loadingConvs={wsLoadingConvs}
-                  onRefreshConvs={() => refreshConvs(l, r)}
-                  onSelectChannel={(channelId) =>
-                    setLayout((x) => {
-                      const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
-                      return x && idx >= 0 ? selectChannel(x, idx, channelId) : x;
-                    })
-                  }
-                  onOpenThread={(ref, channelId) => {
-                    if (ref.kind === "live") takeSession(`${t.server}/${ref.name}`);
-                    setLayout((x) => {
-                      const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
-                      return x && idx >= 0 ? openThread(x, idx, ref, channelId) : x;
-                    });
-                  }}
-                  onBackToChannel={() =>
-                    setLayout((x) => {
-                      const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
-                      return x && idx >= 0 ? backToChannel(x, idx) : x;
-                    })
-                  }
-                  onOpenPath={(p, line, col) => opener.current(p, line, col)}
-                  onOpenPort={(p) => pageOpeners.get(key)?.current(p)}
-                  onOpenUrl={(u) => pageOpeners.get(key)?.current(u)}
-                  onModels={() => {
-                    setSettingsAt("models");
-                    setDialog("settings");
-                  }}
-                  onNotice={setNotice}
-                  actions={refFor(actions, key, noActions)}
-                  workbenchControls={compactWorkbenchToggles}
-                />
-              }
-            />
+                }
+              />
+              <BrowserWorkspace
+                link={l}
+                root={r}
+                workspaceName={workspaceDisplayName(r, l.home)}
+                front={isFront}
+                open={browserMode}
+                pageOrder={t.pageOrder}
+                onPageOrder={(o) =>
+                  setLayout((x) => x && setPageOrder(x, x.tabs.findIndex((y) => tabKey(y) === tabKey(t)), o))
+                }
+                onOpen={() => setTabBrowserMode(tabKey(t), true)}
+                onClose={() => setTabBrowserMode(tabKey(t), false)}
+                pages={refFor(pageOpeners, key, () => {})}
+                commands={refFor(browserCommands, key, {})}
+                onCommands={() => menuSoon(false)}
+                pane={refFor(actions, key, noActions)}
+                onNotice={setNotice}
+              />
+            </Fragment>
           );
         })}
         {/* Under every workbench: where the front tab is (its server, branch, sessions, jobs), then its server's limits and today's cost. */}

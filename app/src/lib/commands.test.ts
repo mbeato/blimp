@@ -65,6 +65,7 @@ test("the existing shortcuts keep their keys", () => {
     "toggle-terminal": "⌘J",
     "toggle-view": "⇧⌘J",
     "toggle-sessions": "⌥⌘B",
+    "toggle-browsers": "⇧⌘B",
     home: "⇧⌘H",
   };
   for (const [id, label] of Object.entries(want)) expect(keyLabel(COMMANDS.find((c) => c.id === id)!.key!)).toBe(label);
@@ -92,6 +93,8 @@ test("keys are matched as the old handlers did: e.key for letters, e.code where 
   // ⇧⌘J flips the split between chat and terminal; ⌘J stays the Terminal panel.
   expect(commandForKey(ev("J", { shift: true }))).toBe("toggle-view");
   expect(commandForKey(ev("j"))).toBe("toggle-terminal");
+  // ⇧⌘B toggles full-window Browser mode.
+  expect(commandForKey(ev("B", { shift: true, code: "KeyB" }))).toBe("toggle-browsers");
 });
 
 test("text size keys follow the character typed, as the Mac menu does, not the key's place", () => {

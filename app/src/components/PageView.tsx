@@ -31,7 +31,7 @@ export function PageView(props: {
   const [dialog, setDialog] = useState<ViewDialog | null>(null);
   const [answer, setAnswer] = useState("");
   const [state, setState] = useState<"connecting" | "open" | "lost">("connecting");
-  const [seen, setSeen] = useState(!document.hidden);
+  const [seen, setSeen] = useState(typeof document === "undefined" ? true : !document.hidden);
   useEffect(() => {
     const f = () => setSeen(!document.hidden);
     document.addEventListener("visibilitychange", f);
@@ -75,14 +75,12 @@ export function PageView(props: {
     [],
   );
 
-  // The page is laid out at the area's width and down to the window's bottom, at this screen's
-  // pixel ratio: the terminal below covers the page's bottom rather than resizing it.
+  // The page is laid out at the area's full width and height, at this screen's pixel ratio.
   const lastSize = useRef("");
   const measureSize = () => {
     const r = area.current?.getBoundingClientRect();
-    const bottom = area.current?.closest(".wb-right")?.getBoundingClientRect().bottom ?? r?.bottom ?? 0;
-    if (!r || !r.width || bottom <= r.top) return undefined;
-    return { width: Math.round(r.width), height: Math.round(bottom - r.top), scale: window.devicePixelRatio || 1 };
+    if (!r || !r.width || !r.height) return undefined;
+    return { width: Math.round(r.width), height: Math.round(r.height), scale: window.devicePixelRatio || 1 };
   };
   const sendSize = () => {
     const s = measureSize();
@@ -187,8 +185,6 @@ export function PageView(props: {
       frame = requestAnimationFrame(sendSize);
     });
     ro.observe(el);
-    const right = el.closest(".wb-right");
-    if (right) ro.observe(right);
     return () => (ro.disconnect(), cancelAnimationFrame(frame));
   }, []);
 

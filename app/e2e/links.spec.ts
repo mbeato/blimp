@@ -85,11 +85,11 @@ test("a right-click on a terminal link offers the server's browser, the system b
   await menu.getByRole("menuitem", { name: "Copy Link" }).click();
   await expect.poll(() => clip.read()).toBe(URL_TEXT);
 
-  // A tab of the server's Chrome, in this folder, in front.
+  // A tab of the server's Chrome, in this folder, in full-window Browser mode.
   await screen.hover({ position });
   await screen.click({ position, button: "right" });
   await menu.getByRole("menuitem", { name: "Open in Blimp Browser" }).click();
-  await expect(frontTab(page).locator(".viewer:not([hidden])").getByLabel("Address")).toHaveValue(URL_TEXT, { timeout: 20_000 });
+  await expect(page.locator(".browser-ws:not([hidden]) .viewer:not([hidden])").getByLabel("Address")).toHaveValue(URL_TEXT, { timeout: 20_000 });
   expect(await opened(page)).toEqual([URL_TEXT]);
 });
 

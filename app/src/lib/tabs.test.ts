@@ -15,6 +15,7 @@ import {
   removeOwned,
   selectChannel,
   selectWorkspaceAt,
+  setBrowserMode,
   setOwned,
   setPageOrder,
   stepTab,
@@ -68,16 +69,17 @@ describe("closeTab", () => {
 
 describe("encode and decode", () => {
   test("round trip", () => {
-    const l = { ...openTab(two(), "s1", "/h/b", "x"), show: { files: false, editor: false, term: true, sessions: false, browsers: true, desk: false } };
+    const l = { ...openTab(two(), "s1", "/h/b", "x"), show: { files: false, editor: false, term: true, sessions: false, desk: false } };
     expect(decodeLayout(encodeLayout(l))).toEqual(l);
   });
-  test("missing show.desk defaults to true for backward compatibility", () => {
+  test("missing show.desk defaults to true and legacy show.browsers is ignored", () => {
     const legacy = JSON.stringify({
       tabs: [{ server: "s1", dir: null, panes: [], focus: 0 }],
       active: 0,
-      show: { files: true, editor: true, term: true, sessions: true, browsers: true },
+      show: { files: true, editor: true, term: true, sessions: true, browsers: false },
     });
-    expect(decodeLayout(legacy)?.show.desk).toBe(true);
+    const decoded = decodeLayout(legacy);
+    expect(decoded?.show).toEqual({ files: true, editor: true, term: true, sessions: true, desk: true });
     expect(newLayout("s1").show.desk).toBe(true);
   });
   test("anything malformed is null, and bad parts are dropped", () => {
@@ -92,7 +94,7 @@ describe("encode and decode", () => {
         { server: "s", dir: "/x", panes: [], focus: 0, groups: [] },
       ],
       active: 1,
-      show: { files: true, editor: true, term: true, sessions: true, browsers: true, desk: true },
+      show: { files: true, editor: true, term: true, sessions: true, desk: true },
     });
   });
   test("kept split groups load, minus bad ones; layouts saved before them load with none", () => {
@@ -389,5 +391,87 @@ describe("channels and threads navigation", () => {
     expect(malformed?.tabs[1].activeThread).toBeUndefined();
     expect(malformed?.tabs[2].channelId).toBe("ch_55556666");
     expect(malformed?.tabs[2].activeThread).toBeUndefined();
+  });
+});
+
+describe("setBrowserMode", () => {
+  test("toggles browserMode on a workspace tab and ignores Home or out-of-bounds indices", () => {
+    const base = two();
+    expect(setBrowserMode(base, 0, true)).toBe(base);
+    expect(setBrowserMode(base, -1, true)).toBe(base);
+    expect(setBrowserMode(base, 9, true)).toBe(base);
+    expect(setBrowserMode(base, 1, false)).toBe(base);
+
+    const open = setBrowserMode(base, 1, true);
+    expect(open.tabs[1].browserMode).toBe(true);
+    expect(setBrowserMode(open, 1, true)).toBe(open);
+
+    const closed = setBrowserMode(open, 1, false);
+    expect(closed.tabs[1].browserMode).toBeUndefined();
+    expect("browserMode" in closed.tabs[1]).toBe(false);
+  });
+
+  test("round-trips browserMode through encode/decode and strips it from Home", () => {
+    const open = setBrowserMode(two(), 1, true);
+    const decoded = decodeLayout(encodeLayout(open));
+    expect(decoded).toEqual(open);
+    expect(decoded?.tabs[1].browserMode).toBe(true);
+
+    const badHome = decodeLayout(
+      JSON.stringify({
+        tabs: [
+          { server: "s1", dir: null, browserMode: true },
+          { server: "s1", dir: "/h/a", browserMode: true },
+          { server: "s1", dir: "/h/b", browserMode: false },
+        ],
+        active: 1,
+      }),
+    );
+    expect(badHome?.tabs[0].browserMode).toBeUndefined();
+    expect(badHome?.tabs[1].browserMode).toBe(true);
+    expect(badHome?.tabs[2].browserMode).toBeUndefined();
+  });
+
+  test("openTab with session or channelId, selectChannel, and openThread clear browserMode", () => {
+    const inBrowser = setBrowserMode(two(), 1, true);
+
+    // openTab with session clears browserMode
+    const withSession = openTab(inBrowser, "s1", "/h/a", "s-1");
+    expect(withSession.tabs[1].browserMode).toBeUndefined();
+
+    // openTab with channelId clears browserMode
+    const withChannel = openTab(inBrowser, "s1", "/h/a", undefined, { channelId: "ch_1111" });
+    expect(withChannel.tabs[1].browserMode).toBeUndefined();
+
+    // openTab without session or channelId keeps browserMode intact
+    const plainFocus = openTab(inBrowser, "s1", "/h/a");
+    expect(plainFocus.tabs[1].browserMode).toBe(true);
+
+    // selectChannel clears browserMode even if channelId is already active
+    const sameCh = selectChannel(setBrowserMode(selectChannel(two(), 1, "ch_1"), 1, true), 1, "ch_1");
+    expect(sameCh.tabs[1].browserMode).toBeUndefined();
+    expect(sameCh.tabs[1].channelId).toBe("ch_1");
+
+    const diffCh = selectChannel(inBrowser, 1, "ch_2");
+    expect(diffCh.tabs[1].browserMode).toBeUndefined();
+    expect(diffCh.tabs[1].channelId).toBe("ch_2");
+
+    // openThread clears browserMode (live and archived)
+    const liveThread = openThread(inBrowser, 1, { kind: "live", name: "s-2" });
+    expect(liveThread.tabs[1].browserMode).toBeUndefined();
+
+    const archThread = openThread(inBrowser, 1, { kind: "archived", sessionId: "arch-1", harness: "claude" });
+    expect(archThread.tabs[1].browserMode).toBeUndefined();
+
+    // openThread with preserveBrowserMode keeps browserMode intact (passive live->archived fallback)
+    const preserved = openThread(
+      inBrowser,
+      1,
+      { kind: "archived", sessionId: "arch-1", harness: "claude" },
+      undefined,
+      { preserveBrowserMode: true },
+    );
+    expect(preserved.tabs[1].browserMode).toBe(true);
+    expect(preserved.tabs[1].activeThread).toEqual({ kind: "archived", sessionId: "arch-1", harness: "claude" });
   });
 });

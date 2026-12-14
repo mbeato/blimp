@@ -79,6 +79,10 @@ describe("App shell helpers", () => {
     ]);
     expect(viewingForFrontTab(wsArchived, [coordGeneral, coordBugs])).toEqual([]);
     expect(viewingForFrontTab(wsLive, [coordGeneral, coordBugs])).toEqual(["srv/repo-1"]);
+
+    // Browser mode suppresses viewing for both live threads and channel coordinators.
+    expect(viewingForFrontTab({ ...wsLive, browserMode: true }, [coordGeneral, coordBugs])).toEqual([]);
+    expect(viewingForFrontTab({ ...wsChannelView, browserMode: true }, [coordGeneral, coordBugs])).toEqual([]);
   });
 
   test("resolveSessionOpenTarget routes coordinator sessions directly to workspace channel without activeThread", () => {
@@ -301,6 +305,7 @@ describe("App shell helpers", () => {
     expect(
       viewingChannelsForFrontTab({ ...wsBugs, activeThread: { kind: "archived", sessionId: "uuid-1", harness: "claude" } }),
     ).toEqual([]);
+    expect(viewingChannelsForFrontTab({ ...wsBugs, browserMode: true })).toEqual([]);
   });
 });
 

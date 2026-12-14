@@ -877,6 +877,14 @@
   color: var(--fg-dim);
 }
 
+.wb-channels .layout-toggles .globe-btn:not(.has-pages) {
+  color: var(--fg-dim);
+}
+
+.wb-channels .layout-toggles .globe-btn.has-pages {
+  color: var(--fg);
+}
+
 .wb-channels .wb-tree .pane-head {
   border-bottom: 1px solid var(--line);
 }

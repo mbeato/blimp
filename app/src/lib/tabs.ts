@@ -16,14 +16,15 @@ export type Tab = Panes & {
   server: string;
   dir: string | null; // null: Home
   pageOrder?: string[]; // the browser tabs' order, once dragged (their ids)
+  browserMode?: boolean;
   channelId?: string;
   activeThread?: ThreadRef;
 };
-// The buttons at the top right (and ⌘B, ⌥⌘J, ⌘J, ⌘⌥B); browsers: the globe's, which hides the browser tabs.
-export type Show = { files: boolean; editor: boolean; term: boolean; sessions: boolean; browsers: boolean; desk: boolean };
+// The buttons at the top right (and ⌘B, ⌥⌘J, ⌘J, ⌘⌥B).
+export type Show = { files: boolean; editor: boolean; term: boolean; sessions: boolean; desk: boolean };
 export type Layout = { tabs: Tab[]; active: number; show: Show };
 
-const SHOW_ALL: Show = { files: true, editor: true, term: true, sessions: true, browsers: true, desk: true };
+const SHOW_ALL: Show = { files: true, editor: true, term: true, sessions: true, desk: true };
 
 export const homeTab = (server: string): Tab => ({ server, dir: null, panes: [], focus: 0, groups: [] });
 export const newLayout = (server: string): Layout => ({ tabs: [homeTab(server)], active: 0, show: SHOW_ALL });
@@ -47,7 +48,7 @@ export function openTab(l: Layout, server: string, dir: string | null, session?:
     if (i < 0) i = tabs.push({ server, dir, panes: [], focus: 0, groups: [], ...(opts?.scoped && { owned: [] }) }) - 1;
   }
   if (session) {
-    const t = tabs[i];
+    const { browserMode: _, ...t } = tabs[i];
     const owned = t.owned ? (t.owned.includes(session) ? t.owned : [...t.owned, session]) : undefined;
     tabs[i] = {
       ...t,
@@ -59,32 +60,60 @@ export function openTab(l: Layout, server: string, dir: string | null, session?:
       }),
     };
   } else if (dir !== null && opts?.channelId !== undefined) {
-    tabs[i] = { ...tabs[i], channelId: opts.channelId };
+    const { browserMode: _, ...rest } = tabs[i];
+    tabs[i] = { ...rest, channelId: opts.channelId };
   }
   return { ...l, tabs, active: i };
 }
 
-export function selectChannel(l: Layout, i: number, channelId: string): Layout {
+export function setBrowserMode(l: Layout, i: number, open: boolean): Layout {
   const cur = l.tabs[i];
-  if (!cur || (cur.channelId === channelId && cur.activeThread === undefined)) return l;
+  if (!cur || cur.dir === null) return l;
+  if (!!cur.browserMode === open) return l;
   return {
     ...l,
     tabs: l.tabs.map((t, j) => {
       if (j !== i) return t;
-      const { activeThread: _, ...rest } = t;
+      if (open) return { ...t, browserMode: true };
+      const { browserMode: _, ...rest } = t;
+      return rest;
+    }),
+  };
+}
+
+export function selectChannel(l: Layout, i: number, channelId: string): Layout {
+  const cur = l.tabs[i];
+  if (!cur || (cur.channelId === channelId && cur.activeThread === undefined && !cur.browserMode)) return l;
+  return {
+    ...l,
+    tabs: l.tabs.map((t, j) => {
+      if (j !== i) return t;
+      const { activeThread: _, browserMode: __, ...rest } = t;
       return t.dir !== null ? { ...rest, channelId, panes: [], focus: 0 } : { ...rest, channelId };
     }),
   };
 }
 
-export function openThread(l: Layout, i: number, thread: ThreadRef, channelId?: string): Layout {
+export function openThread(
+  l: Layout,
+  i: number,
+  thread: ThreadRef,
+  channelId?: string,
+  opts?: { preserveBrowserMode?: boolean },
+): Layout {
   if (i < 0 || i >= l.tabs.length) return l;
   return {
     ...l,
     tabs: l.tabs.map((t, j) => {
       if (j !== i) return t;
-      const base = thread.kind === "live" ? { ...t, ...showSession(t, thread.name) } : t;
-      return { ...base, channelId: channelId ?? t.channelId ?? GENERAL_CHANNEL_ID, activeThread: thread };
+      const clean = opts?.preserveBrowserMode
+        ? t
+        : (() => {
+            const { browserMode: _, ...rest } = t;
+            return rest;
+          })();
+      const base = thread.kind === "live" ? { ...clean, ...showSession(clean, thread.name) } : clean;
+      return { ...base, channelId: channelId ?? clean.channelId ?? GENERAL_CHANNEL_ID, activeThread: thread };
     }),
   };
 }
@@ -281,6 +310,7 @@ export function decodeLayout(text: string): Layout | null {
     // The session list's order, once dragged.
     const order = Array.isArray(t.order) ? t.order.filter((n: unknown): n is string => typeof n === "string") : null;
     const pageOrder = Array.isArray(t.pageOrder) ? t.pageOrder.filter((n: unknown): n is string => typeof n === "string") : null;
+    const browserMode = t.dir !== null && t.browserMode === true;
     const owned = Array.isArray(t.owned) ? [...new Set(t.owned.filter((n: unknown): n is string => typeof n === "string"))] : null;
     const channelId = typeof t.channelId === "string" && t.channelId.length > 0 ? t.channelId : null;
     const activeThread = decodeThreadRef(t.activeThread);
@@ -292,6 +322,7 @@ export function decodeLayout(text: string): Layout | null {
       groups,
       ...(order && { order }),
       ...(pageOrder && { pageOrder }),
+      ...(browserMode && { browserMode: true }),
       ...(owned && { owned }),
       ...(channelId && { channelId }),
       ...(activeThread && { activeThread }),
@@ -308,7 +339,6 @@ export function decodeLayout(text: string): Layout | null {
     editor: s.editor !== false || s.term === false,
     term: s.term !== false,
     sessions: s.sessions !== false,
-    browsers: s.browsers !== false,
     desk: s.desk !== false,
   };
   return { tabs: out, active: Math.max(0, out.indexOf(front)), show };

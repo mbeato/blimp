@@ -208,6 +208,32 @@ h2 {
   color: var(--fg-faint);
 }
 
+.layout-toggles .globe-btn {
+  position: relative;
+}
+
+.layout-toggles .globe-btn.has-pages {
+  color: var(--fg);
+}
+
+.globe-badge {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  color: var(--fg);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+
 .topbar .conn {
   align-self: center;
 }
@@ -5754,6 +5780,72 @@ body.dragging-session * {
 .page-icon {
   flex: none;
   color: var(--fg-dim);
+}
+
+/* Full-window per-workspace Browser mode: fills .app-main above StatusBar. */
+.browser-ws {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.browser-ws[hidden] {
+  display: none;
+}
+
+.browser-ws-bar {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  height: 36px;
+  background: var(--bg-side);
+  border-bottom: 1px solid var(--line);
+}
+
+.browser-ws-back {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+  padding: 0 12px;
+  border-right: 1px solid var(--line);
+  color: var(--fg-dim);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.browser-ws-back-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.browser-ws-back:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.browser-ws-back:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.browser-tabs {
+  flex: 1;
+  min-width: 0;
+}
+
+.browser-ws-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  display: flex;
 }
 
 .page-view {

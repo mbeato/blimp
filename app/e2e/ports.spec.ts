@@ -43,43 +43,47 @@ test("a session's port is listed, a new one is announced, and either opens in a 
   await expect(frontTab(page).locator(".port-notice")).toHaveCount(0);
 
   await row1.click();
-  const tabs = frontTab(page).locator(".ftabs .tab");
-  const tab1 = frontTab(page).locator(".ftabs .tab.active");
+  const bw = page.locator(".browser-ws:not([hidden])");
+  const tabs = bw.locator(".browser-tabs .tab");
+  const tab1 = bw.locator(".browser-tabs .tab.active");
   await expect(tab1).toHaveText(/first \//, { timeout: 10_000 });
   // The page itself: a frame drawn in the canvas.
-  const canvas = frontTab(page).locator(".viewer:not([hidden]) .page-live canvas");
+  const canvas = bw.locator(".viewer:not([hidden]) .page-live canvas");
   await expect.poll(() => canvas.evaluate((c: HTMLCanvasElement) => c.width), { timeout: 10_000 }).toBeGreaterThan(0);
 
   // Another path from the address bar, then Reload.
-  const address = frontTab(page).locator(".viewer:not([hidden])").getByLabel("Address");
+  const address = bw.locator(".viewer:not([hidden])").getByLabel("Address");
   await expect(address).toHaveValue(`http://localhost:${p1}/`);
   await address.fill(`localhost:${p1}/about`);
   await address.press("Enter");
   await expect(tab1).toHaveText(/first \/about/, { timeout: 10_000 });
   await expect(address).toHaveValue(`http://localhost:${p1}/about`);
-  await frontTab(page).locator(".viewer:not([hidden])").getByRole("button", { name: "Reload" }).click();
+  await bw.locator(".viewer:not([hidden])").getByRole("button", { name: "Reload" }).click();
   await expect(tab1).toHaveText(/first \/about/);
   // Opening the port again brings its tab forward instead of another.
+  await bw.locator(".browser-ws-back").click();
   await row1.click();
   await expect(tabs).toHaveCount(1);
 
   // A port that opens later is announced; Open shows it in a second tab.
+  await bw.locator(".browser-ws-back").click();
   startSession(second, dir, web("second", p2));
   const notice = frontTab(page).locator(".port-notice");
   await expect(notice).toContainText(`Port ${p2} is open`, { timeout: 10_000 });
   await notice.getByRole("button", { name: "Open" }).click();
   await expect(notice).toHaveCount(0);
   await expect(tabs).toHaveCount(2, { timeout: 10_000 });
-  await expect(frontTab(page).locator(".ftabs .tab.active")).toHaveText(/second \//, { timeout: 10_000 });
+  await expect(bw.locator(".browser-tabs .tab.active")).toHaveText(/second \//, { timeout: 10_000 });
 
   // Closing a browser tab closes it on the server; the first one comes forward.
-  await frontTab(page).getByRole("button", { name: "Close second /" }).click();
+  await bw.getByRole("button", { name: "Close second /" }).click();
   await expect(tabs).toHaveCount(1);
-  await expect(frontTab(page).locator(".ftabs .tab.active")).toHaveText(/first \/about/);
+  await expect(bw.locator(".browser-tabs .tab.active")).toHaveText(/first \/about/);
   const { base, token } = e2e();
   await expect.poll(async () => ((await (await fetch(`${base}/browser/tabs`, { headers: { Authorization: `Bearer ${token}` } })).json()) as any[]).some((t) => t.url.includes(`:${p2}/`))).toBe(false);
 
   // A session that ends takes its port off the list.
+  await bw.locator(".browser-ws-back").click();
   killSession(second);
   await expect(list.locator(".port-row", { hasText: `localhost:${p2}` })).toHaveCount(0, { timeout: 10_000 });
   expect(await cspViolations(page)).toEqual([]);

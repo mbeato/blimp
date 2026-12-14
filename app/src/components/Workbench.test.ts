@@ -5,7 +5,7 @@ import type { BrowserTab } from "../lib/api";
 import type { Action } from "../lib/commands";
 import type { ServerLink } from "../lib/connection";
 import { noActions, type PaneActions } from "./TerminalPane";
-import { Workbench, type FileDrop, type Opener, type PageOpener } from "./Workbench";
+import { Workbench, type FileDrop, type Opener } from "./Workbench";
 
 const mkLink = (browserTabs: BrowserTab[] = []): ServerLink =>
   ({
@@ -37,12 +37,8 @@ function baseProps(overrides: Partial<Parameters<typeof Workbench>[0]> = {}): Pa
     showEditor: true,
     onShowEditor: () => {},
     showTerm: true,
-    showBrowsers: true,
-    onShowBrowsers: () => {},
-    onPageOrder: () => {},
     opener: { current: (() => {}) as Opener },
     onDrop: { current: (() => {}) as FileDrop },
-    pages: { current: (() => {}) as PageOpener },
     commands: { current: {} as Record<string, Action> },
     onCommands: () => {},
     pane: { current: noActions as PaneActions },
@@ -162,5 +158,24 @@ describe("Workbench", () => {
     expect(workspaceNoFilesHtml).toContain('class="wb-editor" hidden');
     expect(workspaceNoFilesHtml).not.toContain('aria-label="Resize workbench"');
     expect(workspaceNoFilesHtml).not.toContain('aria-label="Resize files"');
+  });
+
+  test("does not render browser tabs or PageView inside .wb-right-panel even when link.browserTabs has tabs for root", () => {
+    const tabs: BrowserTab[] = [
+      { id: "t1", url: "https://example.com/", title: "Example", folder: "/w/repo" },
+    ];
+    const html = renderToStaticMarkup(
+      createElement(
+        Workbench,
+        baseProps({
+          link: mkLink(tabs),
+          showFiles: false,
+          center: createElement("div", null, "Center"),
+        }),
+      ),
+    );
+    expect(html).not.toContain("page-tab");
+    expect(html).not.toContain("page-view");
+    expect(html).toContain('class="wb-right-panel" hidden');
   });
 });

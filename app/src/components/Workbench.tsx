@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type * as Monaco from "monaco-editor/editor/editor.api";
-import { ApiError, type BrowserTab, type DirEntry, type FileBody, type Port, type Visual } from "../lib/api";
+import { ApiError, type DirEntry, type FileBody, type Visual } from "../lib/api";
 import { errorText, type ServerLink } from "../lib/connection";
 import {
   ancestors,
@@ -29,11 +29,9 @@ import {
   type SyncEvent,
   type Viewer,
 } from "../lib/files";
-import { HOME, hostOf, serverTabTarget } from "../lib/browser";
 import { galleryDir, galleryKey } from "../lib/gallery";
 import { isVisualTab, visualTab } from "../lib/visuals";
 import type { Action } from "../lib/commands";
-import { byOrder, moved, replaced, startReorder } from "../lib/reorder";
 import { tildify } from "../lib/sessions";
 import { getSettings, onSettings } from "../lib/settings";
 import { download, freeName, pickFiles, upload, type Item } from "../lib/transfers";
@@ -41,7 +39,6 @@ import { Dialog } from "./Dialog";
 import { HtmlView, ImageView, MarkdownView, PdfView, ViewerBoundary } from "./FileViews";
 import { Gallery } from "./Gallery";
 import { VisualView } from "./VisualView";
-import { PageView } from "./PageView";
 import type { PaneActions } from "./TerminalPane";
 import { QuickOpen } from "./QuickOpen";
 import { Splitter } from "./Splitter";
@@ -49,13 +46,6 @@ import { Splitter } from "./Splitter";
 const galleryIcon = (
   <svg className="page-icon" width="14" height="14" viewBox="0 0 16 16" aria-hidden>
     <path d="M2.5 2.5h4.5v4.5h-4.5zM9 2.5h4.5v4.5h-4.5zM2.5 9h4.5v4.5h-4.5zM9 9h4.5v4.5h-4.5z" fill="none" stroke="currentColor" />
-  </svg>
-);
-
-const pageIcon = (
-  <svg className="page-icon" width="14" height="14" viewBox="0 0 16 16" aria-hidden>
-    <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" />
-    <path d="M2.5 8h11M8 2.5c-2 2-2 9 0 11M8 2.5c2 2 2 9 0 11" fill="none" stroke="currentColor" />
   </svg>
 );
 
@@ -78,10 +68,6 @@ const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n
 // Opens a file in a tab, at a line (and column) if given. Set by the workbench for the
 // terminal's ⌘-click.
 export type Opener = (path: string, line?: number, col?: number, focus?: boolean) => void;
-
-// Opens a server port in a browser tab (or brings its tab forward); with none, a new browser tab;
-// with a server browser tab's address, that address (lib/browser.ts serverTabTarget).
-export type PageOpener = (p?: Pick<Port, "port" | "host"> | string) => void;
 
 // Files dropped on the window (from Finder): into this folder, or null for the folder new files
 // go in (the one last clicked in the tree).
@@ -165,25 +151,18 @@ export function Workbench(props: {
   showEditor: boolean;
   onShowEditor: () => void;
   showTerm: boolean;
-  // false: browser tabs are hidden (the globe at the top right); opening one shows them again (onShowBrowsers).
-  showBrowsers: boolean;
-  onShowBrowsers: () => void;
-  // The browser tabs' order, once dragged (their ids); onPageOrder: dragged into a new one.
-  pageOrder?: string[];
-  onPageOrder: (ids: string[]) => void;
   sidebar?: ReactNode;
   center?: ReactNode;
   welcome?: ReactNode;
   terminal?: ReactNode;
   opener: { current: Opener };
   onDrop: { current: FileDrop };
-  pages: { current: PageOpener };
   // What this tab's own commands do (lib/commands.ts), for App to run while it's in front.
   commands: { current: Record<string, Action> };
   // Whether those commands are enabled changed (a file opened or closed, Quick Open shown or
   // hidden): App describes the Mac menu again. Only this tab's state changed, so App didn't render.
   onCommands: () => void;
-  // The terminal pane's, for a browser tab's Send to session and the files' Send Path to Session.
+  // The terminal pane's, for the files' Send Path to Session.
   pane: { current: PaneActions };
   // Reveal in Files with the files hidden: show them.
   onShowFiles: () => void;
@@ -557,92 +536,6 @@ export function Workbench(props: {
     rerender();
   };
 
-  // ---- browser tabs ----
-
-  // This folder's tabs in the server's browser ("tab:<id>"), after the file tabs. Their keys share
-  // `active` with file paths, which are absolute and so never look like one. A tab opened here is
-  // in `opening` until the server lists it; one closed here is in `gone` until it stops listing it.
-  const opening = useRef(new Set<string>()).current;
-  const gone = useRef(new Set<string>()).current;
-  const pages = new Map(
-    byOrder(link.browserTabs.filter((t) => t.folder === root), (t) => t.id, props.pageOrder)
-      .map((t): [string, BrowserTab] => [`tab:${t.id}`, t])
-      .filter(([k]) => !gone.has(k)),
-  );
-  const openTab = (url: string) => {
-    const api = link.api;
-    if (!api) return;
-    api.openBrowserTab(root, url).then(
-      ({ id }) => {
-        opening.add(`tab:${id}`);
-        setActive(`tab:${id}`);
-      },
-      (e) => props.onNotice(`Couldn't open a browser tab: ${errorText(e)}`),
-    );
-  };
-  // A server port (its tab, if one is open on it), an address, or (none) a new tab at Google.
-  const openPage: PageOpener = (p) => {
-    if (!props.showEditor || !props.showBrowsers) (lastPage.current = null), props.onShowBrowsers();
-    if (!p) return openTab(HOME);
-    if (typeof p === "string") return openTab(p);
-    const have = [...pages].find(([, t]) => {
-      const to = serverTabTarget(t.url);
-      return "port" in to && to.port === p.port;
-    });
-    if (have) return setActive(have[0]);
-    openTab(`http://${p.host === "::1" ? "[::1]" : "localhost"}:${p.port}/`);
-  };
-  props.pages.current = openPage;
-
-  const closePage = (key: string) => {
-    const tab = pages.get(key);
-    if (tab)
-      void link.api?.closeBrowserTab(tab.id).catch((e) => {
-        // Still open on the server: back in the strip.
-        gone.delete(key);
-        props.onNotice(`Couldn't close the tab: ${errorText(e)}`);
-        rerender();
-      });
-    gone.add(key);
-    opening.delete(key);
-    const order = [...docs.keys(), ...galleries, ...visuals.keys(), ...pages.keys()];
-    const rest = order.filter((k) => k !== key);
-    const i = order.indexOf(key);
-    setActiveState((a) => (a === key ? (rest[Math.min(i, rest.length - 1)] ?? null) : a));
-    rerender();
-  };
-
-  // A sleeping tab on screen wakes: the server opens it again as a tab with a new id, which takes
-  // the old one's place in front and in the dragged order. A key is in `waking` from the wake's
-  // start until the new tab is in front (the effect below takes it out); a failed wake's error
-  // stays for its pane, until Try again.
-  const waking = useRef(new Set<string>()).current;
-  const wakeErrors = useRef(new Map<string, string>()).current;
-  const wakePage = (key: string) => {
-    const tab = pages.get(key);
-    const api = link.api;
-    if (!tab?.asleep || !api || waking.has(key)) return;
-    waking.add(key);
-    wakeErrors.delete(key);
-    api.wakeBrowserTab(tab.id).then(
-      ({ id }) => {
-        // The server may list the new tab before this answer or after it.
-        if (!link.browserTabs.some((t) => t.id === id)) opening.add(`tab:${id}`);
-        if (props.pageOrder?.includes(tab.id)) props.onPageOrder(replaced(props.pageOrder, tab.id, id)!);
-        // The key stays in `waking`: the list may have dropped the old id already, and the effect
-        // of that render, run before this change of the front tab, would move the front to the
-        // last tab (and wake that one too, if it sleeps).
-        setActiveState((a) => (a === key ? `tab:${id}` : a));
-        rerender();
-      },
-      (e) => {
-        waking.delete(key);
-        wakeErrors.set(key, errorText(e));
-        rerender();
-      },
-    );
-  };
-
   // ---- galleries ----
 
   const openGallery = (dir: string) => {
@@ -652,7 +545,7 @@ export function Workbench(props: {
     rerender();
   };
   const closeGallery = (key: string) => {
-    const order = [...docs.keys(), ...galleries, ...visuals.keys(), ...pages.keys()];
+    const order = [...docs.keys(), ...galleries, ...visuals.keys()];
     galleries.delete(key);
     goneDirs.delete(galleryDir(key)!);
     const rest = order.filter((k) => k !== key);
@@ -702,7 +595,7 @@ export function Workbench(props: {
   };
   useEffect(() => link.onVisual((v) => showVisual.current(v)), [link]);
   const closeVisual = (key: string) => {
-    const order = [...docs.keys(), ...galleries, ...visuals.keys(), ...pages.keys()];
+    const order = [...docs.keys(), ...galleries, ...visuals.keys()];
     visuals.delete(key);
     const rest = order.filter((k) => k !== key);
     const i = order.indexOf(key);
@@ -710,32 +603,9 @@ export function Workbench(props: {
     rerender();
   };
 
-  // A file tab, a gallery, a visual or a browser tab.
+  // A file tab, a gallery, or a visual.
   const closeTab = (key: string) =>
-    key.startsWith("tab:") ? closePage(key) : galleryDir(key) !== null ? closeGallery(key) : isVisualTab(key) ? closeVisual(key) : void closeDoc(key);
-  // Hidden: the browser tab in front gives way to the last file (none: the terminal fills the
-  // window), and comes back in front when they're shown. Hidden, their views aren't mounted.
-  const lastPage = useRef<string | null>(null);
-  const shownPages = props.showBrowsers ? pages : new Map<string, BrowserTab>();
-  useEffect(() => {
-    if (!props.showBrowsers && active?.startsWith("tab:")) {
-      lastPage.current = active;
-      setActiveState([...docs.keys(), ...galleries, ...visuals.keys()].at(-1) ?? null);
-    } else if (props.showBrowsers && lastPage.current) {
-      if (pages.has(lastPage.current)) setActiveState(lastPage.current);
-      lastPage.current = null;
-    }
-  }, [props.showBrowsers]);
-  // A tab closed elsewhere (another Mac, a session) takes this one off it, if it was in front. Not
-  // one waking: the server can drop its old id before the wake's answer says the new one.
-  const pageKeys = [...pages.keys()].join(",");
-  const listed = link.browserTabs.map((t) => t.id).join(",");
-  useEffect(() => {
-    for (const k of opening) if (pages.has(k)) opening.delete(k);
-    for (const k of gone) if (!link.browserTabs.some((t) => `tab:${t.id}` === k)) gone.delete(k);
-    for (const k of waking) if (k !== active && !pages.has(k)) waking.delete(k);
-    if (active?.startsWith("tab:") && !pages.has(active) && !opening.has(active) && !waking.has(active)) setActiveState([...docs.keys(), ...galleries, ...visuals.keys(), ...pages.keys()].at(-1) ?? null);
-  }, [pageKeys, listed]);
+    galleryDir(key) !== null ? closeGallery(key) : isVisualTab(key) ? closeVisual(key) : void closeDoc(key);
 
   // ---- paths, rename, delete, move ----
 
@@ -1133,6 +1003,11 @@ export function Workbench(props: {
     "close-tab": { run: () => (quick ? setQuick(false) : active && closeTab(active)), enabled: quick || (props.showEditor && !!active) },
   };
   useEffect(() => props.onCommands(), [active, quick, !!activeDoc, props.showEditor]);
+  // Close Quick Open when this workbench leaves the front (e.g. entering Browser mode or switching
+  // projects) so its capture-phase Escape listener never intercepts keys in Browser mode.
+  useEffect(() => {
+    if (!props.front && quick) setQuick(false);
+  }, [props.front, quick]);
 
   // ---- view ----
 
@@ -1283,8 +1158,8 @@ export function Workbench(props: {
   const doc = activeDoc;
   const closingDoc = closing ? docs.get(closing) : undefined;
   const showTerm = props.showTerm;
-  // File tabs, galleries, visuals and browser tabs shown.
-  const tabCount = docs.size + galleries.size + visuals.size + shownPages.size;
+  // File tabs, galleries, and visuals shown.
+  const tabCount = docs.size + galleries.size + visuals.size;
   // With the terminal hidden in classic mode and no file open, the editor area shows how to open one.
   const showEditor = props.showEditor && (tabCount > 0 || !!props.welcome || (!props.center && !showTerm));
   const treeOpen = props.showFiles;
@@ -1412,35 +1287,6 @@ export function Workbench(props: {
                     </div>
                   );
                 })}
-                {[...shownPages].map(([key, t]) => {
-                  const title = t.title || hostOf(t.url) || "New tab";
-                  return (
-                    <div
-                      key={key}
-                      role="tab"
-                      aria-selected={key === active}
-                      className={"tab page-tab" + (key === active ? " active" : "") + (t.asleep ? " asleep" : "")}
-                      title={`${t.url}${t.openedBy ? "\nOpened by a session" : ""}${t.asleep ? "\nAsleep. It loads again when you open it." : ""}`}
-                      onMouseDown={(e) => e.button === 0 && setActive(key)}
-                      onPointerDown={(e) =>
-                        startReorder(e, () => [...strip.current!.querySelectorAll<HTMLElement>(".page-tab")], (from, to) => props.onPageOrder(moved([...shownPages.values()], from, to).map((t) => t.id)))
-                      }
-                      onAuxClick={(e) => e.button === 1 && closePage(key)}
-                    >
-                      {pageIcon}
-                      {t.openedBy && <span className="page-tab-mark" aria-label="Opened by a session" />}
-                      <span className="tab-title">{title}</span>
-                      <button className="tab-close" aria-label={`Close ${title}`} onMouseDown={(e) => e.stopPropagation()} onClick={() => closePage(key)}>
-                        ×
-                      </button>
-                    </div>
-                  );
-                })}
-                <button className="icon-button small ftabs-new" title="New browser tab" aria-label="New browser tab" onClick={() => openPage()}>
-                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden>
-                    <path d="M6 1.5v9M1.5 6h9" stroke="currentColor" />
-                  </svg>
-                </button>
               </div>
               {/* Outside the scrolling strip, so many open files never push it out of sight. */}
               {doc && hasPreview(doc.viewer) && doc.model && (
@@ -1462,25 +1308,8 @@ export function Workbench(props: {
             <div className="empty">
               No file open
               <div className="empty-sub">⌘P to open one, or pick it in the files on the left</div>
-              <button className="link-button" onClick={() => openPage()}>
-                New browser tab
-              </button>
             </div>
           )}
-          {[...shownPages].map(([key, t]) => (
-            <div key={key} className="viewer" hidden={key !== active}>
-              <PageView
-                tab={t}
-                link={link}
-                shown={key === active && props.front && showEditor}
-                targets={() => props.pane.current.targets()}
-                onSend={(to, text) => props.pane.current.send(to, text)}
-                onNotice={props.onNotice}
-                onWake={() => wakePage(key)}
-                wakeError={wakeErrors.get(key)}
-              />
-            </div>
-          ))}
           {[...galleries].map((key) => (
             <div key={key} className="viewer" hidden={key !== active}>
               <Gallery
@@ -1497,7 +1326,7 @@ export function Workbench(props: {
               <VisualView visual={v} api={link.api} />
             </div>
           ))}
-          <div className="viewer" hidden={docs.size === 0 || !!active?.startsWith("tab:") || galleryDir(active) !== null || isVisualTab(active)}>
+          <div className="viewer" hidden={docs.size === 0 || galleryDir(active) !== null || isVisualTab(active)}>
             {closingDoc && (
               <div className="fbar" role="alert">
                 <span>{closingDoc.name} isn't saved.</span>
