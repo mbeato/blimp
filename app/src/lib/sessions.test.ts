@@ -135,16 +135,27 @@ test("last activity falls back from updatedAt to stateSince to created", () => {
   expect(lastActivity(s("a", "/", 5))).toBe(5000);
 });
 
-test("kinds: Claude Code on Claude or GLM is titled by its conversation; Codex has state; others are plain", () => {
+test("kinds: Claude, GLM and Codex show conversation titles and state; others are plain", () => {
   const of = (kind: string) => s("web-1", "/w", 1, { kind, title: "Fix the build" });
   expect(["claude", "claude-glm", "codex", "codex-login", "shell", "aider"].map((k) => [isClaude(of(k)), hasState(of(k)), sessionTitle(of(k))])).toEqual([
     [true, true, "Fix the build"],
     [true, true, "Fix the build"],
-    [false, true, "web-1"],
+    [false, true, "Fix the build"],
     [false, false, "web-1"],
     [false, false, "web-1"],
     [false, false, "web-1"],
   ]);
+});
+
+test("Codex shows the request after uploads and falls back to the session name until it has a title", () => {
+  const cx = s("repo-191552", "/w", 1, { kind: "astra", harness: "codex" });
+  expect(sessionTitle({ ...cx, title: "@/home/u/.blimp/uploads/a.png\n/home/u/.blimp/uploads/b.png Fix video playback" })).toBe("Fix video playback");
+  expect(sessionTitle({ ...cx, title: "Check @src/video.ts\nHere is the error log" })).toBe("Check @src/video.ts");
+  expect(sessionTitle({ ...cx, title: "Video playback" })).toBe("Video playback");
+  expect(sessionTitle({ ...cx, title: "@/home/u/.blimp/uploads/a.png" })).toBe(cx.name);
+  expect(sessionTitle({ ...cx, title: "(new session)" })).toBe(cx.name);
+  expect(sessionTitle({ ...cx, title: "  " })).toBe(cx.name);
+  expect(sessionTitle({ ...cx, kind: "codex-login", title: "Sign in" })).toBe(cx.name);
 });
 
 test("harness and Antigravity: custom Claude kinds, Antigravity state/title, and earlier dedup", () => {

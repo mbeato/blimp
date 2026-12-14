@@ -16,15 +16,24 @@ export const isClaude = (s: Pick<Session, "kind" | "harness">) =>
 export const isAntigravity = (s: Pick<Session, "kind" | "harness">) =>
   s.harness !== undefined ? s.harness === "antigravity" : s.kind === "antigravity";
 
+export const isCodex = (s: Pick<Session, "kind" | "harness">) =>
+  s.kind !== "codex-login" && (s.harness === "codex" || s.kind === "codex");
+
 export const isChatable = (s: Pick<Session, "kind" | "harness" | "chat">) =>
-  s.kind !== "codex-login" && (s.chat === true || isClaude(s) || isAntigravity(s) || s.kind === "codex" || s.harness === "codex");
+  s.kind !== "codex-login" && (s.chat === true || isClaude(s) || isAntigravity(s) || isCodex(s));
 
 // Kinds whose hooks or storage report working / waiting / idle. Anything else shows a plain mark, like a shell.
 export const hasState = (s: Pick<Session, "kind" | "harness">) => isClaude(s) || isAntigravity(s) || s.kind === "codex";
 
-// What a row shows: Claude's or Antigravity's conversation title, a run's command, or the zmx name for anything else.
+// Show the conversation title or run command when available. Keep the zmx name for plain terminals.
 export const sessionTitle = (s: Session) => {
   if (isClaude(s) || s.run) return s.title;
+  if (isCodex(s)) {
+    // Codex often uses the full first prompt, including leading Blimp uploads, as its title.
+    const prompt = s.title?.trim().replace(/^(?:@?\/\S*\/\.blimp\/uploads\/[^\s/]+(?:\s+|$))+/, "");
+    const title = prompt?.split(/\r?\n/, 1)[0].trim();
+    return title && title !== "(new session)" ? title : s.name;
+  }
   if (isAntigravity(s)) {
     const title = s.title?.trim();
     return title && title !== "(new session)" ? s.title : s.name;

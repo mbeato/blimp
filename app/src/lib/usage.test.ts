@@ -232,14 +232,14 @@ test("barInfo: working and waiting over every session; the focused session's lab
   const sessions = [
     sess({ name: "a", title: "Fix the bar", state: "waiting", label: "Opus", context: { used: 90_000, limit: 200_000 }, work: { branch: "usage", prs: [pr(7, "MERGED"), pr(8, "open")] }, jobs: [job("bun test", "running"), job("old", "done")] }),
     sess({ name: "b", state: "working", dir: "/elsewhere", jobs: [job("far", "running")] }),
-    sess({ name: "c", state: "waiting", kind: "codex", title: "ignored", dir: "/elsewhere" }),
+    sess({ name: "c", state: "waiting", kind: "codex", title: "Fix video playback", dir: "/elsewhere" }),
     sess({ name: "sh", kind: "shell", state: "unknown", git: { cwd: "/r/app", branch: "main" }, jobs: [job("watch", "running")] }),
   ];
   expect(barInfo(sessions, "/r/app", "a")).toEqual({
     branch: "usage",
     pr: { number: 8, url: "https://x/8", title: "PR 8" },
     working: 1,
-    waiting: ["Fix the bar", "c"],
+    waiting: ["Fix the bar", "Fix video playback"],
     focused: { label: "Opus", used: 90_000, limit: 200_000 },
     jobs: ["bun test", "watch"],
   });

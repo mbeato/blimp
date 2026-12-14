@@ -3,12 +3,9 @@
 // blimpd can't serve as chat (Session.chat absent) is always the terminal.
 
 import type { Prompt, Session } from "./api";
-import { isAntigravity, isClaude } from "./sessions";
+import { isAntigravity, isClaude, isCodex } from "./sessions";
 
 export type View = "chat" | "terminal";
-
-const isCodex = (s: Pick<Session, "kind" | "harness">) =>
-  s.kind !== "codex-login" && (s.harness === "codex" || s.kind === "codex");
 
 // The sessions that get the switch: the kinds of agent blimp shows, or will show, as chat.
 export const hasSwitch = (s: Pick<Session, "kind" | "harness">) => isClaude(s) || isAntigravity(s) || isCodex(s);

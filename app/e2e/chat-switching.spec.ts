@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
-import { agyAsked, agySaid, asked, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, sessionRow, startSession, waiting } from "./helpers";
+import { agyAsked, agySaid, asked, channelSessionRow, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, sessionRow, startSession, waiting } from "./helpers";
 
 const switchPickerSess = `blimpe2e-chatswpick-${process.pid}`;
 const switchSameSess = `blimpe2e-chatswsame-${process.pid}`;
@@ -1138,6 +1138,13 @@ test("Codex chat opens in Chat view with per-model Ultra effort and Open termina
 
   await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
   await openApp(page, { dir, session: codexChatSess, view: "chat" });
+
+  const title = channelSessionRow(page, codexChatSess).locator(".ch-thread-title");
+  await expect(title).toHaveText(codexChatSess);
+  const db = new DatabaseSync(join(e2e().fixtures, ".codex", "state_5.sqlite"));
+  db.prepare("UPDATE threads SET title = ? WHERE id = ?").run("@/home/u/.blimp/uploads/screenshot.png\nCheck the rollout parser", sid);
+  db.close();
+  await expect(title).toHaveText("Check the rollout parser");
 
   const chat = frontChat(page);
   await expect(frontTab(page).locator(".view-switch").getByRole("button", { name: "Chat" })).toBeEnabled();
