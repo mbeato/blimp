@@ -119,7 +119,7 @@ test("Settings > Integrations adds, tests, edits preserving secrets, toggles, an
   );
 
   await openApp(page);
-  await expect(page.getByRole("button", { name: "Open Folder", exact: true })).toBeEnabled();
+  await expect(page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: "Open Folder", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
 
   const dialog = page.locator(".dialog.settings");
@@ -236,7 +236,7 @@ test("Settings > Integrations handles older servers returning 404 gracefully", a
     route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "not found" }) }),
   );
   await openApp(page);
-  await expect(page.getByRole("button", { name: "Open Folder", exact: true })).toBeEnabled();
+  await expect(page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: "Open Folder", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
 
   const section = page.locator('.dialog.settings section[aria-label="Integrations"]');

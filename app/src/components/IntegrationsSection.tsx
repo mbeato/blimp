@@ -209,6 +209,20 @@ function updateRowAt(rows: KeyValueDraft[], index: number, patch: Partial<KeyVal
   return rows.map((row, i) => (i === index ? { ...row, ...patch } : row));
 }
 
+function IntegrationIcon({ kind }: { kind?: IntegrationKind }) {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {kind === "http" ? (
+        <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a18 18 0 0 1 0 18 18 18 0 0 1 0-18Z" /></>
+      ) : kind === "stdio" ? (
+        <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 9 3 3-3 3m6 0h4" /></>
+      ) : (
+        <path d="M9 3v5m6-5v5M7 8h10v4a5 5 0 0 1-10 0V8Zm5 9v4" />
+      )}
+    </svg>
+  );
+}
+
 /** Per-server shared MCP integrations manager mounted inside Settings. */
 export function IntegrationsSection(props: { link: ServerLink; named: boolean }) {
   const api = props.link.api;
@@ -387,11 +401,23 @@ export function IntegrationsSection(props: { link: ServerLink; named: boolean })
   return (
     <div className="integrations" data-server={props.link.key}>
       {props.named && <h4 title={props.link.key}>{props.link.name}</h4>}
-      <p className="settings-note">
-        Shared across Claude, GLM, Antigravity, and Codex. Running chats pick up changes on their next start or model switch.
-      </p>
-      {error && <p className="settings-error">{error}</p>}
-      {list !== null && list.length === 0 && !form && <p className="settings-note">No integrations yet.</p>}
+      <div className="integration-intro">
+        <p className="settings-note">Connect tools for your chats. Shared across Claude, GLM, Antigravity, and Codex.</p>
+        {!form && list !== null && (
+          <button type="button" className="primary" onClick={startAdd}>
+            <span aria-hidden="true">+</span> Add integration
+          </button>
+        )}
+      </div>
+      {error && <p className="settings-error" role="alert">{error}</p>}
+      {list === null && !error && <p className="settings-note" role="status">Loading integrations…</p>}
+      {list !== null && list.length === 0 && !form && (
+        <div className="integration-empty">
+          <div className="integration-icon"><IntegrationIcon /></div>
+          <strong>No integrations yet.</strong>
+          <p>Add a remote MCP endpoint or a local command to give your chats access to more tools.</p>
+        </div>
+      )}
       {list !== null && list.length > 0 && (
         <div className="integration-list">
           {list.map((item) => {
@@ -404,18 +430,12 @@ export function IntegrationsSection(props: { link: ServerLink; named: boolean })
             const rowBusy = busyId === item.id;
             const testing = testingId === item.id;
             return (
-              <div key={item.id} className="integration-item" data-integration={item.id}>
+              <div key={item.id} className="integration-item" data-integration={item.id} data-enabled={item.enabled}>
                 <div className="integration-row">
-                  <input
-                    type="checkbox"
-                    aria-label={`Enable ${item.id}`}
-                    checked={item.enabled}
-                    disabled={rowBusy}
-                    onChange={(e) => void toggle(item, e.target.checked)}
-                  />
+                  <div className="integration-icon"><IntegrationIcon kind={item.kind} /></div>
                   <div className="integration-main">
                     <div className="integration-head">
-                      <span className="integration-name">{item.id}</span>
+                      <span className="integration-name" title={item.id}>{item.id}</span>
                       <span className="integration-badge">{item.kind === "http" ? "Remote" : "Local"}</span>
                     </div>
                     <div className="integration-summary" title={summary}>
@@ -431,21 +451,31 @@ export function IntegrationsSection(props: { link: ServerLink; named: boolean })
                       </div>
                     )}
                   </div>
-                  <div className="integration-actions">
-                    <button type="button" disabled={testing || rowBusy} onClick={() => void runTest(item.id)}>
-                      {testing ? "Testing…" : "Test"}
-                    </button>
-                    <button type="button" disabled={rowBusy} onClick={() => startEdit(item)}>
-                      Edit
-                    </button>
-                    <button type="button" className="danger" disabled={rowBusy} onClick={() => void remove(item.id)}>
-                      Remove
-                    </button>
-                  </div>
+                  <label className="integration-toggle">
+                    <span>{item.enabled ? "On" : "Off"}</span>
+                    <input
+                      type="checkbox"
+                      aria-label={`Enable ${item.id}`}
+                      checked={item.enabled}
+                      disabled={rowBusy}
+                      onChange={(e) => void toggle(item, e.target.checked)}
+                    />
+                  </label>
+                </div>
+                <div className="integration-actions">
+                  <button type="button" disabled={testing || rowBusy} onClick={() => void runTest(item.id)}>
+                    {testing ? "Testing…" : "Test"}
+                  </button>
+                  <button type="button" disabled={rowBusy} onClick={() => startEdit(item)}>
+                    Edit
+                  </button>
+                  <button type="button" className="danger" disabled={rowBusy} onClick={() => void remove(item.id)}>
+                    Remove
+                  </button>
                 </div>
                 {testResult &&
                   (testResult.ok ? (
-                    <div className="integration-test-ok" title={testResult.names.join(", ")}>
+                    <div className="integration-test-ok" role="status" title={testResult.names.join(", ")}>
                       <span>{formatTestSummary(testResult)}</span>
                       {testResult.names.length > 0 && (
                         <span className="integration-test-names">
@@ -456,19 +486,17 @@ export function IntegrationsSection(props: { link: ServerLink; named: boolean })
                       )}
                     </div>
                   ) : (
-                    <p className="settings-error integration-test-err">{testResult.error}</p>
+                    <p className="settings-error integration-test-err" role="alert">{testResult.error}</p>
                   ))}
               </div>
             );
           })}
         </div>
       )}
-      {!form && list !== null && (
-        <div className="integration-footer">
-          <button type="button" onClick={startAdd}>
-            Add integration
-          </button>
-        </div>
+      {list !== null && list.length > 0 && (
+        <p className="settings-note integration-footer">
+          Running chats pick up changes on their next start or model switch.
+        </p>
       )}
       {form && (
         <form
@@ -507,6 +535,7 @@ export function IntegrationsSection(props: { link: ServerLink; named: boolean })
               placeholder="zapier"
               value={form.id}
               disabled={form.mode === "edit" || saving}
+              autoFocus={form.mode === "add"}
               autoComplete="off"
               spellCheck={false}
               autoCapitalize="off"
@@ -524,6 +553,7 @@ export function IntegrationsSection(props: { link: ServerLink; named: boolean })
                   placeholder="https://mcp.example.com/mcp"
                   value={form.url}
                   disabled={saving}
+                  autoFocus={form.mode === "edit"}
                   autoComplete="off"
                   spellCheck={false}
                   autoCapitalize="off"
@@ -630,6 +660,7 @@ export function IntegrationsSection(props: { link: ServerLink; named: boolean })
                   placeholder="npx"
                   value={form.command}
                   disabled={saving}
+                  autoFocus={form.mode === "edit"}
                   autoComplete="off"
                   spellCheck={false}
                   autoCapitalize="off"

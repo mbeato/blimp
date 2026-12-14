@@ -16,7 +16,7 @@ struct IntegrationsView: View {
     @State private var testGeneration: [String: Int] = [:]
 
     private static let unsupportedMessage = "Update the server to manage shared integrations."
-    private static let footerMessage = "Shared across Claude, GLM, Antigravity, and Codex. Running chats pick up changes on their next start or model switch."
+    private static let footerMessage = "Running chats pick up changes on their next start or model switch."
 
     var body: some View {
         Group {
@@ -31,6 +31,19 @@ struct IntegrationsView: View {
                 }
             } else {
                 List {
+                    Section {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Connect tools for your chats")
+                                .font(.headline)
+                            Text("Shared across Claude, GLM, Antigravity, and Codex.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                    }
+
                     if let error {
                         Section {
                             Text(error)
@@ -40,13 +53,28 @@ struct IntegrationsView: View {
                         }
                     }
 
-                    Section {
-                        if let items {
-                            if items.isEmpty {
-                                Text("No integrations yet.")
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                ForEach(items) { item in
+                    if let items {
+                        if items.isEmpty {
+                            Section {
+                                VStack(spacing: 12) {
+                                    Image(systemName: "puzzlepiece.extension")
+                                        .font(.system(size: 28))
+                                        .foregroundStyle(.secondary)
+                                    Text("No integrations yet.")
+                                        .font(.headline)
+                                    Text("Add a remote MCP endpoint or a local command to give your chats access to more tools.")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                    Button("Add integration") { editorTarget = .add }
+                                        .buttonStyle(.borderedProminent)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 24)
+                            }
+                        } else {
+                            ForEach(items) { item in
+                                Section {
                                     integrationRow(item)
                                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                             Button("Delete", role: .destructive) {
@@ -55,11 +83,17 @@ struct IntegrationsView: View {
                                         }
                                 }
                             }
+                            Section {
+                                Text(Self.footerMessage)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                                    .listRowBackground(Color.clear)
+                                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
+                            }
                         }
-                    } footer: {
-                        Text(Self.footerMessage)
                     }
                 }
+                .listSectionSpacing(16)
                 .accessibilityIdentifier("integrations.list")
                 .refreshable { await load() }
             }
@@ -96,25 +130,28 @@ struct IntegrationsView: View {
         let sum = summary(for: item)
         let secrets = secretLabels(for: item)
 
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: item.kind == "http" ? "globe" : "terminal")
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(item.enabled ? Color.accentColor : .secondary)
+                    .frame(width: 40, height: 40)
+                    .background(item.enabled ? Color.accentColor.opacity(0.1) : Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 11))
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(item.id)
-                            .font(.headline)
-                            .lineLimit(1)
+                    Text(item.id)
+                        .font(.headline)
+                        .lineLimit(2)
+                    HStack(spacing: 8) {
                         Text(item.kind == "http" ? "Remote" : "Local")
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(.quaternary, in: Capsule())
-                    }
-                    if !sum.isEmpty {
-                        Text(sum)
-                            .font(.caption)
+                        Text(item.enabled ? "On" : "Off")
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
-                            .lineLimit(2)
                     }
                 }
                 Spacer(minLength: 8)
@@ -126,6 +163,14 @@ struct IntegrationsView: View {
                 .tint(.green)
                 .disabled(isBusy)
                 .accessibilityIdentifier("integration.toggle.\(item.id)")
+            }
+
+            if !sum.isEmpty {
+                Text(sum)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
             }
 
             if !secrets.isEmpty {
@@ -143,46 +188,49 @@ struct IntegrationsView: View {
                 }
             }
 
-            HStack(spacing: 8) {
+            Divider()
+
+            HStack(spacing: 10) {
                 Button {
                     runTest(item.id)
                 } label: {
                     HStack(spacing: 5) {
                         if isTesting {
                             ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "bolt.horizontal")
                         }
                         Text(isTesting ? "Testing…" : "Test")
                     }
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(.regular)
                 .disabled(isTesting || isBusy)
                 .accessibilityIdentifier("integration.test.\(item.id)")
 
-                Button("Edit") {
+                Button {
                     editorTarget = .edit(item)
+                } label: {
+                    Label("Edit", systemImage: "pencil")
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(.regular)
                 .disabled(isBusy)
                 .accessibilityIdentifier("integration.edit.\(item.id)")
             }
 
             if let res = testResults[item.id] {
-                if res.ok {
-                    Text(testResultLine(res))
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                        .accessibilityIdentifier("integration.testResult.\(item.id)")
-                } else {
-                    Text(SwitchHelper.formatTestSummary(res))
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .accessibilityIdentifier("integration.testResult.\(item.id)")
-                }
+                Label(res.ok ? testResultLine(res) : SwitchHelper.formatTestSummary(res),
+                      systemImage: res.ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(res.ok ? Color.green : .red)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background((res.ok ? Color.green : .red).opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityIdentifier("integration.testResult.\(item.id)")
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("integration.row.\(item.id)")
     }
