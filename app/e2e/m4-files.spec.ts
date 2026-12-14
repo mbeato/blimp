@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { fixtureDir, frontTab, killSession, openApp, openSessionTab, startSession } from "./helpers";
+import { fixtureDir, frontTab, killSession, openSessionTab, startSession } from "./helpers";
 
 const name = `blimpe2e-m4-${process.pid}`;
 const del = `blimpe2e-m4del-${process.pid}`;
@@ -186,38 +186,52 @@ test("the active file tab scrolls into view, and the Markdown Edit toggle stays 
 });
 
 test("hiding the editor preserves unsaved tabs and lets the terminal fill the space", async ({ page }) => {
-  const dir = fixtureDir("hide-editor");
-  for (const file of ["a.txt", "b.txt"]) writeFileSync(join(dir, file), file);
-  await page.addInitScript(() => localStorage.setItem("blimp.settings", JSON.stringify({ autosave: false })));
-  await openApp(page, { dir });
-  const wb = frontTab(page);
-  const toggle = page.getByRole("button", { name: "Editor", exact: true });
-  const editor = wb.locator(".wb-editor");
-  const terminal = wb.locator(".wb-term");
-  const height = () => terminal.evaluate((t) => t.clientHeight);
-  const open = (name: string) => wb.locator(".tree").getByText(name).click();
-  await open("a.txt");
-  await open("b.txt");
-  await editor.locator(".monaco-editor .view-lines").click();
-  await page.keyboard.type("unsaved");
-  const split = await height();
-  await toggle.click();
-  await expect(editor).toBeHidden();
-  await expect.poll(height).toBeGreaterThan(split);
-  await page.keyboard.press("Meta+w");
-  await page.keyboard.press("Alt+Meta+j");
-  await expect(editor).toBeVisible();
-  await expect(editor.locator(".tab")).toHaveCount(2);
-  await expect(editor.locator(".tab.active")).toContainText("b.txt");
-  await expect(editor.locator(".view-lines")).toContainText("unsaved");
-  await expect.poll(height).toBe(split);
-  await toggle.click();
-  await open("a.txt");
-  await expect(editor.locator(".tab.active")).toContainText("a.txt");
-  await expect(editor).toBeVisible();
-  await page.keyboard.press("Meta+j");
-  await expect(terminal).toBeHidden();
-  await toggle.click();
-  await expect(terminal).toBeVisible();
-  await expect(editor).toBeHidden();
+  const dir = fixtureDir("m4-hide-editor");
+  const hideSession = `blimpe2e-m4hide-${process.pid}`;
+  const files = ["a.txt", "b.txt"].map((f) => join(dir, f));
+  for (const file of files) writeFileSync(file, file);
+  startSession(hideSession, dir);
+  try {
+    await page.addInitScript(() => localStorage.setItem("blimp.settings", JSON.stringify({ autosave: false })));
+    const term = await openSessionTab(page, dir);
+    const wb = frontTab(page);
+    const editor = wb.locator(".wb-editor");
+    const width = () => term.evaluate((t) => t.clientWidth);
+    const open = (fileName: string) => wb.locator(".tree").getByText(fileName).click();
+    await open("a.txt");
+    await open("b.txt");
+    await expect(editor.locator(".monaco-editor .view-lines")).toContainText("b.txt");
+    await editor.locator(".monaco-editor .view-lines").click();
+    await page.keyboard.type("unsaved");
+    const split = await width();
+    await page.keyboard.press("Alt+Meta+j");
+    await expect(editor).toBeHidden();
+    await expect.poll(width).toBeGreaterThan(split);
+    // ⌘W is disabled while the editor is hidden, so unsaved tabs stay open.
+    await page.keyboard.press("Meta+w");
+    await page.keyboard.press("Alt+Meta+j");
+    await expect(editor).toBeVisible();
+    await expect(editor.locator(".tab")).toHaveCount(2);
+    await expect(editor.locator(".tab.active")).toContainText("b.txt");
+    await expect(editor.locator(".view-lines")).toContainText("unsaved");
+    await expect.poll(width).toBe(split);
+    await page.keyboard.press("Alt+Meta+j");
+    await expect(editor).toBeHidden();
+    await open("a.txt");
+    await expect(editor.locator(".tab.active")).toContainText("a.txt");
+    await expect(editor).toBeVisible();
+    // In a workspace, ⌘J keeps the center terminal visible; when the editor is hidden, ⌘J reveals it again.
+    await page.keyboard.press("Alt+Meta+j");
+    await expect(editor).toBeHidden();
+    await expect(term).toBeVisible();
+    await page.keyboard.press("Meta+j");
+    await expect(editor).toBeVisible();
+    await expect(term).toBeVisible();
+    await page.keyboard.press("Alt+Meta+j");
+    await expect(editor).toBeHidden();
+    await expect(term).toBeVisible();
+  } finally {
+    killSession(hideSession);
+    for (const file of files) rmSync(file, { force: true });
+  }
 });

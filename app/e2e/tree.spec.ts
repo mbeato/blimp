@@ -23,6 +23,7 @@ test.beforeEach(async ({ page, context, browserName }) => {
 const CAT = ["sh", "-c", "stty -echo; exec cat"];
 
 const clipboard = () => clip.read();
+const unwrapped = (term: ReturnType<Page["locator"]>) => screenText(term).then((t) => t.replace(/\n/g, ""));
 // A tree row by its name (anywhere in the tree).
 const row = (page: Page, name: string) => frontTab(page).locator(`.tree .tree-row[data-path$="/${name}"]`);
 
@@ -78,13 +79,14 @@ test("Send Path to Session types the path into the session on screen, quoted whe
   await menu(page, row(page, "my notes.md"), "Send Path to Session");
   // Nothing ran yet: cat prints a line only once Enter is pressed.
   await page.waitForTimeout(300);
-  expect(await screenText(term)).not.toContain("plain.txt");
+  expect(await unwrapped(term)).not.toContain("plain.txt");
   await term.click();
   await page.keyboard.press("Enter");
-  await expect.poll(() => screenText(term)).toContain(`${join(dir, "plain.txt")} '${join(dir, "my notes.md")}'`);
+  await expect.poll(() => unwrapped(term)).toContain(`${join(dir, "plain.txt")} '${join(dir, "my notes.md")}'`);
 
-  // With the terminal hidden, no session is on screen: the item is there but off.
-  await page.keyboard.press("Meta+j");
+  // Back on the channel, no session is on screen: the item is there but off.
+  await page.keyboard.press("Meta+BracketLeft");
+  await expect(frontTab(page).locator(".ch-view")).toBeVisible();
   await row(page, "plain.txt").click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Send Path to Session" })).toBeDisabled();
   await page.keyboard.press("Escape");
@@ -112,7 +114,7 @@ test("a file or folder dragged from the tree onto a terminal types its path ther
   await drag(page, row(page, "pics"), split);
   await term.click();
   await page.keyboard.press("Enter");
-  await expect.poll(() => screenText(term)).toContain(`${join(dir, "shot.png")} ${join(dir, "pics")}`);
+  await expect.poll(() => unwrapped(term)).toContain(`${join(dir, "shot.png")} ${join(dir, "pics")}`);
   // The drag wasn't a click: the folder didn't open and no file opened.
   await expect(row(page, "pics")).toHaveAttribute("aria-expanded", "false");
   await expect(frontTab(page).locator(".ftabs .tab")).toHaveCount(0);
@@ -298,7 +300,7 @@ test("a file tab's right-click: Copy Path, Copy Relative Path, Send Path to Sess
   await menu(page, tab, "Send Path to Session");
   await term.click();
   await page.keyboard.press("Enter");
-  await expect.poll(() => screenText(term)).toContain(join(dir, "a", "b", "deep.ts"));
+  await expect.poll(() => unwrapped(term)).toContain(join(dir, "a", "b", "deep.ts"));
 
   // Collapsed and the files hidden: Reveal in Files shows them, opens the folders, selects the file.
   await ws.getByRole("button", { name: "Collapse folders" }).click();

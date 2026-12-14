@@ -1,58 +1,93 @@
-// Kinds of session from the chevron next to +, and Settings > Models. The test blimpd has a fake
-// codex first on its PATH (setup.ts) and its own home, so no real key or ~/.codex is touched.
+// Session kinds in ChannelComposer (@claude, @glm, @codex, @shell) and Settings > Models.
+// The test blimpd has a fake codex first on its PATH (setup.ts) and its own home, so no real key
+// or ~/.codex is touched.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
-import { e2e, fixtureDir, frontTab, killSession, openSessionTab, PREFIX, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
+import { expect, test, type Locator } from "@playwright/test";
+import { deskRow, e2e, fixtureDir, frontTab, killSession, openApp, PREFIX, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
 
 const pid = process.pid;
-const seed = `${PREFIX}kinds-${pid}`;
+const folder = `${PREFIX}kinds-${pid}`;
+const seed = `${PREFIX}kinds-seed-${pid}`;
+
 const zmxNames = () =>
   execFileSync("zmx", ["list", "--short"], { env: zmxEnv(), encoding: "utf8", timeout: 10_000 }).split("\n").filter(Boolean);
-// Sessions blimpd starts here are named after the folder, blimpe2e-kinds-<pid>-<time>.
-test.afterAll(() => {
-  for (const n of zmxNames()) if (n.startsWith(seed)) killSession(n);
+
+test.afterEach(async ({ context }) => {
+  for (const p of context.pages()) await p.close().catch(() => {});
+  for (const n of zmxNames()) {
+    if (n.startsWith(folder) || n === seed) killSession(n);
+  }
+  rmSync(join(e2e().fixtures, ".config", "zai", "key"), { force: true });
+  rmSync(join(e2e().fixtures, ".codex", "auth.json"), { force: true });
 });
 
-const chevron = (page: any) => frontTab(page).getByRole("button", { name: "More kinds of session" });
-// A click outside the menu closes it.
-const closeMenu = (page: any) => frontTab(page).locator(".menu-scrim").click();
+const mentionOption = (pop: Locator, alias: string) =>
+  pop.locator(".ch-mention-item").filter({ has: pop.page().locator(".ch-mention-alias", { hasText: new RegExp(`^@${alias}$`) }) });
 
-test("the chevron lists the server's kinds; Codex starts a session labelled Codex; GLM is greyed without a key", async ({ page }) => {
-  const dir = fixtureDir(seed);
-  startSession(seed, dir);
-  await openSessionTab(page, dir, seed);
+test("the @ menu lists Claude, GLM (unavailable without key), Codex, and Shell; @codex starts Codex once signed in", async ({ page }) => {
+  const dir = fixtureDir(folder);
+  await openApp(page, { dir });
+  const wb = frontTab(page);
+  const box = wb.getByLabel("Message #general");
+  await box.click();
+  await box.fill("@");
 
-  await chevron(page).click();
-  const menu = frontTab(page).locator(".kinds-menu");
-  await expect(menu.getByRole("menuitem")).toHaveText([/^Claude Code⌘N$/, /^Claude Code on GLMAdd a Z.ai key in Settings$/, /^Codexnot signed in$/, "Shell", "Models and keys…"]);
-  await expect(menu.getByRole("menuitem", { name: /Claude Code on GLM/ })).toBeDisabled();
+  const pop = wb.locator(".ch-mention-pop");
+  await expect(pop).toBeVisible();
+  await expect(mentionOption(pop, "claude")).toBeVisible();
+  await expect(mentionOption(pop, "claude")).not.toHaveClass(/\bunavailable\b/);
+  await expect(mentionOption(pop, "glm")).toHaveClass(/\bunavailable\b/);
+  await expect(mentionOption(pop, "glm").locator(".ch-mention-note")).toHaveText("Add a Z.ai key in Settings");
+  await expect(mentionOption(pop, "codex")).toHaveClass(/\bunavailable\b/);
+  await expect(mentionOption(pop, "codex").locator(".ch-mention-note")).toHaveText("not signed in");
+  await expect(mentionOption(pop, "shell")).toBeVisible();
+  await expect(mentionOption(pop, "shell")).not.toHaveClass(/\bunavailable\b/);
 
+  // Submitting @codex while not signed in shows the unavailable error with a Models settings link.
+  await box.fill("@codex check this");
+  await box.press("Enter");
+  const err = wb.locator(".ch-composer-error");
+  await expect(err).toContainText("not signed in");
+  await expect(err.getByRole("button", { name: "Open Models settings" })).toBeVisible();
+
+  // Once signed in (~/.codex/auth.json present), retrying @codex refreshes the catalog and starts a Codex session.
+  const codexDir = join(e2e().fixtures, ".codex");
+  mkdirSync(codexDir, { recursive: true });
+  writeFileSync(join(codexDir, "auth.json"), "{}");
   const before = zmxNames();
-  await menu.getByRole("menuitem", { name: /^Codex/ }).click();
-  await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length).toBe(1);
+  await box.press("Enter");
+  await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length, { timeout: 10_000 }).toBe(1);
   const name = zmxNames().find((n) => !before.includes(n))!;
-  expect(name.startsWith(`${seed}-`)).toBe(true);
-  const row = frontTab(page).locator(`.srow[data-session="${name}"]`);
-  await expect(row.locator(".harness-pill")).toHaveText("Codex");
-  await expect(row.locator(".srow-title")).toHaveText(name);
+  expect(name.startsWith(`${folder}-`)).toBe(true);
+  await expect(deskRow(page, name)).toHaveClass(/\bactive\b/);
+  await expect(deskRow(page, name).locator(".desk-row-title")).toHaveText(name);
+  await expect(wb.locator(".thread-head .harness-pill")).toHaveText("Codex");
   // blimpd always starts Codex with blimp's tool settings: the blimp MCP (the show tool) as -c overrides.
-  await expect.poll(() => screenText(splitTerm(page, name))).toContain("fake codex [");
+  await expect.poll(() => screenText(splitTerm(page, name)), { timeout: 10_000 }).toContain("fake codex [");
   await expect.poll(() => screenText(splitTerm(page, name))).toContain("mcp_servers.blimp.command=");
   await expect.poll(() => screenText(splitTerm(page, name))).toContain("visuals-mcp");
 });
 
 test("Settings > Models: a pasted key makes GLM available, Remove takes it away; Codex sign-in starts its session", async ({ page }) => {
-  const dir = fixtureDir(seed);
-  if (!zmxNames().includes(seed)) startSession(seed, dir);
-  await openSessionTab(page, dir, seed);
+  const dir = fixtureDir(folder);
+  startSession(seed, dir);
+  await openApp(page, { dir });
+  const wb = frontTab(page);
+  await expect(deskRow(page, seed)).toBeVisible({ timeout: 10_000 });
   const keyFile = join(e2e().fixtures, ".config", "zai", "key");
 
-  // The chevron's "Models and keys…" opens Settings at Models.
-  await chevron(page).click();
-  await page.getByRole("menuitem", { name: "Models and keys…" }).click();
+  // Trying @glm without a key offers "Open Models settings", which opens Settings at Models.
+  const box = wb.getByLabel("Message #general");
+  await box.click();
+  await box.fill("@glm check this");
+  await box.press("Enter");
+  const err = wb.locator(".ch-composer-error");
+  await expect(err).toContainText("Add a Z.ai key in Settings");
+  await err.getByRole("button", { name: "Open Models settings" }).click();
+
   const models = page.locator(".dialog.settings").getByRole("region", { name: "Models" });
   await expect(models).toBeInViewport();
   await expect(models).toContainText("Not set");
@@ -68,26 +103,40 @@ test("Settings > Models: a pasted key makes GLM available, Remove takes it away;
   expect(JSON.stringify(await page.evaluate(() => ({ ...localStorage })))).not.toContain("zai-e2e-key");
   await page.keyboard.press("Escape");
 
-  await chevron(page).click();
-  await expect(frontTab(page).getByRole("menuitem", { name: /Claude Code on GLM/ })).toBeEnabled();
-  await closeMenu(page);
+  // Focusing the composer after a model-availability error refreshes the catalog: @glm is now available.
+  await box.click();
+  await box.fill("@glm");
+  const pop = wb.locator(".ch-mention-pop");
+  await expect(mentionOption(pop, "glm")).toBeVisible();
+  await expect(mentionOption(pop, "glm")).not.toHaveClass(/\bunavailable\b/, { timeout: 5000 });
+  await box.press("Escape");
 
+  // Remove the key in Settings > Models -> @glm is unavailable again.
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("button", { name: "Models" }).click();
   await models.getByRole("button", { name: "Remove" }).click();
   await expect(models).toContainText("Not set");
   expect(existsSync(keyFile)).toBe(false);
   await page.keyboard.press("Escape");
-  await chevron(page).click();
-  await expect(frontTab(page).getByRole("menuitem", { name: /Claude Code on GLM/ })).toBeDisabled();
-  await closeMenu(page);
 
-  // Sign in: Settings closes, and `codex login --device-auth` runs in a session in this folder.
+  // Remount #general's composer (open the Desk row and go back) to verify @glm is unavailable again.
+  await deskRow(page, seed).locator(".desk-row-main").click();
+  await wb.getByRole("button", { name: "Back to #general" }).click();
+  await box.click();
+  await box.fill("@glm");
+  await expect(mentionOption(pop, "glm")).toHaveClass(/\bunavailable\b/, { timeout: 5000 });
+  await expect(mentionOption(pop, "glm").locator(".ch-mention-note")).toHaveText("Add a Z.ai key in Settings");
+
+  // Sign in: Settings closes, and `codex login --device-auth` runs in a session in this workspace.
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("button", { name: "Models" }).click();
   const before = zmxNames();
   await models.getByRole("button", { name: "Sign in" }).click();
   await expect(page.locator(".dialog.settings")).toHaveCount(0);
-  await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length).toBe(1);
+  await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length, { timeout: 10_000 }).toBe(1);
   const name = zmxNames().find((n) => !before.includes(n))!;
-  await expect(frontTab(page).locator(`.srow[data-session="${name}"] .harness-pill`)).toHaveText("Codex sign-in");
-  await expect.poll(() => screenText(splitTerm(page, name))).toContain("fake codex [login --device-auth]");
+  expect(name.startsWith(`${folder}-`)).toBe(true);
+  await expect(wb.locator(".thread-head .harness-pill")).toHaveText("Codex sign-in");
+  await expect(deskRow(page, name)).toHaveClass(/\bactive\b/);
+  await expect.poll(() => screenText(splitTerm(page, name)), { timeout: 10_000 }).toContain("fake codex [login --device-auth]");
 });

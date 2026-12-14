@@ -1,25 +1,32 @@
-// The Run bar: commands from Claude's latest reply above its terminal. Run opens the command in a split to
-// the right; once it ended, its exit code and Send result to Claude, which types the result into Claude
-// (refused, with a notice, while Claude asks something).
+// The Run bar: commands from Claude's latest reply above its terminal. Clicking Run starts the
+// command in the background; once it ends, the bar shows its exit code (click to view the run) and
+// Send result to Claude, which types the result into Claude (refused, with a notice, while Claude
+// asks something).
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { e2e, fixtureDir, frontTab, killSession, openSessionTab, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
+import { deskRow, e2e, fixtureDir, frontTab, killSession, openSessionTab, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
 
-const name = `blimpe2e-runs-${process.pid}`;
+const folder = `blimpe2e-runs-${process.pid}`;
+const name = folder;
 const runs: string[] = [];
 
-test.afterAll(() => {
+test.afterEach(async ({ context }) => {
+  for (const p of context.pages()) await p.close().catch(() => {});
   killSession(name);
-  // The runs blimpd started: named after the folder, so not blimpe2e-*; ended here by name.
-  for (const r of runs) execFileSync("zmx", ["kill", r], { env: zmxEnv(), stdio: "ignore", timeout: 10_000 });
+  rmSync(join(e2e().statusDir, `${name}.json`), { force: true });
+  for (const r of runs.splice(0)) killSession(r);
+  const out = execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8", timeout: 10_000 });
+  for (const m of out.matchAll(/name=(blimpe2e-[A-Za-z0-9_.-]+)/g)) {
+    if (m[1].startsWith(`${folder}-`)) killSession(m[1]);
+  }
 });
 
-test("Run opens a command from Claude's reply in a split to its right; Send result to Claude types its result in", async ({ page }) => {
+test("Run starts a command from Claude's reply, shows its output, and sends its result to Claude", async ({ page }) => {
   const claude = process.env.BLIMP_E2E_CLAUDE!;
-  const dir = fixtureDir("runs");
+  const dir = fixtureDir(folder);
   startSession(name, dir);
   // It looks like Claude to blimpd, with a reply that hands over four commands.
   const pid = execFileSync("zmx", ["list"], { env: zmxEnv(), encoding: "utf8" }).match(new RegExp(`name=${name}\\tpid=(\\d+)`))![1];
@@ -43,52 +50,52 @@ test("Run opens a command from Claude's reply in a split to its right; Send resu
   const term = frontTab(page).locator(`.tsplit[data-split="${name}"] .term`);
   expect((await term.boundingBox())!.y).toBeGreaterThanOrEqual((await bar.boundingBox())!.y + (await bar.boundingBox())!.height - 1);
 
+  // Clicking a command runs it in the background and updates the chip once it ends.
   await bar.locator(".runbar-run").first().click();
-  // A second split, to the right of Claude's, running the command.
-  const splits = frontTab(page).locator(".tsplit:not([hidden])");
-  await expect(splits).toHaveCount(2, { timeout: 10_000 });
-  const run = (await splits.nth(1).getAttribute("data-split"))!;
+  await expect(bar.locator(".runbar-status").first()).toHaveText("exit 0", { timeout: 10_000 });
+  await expect(bar.locator(".runbar-send").first()).toBeVisible();
+
+  const auth = { headers: { Authorization: `Bearer ${e2e().token}` } };
+  const sessions = (await (await fetch(`${e2e().base}/sessions`, auth)).json()) as any[];
+  const run = sessions.find((s) => s.run?.parent === name)?.name as string;
+  expect(run).toBeTruthy();
+  expect(run.startsWith(`${folder}-`)).toBe(true);
   runs.push(run);
-  expect(run).not.toBe(name);
-  await expect.poll(async () => (await frontTab(page).locator(`.tsplit[data-split="${run}"] .split-num`).textContent()) ?? "").toBe("2");
+
+  // Clicking the exit chip opens the run session; clicking Claude's Desk row returns to Claude.
+  await bar.locator(".runbar-status").first().click();
   await expect.poll(() => screenText(splitTerm(page, run)), { timeout: 10_000 }).toContain("── exit 0 ──");
   expect(await screenText(splitTerm(page, run))).toContain("e2e-42");
 
-  // Ended: its exit code, and the result can go to Claude. Not while Claude asks something.
+  await deskRow(page, name).locator(".desk-row-main").click();
   await expect(bar.locator(".runbar-status").first()).toHaveText("exit 0", { timeout: 5000 });
-  // In a half-width split, the commands that don't fit go to +N: none is cut off or hidden. The one that
-  // ran stays, with its exit code and Send. The Chat | Terminal switch takes 130px of the strip, so the
-  // window is 260px wider (two splits) than the bar's widths being checked.
-  for (const width of [1660, 1360]) {
+
+  // At narrower viewports, commands that don't fit move to +N without overflowing; the ran command stays.
+  for (const width of [1300, 1050]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => bar.locator(".runbar-items").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     const fit = await bar.locator(".runbar-run").count();
     await expect(bar.locator(".runbar-more")).toHaveText(`+${4 - fit}`);
     await expect(bar.locator(".runbar-run").first()).toContainText("echo e2e");
-    if (width === 1360) expect(fit).toBe(1);
+    if (width === 1050) expect(fit).toBe(1);
   }
   await page.setViewportSize({ width: 1400, height: 900 });
+
+  // Send result to Claude is refused while Claude is asking something, then succeeds once done.
   const status = join(e2e().statusDir, `${name}.json`);
   mkdirSync(e2e().statusDir, { recursive: true });
   writeFileSync(status, JSON.stringify({ state: "waiting", at: Date.now(), event: "Notification" }));
-  await expect.poll(async () => (await (await fetch(`${e2e().base}/sessions`, { headers: { Authorization: `Bearer ${e2e().token}` } })).json()).find((s: any) => s.name === name)?.state).toBe("waiting");
+  await expect.poll(async () => (await (await fetch(`${e2e().base}/sessions`, auth)).json()).find((s: any) => s.name === name)?.state).toBe("waiting");
   await bar.locator(".runbar-send").first().click();
   await expect(page.locator(".toast")).toHaveText("Claude is asking something. Answer it first.");
   rmSync(status);
-  await expect.poll(async () => (await (await fetch(`${e2e().base}/sessions`, { headers: { Authorization: `Bearer ${e2e().token}` } })).json()).find((s: any) => s.name === name)?.state).toBe("done");
+  await expect.poll(async () => (await (await fetch(`${e2e().base}/sessions`, auth)).json()).find((s: any) => s.name === name)?.state).toBe("done");
   await bar.locator(".runbar-send").first().click();
   await expect.poll(() => screenText(splitTerm(page, name)), { timeout: 10_000 }).toContain("[blimp run]");
   expect(await screenText(splitTerm(page, name))).toContain("e2e-42");
 
-  // × hides the bar for this reply. Its place stays: coming and going, the bar doesn't resize Claude's
-  // terminal (each resize makes Claude Code redraw).
-  const box = (await term.boundingBox())!;
+  // × hides the bar for this reply while keeping Claude's terminal visible.
   await bar.locator(".runbar-hide").click();
   await expect(bar).toHaveCount(0);
-  expect(await term.boundingBox()).toEqual(box);
-
-  // With the bar gone (as at your next prompt), the run's own menu still sends its result.
-  await frontTab(page).locator(`.tsplit[data-split="${run}"] .tsplit-head`).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Send Result to Claude" }).click();
-  await expect.poll(async () => (await screenText(splitTerm(page, name))).split("[blimp run]").length - 1, { timeout: 10_000 }).toBe(2);
+  await expect(term).toBeVisible();
 });

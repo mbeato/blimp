@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { e2e, fixtureDir, killSession, openApp, startSessionPty, zmxEnv } from "./helpers";
+import { deskRow, e2e, fixtureDir, frontTab, homeTile, killSession, openSessionTab, startSessionPty, zmxEnv } from "./helpers";
 
 test.skip(!process.env.BLIMP_SHOTS || !process.env.ZMX_DIR, "set BLIMP_SHOTS=1 and ZMX_DIR");
 
@@ -86,24 +86,15 @@ test("screenshots", async ({ page }) => {
     // A fresh window each time: the api tab opened below would otherwise come back.
     await page.goto("about:blank");
     await page.evaluate(() => localStorage.clear()).catch(() => {});
-    await openApp(page, { dir: join(fixtures, "api"), session: "blimpe2e-api-2" });
-    await expect(page.locator(".wb:not([hidden]) .tpane-terms .term:not([hidden]) .xterm-rows")).toContainText("Wiring up the payment sheet");
-    // webshop in a second tab, in front, with its two sessions split side by side.
+    await openSessionTab(page, join(fixtures, "api"), "blimpe2e-api-2");
+    await expect(frontTab(page).locator(".term:not([hidden]) .xterm-rows")).toContainText("Wiring up the payment sheet");
+    // webshop in a second workspace, in front, with its thread open.
     await page.keyboard.press("Meta+k");
     await page.keyboard.type("Add Apple Pay");
     await page.keyboard.press("Enter");
-    const ws = page.locator(".wb:not([hidden])");
-    await expect(ws.locator(".srow", { hasText: "Checkout page loads twice on Safari" })).toBeVisible({ timeout: 10_000 });
-    await expect(ws.locator(".tpane-terms .term:not([hidden]) .xterm-rows")).toContainText("Wiring up the payment sheet");
-    if ((await ws.locator(".slist-fold").getAttribute("aria-expanded")) === "false") await ws.locator(".slist-fold").click();
-    await expect(ws.locator(".srow-main.earlier").first()).toBeVisible();
-    const row = (await ws.locator(".srow", { hasText: "Checkout page loads twice on Safari" }).boundingBox())!;
-    const terms = (await ws.locator(".tpane-terms").boundingBox())!;
-    await page.mouse.move(row.x + 40, row.y + row.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(terms.x + terms.width * 0.85, terms.y + terms.height / 2, { steps: 10 });
-    await page.mouse.up();
-    await expect(ws.locator(".tsplit-head")).toHaveCount(2);
+    const ws = frontTab(page);
+    await expect(deskRow(page, "blimpe2e-web-1")).toBeVisible({ timeout: 10_000 });
+    await expect(ws.locator(".term:not([hidden]) .xterm-rows")).toContainText("Wiring up the payment sheet");
     await ws.locator(".tree").getByText("README.md").click();
     await expect(ws.locator(".md-view h1")).toHaveText("webshop");
     await expect(ws.locator(".ftabs-toggle")).toHaveText("Edit"); // Monaco has loaded
@@ -118,7 +109,7 @@ test("screenshots", async ({ page }) => {
     await page.screenshot({ path: join(out, `editor${suffix}.png`) });
 
     // From the terminal: inside Monaco, ⌘K is Monaco's.
-    await ws.locator(".tpane-terms .term:not([hidden]) .xterm").first().click();
+    await ws.locator(".term:not([hidden]) .xterm").first().click();
     await page.keyboard.press("Meta+k");
     await page.keyboard.type("api");
     await expect(page.locator(".dialog.palette .list-item").first()).toContainText("Rate limits for the public API");
@@ -129,8 +120,8 @@ test("screenshots", async ({ page }) => {
     // Home, with recent projects (kept on the Mac; here the browser's storage). Home reads them
     // again as it comes forward.
     await page.evaluate((r) => localStorage.setItem("blimp.recent", JSON.stringify({ ...JSON.parse(localStorage.getItem("blimp.recent") ?? "{}"), ...r })), recent);
-    await page.getByRole("tab", { name: "Home", exact: true }).click();
-    await expect(page.locator(".wb:not([hidden]) .welcome-recent li")).toHaveCount(3);
+    await homeTile(page).click();
+    await expect(frontTab(page).locator(".welcome-recent li")).toHaveCount(3);
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(out, `home${suffix}.png`) });
   }

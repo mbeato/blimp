@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { e2e, fixtureDir, frontTerm, killSession, openApp, openSessionTab, projectTab, sessionRow, startSession, zmxEnv } from "./helpers";
+import { deskRow, e2e, fixtureDir, frontTerm, killSession, openApp, openSessionTab, projectTab, startSession, zmxEnv } from "./helpers";
 
 const made: string[] = [];
 const named = (s: string) => {
@@ -50,18 +50,18 @@ function hook(name: string, h: Record<string, unknown>) {
 }
 
 const push = { kind: "permission", tool: "Bash", summary: "Bash: git push origin eng-4012", input: "git push origin eng-4012", options: ["Yes", "No"], keys: ["1", "\x1b"], answerable: true };
-const homeRow = (page: Page, name: string) => page.locator(`.welcome-page .home-row[data-session="${name}"]`);
+const homeRow = (page: Page, name: string) => page.locator(`.home-view .home-row[data-session="${name}"]`);
 
 test("a waiting session is under Needs you with its folder and command; Allow and Deny show after the settle; a click opens its tab", async ({ page }) => {
   const name = named("perm");
   const dir = fixtureDir("homeperm");
   await openApp(page);
-  await expect(page.locator(".welcome-page")).toBeVisible();
+  await expect(page.locator(".home-view")).toBeVisible();
   const at = Date.now();
   fakeClaude(name, dir, { title: "Fix login redirect", hook: { state: "waiting", at, event: "Notification", prompt: push } });
 
   const row = homeRow(page, name);
-  const needs = page.locator(".welcome-page").getByRole("group", { name: "Needs you" });
+  const needs = page.locator(".home-view").getByRole("group", { name: "Needs you" });
   await expect(needs.locator(`.home-row[data-session="${name}"]`)).toBeVisible({ timeout: 5000 });
   await expect(row.locator(".home-where")).toHaveText("homeperm");
   await expect(row.locator(".home-words")).toHaveText("Bash: git push origin eng-4012");
@@ -74,8 +74,8 @@ test("a waiting session is under Needs you with its folder and command; Allow an
 
   // a click on the row, not on a button
   await row.locator(".home-words").click();
-  await expect(projectTab(page, "homeperm")).toHaveAttribute("aria-selected", "true");
-  await expect(sessionRow(page, name)).toHaveClass(/selected/);
+  await expect(projectTab(page, "homeperm")).toHaveAttribute("aria-current", "page");
+  await expect(deskRow(page, name)).toHaveClass(/\bactive\b/);
   await expect(frontTerm(page).locator(".xterm")).toBeVisible();
   killSession(name);
 });
@@ -105,7 +105,7 @@ test("when a row above leaves Needs you, the next row's buttons are off for a mo
   fakeClaude(above, dir, { title: "Row above", hook: { state: "waiting", event: "Notification", prompt: push } });
   fakeClaude(below, dir, { title: "Row below", hook: { state: "waiting", event: "Notification", prompt: push } });
   await openApp(page);
-  const needs = page.locator(".welcome-page").getByRole("group", { name: "Needs you" });
+  const needs = page.locator(".home-view").getByRole("group", { name: "Needs you" });
   await expect(needs.getByRole("button", { name: "Allow: Row below" })).toBeEnabled({ timeout: 8000 });
   const order = await needs.locator(".home-row").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-session")));
   expect(order.indexOf(above)).toBeLessThan(order.indexOf(below));
@@ -114,16 +114,16 @@ test("when a row above leaves Needs you, the next row's buttons are off for a mo
   await page.evaluate((name) => {
     const log: { off: boolean; t: number }[] = [];
     (window as any).allowLog = log;
-    const allow = () => document.querySelector<HTMLButtonElement>(`.welcome-page .home-row[data-session="${name}"] .home-answers button`);
+    const allow = () => document.querySelector<HTMLButtonElement>(`.home-view .home-row[data-session="${name}"] .home-answers button`);
     let was = allow()?.disabled;
     new MutationObserver(() => {
       const off = allow()?.disabled;
       if (off !== was) log.push({ off: !!off, t: performance.now() });
       was = off;
-    }).observe(document.querySelector(".welcome-page")!, { subtree: true, childList: true, attributes: true });
+    }).observe(document.querySelector(".home-view")!, { subtree: true, childList: true, attributes: true });
   }, below);
   hook(above, { state: "working" });
-  await expect(page.locator(".welcome-page").getByRole("group", { name: "Working" }).locator(`.home-row[data-session="${above}"]`)).toBeVisible({ timeout: 5000 });
+  await expect(page.locator(".home-view").getByRole("group", { name: "Working" }).locator(`.home-row[data-session="${above}"]`)).toBeVisible({ timeout: 5000 });
   await expect.poll(() => page.evaluate(() => (window as any).allowLog.length), { timeout: 3000 }).toBeGreaterThanOrEqual(2);
   const [off, on] = await page.evaluate(() => (window as any).allowLog as { off: boolean; t: number }[]);
   expect([off.off, on.off]).toEqual([true, false]);
@@ -137,7 +137,7 @@ test("a turn stopped on a usage limit is under Stopped by a limit, with when it 
   const dir = fixtureDir("homelimit");
   fakeClaude(name, dir, { title: "Migrate reports", hook: { state: "done", event: "StopFailure", failure: "rate_limit", message: "You've hit your limit · resets 3am" } });
   await openApp(page);
-  const limited = page.locator(".welcome-page").getByRole("group", { name: "Stopped by a limit" });
+  const limited = page.locator(".home-view").getByRole("group", { name: "Stopped by a limit" });
   const row = limited.locator(`.home-row[data-session="${name}"]`);
   await expect(row).toBeVisible({ timeout: 5000 });
   await expect(row.locator(".home-words")).toHaveText(/^resumes /);
@@ -154,7 +154,7 @@ test("the bottom bar's waiting count goes to Home", async ({ page }) => {
   await expect(count).toBeVisible({ timeout: 5000 });
   await expect(count).toHaveAttribute("title", /Go to Home$/);
   await count.click();
-  await expect(projectTab(page, "Home")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "Home")).toHaveAttribute("aria-current", "page");
   await expect(homeRow(page, name)).toBeVisible();
   killSession(name);
 });
@@ -174,7 +174,7 @@ test("Home shows a row under each heading", async ({ page }) => {
   startSession(s6, blimp);
 
   await openApp(page);
-  const list = page.locator(".welcome-page .home-list");
+  const list = page.locator(".home-view .home-list");
   const under = (g: string, name: string) => list.getByRole("group", { name: g }).locator(`.home-row[data-session="${name}"]`);
   await expect(under("Needs you", s1)).toBeVisible({ timeout: 5000 });
   await expect(under("Needs you", s2)).toBeVisible();
@@ -191,7 +191,7 @@ test("Home shows a row under each heading", async ({ page }) => {
   await expect(risky.getByRole("button", { name: "Cancel: Fix login redirect" })).toBeFocused();
   // a click in the answers that misses a button (a double click's second on "Allow this?") stays on Home
   await risky.locator(".home-confirm").click();
-  await expect(projectTab(page, "Home")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "Home")).toHaveAttribute("aria-current", "page");
   await expect(risky).toContainText("Allow this?");
   await risky.getByRole("button", { name: "Cancel: Fix login redirect" }).click();
   await expect(risky.getByRole("button", { name: "Allow: Fix login redirect" })).toBeVisible();
@@ -203,16 +203,15 @@ test("Home shows a row under each heading", async ({ page }) => {
   await expect(homeRow(page, s6)).toBeVisible();
   await page.reload();
   await expect(homeRow(page, s6)).toBeVisible({ timeout: 5000 });
-  await page.locator(".welcome-page .home-fold").click();
+  await page.locator(".home-view .home-fold").click();
   await expect(homeRow(page, s6)).toHaveCount(0);
 
   if (shots) {
     mkdirSync(shots, { recursive: true });
-    // Home's editor area only, tall enough for the whole column.
-    await page.keyboard.press("Meta+j");
+    // Home's activity column, tall enough for the whole column.
     await page.setViewportSize({ width: 1400, height: 1300 });
     await page.mouse.move(0, 0);
-    const col = page.locator(".welcome-col");
+    const col = page.locator(".home-col");
     for (const scheme of ["dark", "light"] as const) {
       await page.emulateMedia({ colorScheme: scheme });
       await col.screenshot({ path: join(shots, `home-${scheme}.png`) });

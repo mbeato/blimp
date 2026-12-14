@@ -543,6 +543,7 @@ struct HomeView: View {
                         .font(.headline)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
+                        .accessibilityIdentifier("channelTitle")
                     if showCoordPill {
                         Button {
                             channelSheet = .coordinatorModel
@@ -558,6 +559,7 @@ struct HomeView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .accessibilityIdentifier("projectTitle")
             } else {
                 // A long name (blimpd's go up to 40 characters) gets a little smaller to fit, rather than cut off.
                 Text(subtitle).font(.headline).lineLimit(1).minimumScaleFactor(0.75)

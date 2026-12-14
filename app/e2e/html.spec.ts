@@ -5,7 +5,7 @@
 import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { cspViolations, fixtureDir, killSession, openSessionTab, startSession } from "./helpers";
+import { cspViolations, fixtureDir, killSession, linkMod, openSessionTab, startSession } from "./helpers";
 
 const page1 = `blimpe2e-html-${process.pid}`;
 const page2 = `blimpe2e-html2-${process.pid}`;
@@ -62,12 +62,12 @@ test("an HTML file shows as a sandboxed page with its own images and stylesheet;
   expect(await cspViolations(page)).toEqual([]);
 
   // Edit shows the text in the editor; an edit saves to the file, and Preview shows it.
-  await ws.getByRole("button", { name: "Edit" }).click();
+  await ws.getByRole("button", { name: "Edit", exact: true }).click();
   const editor = ws.locator(".monaco-editor .view-lines");
   await expect(editor).toContainText('<h1 id="title">Render report</h1>');
   await expect(frame).toBeHidden();
-  await editor.click();
-  await page.keyboard.press("Control+End");
+  await editor.click({ position: { x: 20, y: 20 } });
+  await page.keyboard.press((await linkMod(page)) === "Meta" ? "Meta+ArrowDown" : "Control+End");
   await page.keyboard.type('<p id="added">added here</p>');
   await expect.poll(() => readFileSync(join(dir, "report.html"), "utf8"), { timeout: 5000 }).toContain('<p id="added">added here</p>');
   await ws.getByRole("button", { name: "Preview" }).click();

@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
-import { agyAsked, agySaid, asked, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, sessionRow, startSession, waiting } from "./helpers";
+import { agyAsked, agySaid, asked, deskRow, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, startSession, waiting } from "./helpers";
 
 const linking = `blimpe2e-chatlink-${process.pid}`;
 const linked = `blimpe2e-chatlinked-${process.pid}`;
@@ -60,7 +60,7 @@ test("a session named in Claude's text is a chip that opens that session, but no
   await expect(chat.locator(".chat-msg.assistant code")).toHaveText(linked);
   await chip.click();
   // The same as a click on its row in the list: the session is shown, in the split that has the keyboard.
-  await expect(sessionRow(page, linked)).toHaveClass(/\bselected\b/);
+  await expect(deskRow(page, linked)).toHaveClass(/\bactive\b/);
   await expect(frontChat(page)).toHaveAttribute("data-chat", linked);
 });
 
@@ -218,9 +218,9 @@ test("New since you left divider appears above the first new message in an unrea
 
   await openApp(page, { dir, session: sinceOther, view: "chat" });
   await page.bringToFront();
-  const row = sessionRow(page, sinceSess);
-  await expect(row.locator(".unread-dot")).toBeVisible({ timeout: 5000 });
-  await row.locator(".srow-main").click();
+  const row = deskRow(page, sinceSess);
+  await expect(row.locator(".ch-state-dot.unread")).toBeVisible({ timeout: 5000 });
+  await row.locator(".desk-row-main").click();
 
   const chat = frontChat(page);
   const divider = chat.locator(".chat-since .chat-sep.new");
@@ -299,7 +299,7 @@ test("code blocks render syntax highlight tokens and Copy copies the exact raw c
 
   const dir = fixtureDir("chat-syntax");
   const rawCode = 'const answer = 42;\n// greeting\nexport function greet(name: string) {\n  return "hello " + name;\n}\n';
-  fakeClaude(syntaxSess, dir, [asked("Show a TS example"), said("```ts\n" + rawCode + "```")]);
+  fakeClaude(syntaxSess, dir, [asked("Show a TS example"), said("Example:\n\n```ts\n" + rawCode + "```")]);
   await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
   await openApp(page, { dir, session: syntaxSess, view: "chat" });
 

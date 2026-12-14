@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { e2e, fixtureDir, frontTab, killSession, openApp, sessionRow, startSession, zmxEnv } from "./helpers";
+import { deskRow, e2e, fixtureDir, frontTab, frontTerm, homeTile, killSession, openApp, projectTab, startSession, zmxEnv } from "./helpers";
 
 const job = `blimpe2e-asstjob-${process.pid}`;
 const other = `blimpe2e-asstother-${process.pid}`;
@@ -22,7 +22,8 @@ let saved: string | null = null;
 // to blimpe2e-*). The test blimpd has its own zmx folder (setup.ts's ZMX_DIR), so the name touches nothing else.
 const zmx = (args: string[], cwd?: string) => execFileSync("zmx", args, { cwd, env: zmxEnv(), stdio: "ignore", timeout: 10_000 });
 
-test.afterAll(() => {
+test.afterEach(async ({ context }) => {
+  for (const p of context.pages()) await p.close().catch(() => {});
   // The switch back first, so blimpd doesn't start an assistant of its own once the stand-in is gone.
   if (saved === null) rmSync(config(), { force: true });
   else writeFileSync(config(), saved);
@@ -31,15 +32,16 @@ test.afterAll(() => {
   } catch {}
   killSession(job);
   killSession(other);
+  rmSync(join(e2e().statusDir, `${job}.json`), { force: true });
+  rmSync(join(blimpDir(), "assistant-jobs.json"), { force: true });
 });
 
 test("the pinned Assistant group shows the assistant and its job, folds, and opens each; Settings turns it off after asking", async ({ page }) => {
-  const home = fixtureDir("asst-home");
   const work = fixtureDir("asst-work");
   const mine = join(blimpDir(), "assistant");
   mkdirSync(mine, { recursive: true });
   mkdirSync(e2e().statusDir, { recursive: true });
-  startSession(other, home);
+  startSession(other, e2e().fixtures);
   startSession(job, work);
   zmx(["attach", "assistant", "cat"], mine);
   writeFileSync(join(e2e().statusDir, `${job}.json`), JSON.stringify({ state: "waiting", at: Date.now() }));
@@ -47,8 +49,8 @@ test("the pinned Assistant group shows the assistant and its job, folds, and ope
   saved = existsSync(config()) ? readFileSync(config(), "utf8") : null;
   writeFileSync(config(), JSON.stringify({ ...(saved ? JSON.parse(saved) : {}), assistant: true }));
 
-  await openApp(page, { dir: home, session: other });
-  const group = frontTab(page).locator("section.assistant");
+  await openApp(page);
+  const group = frontTab(page).locator(".ch-sidebar section.assistant");
   const mineRow = group.locator('.assistant-line[data-session="assistant"]');
   const jobRow = group.locator(`.assistant-job[data-session="${job}"]`);
   await expect(mineRow).toBeVisible({ timeout: 5000 });
@@ -62,14 +64,18 @@ test("the pinned Assistant group shows the assistant and its job, folds, and ope
   expect(await page.evaluate(() => localStorage.getItem("blimp.assistantOpen"))).toBe("closed");
   await fold.click();
 
-  // A job's row opens it in its own folder's tab.
+  // A job's row opens it in its own workspace's live thread.
   await jobRow.click();
-  await expect(sessionRow(page, job)).toHaveClass(/selected/);
+  await expect(projectTab(page, "asst-work")).toHaveAttribute("aria-current", "page");
+  await expect(deskRow(page, job)).toHaveClass(/active/);
+  await expect(frontTerm(page).locator(".xterm")).toBeVisible();
 
-  // The assistant's row opens it; its folder never joins the recent projects (blimp.recent's projects: its layout
-  // keeps the open tabs, the assistant's among them).
+  // Back to Home: the assistant's row opens it inline in HomeView; its folder never joins the recent projects.
+  await homeTile(page).click();
+  await expect(homeTile(page)).toHaveAttribute("aria-current", "page");
   await mineRow.click();
-  await expect(sessionRow(page, "assistant")).toHaveClass(/selected/);
+  await expect(page.locator(".home-assistant-shell")).toBeVisible();
+  await expect(page.locator(".home-assistant-shell .xterm")).toBeVisible();
   expect(await page.evaluate(() => JSON.stringify(JSON.parse(localStorage.getItem("blimp.recent") ?? "{}").projects ?? {}))).not.toContain(mine);
 
   // Settings: on; Turn Off asks first; Cancel keeps it; Turn Off ends it, and the group goes.

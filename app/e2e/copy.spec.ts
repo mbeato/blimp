@@ -29,7 +29,9 @@ test.beforeEach(async ({ page, context, browserName }) => {
 
 test("a long line the terminal wrapped copies as one line, also after a reattach redrew it; real newlines stay", async ({ page }) => {
   const dir = fixtureDir("copy-redraw");
-  const words = Array.from({ length: 60 }, (_, i) => `w${i}`).join(" ");
+  // Keep spaces near the start and non-space tokens across wrap boundaries so no column width
+  // happens to land a trailing space on the last cell (which redraw cannot distinguish from empty).
+  const words = "long line with spaces: " + Array.from({ length: 55 }, (_, i) => `w${i}`).join("-");
   // On Enter, at the attached terminal's width: a line longer than it, and two real lines.
   await startSessionPty(sRedraw, dir, ["sh", "-c", `stty -echo; read x; clear; printf '%s\\n' '${words}'; printf 'AAA one two\\n  three four\\n'; exec cat`]);
   await openSessionTab(page, dir);

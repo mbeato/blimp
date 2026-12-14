@@ -23,22 +23,22 @@ test("⇧⌘] and ⇧⌘[ move through the project tabs and wrap around", async 
   const layout = { tabs: [tab(null), tab(a), tab(b)], active: 1, show: { files: true, term: true, sessions: true, browsers: true } };
   const { base, token } = e2e();
   await page.goto(`/?${new URLSearchParams({ blimpd: base, token, layout: JSON.stringify(layout) })}`);
-  await expect(projectTab(page, "cmd-tabs-a")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "cmd-tabs-a")).toHaveAttribute("aria-current", "page");
 
   await page.keyboard.press("Meta+Shift+BracketRight");
-  await expect(projectTab(page, "cmd-tabs-b")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "cmd-tabs-b")).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("Meta+Shift+BracketRight");
-  await expect(projectTab(page, "Home")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "Home")).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("Meta+Shift+BracketLeft");
-  await expect(projectTab(page, "cmd-tabs-b")).toHaveAttribute("aria-selected", "true");
+  await expect(projectTab(page, "cmd-tabs-b")).toHaveAttribute("aria-current", "page");
   await page.keyboard.press("Meta+Shift+BracketLeft");
-  await expect(projectTab(page, "cmd-tabs-a")).toHaveAttribute("aria-selected", "true");
-  await expect(page.locator(".ptab")).toHaveCount(3);
+  await expect(projectTab(page, "cmd-tabs-a")).toHaveAttribute("aria-current", "page");
+  await expect(page.locator(".ws-rail .ws-tile")).toHaveCount(3);
 });
 
 test("⌘+, ⌘- and ⌘0 change the terminal and editor text size settings", async ({ page }) => {
   await openApp(page);
-  await expect(page.locator(".welcome-page h1")).toHaveText("blimp");
+  await expect(page.locator(".home-view .home-topbar-title")).toHaveText("Activity");
   const sizes = () =>
     page.evaluate(() => {
       const s = JSON.parse(localStorage.getItem("blimp.settings") ?? "null");
@@ -111,9 +111,9 @@ test("in the editor, ⌘K is let go after 5 s, as Monaco lets its chord go: ⌘0
   await expect.poll(sizes).toEqual([13, 13]);
 });
 
-test("All shortcuts on Welcome opens the Keyboard Shortcuts dialog, made from the commands", async ({ page }) => {
+test("Shortcuts on Home opens the Keyboard Shortcuts dialog, made from the commands", async ({ page }) => {
   await openApp(page);
-  await page.locator(".welcome-page").getByRole("button", { name: "All shortcuts" }).click();
+  await page.locator(".ch-home-foot").getByRole("button", { name: "Shortcuts" }).click();
   const dialog = page.locator(".dialog.shortcuts");
   await expect(dialog.getByRole("heading", { name: "Keyboard shortcuts" })).toBeVisible();
   const file = dialog.getByRole("region", { name: "File", exact: true });
