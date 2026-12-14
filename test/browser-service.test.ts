@@ -29,6 +29,47 @@ const site = Bun.serve({
   fetch(req) {
     const u = new URL(req.url);
     if (u.pathname === "/api") return Response.json({ answer: 42 });
+    if (u.pathname === "/agent-opt-frame") {
+      return new Response(
+        `<!doctype html><html><body><button id="frame-btn" onclick="window.parent.postMessage('frame-clicked','*')">Frame Button</button></body></html>`,
+        { headers: { "content-type": "text/html" } },
+      );
+    }
+    if (u.pathname === "/agent-opt") {
+      return new Response(
+        `<!doctype html><html><head><title>Agent Opt</title></head>
+<body style="height:2600px">
+  <h1>Agent Opt Page</h1>
+  <p style="display:none">DisplayNoneSecret</p>
+  <p hidden>HiddenAttrSecret</p>
+  <form>
+    <label for="pw">Password</label><input id="pw" type="password" value="pw-raw-123">
+    <label for="otp">OTP</label><input id="otp" type="text" autocomplete="one-time-code" value="otp-raw-456">
+    <textarea id="ta" aria-label="Notes">TextareaBodyValue</textarea>
+    <label><input id="react-cb" type="checkbox"> React Check</label>
+  </form>
+  <button id="draft-btn" type="button" onclick="window.__draft=(window.__draft||0)+1">Save Draft</button>
+  <button id="save-btn" type="button" onclick="window.__saved=(window.__saved||0)+1">Save</button>
+  <div style="display:contents"><div style="width:0;height:0"><button id="portal-btn" style="position:fixed;right:12px;top:12px" onclick="window.__portal=true">Portal Btn</button></div></div>
+  <svg id="svg-btn" role="button" aria-label="IconBtn" width="24" height="24" onclick="window.__svg=true"><rect width="24" height="24"></rect></svg>
+  <div id="shadow-host"><span>Slotted Light Content</span></div>
+  <iframe src="about:blank" sandbox="allow-scripts"></iframe>
+  <div style="height:1800px"></div>
+  <iframe id="deep-frame" src="/agent-opt-frame" style="width:240px;height:80px;border:1px solid #000"></iframe>
+  <script>
+    document.getElementById("react-cb").addEventListener("click", () => { window.__cbClicked = true; });
+    const host = document.getElementById("shadow-host");
+    const sr = host.attachShadow({ mode: "open" });
+    sr.innerHTML = '<span id="sr-lbl">Shadow Label</span><input id="sr-in" aria-labelledby="sr-lbl" /><slot></slot>';
+    document.addEventListener("input", (e) => {
+      if (e.composed && e.target === host) window.__composedInput = document.getElementById("shadow-host").shadowRoot.getElementById("sr-in").value;
+    });
+    window.addEventListener("message", (e) => { if (e.data === "frame-clicked") window.__frameClicked = true; });
+  </script>
+</body></html>`,
+        { headers: { "content-type": "text/html" } },
+      );
+    }
     return new Response(`<title>Page ${u.pathname}</title><h1>${u.pathname}</h1><script>fetch("/api")</script>`, { headers: { "content-type": "text/html" } });
   },
 });
@@ -185,6 +226,114 @@ mcpTest("the MCP a session runs reads pages, their network and their source thro
     expect(browserTabs().find((t) => t.id === untouched)?.asleep).toBe(true);
     // The tests below expect their tabs awake, and none asleep.
     for (const t of browserTabs().filter((t) => t.asleep)) await wakeTab(t.id);
+  } finally {
+    p.kill();
+  }
+}, 90_000);
+
+mcpTest("the agent-first browser-mcp proxy tools handle shadow DOM, slots, portals, iframes, background scroll, and redaction", async () => {
+  const p = Bun.spawn([process.execPath, join(import.meta.dir, "../src/main.ts"), "browser-mcp"], {
+    env: { ...process.env, ZMX_SESSION: session },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  const waits = new Map<number, (m: any) => void>();
+  let id = 0;
+  void (async () => {
+    let buf = "";
+    for await (const chunk of p.stdout) {
+      buf += new TextDecoder().decode(chunk);
+      for (let i; (i = buf.indexOf("\n")) >= 0; ) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        try {
+          const m = JSON.parse(line);
+          if (m.id !== undefined) waits.get(m.id)?.(m);
+        } catch {}
+      }
+    }
+  })();
+  const rpc = (method: string, params: any = {}) =>
+    new Promise<any>((done) => {
+      const i = ++id;
+      waits.set(i, done);
+      p.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: i, method, params }) + "\n");
+    });
+  const call = async (name: string, args: any = {}) => {
+    const r = await rpc("tools/call", { name, arguments: args });
+    return { isError: r.result?.isError, text: (r.result?.content ?? []).map((c: any) => c.text ?? "").join("\n") };
+  };
+
+  try {
+    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-opt", version: "0" } });
+    p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+
+    const openMain = await call("new_page", { url: `${base}/agent-opt` });
+    const pageId = Number(openMain.text.match(/(\d+): [^\n]*agent-opt/)![1]);
+
+    // read_page: shadow DOM aria-labelledby, slotted light DOM, textarea, OTP/password redaction, hidden strip, iframes
+    const read = await call("read_page", { pageId });
+    expect(read.isError).toBeUndefined();
+    expect(read.text).toContain("Shadow Label");
+    expect(read.text).toContain("Slotted Light Content");
+    expect(read.text).toContain("Frame Button");
+    expect(read.text).toContain("[cross-origin iframe:");
+    expect(read.text).toContain("Notes: \"TextareaBodyValue\"");
+    expect(read.text.split("## Text")[1]).not.toContain("TextareaBodyValue");
+    expect(read.text).toContain("[redacted]");
+    expect(read.text).not.toContain("pw-raw-123");
+    expect(read.text).not.toContain("otp-raw-456");
+    expect(read.text).not.toContain("DisplayNoneSecret");
+    expect(read.text).not.toContain("HiddenAttrSecret");
+
+    // scroll_page: background tab scroll does not hang on rAF, and iframe selector scrolls ancestor frame into view
+    const bgOpen = await call("new_page", { url: `${base}/agent-opt` });
+    const bgPageId = Number(bgOpen.text.match(/(\d+): [^\n]*agent-opt\b[^\n]*$/)?.[1] ?? bgOpen.text.split("\n").filter((l: string) => l.includes("agent-opt")).at(-1)!.match(/(\d+):/)![1]);
+    const bgScroll = await call("scroll_page", { pageId: bgPageId, direction: "down", amount: 0.5 });
+    expect(bgScroll.isError).toBeUndefined();
+    expect(bgScroll.text).toContain("Scrolled on Agent Opt");
+
+    const frameScroll = await call("scroll_page", { pageId, selector: "#frame-btn" });
+    expect(frameScroll.isError).toBeUndefined();
+    expect(frameScroll.text).toContain("atTop=false");
+
+    // act_on_element: display:contents + 0x0 portal, exact match, Shadow DOM fill composed bubbling, React check, SVG click, frame click
+    const portalClick = await call("act_on_element", { pageId, action: "click", text: "Portal Btn" });
+    expect(portalClick.isError).toBeUndefined();
+
+    const exactSave = await call("act_on_element", { pageId, action: "click", text: "Save", exact: true });
+    expect(exactSave.isError).toBeUndefined();
+
+    const shadowFill = await call("act_on_element", { pageId, action: "fill", text: "Shadow Label", value: "filled-shadow" });
+    expect(shadowFill.isError).toBeUndefined();
+    expect(shadowFill.text).not.toContain("filled-shadow");
+
+    const reactCheck = await call("act_on_element", { pageId, action: "check", selector: "#react-cb" });
+    expect(reactCheck.isError).toBeUndefined();
+
+    const svgClick = await call("act_on_element", { pageId, action: "click", text: "IconBtn" });
+    expect(svgClick.isError).toBeUndefined();
+
+    const frameClick = await call("act_on_element", { pageId, action: "click", text: "Frame Button" });
+    expect(frameClick.isError).toBeUndefined();
+
+    const verify = await call(
+      "evaluate_script",
+      {
+        pageId,
+        function:
+          "() => ({ draft: window.__draft || 0, saved: window.__saved || 0, portal: !!window.__portal, composed: window.__composedInput, cb: document.getElementById('react-cb').checked, cbClicked: !!window.__cbClicked, svg: !!window.__svg, frame: !!window.__frameClicked })",
+      },
+    );
+    expect(verify.text).toContain('"draft":0');
+    expect(verify.text).toContain('"saved":1');
+    expect(verify.text).toContain('"portal":true');
+    expect(verify.text).toContain('"composed":"filled-shadow"');
+    expect(verify.text).toContain('"cb":true');
+    expect(verify.text).toContain('"cbClicked":true');
+    expect(verify.text).toContain('"svg":true');
+    expect(verify.text).toContain('"frame":true');
   } finally {
     p.kill();
   }
