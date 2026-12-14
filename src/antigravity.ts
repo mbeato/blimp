@@ -520,7 +520,7 @@ export function antigravityLogFile(pid: number, createdSec: number, dir = antigr
 }
 
 // The session list is rebuilt every second: a log is read again only when it changed, and then only its tail.
-const LOG_TAIL = 64 * 1024;
+const LOG_TAIL = 512 * 1024;
 const pendings = new Map<string, { size: number; mtimeMs: number; pending?: AntigravityPending }>();
 
 export function antigravityPending(pid: number, createdSec: number, dir = antigravityDir()): AntigravityPending | undefined {

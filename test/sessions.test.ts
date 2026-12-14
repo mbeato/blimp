@@ -2846,6 +2846,91 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
       rmSync(zDir, { recursive: true, force: true });
     }
   });
+
+  test("stale antigravityPending already DONE in transcript clears agyWait so session reports working and skips warming", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-stale-")));
+    const zDir = mkdtempSync(join(tmpdir(), "blimp-agy-stale-zmx-"));
+    chmodSync(zDir, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = zDir;
+
+    const base = Date.now();
+    setSystemTime(base);
+    const createdSec = Math.floor(base / 1000) - 60;
+    const conv = "55555555-5555-5555-5555-555555555555";
+    const agyDir = join(home, "antigravity");
+    const logsDir = join(agyDir, "brain", conv, ".system_generated", "logs");
+    mkdirSync(join(home, "sessions"), { recursive: true });
+    mkdirSync(join(home, "status"), { recursive: true });
+    mkdirSync(join(agyDir, "log"), { recursive: true });
+    mkdirSync(logsDir, { recursive: true });
+
+    const memoFile = join(home, "session-kinds.json");
+    writeFileSync(memoFile, JSON.stringify({ "agy-stale": "antigravity" }));
+    writeFileSync(
+      join(home, "status", "agy-stale.json"),
+      JSON.stringify({ state: "working", at: base, since: base, sessionId: conv, event: "UserPromptSubmit" }),
+    );
+    makeAgyFixture(agyDir, [{ id: conv, title: "Stale wait", status: "CASCADE_RUN_STATUS_RUNNING", updatedAt: new Date(base).toISOString() }]);
+    writeFileSync(join(agyDir, "log", "cli-20261214_000001.log"), logText(agyLog.start(951), agyLog.input, agyLog.surfaceBash(15)));
+
+    const transcriptFile = join(logsDir, "transcript.jsonl");
+    // Sibling parallel call at step 16 finished, while pending step 15 has not finished yet.
+    writeFileSync(
+      transcriptFile,
+      [
+        JSON.stringify({
+          step_index: 14,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [
+            { name: "run_command", args: { CommandLine: '"ls"', toolSummary: '"List files"' } },
+            { name: "read_file", args: { Path: '"/tmp/a"' } },
+          ],
+        }),
+        JSON.stringify({ step_index: 16, type: "GENERIC", status: "DONE", content: "read ok" }),
+      ].join("\n") + "\n",
+    );
+
+    const zmxOut = `  name=agy-stale\tpid=951\tclients=1\tcreated=${createdSec}\tcwd=${home}\tcmd=agy`;
+    const warmed: string[] = [];
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
+      const args = cmd as string[];
+      if (args[1] === "history") warmed.push(args[2]);
+      return fakeProc("Starting Antigravity...");
+    });
+    const syncSpy = spyOn(Bun, "spawnSync");
+    try {
+      const { listSessions } = await import("../src/sessions");
+      const warmAndList = async () => {
+        warmed.length = 0;
+        await warmSessionScreens(zmxOut, home, join(home, "status"), agyDir, memoFile, join(home, "no-conv.json"), join(home, "no-kinds.json"), join(home, "no-codex"));
+        return listSessions(home, zmxOut, join(home, "status"), memoFile, {}, { since: 0, seen: {} }, {}, false, false, {}, {}, agyDir, join(home, "no-conv.json"), join(home, "no-markers.json"), join(home, "no-kinds.json"), {}, join(home, "no-threads.json"), join(home, "no-codex"))[0];
+      };
+
+      const waiting = await warmAndList();
+      expect(warmed).toEqual(["agy-stale"]);
+      expect(waiting).toMatchObject({ state: "waiting", note: { status: "question", text: "Wants to run a command" } });
+
+      // Once step 15 itself is DONE in the transcript, stale antigravityPending clears even though CLI log didn't record a response.
+      appendFileSync(transcriptFile, JSON.stringify({ step_index: 15, type: "GENERIC", status: "DONE", content: "ok" }) + "\n");
+      setSystemTime(base + 2_000);
+      const working = await warmAndList();
+      expect(warmed).toEqual([]);
+      expect(working).toMatchObject({ state: "working", stateSince: base });
+      expect(working.note).toBeUndefined();
+      expect(working.prompt).toBeUndefined();
+      expect(syncSpy).not.toHaveBeenCalled();
+    } finally {
+      setSystemTime();
+      spawnSpy.mockRestore();
+      syncSpy.mockRestore();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(home, { recursive: true, force: true });
+      rmSync(zDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("cross-harness unread, seenAt, and repliedAtForSession", () => {

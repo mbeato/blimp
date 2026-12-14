@@ -53,6 +53,35 @@ describe("agyPendingCall", () => {
     writeFileSync(file, reply(1, [run("ls")]).slice(0, 40));
     expect(agyPendingCall(file, 2)).toBeUndefined();
   });
+
+  test("unwraps JSON-quoted string args in compact transcript.jsonl while preserving transcript_full.jsonl", () => {
+    const compact = join(tmp, "transcript.jsonl");
+    const full = join(tmp, "transcript_full.jsonl");
+    const compactArgs = {
+      CommandLine: JSON.stringify('rsync -az "src/" dst/'),
+      toolSummary: JSON.stringify("Sync iOS"),
+      WaitMsBeforeAsync: 5000,
+      malformed: '"unterminated',
+    };
+    writeFileSync(compact, reply(4, [{ name: "run_command", args: compactArgs }]));
+    expect(agyPendingCall(compact, 5)).toEqual({
+      name: "run_command",
+      args: {
+        CommandLine: 'rsync -az "src/" dst/',
+        toolSummary: "Sync iOS",
+        WaitMsBeforeAsync: 5000,
+        malformed: '"unterminated',
+      },
+    });
+
+    const fullArgs = { CommandLine: '"echo hi"', toolSummary: '"Literal summary"' };
+    writeFileSync(full, reply(4, [{ name: "run_command", args: fullArgs }]));
+    expect(agyPendingCall(full, 5)).toEqual({ name: "run_command", args: fullArgs });
+
+    const suffixed = join(tmp, "my-transcript.jsonl");
+    writeFileSync(suffixed, reply(4, [{ name: "run_command", args: compactArgs }]));
+    expect(agyPendingCall(suffixed, 5)).toEqual({ name: "run_command", args: compactArgs });
+  });
 });
 
 describe("parseAgyApproval", () => {
@@ -344,6 +373,175 @@ describe("agyPrompt", () => {
       answerable: true,
       risky: true,
     });
+  });
+
+  test("Run this command? with a blank-line-separated warning paragraph matches exact or ellipsis-truncated command and rejects mismatches", () => {
+    const noticeScreen = [
+      "Requesting permission for:",
+      "   rsync -az --delete dist/ host:/app/",
+      "",
+      "Warning: BypassSandbox requested — this command will run outside the sandbox.",
+      "",
+      "Run this command?",
+      "> 1. Yes, run command",
+      "  2. Yes, and always allow in this conversation for commands that start with 'rsync -az'",
+      "  3. Yes, and always allow for commands that start with 'rsync -az' (Persist to settings.json)",
+      "  4. No, cancel",
+    ].join("\n");
+    expect(parseAgyApproval(noticeScreen)).toEqual({
+      command: "rsync -az --delete dist/ host:/app/",
+      rows: [
+        { n: 1, label: "Yes, run command" },
+        { n: 2, label: "Yes, and always allow in this conversation for commands that start with 'rsync -az'" },
+        { n: 3, label: "Yes, and always allow for commands that start with 'rsync -az' (Persist to settings.json)" },
+        { n: 4, label: "No, cancel" },
+      ],
+    });
+    expect(agyPrompt(approval, run("rsync -az --delete dist/ host:/app/", "Sync iOS"), noticeScreen)).toEqual({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Sync iOS",
+      input: "rsync -az --delete dist/ host:/app/",
+      options: ["Yes, run command", "Yes, and always allow in this conversation", "No, cancel"],
+      keys: ["1", "2", "4"],
+      answerable: true,
+      risky: true,
+    });
+    // Mismatched command must still be rejected.
+    expect(agyPrompt(approval, run("npm test", "Run tests"), noticeScreen)).toBeUndefined();
+
+    // Trailing-ellipsis truncated command block alongside a warning paragraph also matches.
+    const truncNotice = noticeScreen.replace("rsync -az --delete dist/ host:/app/", "rsync -az --delete dist/ h…");
+    expect(agyPrompt(approval, run("rsync -az --delete dist/ host:/app/", "Sync iOS"), truncNotice)).toMatchObject({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Sync iOS",
+      input: "rsync -az --delete dist/ host:/app/",
+      keys: ["1", "2", "4"],
+      answerable: true,
+      risky: true,
+    });
+    expect(agyPrompt(approval, run("scp dist/ host:/app/", "Copy"), truncNotice)).toBeUndefined();
+
+    // Unrecognized unindented UI notice after indented command block is also stripped.
+    const customNoticeScreen = noticeScreen.replace(
+      "Warning: BypassSandbox requested — this command will run outside the sandbox.",
+      "This command will execute outside the sandbox.",
+    );
+    expect(agyPrompt(approval, run("rsync -az --delete dist/ host:/app/", "Sync iOS"), customNoticeScreen)).toMatchObject({
+      kind: "permission",
+      input: "rsync -az --delete dist/ host:/app/",
+      keys: ["1", "2", "4"],
+    });
+  });
+
+  test("multi-line commands with blank lines reject stale partial prefixes and still match with trailing warnings", () => {
+    const multiLineCmd = "git status\n\ngit push --force origin main";
+    const indentedMultiScreen = [
+      "Requesting permission for:",
+      "   git status",
+      "",
+      "   git push --force origin main",
+      "",
+      "Run this command?",
+      "> 1. Yes, run command",
+      "  2. Yes, and always allow in this conversation for commands that start with 'git status'",
+      "  3. Yes, and always allow for commands that start with 'git status' (Persist to settings.json)",
+      "  4. No, cancel",
+    ].join("\n");
+    // (a) Stale step-1 call "git status" must be rejected when screen shows multi-line step-2 command.
+    expect(agyPrompt(approval, run("git status", "Check status"), indentedMultiScreen)).toBeUndefined();
+    expect(agyPrompt(approval, run(multiLineCmd, "Check and force push"), indentedMultiScreen)).toMatchObject({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Check and force push",
+      input: multiLineCmd,
+      keys: ["1", "2", "4"],
+      risky: true,
+    });
+    const unindentedMultiScreen = indentedMultiScreen
+      .replace("   git status", "git status")
+      .replace("   git push --force origin main", "git push --force origin main");
+    expect(agyPrompt(approval, run("git status", "Check status"), unindentedMultiScreen)).toBeUndefined();
+    expect(agyPrompt(approval, run(multiLineCmd, "Check and force push"), unindentedMultiScreen)).toMatchObject({
+      kind: "permission",
+      input: multiLineCmd,
+      keys: ["1", "2", "4"],
+    });
+
+    // (b) Multi-line command with an internal blank line PLUS a trailing blank-line-separated Warning paragraph matches cleanly.
+    const multiWithNoticeScreen = [
+      "Requesting permission for:",
+      "   git status",
+      "",
+      "   git push --force origin main",
+      "",
+      "Warning: Running outside sandbox",
+      "",
+      "Run this command?",
+      "> 1. Yes, run command",
+      "  2. Yes, and always allow in this conversation for commands that start with 'git status'",
+      "  3. Yes, and always allow for commands that start with 'git status' (Persist to settings.json)",
+      "  4. No, cancel",
+    ].join("\n");
+    expect(agyPrompt(approval, run(multiLineCmd, "Check and force push"), multiWithNoticeScreen)).toMatchObject({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Check and force push",
+      input: multiLineCmd,
+      keys: ["1", "2", "4"],
+      answerable: true,
+      risky: true,
+    });
+    expect(agyPrompt(approval, run("git status", "Check status"), multiWithNoticeScreen)).toBeUndefined();
+
+    // (c) Long command with "… (N lines hidden)" PLUS a trailing blank-line-separated Warning paragraph matches cleanly.
+    const longCmd = "echo start\nline 2\nline 3\nline 4\necho end";
+    const hiddenWithNotice = [
+      "Requesting permission for:",
+      "   echo start",
+      "   … (3 lines hidden)",
+      "",
+      "Warning: Running outside sandbox",
+      "",
+      "Run this command?",
+      "> 1. Yes, run command",
+      "  2. Yes, and always allow in this conversation for commands that start with 'echo start'",
+      "  3. Yes, and always allow for commands that start with 'echo start' (Persist to settings.json)",
+      "  4. No, cancel",
+    ].join("\n");
+    expect(agyPrompt(approval, run(longCmd, "Run script"), hiddenWithNotice)).toMatchObject({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Run script",
+      input: longCmd,
+      keys: ["1", "2", "4"],
+      answerable: true,
+    });
+
+    const hiddenWithTailAndNotice = [
+      "Requesting permission for:",
+      "   echo start",
+      "   … (3 lines hidden)",
+      "   echo end",
+      "",
+      "Warning: BypassSandbox requested",
+      "",
+      "Run this command?",
+      "> 1. Yes, run command",
+      "  2. Yes, and always allow in this conversation for commands that start with 'echo start'",
+      "  3. Yes, and always allow for commands that start with 'echo start' (Persist to settings.json)",
+      "  4. No, cancel",
+    ].join("\n");
+    expect(agyPrompt(approval, run(longCmd, "Run script"), hiddenWithTailAndNotice)).toMatchObject({
+      kind: "permission",
+      tool: "Bash",
+      summary: "Run script",
+      input: longCmd,
+      keys: ["1", "2", "4"],
+      answerable: true,
+    });
+    expect(agyPrompt(approval, run("echo start\nline 2\nline 3\nline 4\necho other", "Other"), hiddenWithTailAndNotice)).toBeUndefined();
   });
 
   test("non-Bash tool approvals (file access, edit, MCP) and call-less approvals fall back to parseAgyGenericApproval and drop Persist rows", () => {

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agyLastReplied, agyMessagesFromLine, agyTranscriptPath, newAgyScan } from "../src/agychat";
+import { agyLastReplied, agyMessagesFromLine, agyStepResolved, agyTranscriptPath, newAgyScan } from "../src/agychat";
 import { mergeById, readAppended, readLast } from "../src/chat";
 
 const tmp = mkdtempSync(join(tmpdir(), "blimp-agychat-"));
@@ -501,5 +501,130 @@ describe("agyLastReplied", () => {
       { step_index: 2, type: "PLANNER_RESPONSE", created_at: t2, content: "🚀".repeat(25 * 1024) },
     ]);
     expect(agyLastReplied("c-huge-reply", dir)).toBe(Date.parse(t2));
+  });
+});
+
+describe("agyStepResolved", () => {
+  function writeLog(dir: string, id: string, lines: object[], name = "transcript.jsonl") {
+    const logs = join(dir, "brain", id, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    const file = join(logs, name);
+    writeFileSync(file, lines.map((o) => JSON.stringify(o)).join("\n") + "\n");
+    return file;
+  }
+
+  test("resolves on exact step DONE or later PLANNER_RESPONSE/USER_INPUT, not sibling GENERIC at step + 1", () => {
+    const dir = join(tmp, "resolved-basic");
+    writeLog(dir, "c1", [
+      { step_index: 1, type: "USER_INPUT", status: "DONE", content: "hi" },
+      {
+        step_index: 2,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        tool_calls: [{ name: "run_command" }, { name: "read_file" }],
+      },
+      // Sibling parallel call at step 4 (step + 1) finished while step 3 is still waiting.
+      { step_index: 4, type: "GENERIC", status: "DONE", content: "file content" },
+      // Step 3 itself only RUNNING (not DONE) must not mark step 3 resolved.
+      { step_index: 3, type: "GENERIC", status: "RUNNING", content: "background" },
+    ]);
+    expect(agyStepResolved("c1", 3, dir)).toBe(false);
+    expect(agyStepResolved("c1", 4, dir)).toBe(true);
+    expect(agyStepResolved("c1", 99, dir)).toBe(false);
+
+    // Exact step DONE -> true
+    writeLog(dir, "c-done", [
+      { step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command" }] },
+      { step_index: 3, type: "GENERIC", status: "DONE", content: "ok" },
+    ]);
+    expect(agyStepResolved("c-done", 3, dir)).toBe(true);
+
+    // Later PLANNER_RESPONSE at step + 1 -> true even without GENERIC at step
+    writeLog(dir, "c-planner", [
+      { step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command" }] },
+      { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", content: "moving on" },
+    ]);
+    expect(agyStepResolved("c-planner", 3, dir)).toBe(true);
+
+    // Later USER_INPUT at step + 1 -> true
+    writeLog(dir, "c-user", [
+      { step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command" }] },
+      { step_index: 4, type: "USER_INPUT", status: "RUNNING", content: "new prompt" },
+    ]);
+    expect(agyStepResolved("c-user", 3, dir)).toBe(true);
+
+    // Unsafe or missing ids return false
+    expect(agyStepResolved("", 3, dir)).toBe(false);
+    expect(agyStepResolved(".", 3, dir)).toBe(false);
+    expect(agyStepResolved("..", 3, dir)).toBe(false);
+    expect(agyStepResolved("../etc", 3, dir)).toBe(false);
+    expect(agyStepResolved("missing", 3, dir)).toBe(false);
+    expect(agyStepResolved("c-done", -1, dir)).toBe(false);
+  });
+
+  test("falls back to transcript_full.jsonl when transcript.jsonl is absent", () => {
+    const dir = join(tmp, "resolved-full");
+    writeLog(dir, "c-full", [{ step_index: 5, type: "GENERIC", status: "DONE", content: "ok" }], "transcript_full.jsonl");
+    expect(agyStepResolved("c-full", 5, dir)).toBe(true);
+    expect(agyStepResolved("c-full", 6, dir)).toBe(false);
+  });
+
+  test("caches by (file, mtimeMs, size, step) and invalidates when appended", () => {
+    const dir = join(tmp, "resolved-cache");
+    const file = writeLog(dir, "c-cache", [
+      { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command" }, { name: "read_file" }] },
+      { step_index: 6, type: "GENERIC", status: "DONE", content: "sibling" },
+    ]);
+
+    expect(agyStepResolved("c-cache", 5, dir)).toBe(false);
+    const spy = spyOn(fs, "openSync");
+    try {
+      expect(agyStepResolved("c-cache", 5, dir)).toBe(false);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+
+    appendFileSync(file, JSON.stringify({ step_index: 5, type: "GENERIC", status: "DONE", content: "done" }) + "\n");
+    expect(agyStepResolved("c-cache", 5, dir)).toBe(true);
+
+    const spy2 = spyOn(fs, "openSync");
+    try {
+      expect(agyStepResolved("c-cache", 5, dir)).toBe(true);
+      expect(spy2).not.toHaveBeenCalled();
+    } finally {
+      spy2.mockRestore();
+    }
+  });
+
+  test("treats ERROR and CANCELED as terminal at step, and short-circuits on earlier PLANNER_RESPONSE without reading >64KB history", () => {
+    const dir = join(tmp, "resolved-terminal-short-circuit");
+    writeLog(dir, "c-error", [
+      { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command" }] },
+      { step_index: 5, type: "GENERIC", status: "ERROR", error: "boom" },
+    ]);
+    expect(agyStepResolved("c-error", 5, dir)).toBe(true);
+
+    writeLog(dir, "c-canceled", [
+      { step_index: 4, type: "PLANNER_RESPONSE", status: "DONE", tool_calls: [{ name: "run_command" }] },
+      { step_index: 5, type: "GENERIC", status: "CANCELED", error: "user denied" },
+    ]);
+    expect(agyStepResolved("c-canceled", 5, dir)).toBe(true);
+
+    // >64 KB earlier log followed by originating PLANNER_RESPONSE (without DONE/ERROR/CANCELED) at step - 1
+    // and a finished parallel GENERIC at step + 1: must return false in a single 64 KB chunk read.
+    writeLog(dir, "c-short", [
+      { step_index: 1, type: "USER_INPUT", status: "DONE", content: "earlier" },
+      { step_index: 2, type: "GENERIC", status: "DONE", content: "x".repeat(90 * 1024) },
+      { step_index: 4, type: "PLANNER_RESPONSE", status: "RUNNING", tool_calls: [{ name: "run_command" }, { name: "read_file" }] },
+      { step_index: 6, type: "GENERIC", status: "DONE", content: "sibling finished first" },
+    ]);
+    const readSpy = spyOn(fs, "readSync");
+    try {
+      expect(agyStepResolved("c-short", 5, dir)).toBe(false);
+      expect(readSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readSpy.mockRestore();
+    }
   });
 });

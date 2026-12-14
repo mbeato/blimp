@@ -59,7 +59,7 @@ import { type Names, shownNames } from "./names";
 import { type Notes, type ShownNote, shownNote, shownNotes } from "./notes";
 import { type Prompt, screenPermissionPrompt, trustPrompt, withScreenOptions } from "./prompt";
 import { agyPendingCall, agyPrompt, parseAgyTrust } from "./agyprompt";
-import { agyLastReplied, agyTranscriptPath } from "./agychat";
+import { agyLastReplied, agyStepResolved, agyTranscriptPath } from "./agychat";
 import { codexLastReplied } from "./codexchat";
 import { readRun, type Run } from "./runs";
 import { isUnread, readSeen, type Seen } from "./seen";
@@ -703,7 +703,8 @@ export async function warmSessionScreens(
           continue;
         }
       } else if (sessionId) {
-        const agyWait = agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
+        const rawAgyWait = agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
+        const agyWait = rawAgyWait && !agyStepResolved(sessionId, rawAgyWait.step, agyDir) ? rawAgyWait : undefined;
         const agyAsk = agyWait ? agyAsks.get(`${z.name}\0${agyWait.kind}\0${agyWait.step}`) : undefined;
         if (agyWait && shouldWarmScreen(agyAsk, agyAsk?.at ?? now, now)) {
           need.push(z.name);
@@ -859,7 +860,8 @@ export function listSessions(
     // Hooks agy runs (a plugin can send it blimpd's) report no wait. Its own log says when it waits on an approval or a question (antigravity.ts),
     // while its conversation stays RUNNING; an answer, Esc, a new prompt or the process ending ends it, and a
     // conversation that went IDLE (denied, cancelled, finished) isn't waiting whatever the log says.
-    const agyWait = isAgy && agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
+    const rawAgyWait = isAgy && agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
+    const agyWait = rawAgyWait && !(sessionId && agyStepResolved(sessionId, rawAgyWait.step, agyDir)) ? rawAgyWait : undefined;
     if (agyWait) st = { state: "waiting", stateSince: agy!.updatedAt || undefined };
     // Before anything else, agy asks whether to trust the folder it started in, unless it is a trusted one already
     // (antigravityTrusts): waiting from the session's start until it's answered in the terminal. Only while nothing

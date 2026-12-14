@@ -26,10 +26,16 @@ export const newAgyScan = (dir: string): ChatScan => ({ ...newScan(dir), parse: 
 const SAFE_ID = /^[A-Za-z0-9_.-]+$/;
 const REPLIED_CACHE_MAX = 500;
 const agyRepliedCache = new Map<string, number | undefined>();
+const STEP_RESOLVED_CACHE_MAX = 500;
+const agyStepResolvedCache = new Map<string, boolean>();
+
+function isSafeAgyId(conversationId: string): boolean {
+  return !!conversationId && conversationId !== "." && conversationId !== ".." && SAFE_ID.test(conversationId);
+}
 
 // The conversation's log: the full one, else the one with long fields cut (both are written as agy works).
 export function agyTranscriptPath(conversationId: string, dir = antigravityDir()): string | undefined {
-  if (!conversationId || conversationId === "." || conversationId === ".." || !SAFE_ID.test(conversationId)) return;
+  if (!isSafeAgyId(conversationId)) return;
   const logs = join(dir, "brain", conversationId, ".system_generated", "logs");
   return [join(logs, "transcript_full.jsonl"), join(logs, "transcript.jsonl")].find((f) => existsSync(f));
 }
@@ -41,6 +47,31 @@ function statLogFile(file: string) {
   } catch {
     return undefined;
   }
+}
+
+function resolveAgyLogStat(conversationId: string, dir: string) {
+  if (!isSafeAgyId(conversationId)) return undefined;
+  const logs = join(dir, "brain", conversationId, ".system_generated", "logs");
+  let file = join(logs, "transcript.jsonl");
+  let st = statLogFile(file);
+  if (!st) {
+    file = join(logs, "transcript_full.jsonl");
+    st = statLogFile(file);
+  }
+  return st ? { file, st } : undefined;
+}
+
+function lruGet<T>(cache: Map<string, T>, key: string): { hit: true; value: T } | { hit: false } {
+  if (!cache.has(key)) return { hit: false };
+  const value = cache.get(key)!;
+  cache.delete(key);
+  cache.set(key, value);
+  return { hit: true, value };
+}
+
+function lruSet<T>(cache: Map<string, T>, max: number, key: string, value: T) {
+  if (!cache.has(key) && cache.size >= max) cache.delete(cache.keys().next().value!);
+  cache.set(key, value);
 }
 
 function matchAgyReplied(line: string): number | undefined {
@@ -58,31 +89,64 @@ function matchAgyReplied(line: string): number | undefined {
 
 /** Timestamp (ms) of the latest non-empty PLANNER_RESPONSE reply in an Antigravity conversation log. */
 export function agyLastReplied(conversationId: string, dir = antigravityDir()): number | undefined {
-  if (!conversationId || conversationId === "." || conversationId === ".." || !SAFE_ID.test(conversationId)) return undefined;
-  const logs = join(dir, "brain", conversationId, ".system_generated", "logs");
-  let file = join(logs, "transcript.jsonl");
-  let st = statLogFile(file);
-  if (!st) {
-    file = join(logs, "transcript_full.jsonl");
-    st = statLogFile(file);
-  }
-  if (!st) return undefined;
+  const foundLog = resolveAgyLogStat(conversationId, dir);
+  if (!foundLog) return undefined;
+  const { file, st } = foundLog;
   const key = `${file}\0${st.mtimeMs}\0${st.size}`;
-  if (agyRepliedCache.has(key)) {
-    const cached = agyRepliedCache.get(key);
-    agyRepliedCache.delete(key);
-    agyRepliedCache.set(key, cached);
-    return cached;
-  }
+  const cached = lruGet(agyRepliedCache, key);
+  if (cached.hit) return cached.value;
   let found: number | undefined;
   try {
     found = scanJsonlTail(file, st.size, matchAgyReplied);
   } catch {
     return undefined;
   }
-  if (agyRepliedCache.size >= REPLIED_CACHE_MAX) agyRepliedCache.delete(agyRepliedCache.keys().next().value!);
-  agyRepliedCache.set(key, found);
+  lruSet(agyRepliedCache, REPLIED_CACHE_MAX, key, found);
   return found;
+}
+
+function matchAgyStepResolved(line: string, step: number): boolean | undefined {
+  if (
+    !line.includes('"DONE"') &&
+    !line.includes('"ERROR"') &&
+    !line.includes('"CANCELED"') &&
+    !line.includes('"USER_INPUT"') &&
+    !line.includes('"PLANNER_RESPONSE"')
+  ) {
+    return undefined;
+  }
+  let r: any;
+  try {
+    r = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (typeof r?.step_index !== "number") return undefined;
+  if (r.step_index === step && (r.status === "DONE" || r.status === "ERROR" || r.status === "CANCELED")) return true;
+  if (r.type === "USER_INPUT" || r.type === "PLANNER_RESPONSE") {
+    if (r.step_index > step) return true;
+    if (r.step_index < step) return false;
+  }
+  return undefined;
+}
+
+/** Whether `step` in an Antigravity conversation log reached a terminal status (DONE/ERROR/CANCELED) or was superseded by a later USER_INPUT / PLANNER_RESPONSE turn. */
+export function agyStepResolved(conversationId: string, step: number, dir = antigravityDir()): boolean {
+  if (!Number.isInteger(step) || step < 0) return false;
+  const foundLog = resolveAgyLogStat(conversationId, dir);
+  if (!foundLog) return false;
+  const { file, st } = foundLog;
+  const key = `${file}\0${st.mtimeMs}\0${st.size}\0${step}`;
+  const cached = lruGet(agyStepResolvedCache, key);
+  if (cached.hit) return cached.value;
+  let resolved = false;
+  try {
+    resolved = scanJsonlTail(file, st.size, (line) => matchAgyStepResolved(line, step)) === true;
+  } catch {
+    return false;
+  }
+  lruSet(agyStepResolvedCache, STEP_RESOLVED_CACHE_MAX, key, resolved);
+  return resolved;
 }
 
 // The name an agy tool goes by in the chat: the Claude tool the apps word and draw it as, else its own.

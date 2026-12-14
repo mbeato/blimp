@@ -1,9 +1,10 @@
 // Answers typed into an Antigravity session, against stand-ins: the session list, agy's screen (a fake agy that moves
 // on as keys come) and the typist's zmx client (keeps the keys it is given).
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type AgyIO, agyAnswer } from "../src/agyanswer";
+import { type AgyIO, agyAnswer, agyIO } from "../src/agyanswer";
 import { agyPrompt } from "../src/agyprompt";
 import type { Prompt } from "../src/prompt";
 import { typist } from "../src/typing";
@@ -139,6 +140,55 @@ describe("an approval", () => {
     const { t, keys } = fakeTypist();
     await agyAnswer(t, "d", { type: "interrupt", at: 7 }, io(session(approvalPrompt), () => fixture("approval.txt"), keys));
     expect(keys).toEqual(["\x1b"]);
+  });
+
+  test("default io.current refuses when pending step is already resolved in transcript", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "blimp-agyanswer-resolved-"));
+    const prevAgyDir = process.env.ANTIGRAVITY_APP_DATA_DIR;
+    process.env.ANTIGRAVITY_APP_DATA_DIR = dir;
+    try {
+      const conv = `conv-${process.pid}-resolved`;
+      const pid = 91000 + (process.pid % 1000);
+      const created = Math.floor(Date.now() / 1000) - 60;
+      const logs = join(dir, "log");
+      const convLogs = join(dir, "brain", conv, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      mkdirSync(convLogs, { recursive: true });
+      writeFileSync(
+        join(logs, "cli-20261214_000001.log"),
+        [
+          `I1214 00:00:01.000000 1 agy.go:1] Starting language server process with pid ${pid}`,
+          `I1214 00:00:02.000000 1 agy.go:1] Surfacing tool confirmation: "Bash" at step 5`,
+        ].join("\n") + "\n",
+      );
+      const transcript = join(convLogs, "transcript.jsonl");
+      writeFileSync(
+        transcript,
+        JSON.stringify({
+          step_index: 4,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          tool_calls: [{ name: "run_command", args: { CommandLine: '"printf hello > out.txt"', toolSummary: '"Write hello"' } }],
+        }) + "\n",
+      );
+      const s = { name: "x", state: "waiting", prompt: approvalPrompt, harness: "antigravity", pid, created, sessionId: conv } as any;
+      const liveIo: AgyIO = { find: async () => s, screen: async () => fixture("approval.txt"), current: agyIO.current };
+
+      const ok = fakeTypist();
+      await agyAnswer(ok.t, "res-open", { type: "answer", at: 7, pick: 0, label: "Yes, run command" }, liveIo);
+      expect(ok.keys).toEqual(["1"]);
+
+      appendFileSync(transcript, JSON.stringify({ step_index: 5, type: "GENERIC", status: "DONE", content: "ok" }) + "\n");
+      const stale = fakeTypist();
+      await expect(
+        agyAnswer(stale.t, "res-done", { type: "answer", at: 7, pick: 0, label: "Yes, run command" }, liveIo),
+      ).rejects.toThrow("the question changed");
+      expect(stale.keys).toEqual([]);
+    } finally {
+      if (prevAgyDir === undefined) delete process.env.ANTIGRAVITY_APP_DATA_DIR;
+      else process.env.ANTIGRAVITY_APP_DATA_DIR = prevAgyDir;
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

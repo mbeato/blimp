@@ -19,6 +19,7 @@
 // the chat sends you to the terminal.
 
 import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { basename } from "node:path";
 import type { AntigravityPending } from "./antigravity";
 import { redact } from "./activity";
 import { cleanText, type Prompt, type Question, riskyCommand } from "./prompt";
@@ -30,6 +31,24 @@ const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 
 // How much of the log's end is read for the call that waits: the call was written just before the wait began.
 const TAIL = 256 * 1024;
+
+function unwrapCompactArgs(raw: unknown): any {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw ?? {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === "string" && v.length >= 2 && v.startsWith('"') && v.endsWith('"')) {
+      try {
+        const u = JSON.parse(v);
+        if (typeof u === "string") {
+          out[k] = u;
+          continue;
+        }
+      } catch {}
+    }
+    out[k] = v;
+  }
+  return out;
+}
 
 // The call that waits at `step`: the reply at N with tool_calls[i], N + 1 + i === step. Reads only the log's tail.
 export function agyPendingCall(file: string, step: number): AgyCall | undefined {
@@ -61,6 +80,7 @@ export function agyPendingCall(file: string, step: number): AgyCall | undefined 
     const c = r.tool_calls[step - r.step_index - 1];
     if (step > r.step_index && c && typeof c.name === "string") found = { name: c.name, args: c.args ?? {} };
   }
+  if (found && basename(file) === "transcript.jsonl") found = { ...found, args: unwrapCompactArgs(found.args) };
   return found;
 }
 
@@ -133,22 +153,49 @@ function last(lines: string[], i: number): boolean {
 
 // agy shows only the start of a long command, then this line in place of the rest (U+2026 … or U+22EF ⋯).
 const HIDDEN = /^\s*(?:…|⋯|\.\.\.) \(\d+ lines? hidden\)$/;
+const NOTICE_LINE = /^(?:⚠️?|Warning:|Note:|Caution:|Reason:|Running outside sandbox\b|Outside sandbox\b|Bypass(?:ing)? sandbox\b|Sandbox:)/i;
+
+// Strip trailing blank-line-separated UI notice/warning paragraphs while keeping internal blank lines in multi-line commands intact.
+function stripTrailingNotices(lines: string[]): string[] {
+  let end = lines.length;
+  while (end > 0) {
+    while (end > 0 && !lines[end - 1].trim()) end--;
+    const blank = lines.slice(0, end).findLastIndex((l) => !l.trim());
+    if (blank < 0) break;
+    const before = lines.slice(0, blank).filter((l) => l.trim());
+    const trailing = lines.slice(blank + 1, end);
+    if (!before.length || trailing.some((l) => HIDDEN.test(l))) break;
+    const isNotice =
+      NOTICE_LINE.test(trailing[0].trim()) ||
+      (before.every((l) => /^\s/.test(l)) && trailing.every((l) => !/^\s/.test(l)));
+    if (!isNotice) break;
+    end = blank;
+  }
+  return lines.slice(0, end);
+}
 
 // A command approval on screen: the command (wrapped lines joined) and the rows. hidden: the screen shows only the
 // command's start (command) and maybe its end (tail), with "… (N lines hidden)" for the rest.
-export function parseAgyApproval(screen: string): { command: string; rows: { n: number; label: string }[]; hidden?: true; tail?: string } | undefined {
+export function parseAgyApproval(
+  screen: string,
+): { command: string; rows: { n: number; label: string }[]; hidden?: true; tail?: string } | undefined {
   const lines = screenLines(screen);
   const q = lines.findLastIndex((l) => /^Run this command\b.*\?$/.test(l.trim()));
   if (q < 0 || !last(lines, q)) return;
   const from = lines.slice(0, q).findLastIndex((l) => l.trim() === "Requesting permission for:");
   if (from < 0 || lines.slice(from + 1, q).some((l) => l.trimStart().startsWith("─"))) return;
-  const shown = lines.slice(from + 1, q);
+  const shown = stripTrailingNotices(lines.slice(from + 1, q));
   const cut = shown.findIndex((l) => HIDDEN.test(l));
   const command = squash((cut < 0 ? shown : shown.slice(0, cut)).join(" "));
   const tail = cut < 0 ? "" : squash(shown.slice(cut + 1).join(" "));
   const r = rows(lines, q + 1, false);
   if (!command || !r.rows.length) return;
-  return { command, rows: r.rows.map(({ n, label }) => ({ n, label })), ...(cut >= 0 && { hidden: true as const }), ...(tail && { tail }) };
+  return {
+    command,
+    rows: r.rows.map(({ n, label }) => ({ n, label })),
+    ...(cut >= 0 && { hidden: true as const }),
+    ...(tail && { tail }),
+  };
 }
 
 const AGY_TRUST_YES = "Yes, I trust this folder";
@@ -276,15 +323,17 @@ export function parseAgyGenericApproval(screen: string): { question: string; bod
 // Whether the command on screen is the logged call's. The screen wraps lines, so spaces don't count; of a long
 // command it shows the start (and maybe the end), and the logged one must begin (and end) with that.
 const bare = (s: string) => s.replace(/\s+/g, "");
+function matchesSingleCommand(shown: string, c: string): boolean {
+  const b = bare(shown);
+  if (c === b) return true;
+  const trunc = /^(.*?)(?:…|⋯|\.\.\.)$/.exec(b);
+  return !!trunc && trunc[1].length > 0 && c.length > trunc[1].length && c.startsWith(trunc[1]);
+}
 function sameCommand(a: { command: string; hidden?: true; tail?: string }, command: string): boolean {
   const c = bare(command);
+  if (!a.hidden) return matchesSingleCommand(a.command, c);
   const head = bare(a.command);
   const tail = bare(a.tail ?? "");
-  if (!a.hidden) {
-    if (c === head) return true;
-    const trunc = /^(.*?)(?:…|⋯|\.\.\.)$/.exec(head);
-    return !!trunc && trunc[1].length > 0 && c.length > trunc[1].length && c.startsWith(trunc[1]);
-  }
   return c.length > head.length + tail.length && c.startsWith(head) && c.endsWith(tail);
 }
 

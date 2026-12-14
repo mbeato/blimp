@@ -640,7 +640,7 @@ describe("antigravityLogFile and antigravityPending", () => {
     expect(antigravityLogFile(4242, createdSec, join(root, "no-such-agy"))).toBeUndefined();
   });
 
-  test("reads the log again only when it changed, and only its last 64 KB", () => {
+  test("reads the log again only when it changed, and only its last 512 KB", () => {
     const dir = join(root, "agy-pending");
     const logs = join(dir, "log");
     mkdirSync(logs, { recursive: true });
@@ -660,15 +660,17 @@ describe("antigravityLogFile and antigravityPending", () => {
     } finally {
       read.mockRestore();
     }
-    // A surfaced step older than the tail is out of reach; one in the tail counts.
-    fs.appendFileSync(file, logText(agyLog.surfaceQuestion(40)) + logText(...Array(1000).fill(agyLog.quota)));
+    // ~94 KB of noisy quota refreshes stays inside the 512 KB tail; >512 KB pushes a surfaced step out of reach.
+    fs.appendFileSync(file, logText(agyLog.surfaceQuestion(39)) + logText(...Array(1000).fill(agyLog.quota)));
+    expect(antigravityPending(777, createdSec, dir)).toEqual({ kind: "question", step: 39 });
+    fs.appendFileSync(file, logText(agyLog.surfaceQuestion(40)) + logText(...Array(6000).fill(agyLog.quota)));
     expect(antigravityPending(777, createdSec, dir)).toBeUndefined();
     fs.appendFileSync(file, logText(agyLog.surfaceQuestion(41)));
     const alloc = spyOn(Buffer, "alloc");
     try {
       fs.appendFileSync(file, logText(agyLog.quota));
       expect(antigravityPending(777, createdSec, dir)).toEqual({ kind: "question", step: 41 });
-      expect(Math.max(...alloc.mock.calls.map((c) => c[0] as number))).toBeLessThanOrEqual(64 * 1024);
+      expect(Math.max(...alloc.mock.calls.map((c) => c[0] as number))).toBeLessThanOrEqual(512 * 1024);
     } finally {
       alloc.mockRestore();
     }

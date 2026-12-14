@@ -5,7 +5,7 @@
 // it should be stops the answer: "the question changed", or the screen's own "stopped: …" message.
 
 import { antigravityPending } from "./antigravity";
-import { agyTranscriptPath } from "./agychat";
+import { agyStepResolved, agyTranscriptPath } from "./agychat";
 import { type AgyExpect, agyAnswerSteps, agyPendingCall, agyPrompt, agyScreenMeets, agySkipSteps, agyTrustSteps, parseAgyQuestion, parseAgyTrust } from "./agyprompt";
 import { HttpError } from "./files";
 import { choiceLabel, cleanText, type Prompt } from "./prompt";
@@ -20,13 +20,14 @@ export type AgyIO = {
   current: (s: Session, screen: string) => Prompt | undefined;
 };
 
-const io: AgyIO = {
+export const agyIO: AgyIO = {
   find: findSession,
   screen: async (name) => (await zmxOutput("history", name)).split("\n").slice(-120).join("\n"),
   current: (s, screen) => {
     const pending = antigravityPending(s.pid, s.created);
+    if (!pending || (s.sessionId && agyStepResolved(s.sessionId, pending.step))) return;
     const file = s.sessionId ? agyTranscriptPath(s.sessionId) : undefined;
-    return pending && agyPrompt(pending, file && pending ? agyPendingCall(file, pending.step) : undefined, screen);
+    return agyPrompt(pending, file ? agyPendingCall(file, pending.step) : undefined, screen);
   },
 };
 
@@ -64,7 +65,7 @@ const onTrust = (x: AgyIO, name: string, cursor: "yes" | "no") =>
 const DENY_WAIT = 5000;
 
 // Types m into an Antigravity session once per id, or throws why not.
-export async function agyAnswer(t: Typist, id: string, m: any, x: AgyIO = io): Promise<void> {
+export async function agyAnswer(t: Typist, id: string, m: any, x: AgyIO = agyIO): Promise<void> {
   const name = t.name;
   if (m.type === "deny") {
     if (typeof m.text !== "string" || m.text.length > 100_000 || !cleanText(m.text).trim()) throw new HttpError(400, "text must be some text, at most 100 000 characters");
