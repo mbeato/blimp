@@ -3924,7 +3924,7 @@ describe("channels", () => {
       const otherCh = (await (await req("POST", "/channels", { dir: otherDir, name: "infra" })).json()) as { id: string };
 
       // Move and pin a thread in #triage
-      const convId = "66666666-6666-6666-6666-666666666666";
+      const convId = "66660001-6666-4666-8666-666666666666";
       const moved = await req("PUT", "/threads/channel", { dir: projectDir, key: convId, channelId: bugs.id });
       expect(moved.status).toBe(200);
       expect(await moved.json()).toMatchObject({ workspace: projectDir, channelId: bugs.id });
@@ -4035,7 +4035,7 @@ describe("channels", () => {
     }
 
     // Multi-harness GET /conversations/:id/messages (Codex + Antigravity) without spawning sessions
-    const codexId = "77777777-7777-4777-8777-777777777777";
+    const codexId = "77770001-7777-4777-8777-777777777777";
     const codexRolloutDir = join(codexHome, "sessions", "2026", "12", "13");
     mkdirSync(codexRolloutDir, { recursive: true });
     const codexRollout = join(codexRolloutDir, `rollout-2026-12-13-${codexId}.jsonl`);
@@ -4052,7 +4052,7 @@ describe("channels", () => {
     cxDb.run("INSERT OR REPLACE INTO threads VALUES (?, ?, ?, ?, ?, ?)", [codexId, projectDir, "Codex past", "gpt-6.2-astra", codexRollout, 1765591205000]);
     cxDb.close();
 
-    const agyId = "88888888-8888-4888-8888-888888888888";
+    const agyId = "88880001-8888-4888-8888-888888888888";
     const agyLogs = join(agyHome, "brain", agyId, ".system_generated", "logs");
     mkdirSync(agyLogs, { recursive: true });
     writeFileSync(
@@ -4090,7 +4090,7 @@ describe("channels", () => {
     const afterResumeSessions = (await (await api("/sessions")).json()) as any[];
     expect(afterResumeSessions.find((s) => s.name === cxAutoName)).toMatchObject({ kind: "codex" });
 
-    const codexId2 = "99999999-9999-4999-8999-999999999999";
+    const codexId2 = "99990001-9999-4999-8999-999999999999";
     const resExplicit = await req("POST", "/sessions", { dir: projectDir, name: "cx-explicit", kind: "codex", resume: codexId2 });
     expect(resExplicit.status).toBe(201);
     const { name: cxExplicitName } = (await resExplicit.json()) as { name: string };
