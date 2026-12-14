@@ -575,6 +575,10 @@ install.sh      server setup
   2. Get the token: `ssh yourserver cat .blimp/token`
   3. Open `http://localhost:5173/?blimpd=http://127.0.0.1:7777&token=<token>`. Use `127.0.0.1`, because the content security policy allows only that address.
 - `bun run tauri dev` runs the real app with live reload. `bun run tauri build` builds it. Both need a Mac with Rust and the Xcode Command Line Tools.
+- Fast local installs (skipping CI, GitHub Releases, and TestFlight):
+  - Server: `scripts/install-here.sh` (~5s)
+  - Mac app: `scripts/install-mac.sh` (incremental build to `/Applications/blimp.app`, ~20–30s)
+  - iPhone: `scripts/install-iphone.sh` (incremental build straight to a plugged-in or Wi-Fi paired iPhone, ~15–30s)
 - `bun run e2e` runs the Playwright tests. They run on Linux and need:
   - bun, and zmx on your `PATH` or in `~/.local/bin`;
   - `ssh localhost` with a key and no prompt (or set `BLIMP_E2E_HOST` to another host);

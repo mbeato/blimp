@@ -6,7 +6,7 @@ import SwiftUI
 
 @Observable @MainActor
 final class Lock {
-    private(set) var locked = true
+    private(set) var locked: Bool
     private var backgroundedAt: ContinuousClock.Instant?
     /// Plain reason shown under Unlock after a failure other than a cancel.
     private(set) var note: String?
@@ -15,6 +15,16 @@ final class Lock {
     static var grace: Duration {
         let seconds = UserDefaults.standard.double(forKey: "lockGrace")
         return seconds > 0 ? .seconds(seconds) : .seconds(300)
+    }
+
+    init() {
+        #if DEBUG
+        // Non-lock UI tests pass `-unlocked YES` to skip the Face ID prompt at launch.
+        // Compiled out of Release builds so shipping apps always start locked.
+        locked = !UserDefaults.standard.bool(forKey: "unlocked")
+        #else
+        locked = true
+        #endif
     }
 
     /// First launch with nothing paired: nothing to protect and no Face ID ask. Once paired,

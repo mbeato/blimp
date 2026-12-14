@@ -1,9 +1,9 @@
 name: iOS
 
 # The iPhone app: its logic (BlimpKit) is tested on Linux and macOS; the app is built for the simulator,
-# and run there against a real blimpd with stand-in Claude sessions (app-e2e, on main, a manual run, and
-# branches that change the iPhone app; see e2e-check). A release tag (v*) also
-# uploads it to TestFlight, once the App Store Connect secrets are set (testflight), and so does a manual run.
+# and run there against a real blimpd with stand-in Claude sessions (app-e2e, on main and manual runs;
+# see e2e-check). A release tag (v*) also uploads it to TestFlight, once the App Store Connect secrets
+# are set (testflight), and so does a manual run.
 on:
   push:
     branches: ["**"]
@@ -17,6 +17,10 @@ on:
         type: choice
         options: [auto, mac, github]
         default: auto
+      e2e:
+        description: "Run the simulator e2e tests"
+        type: boolean
+        default: true
       testflight:
         description: "Upload to TestFlight too"
         type: boolean
@@ -36,9 +40,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Whether this run has the end-to-end test (app-e2e): main and manual runs always; a branch only if it
-  # changes the iPhone app (ios/ or this file, against main), since main runs it on every merge anyway; a
-  # tag never, since its commit was tested on main (and testflight doesn't wait for it).
+  # Whether this run has the end-to-end test (app-e2e): main always, and manual runs unless e2e=false.
+  # Feature branches skip it (main runs it on merge, and Run workflow runs it on demand); a tag never runs
+  # it since its commit was tested on main (and testflight doesn't wait for it).
   # And where: GitHub's Macs, unless a manual run picks the Mac, or the repository variable E2E_ON_MAC is true
   # (gh variable set E2E_ON_MAC --body true). Then Max's MacBook Pro (three self-hosted runners labeled
   # blimp-e2e, ios/README.md), for the owner's own pushes and manual runs, when it's online. Whether it's online
@@ -55,17 +59,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUNNERS_TOKEN: ${{ secrets.RUNNERS_TOKEN }}
           PICK: ${{ inputs.runner || 'auto' }}
+          WANT_E2E: ${{ inputs.e2e }}
           ON_MAC: ${{ vars.E2E_ON_MAC }}
           LAYOUT: ${{ inputs.layout || false }}
         run: |
           run=false
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$GITHUB_REF" = refs/heads/main ]; then
+          if [ "$GITHUB_REF" = refs/heads/main ]; then
             run=true
-          elif [[ "$GITHUB_REF" == refs/heads/* ]]; then
-            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --paginate -q '.files[].filename')
-            if grep -qE '^(ios/|\.github/workflows/ios\.yml$)' <<< "$files"; then run=true; fi
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$WANT_E2E" != false ]; then
+            run=true
           fi
-          [ "$run" = true ] || echo "::notice title=iPhone e2e::Skipped: this branch doesn't change ios/ (main runs it after the merge; Run workflow runs it now)."
+          [ "$run" = true ] || echo "::notice title=iPhone e2e::Skipped: iPhone e2e runs on main and manual runs (Run workflow runs it on this branch)."
           echo "run=$run" >> "$GITHUB_OUTPUT"
           mac='["self-hosted","blimp-e2e"]'
           on='"macos-latest"'
@@ -95,8 +99,8 @@ jobs:
             jq -nc --arg s "$1" --argjson p "$2" --argjson w "$3" --arg t "$t" '{shard: $s, port: $p, site: $w, tests: $t}'
           }
           if [ "$on" = "$mac" ]; then
-            shard a 7425 7431 "test1PairChatAndAnswer test2FaceIDLock test3Stop test7AnswerQuestions test8TrustFolder testStuckStart testAssistantIconAndJobsBar testSlashAndShellComposer" "test9DrawerFromASwipe testInbox"
-            shard b 7426 7432 "test4StartAndEnd test5Resume test6Reconnect testDraftKeptThroughRelock testNeedsYouAllowFromTheInbox testNeedsYouFromAnotherProject testPushOpensTheChat testWidgetLinkOpensTheChat testVisualCardOpensThePage testSendAPhoto testFeed" "testNewSessionFromTheDrawer testSwitchProjectFromTheStrip testOpenFolder testServerBrowserTab"
+            shard a 7425 7431 "test1PairChatAndAnswer test2FaceIDLock test3Stop test7AnswerQuestions test8TrustFolder testStuckStart testAssistantIconAndJobsBar testSlashAndShellComposer testNeedsYouFromAnotherProject" "test9DrawerFromASwipe testInbox"
+            shard b 7426 7432 "test4StartAndEnd test5Resume test6Reconnect testDraftKeptThroughRelock testNeedsYouAllowFromTheInbox testPushOpensTheChat testWidgetLinkOpensTheChat testVisualCardOpensThePage testSendAPhoto testFeed" "testNewSessionFromTheDrawer testSwitchProjectFromTheStrip testOpenFolder testServerBrowserTab"
           else
             shard a 7425 7431 "test1PairChatAndAnswer test2FaceIDLock test8TrustFolder testStuckStart testAssistantIconAndJobsBar testSlashAndShellComposer" "test9DrawerFromASwipe testInbox"
             shard b 7426 7432 "test4StartAndEnd test5Resume test6Reconnect testPushOpensTheChat testWidgetLinkOpensTheChat" "testNewSessionFromTheDrawer testSwitchProjectFromTheStrip testOpenFolder"
@@ -120,13 +124,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ios/BlimpKit/.build
+          key: blimpkit-linux-${{ hashFiles('ios/BlimpKit/Package.swift', 'ios/BlimpKit/**/*.swift') }}
+          restore-keys: blimpkit-linux-
       - run: swift --version
       - name: BlimpKit tests
         working-directory: ios/BlimpKit
         run: swift test
   app:
     needs: e2e-check
-    if: needs.e2e-check.outputs.run == 'true' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: needs.e2e-check.outputs.run == 'true' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -468,8 +477,9 @@ jobs:
 
   # Archives the app, signed automatically with the App Store Connect API key, and uploads it to TestFlight.
   # Build number: this workflow's run number, which only goes up.
+  # Does not wait for the simulator `app` job — Archive compiles the real iOS Release build directly.
   testflight:
-    needs: [testflight-check, kit-linux, app]
+    needs: [testflight-check, kit-linux]
     if: needs.testflight-check.outputs.upload == 'true'
     runs-on: macos-latest
     timeout-minutes: 40
@@ -487,6 +497,11 @@ jobs:
           [ -n "$x" ] && sudo xcode-select -s "$x"
           xcodebuild -version
       - run: ios/install-xcodegen.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/dd
+          key: ios-archive-dd-${{ hashFiles('ios/project.yml', 'ios/BlimpKit/Package.swift', 'ios/Blimp/**/*.swift', 'ios/BlimpKit/**/*.swift', 'ios/BlimpWidgets/**/*.swift') }}
+          restore-keys: ios-archive-dd-
       # The .p8 key, base64 in the secret, as a file only this job can read; deleted at the end, whatever happens.
       - name: Write the API key
         env:
@@ -504,7 +519,8 @@ jobs:
           # the account's limit stopped uploads. The export below signs it once, with Apple's
           # cloud-managed distribution certificate.
           xcodebuild -project Blimp.xcodeproj -scheme Blimp -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/blimp.xcarchive" \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/dd" \
+            -archivePath "$RUNNER_TEMP/blimp.xcarchive" \
             DEVELOPMENT_TEAM="$TEAM_ID" CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             archive | tail -80

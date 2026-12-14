@@ -403,7 +403,7 @@ final class BlimpUITests: XCTestCase {
     /// on a one-tap reply puts its words in the box and sends nothing. Here the lock comes after 2 s away
     /// (-lockGrace) instead of 5 minutes.
     func testDraftKeptThroughRelock() throws {
-        try launchPaired(arguments: ["-lockGrace", "2"])
+        try launchPaired(arguments: ["-lockGrace", "2"], unlocked: false)
         try openSession("demo-chat", in: "blimp-demo")
         let chat = message("message.user", "Add a dark mode toggle to settings")
         try wait(chat, "demo-chat's chat")
@@ -746,8 +746,8 @@ final class BlimpUITests: XCTestCase {
     func testVisualCardOpensThePage() throws {
         try launchPaired()
         app.open(URL(string: "blimp://open?session=demo-chat")!)
-        // A link brings the app back through the lock, as a tapped notification can
-        if app.buttons["Unlock"].firstMatch.waitForExistence(timeout: 5) { try unlockWithFace() }
+        // A link can bring the app back through the lock when launched locked
+        if app.buttons["Unlock"].firstMatch.exists { try unlockWithFace() }
         let card = message("message.visual", "Test results")
         try wait(card, "the visual's card in demo-chat", timeout: 30)
         // Newer replies can leave the first card behind the translucent navigation bar.
@@ -798,8 +798,8 @@ final class BlimpUITests: XCTestCase {
     func testSendAPhoto() throws {
         try launchPaired(arguments: ["-attachDemo", "YES"])
         app.open(URL(string: "blimp://open?session=demo-chat")!)
-        // A link brings the app back through the lock, as a tapped notification can
-        if app.buttons["Unlock"].firstMatch.waitForExistence(timeout: 5) { try unlockWithFace() }
+        // A link can bring the app back through the lock when launched locked
+        if app.buttons["Unlock"].firstMatch.exists { try unlockWithFace() }
         let plus = element("attachButton")
         try wait(plus, "the + in the message box")
         if app.buttons["sendButton"].exists { throw failed("no Send while the box is empty") }
@@ -994,17 +994,20 @@ final class BlimpUITests: XCTestCase {
 
     /// The app, with its animations off (BlimpApp: `noAnimations`): each tap settles without waiting out a transition.
     /// Notifications off (Push: `pushOff`), so iOS's question never covers a test's screen, unless `push`.
-    private func launchable(push: Bool = false) -> XCUIApplication {
+    /// Tests that don't exercise Face ID pass `-unlocked YES` (Lock.swift, Debug only) so launch skips Face ID.
+    private func launchable(push: Bool = false, unlocked: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-noAnimations", "YES"]
         if !push { app.launchArguments += ["-pushOff", "YES"] }
+        if unlocked { app.launchArguments += ["-unlocked", "YES"] }
         return app
     }
 
     /// Launches the app and waits for Home, pairing first if it isn't (test1 failed before pairing).
-    private func launchPaired(arguments: [String] = [], push: Bool = false) throws {
+    /// Passes `-unlocked YES` by default so non-lock tests skip Face ID; lock tests pass `unlocked: false`.
+    private func launchPaired(arguments: [String] = [], push: Bool = false, unlocked: Bool = true) throws {
         continueAfterFailure = false
-        app = launchable(push: push)
+        app = launchable(push: push, unlocked: unlocked)
         app.launchArguments += arguments
         app.launch()
         let home = homeButton()

@@ -1,0 +1,761 @@
+// The chat view (UI polish): session links, scroll anchoring, copy, unread divider, disconnect banner, mentions, keyboard questions, diff chips, subagents, timings, and cost.
+
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, test } from "@playwright/test";
+import { agyAsked, agySaid, asked, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, sessionRow, startSession, waiting } from "./helpers";
+
+const linking = `blimpe2e-chatlink-${process.pid}`;
+const linked = `blimpe2e-chatlinked-${process.pid}`;
+const scrolling = `blimpe2e-chatscroll-${process.pid}`;
+const coding = `blimpe2e-chatcode-${process.pid}`;
+const sinceSess = `blimpe2e-chatsince-${process.pid}`;
+const sinceOther = `blimpe2e-chatsinceo-${process.pid}`;
+const disconnectSess = `blimpe2e-chatdisc-${process.pid}`;
+const kbdQuestionSess = `blimpe2e-chatkbdq-${process.pid}`;
+const mentionSess = `blimpe2e-chatmention-${process.pid}`;
+const mentionPeer = `blimpe2e-chatmentionp-${process.pid}`;
+const syntaxSess = `blimpe2e-chatsyntax-${process.pid}`;
+const diffSess = `blimpe2e-chatdiff-${process.pid}`;
+const helperSess = `blimpe2e-chathelper-${process.pid}`;
+const timingSess = `blimpe2e-chattime-${process.pid}`;
+const modelSess = `blimpe2e-chatmodel-${process.pid}`;
+const metaSess = `blimpe2e-chatmeta-${process.pid}`;
+
+test.afterAll(() =>
+  [
+    linking,
+    linked,
+    scrolling,
+    coding,
+    sinceSess,
+    sinceOther,
+    disconnectSess,
+    kbdQuestionSess,
+    mentionSess,
+    mentionPeer,
+    syntaxSess,
+    diffSess,
+    helperSess,
+    timingSess,
+    modelSess,
+    metaSess,
+  ].forEach(killSession),
+);
+test.afterEach(() => notWaiting(kbdQuestionSess));
+
+test("a session named in Claude's text is a chip that opens that session, but not inside code", async ({ page }) => {
+  const dir = fixtureDir("chat-links");
+  fakeClaude(linked, dir, [asked("Polish the checkout page"), said("On it.")]);
+  fakeClaude(linking, dir, [asked("Who is on checkout?"), said(`${linked} is working on it. Not this one: \`${linked}\`.`)]);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: linking, view: "chat" });
+  const chat = frontChat(page);
+  const chip = chat.locator(".chat-msg.assistant .chat-sess");
+  await expect(chip).toHaveCount(1);
+  await expect(chip).toHaveText("Polish the checkout page");
+  await expect(chip).toHaveAttribute("data-session", linked);
+  await expect(chip).toHaveAttribute("title", "Open Polish the checkout page");
+  await expect(chat.locator(".chat-msg.assistant code")).toHaveText(linked);
+  await chip.click();
+  // The same as a click on its row in the list: the session is shown, in the split that has the keyboard.
+  await expect(sessionRow(page, linked)).toHaveClass(/\bselected\b/);
+  await expect(frontChat(page)).toHaveAttribute("data-chat", linked);
+});
+
+test("scrolled up, the chat stays put and Jump to latest counts what came, then goes to the end", async ({ page }) => {
+  const dir = fixtureDir("chat-scroll");
+  const lines = Array.from({ length: 30 }, (_, i) => [asked(`Question ${i}`), said(`Answer ${i}, with enough words to take a line or two of the chat's width.`)]).flat();
+  const file = fakeClaude(scrolling, dir, lines);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: scrolling, view: "chat" });
+  const chat = frontChat(page);
+  const list = chat.locator(".chat-list");
+  const fromEnd = () => list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await expect(chat.locator(".chat-msg.assistant").last()).toContainText("Answer 29");
+  // At the end, a new message keeps the end in view, with no button.
+  appendFileSync(file, JSON.stringify(said("Answer 30")) + "\n");
+  await expect(chat.locator(".chat-msg.assistant").last()).toHaveText("Answer 30");
+  await expect.poll(fromEnd).toBeLessThanOrEqual(24);
+  const jump = chat.getByRole("button", { name: /Jump to latest/ });
+  await expect(jump).toHaveCount(0);
+  // Scrolled up: new messages don't move it, and the button counts them.
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await expect(jump).toBeVisible();
+  await expect(jump).toHaveText("Jump to latest");
+  appendFileSync(file, [asked("One more"), said("Answer 31")].map((l) => JSON.stringify(l) + "\n").join(""));
+  await expect(jump).toHaveText("Jump to latest2 new");
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
+  await jump.click();
+  await expect(jump).toHaveCount(0);
+  await expect.poll(fromEnd).toBeLessThanOrEqual(24);
+  // A small scroll up lets go of the end too: what comes next doesn't snap it back.
+  await list.evaluate((el) => (el.scrollTop -= 10));
+  await expect(jump).toBeVisible();
+  const held = await list.evaluate((el) => el.scrollTop);
+  appendFileSync(file, JSON.stringify(said("Answer 32")) + "\n");
+  await expect(chat.locator(".chat-msg.assistant").last()).toHaveText("Answer 32");
+  await page.waitForTimeout(200);
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(held);
+  // Sending from further up goes to the end, and stays there when your message shows.
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await chat.getByLabel("Message").fill("And one from me");
+  await chat.getByLabel("Message").press("Enter");
+  await expect(chat.locator(".chat-msg.user.pending")).toContainText("And one from me");
+  await page.waitForTimeout(200);
+  expect(await fromEnd()).toBeLessThanOrEqual(1);
+  await expect(jump).toHaveCount(0);
+  // A pane too narrow for the margin still shows it (on the message box's top edge).
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await list.evaluate((el) => (el.scrollTop = 0));
+  await expect(jump).toBeVisible();
+});
+
+test("text that shrinks and then grows before the next frame doesn't let go of the end", async ({ page }) => {
+  const dir = fixtureDir("chat-scroll");
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: scrolling, view: "chat" });
+  const chat = frontChat(page);
+  const list = chat.locator(".chat-list");
+  const fromEnd = () => list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  await expect(chat.locator(".chat-msg.assistant").last()).toBeVisible();
+  // The Mac app's WebKit has no scroll anchoring; Chromium's keeps the list in place by itself and hides this.
+  await page.addStyleTag({ content: ".chat-list, .chat-list * { overflow-anchor: none !important; }" });
+  await expect.poll(fromEnd).toBeLessThanOrEqual(1);
+  // As replies' Markdown gets ready: a row gets shorter in one frame, and a row gets taller before the next.
+  await list.evaluate(
+    (el) =>
+      new Promise<void>((done) => {
+        const first = el.querySelector(".chat-items")!.firstElementChild as HTMLElement;
+        first.style.height = "900px";
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() =>
+            requestAnimationFrame(() => {
+              first.style.height = "100px";
+              setTimeout(() => {
+                first.style.height = "1500px";
+                setTimeout(done, 300);
+              }, 0);
+            }),
+          ),
+        );
+      }),
+  );
+  expect(await fromEnd()).toBeLessThanOrEqual(1);
+  await expect(chat.getByRole("button", { name: /Jump to latest/ })).toHaveCount(0);
+  // The same between two frames (WebKit sends the scroll's event before the list is measured again): the list is
+  // already moved up when the row gets taller. Its text changed height, so that isn't a scroll up.
+  await list.evaluate((el) => {
+    const first = el.querySelector(".chat-items")!.firstElementChild as HTMLElement;
+    first.style.height = "100px";
+    void el.scrollTop;
+    first.style.height = "1300px";
+  });
+  await page.waitForTimeout(300);
+  expect(await fromEnd()).toBeLessThanOrEqual(1);
+  await expect(chat.getByRole("button", { name: /Jump to latest/ })).toHaveCount(0);
+});
+
+test("a code block's Copy copies its code, and a reply copies as plain text or as Markdown", async ({ page, context, browserName }) => {
+  if (browserName === "webkit") {
+    // WebKit has no clipboard-read permission; intercept writes to verify what Copy puts on the clipboard.
+    await page.addInitScript(() => {
+      (window as any).__copied = "";
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (s: string) => {
+            (window as any).__copied = s;
+          },
+        },
+        configurable: true,
+      });
+    });
+  } else {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  }
+  const copied = () =>
+    browserName === "webkit"
+      ? page.evaluate(() => (window as any).__copied as string)
+      : page.evaluate(() => navigator.clipboard.readText());
+  const dir = fixtureDir("chat-code");
+  const reply = "Run **this**:\n\n```sh\nbun test --watch\necho done\n```";
+  fakeClaude(coding, dir, [asked("How do I run the tests?"), said(reply)]);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: coding, view: "chat" });
+  const chat = frontChat(page);
+  const code = chat.locator(".chat-code");
+  await expect(code.locator(".chat-code-head")).toHaveAttribute("data-lang", "Shell");
+  await code.getByRole("button", { name: "Copy code" }).click();
+  await expect.poll(copied).toBe("bun test --watch\necho done\n");
+  // The reply's own buttons show on hover, in the margin.
+  const row = chat.locator(".chat-reply").last();
+  await row.hover();
+  await row.getByRole("button", { name: "Copy as Markdown" }).click();
+  await expect.poll(copied).toBe(reply);
+  await row.getByRole("button", { name: "Copy", exact: true }).click();
+  await expect.poll(copied).toMatch(/^Run this:\n+bun test --watch\necho done\s*$/);
+});
+
+test("New since you left divider appears above the first new message in an unread chat and clears on send", async ({ page }) => {
+  const dir = fixtureDir("chat-since");
+  const now = Date.now();
+  fakeClaude(sinceSess, dir, [
+    { ...asked("Earlier question"), timestamp: new Date(now - 60_000).toISOString() },
+    { ...said("Earlier answer"), timestamp: new Date(now - 30_000).toISOString() },
+    { ...said("New reply while you were away"), timestamp: new Date(now + 1_000).toISOString() },
+  ]);
+  startSession(sinceOther, dir);
+
+  const lastShown = now - 10_000;
+  await page.addInitScript(
+    ({ key, at }) => {
+      localStorage.removeItem("blimp.sessionViews/localhost");
+      localStorage.setItem("blimp.chatLastShown", JSON.stringify({ [key]: at }));
+    },
+    { key: `localhost/${sinceSess}`, at: lastShown },
+  );
+
+  await openApp(page, { dir, session: sinceOther, view: "chat" });
+  await page.bringToFront();
+  const row = sessionRow(page, sinceSess);
+  await expect(row.locator(".unread-dot")).toBeVisible({ timeout: 5000 });
+  await row.locator(".srow-main").click();
+
+  const chat = frontChat(page);
+  const divider = chat.locator(".chat-since .chat-sep.new");
+  await expect(divider).toHaveText("New since you left");
+  const order = await chat.locator(".chat-items").evaluate((el) => {
+    const text = el.textContent ?? "";
+    return {
+      oldIdx: text.indexOf("Earlier answer"),
+      divIdx: text.indexOf("New since you left"),
+      newIdx: text.indexOf("New reply while you were away"),
+    };
+  });
+  expect(order.oldIdx).toBeGreaterThanOrEqual(0);
+  expect(order.divIdx).toBeGreaterThan(order.oldIdx);
+  expect(order.newIdx).toBeGreaterThan(order.divIdx);
+
+  const box = chat.getByLabel("Message");
+  await box.fill("Thanks for the update");
+  await box.press("Enter");
+  await expect(chat.locator(".chat-since")).toHaveCount(0);
+});
+
+test("top disconnect banner shows countdown when chat socket drops and Try now reconnects", async ({ page }) => {
+  const dir = fixtureDir("chat-disconnect");
+  fakeClaude(disconnectSess, dir, [asked("Check the connection."), said("Online.")]);
+  let drop = false;
+  let activeWs: { close: () => void } | null = null;
+  await page.routeWebSocket(/\/sessions\/[^/]+\/chat/, (ws) => {
+    if (drop) {
+      setTimeout(() => ws.close(), 20);
+      return;
+    }
+    activeWs = ws;
+    ws.connectToServer();
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: disconnectSess, view: "chat" });
+  const chat = frontChat(page);
+  await expect(chat.locator(".chat-msg.user")).toBeVisible();
+  await expect(chat.locator(".chat-offline")).toHaveCount(0);
+
+  drop = true;
+  activeWs!.close();
+
+  const banner = chat.locator(".chat-offline");
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText("Connection lost");
+  await expect(banner.locator(".chat-offline-retry")).toHaveText(/Trying again in \d+s/);
+
+  drop = false;
+  await banner.getByRole("button", { name: "Try now" }).click();
+  await expect(banner).toHaveCount(0, { timeout: 5000 });
+});
+
+test("code blocks render syntax highlight tokens and Copy copies the exact raw code", async ({ page, context, browserName }) => {
+  if (browserName === "webkit") {
+    await page.addInitScript(() => {
+      (window as any).__copied = "";
+      Object.defineProperty(navigator, "clipboard", {
+        value: {
+          writeText: async (s: string) => {
+            (window as any).__copied = s;
+          },
+        },
+        configurable: true,
+      });
+    });
+  } else {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  }
+  const copied = () =>
+    browserName === "webkit"
+      ? page.evaluate(() => (window as any).__copied as string)
+      : page.evaluate(() => navigator.clipboard.readText());
+
+  const dir = fixtureDir("chat-syntax");
+  const rawCode = 'const answer = 42;\n// greeting\nexport function greet(name: string) {\n  return "hello " + name;\n}\n';
+  fakeClaude(syntaxSess, dir, [asked("Show a TS example"), said("```ts\n" + rawCode + "```")]);
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: syntaxSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const code = chat.locator(".chat-code");
+  await expect(code.locator(".tk").first()).toBeVisible();
+  await expect(code.locator(".ts").first()).toBeVisible();
+  await expect(code.locator(".tn").first()).toBeVisible();
+  await expect(code.locator(".tf").first()).toBeVisible();
+  await expect(code.locator(".tc").first()).toBeVisible();
+
+  await code.getByRole("button", { name: "Copy code" }).click();
+  await expect.poll(copied).toBe(rawCode);
+});
+
+test("typing @ opens file mentions and ^ opens session mentions, filters, and Enter inserts without sending", async ({ page }) => {
+  const dir = fixtureDir("chat-mention");
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "alpha-notes.md"), "# notes\n");
+  writeFileSync(join(dir, "src", "beta-widget.ts"), "export const x = 1;\n");
+  fakeClaude(mentionPeer, dir, [asked("Fix billing"), said("Working on it.")]);
+  fakeClaude(mentionSess, dir, [asked("Check files"), said("Ready.")]);
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: mentionSess, view: "chat" });
+
+  const chat = frontChat(page);
+  await expect(chat.locator(".chat-msg.assistant")).toBeVisible();
+  const box = chat.getByLabel("Message");
+  await box.click();
+  await box.type("check @");
+
+  const menu = chat.locator(".chat-mention");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("option", { name: /beta-widget\.ts/ })).toBeVisible();
+  await expect(menu.getByRole("option", { name: /Fix billing/ })).toHaveCount(0);
+
+  await box.type("beta");
+  await expect(menu.getByRole("option")).toHaveCount(1);
+  await expect(menu.getByRole("option").first()).toContainText("beta-widget.ts");
+  await expect(menu.getByRole("option").first().locator(".sub")).toHaveText("src");
+
+  await box.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(box).toHaveValue("check @src/beta-widget.ts ");
+  await expect(box).toBeFocused();
+  await expect(chat.locator(".chat-msg.user.pending")).toHaveCount(0);
+
+  await box.type("^");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("option", { name: /Fix billing/ })).toBeVisible();
+  await expect(menu.getByRole("option", { name: /beta-widget\.ts/ })).toHaveCount(0);
+
+  await box.press("Enter");
+  await expect(menu).toHaveCount(0);
+  await expect(box).toHaveValue(`check @src/beta-widget.ts ^${mentionPeer} `);
+  await expect(box).toBeFocused();
+  await expect(chat.locator(".chat-msg.user.pending")).toHaveCount(0);
+
+  await box.type("@");
+  await expect(menu).toBeVisible();
+  await box.press("Escape");
+  await expect(menu).toHaveCount(0);
+});
+
+test("question cards support number keys and Enter for single-choice and multi-select", async ({ page }) => {
+  const dir = fixtureDir("chat-kbd-questions");
+  fakeClaude(kbdQuestionSess, dir, [asked("Ask me two questions."), said("Ready.")]);
+  const answers: any[] = [];
+  await page.routeWebSocket(/\/sessions\/[^/]+\/chat/, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((msg) => {
+      if (typeof msg === "string") {
+        try {
+          const parsed = JSON.parse(msg);
+          if (parsed?.type === "answer") answers.push(parsed);
+        } catch {}
+      }
+      server.send(msg);
+    });
+  });
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: kbdQuestionSess, view: "chat" });
+
+  const chat = frontChat(page);
+  waiting(
+    kbdQuestionSess,
+    questionHook([
+      {
+        question: "Which runtime?",
+        header: "Runtime",
+        multiSelect: false,
+        options: [{ label: "Bun" }, { label: "Node" }],
+      },
+    ]),
+  );
+
+  const card = chat.locator(".prompt-card.question");
+  await expect(card).toContainText("Which runtime?");
+  const options = card.locator(".prompt-option");
+  await expect(options.nth(0).locator(".prompt-kbd")).toHaveText("1");
+  await expect(options.nth(1).locator(".prompt-kbd")).toHaveText("2");
+  await expect(options.nth(0)).toBeEnabled();
+
+  const submit = card.getByRole("button", { name: "Submit" });
+  await expect(submit).toBeDisabled();
+
+  await page.keyboard.press("2");
+  await expect(options.nth(1)).toHaveClass(/\bselected\b/);
+  await expect(options.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(submit).toBeEnabled();
+  expect(answers).toHaveLength(0);
+
+  await page.keyboard.press("Enter");
+  await expect(submit).toBeDisabled();
+  await expect.poll(() => answers.length).toBe(1);
+  expect(answers[0]).toMatchObject({ type: "answer", pick: 1, label: "Node" });
+
+  waiting(
+    kbdQuestionSess,
+    questionHook([
+      {
+        question: "Which toppings?",
+        header: "Toppings",
+        multiSelect: true,
+        options: [{ label: "Salt" }, { label: "Pepper" }, { label: "Chili" }],
+      },
+    ]),
+  );
+  await expect(card).toContainText("Which toppings?");
+  await expect(card.getByRole("button", { name: "Dismiss" })).toBeEnabled();
+  await expect(card.getByLabel("Salt")).not.toBeChecked();
+  await expect(card.getByLabel("Pepper")).not.toBeChecked();
+
+  await page.keyboard.press("1");
+  await page.keyboard.press("2");
+  await expect(card.getByLabel("Salt")).toBeChecked();
+  await expect(card.getByLabel("Pepper")).toBeChecked();
+  await expect(card.getByLabel("Chili")).not.toBeChecked();
+  await expect(card.getByRole("button", { name: "Submit" })).toBeEnabled();
+  expect(answers).toHaveLength(1);
+
+  await page.keyboard.press("Enter");
+  await expect(card.getByRole("button", { name: "Submit" })).toBeDisabled();
+  await expect.poll(() => answers.length).toBe(2);
+  expect(answers[1]).toMatchObject({
+    type: "answer",
+    answers: [{ picks: [0, 1] }],
+    labels: [["Salt", "Pepper"]],
+  });
+});
+
+test("changed file chips toggle inline diff preview and Open file opens it in the Files pane", async ({ page }) => {
+  const dir = fixtureDir("chat-diff");
+  mkdirSync(join(dir, "src"), { recursive: true });
+  const targetFile = join(dir, "src", "limiter.ts");
+  writeFileSync(targetFile, "const limit = 100;\nconst ok = count < limit;\nreturn ok;\n");
+
+  const t0 = Date.now();
+  const editId = `toolu_${crypto.randomUUID()}`;
+  fakeClaude(diffSess, dir, [
+    { ...asked("Fix the rate limiter"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 1000).toISOString(),
+      message: {
+        model: "claude-opus-5-5",
+        content: [
+          {
+            type: "tool_use",
+            id: editId,
+            name: "Edit",
+            input: { file_path: targetFile, old_string: "return false;", new_string: "const ok = count < limit;\nreturn ok;" },
+          },
+        ],
+      },
+    },
+    {
+      type: "user",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 1400).toISOString(),
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: editId, content: "Edited successfully" }] },
+      toolUseResult: {
+        filePath: targetFile,
+        structuredPatch: [
+          {
+            oldStart: 1,
+            oldLines: 2,
+            newStart: 1,
+            newLines: 3,
+            lines: [" const limit = 100;", "-return false;", "+const ok = count < limit;", "+return ok;"],
+          },
+        ],
+      },
+    },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 3000).toISOString(),
+      message: { model: "claude-opus-5-5", content: [{ type: "text", text: "Updated the limiter." }] },
+    },
+  ]);
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: diffSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const chip = chat.locator(".chat-changed .chat-file-chip");
+  await expect(chip).toHaveCount(1);
+  await expect(chip).toContainText("src/limiter.ts");
+  await expect(chip.locator(".plus")).toHaveText("+2");
+  await expect(chip.locator(".minus")).toHaveText("−1");
+
+  await chip.click();
+  const diff = chat.locator(".chat-changed .chat-diff");
+  await expect(diff).toBeVisible();
+  await expect(diff.locator(".del")).toContainText("return false;");
+  await expect(diff.locator(".add")).toHaveCount(2);
+  await expect(diff.locator(".add").first()).toContainText("const ok = count < limit;");
+
+  await diff.getByRole("button", { name: "Open file" }).click();
+  await expect(frontTab(page).locator(".ftabs .tab.active")).toHaveText(/limiter\.ts/);
+
+  await chip.click();
+  await expect(diff).toHaveCount(0);
+});
+
+test("helper agent card shows live subagent step while running and completion summary once done", async ({ page }) => {
+  const dir = fixtureDir("chat-helper");
+  const file = fakeClaude(helperSess, dir, []);
+  const agentId = "a1b2c3d4";
+  const subDir = join(file.slice(0, -".jsonl".length), "subagents");
+  mkdirSync(subDir, { recursive: true });
+  const startedMs = Date.now() + 2000;
+  writeFileSync(
+    join(subDir, `agent-${agentId}.jsonl`),
+    JSON.stringify({
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(startedMs + 1000).toISOString(),
+      message: {
+        model: "claude-haiku-5-5",
+        content: [{ type: "tool_use", id: "toolu_sub1", name: "Read", input: { file_path: join(dir, "checkout.spec.ts") } }],
+      },
+    }) + "\n",
+  );
+
+  const callId = `toolu_${crypto.randomUUID()}`;
+  writeFileSync(
+    file,
+    [
+      { ...asked("Find the flaky test"), timestamp: new Date(startedMs - 1000).toISOString() },
+      {
+        type: "assistant",
+        uuid: crypto.randomUUID(),
+        timestamp: new Date(startedMs).toISOString(),
+        message: {
+          model: "claude-opus-5-5",
+          content: [{ type: "tool_use", id: callId, name: "Agent", input: { description: "Find the flaky test", prompt: "Inspect checkout.spec.ts", subagent_type: "Explore" } }],
+        },
+      },
+      {
+        type: "user",
+        uuid: crypto.randomUUID(),
+        timestamp: new Date(startedMs).toISOString(),
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: callId, content: `Async agent launched successfully.\nagentId: ${agentId}` }],
+        },
+        toolUseResult: { status: "async_launched", agentId, description: "Find the flaky test" },
+      },
+      {
+        type: "assistant",
+        uuid: crypto.randomUUID(),
+        timestamp: new Date(startedMs + 500).toISOString(),
+        message: { model: "claude-opus-5-5", content: [{ type: "text", text: "Started a helper agent to investigate." }] },
+      },
+    ]
+      .map((l) => JSON.stringify(l) + "\n")
+      .join(""),
+  );
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: helperSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const card = chat.locator(".chat-agent-card");
+  await expect(card).toBeVisible();
+  await expect(card.locator(".chat-agent-title")).toHaveText("Find the flaky test");
+  await expect(card).toHaveClass(/\brunning\b/, { timeout: 10_000 });
+  await expect(card.locator(".chat-agent-status-text")).toHaveText("Reading checkout.spec.ts", { timeout: 10_000 });
+
+  appendFileSync(
+    file,
+    JSON.stringify({
+      type: "queue-operation",
+      operation: "enqueue",
+      timestamp: new Date(startedMs + 34_000).toISOString(),
+      content: `<task-notification><task-id>${agentId}</task-id><status>completed</status><summary>Agent finished</summary><result>checkout.spec waits on a fixed 2s timer</result></task-notification>`,
+    }) + "\n",
+  );
+
+  await expect(card).not.toHaveClass(/\brunning\b/, { timeout: 10_000 });
+  await expect(chat.locator(".chat-agent-row .chat-node.done")).toBeVisible();
+  await expect(card.locator(".chat-agent-status-text")).toHaveText("Done in 34s · checkout.spec waits on a fixed 2s timer", { timeout: 10_000 });
+
+  await card.locator(".chat-agent-head").click();
+  await expect(card.locator(".chat-agent-body")).toContainText("Inspect checkout.spec.ts");
+  await expect(card.locator(".chat-agent-body")).toContainText("checkout.spec waits on a fixed 2s timer");
+});
+
+test("step durations appear on tool rows and turn footer uses Claude turn_duration", async ({ page }) => {
+  const dir = fixtureDir("chat-timing");
+  const t0 = Date.now() - 200_000;
+  const readId = `toolu_${crypto.randomUUID()}`;
+  const bashId = `toolu_${crypto.randomUUID()}`;
+  fakeClaude(timingSess, dir, [
+    { ...asked("Run the suite"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 1000).toISOString(),
+      message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: join(dir, "a.ts") } }] },
+    },
+    {
+      type: "user",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 1400).toISOString(),
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "export const a = 1;" }] },
+    },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 2000).toISOString(),
+      message: { model: "claude-opus-5-5", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "bun test" } }] },
+    },
+    {
+      type: "user",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 43_000).toISOString(),
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: bashId, content: "186 passed" }] },
+    },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 44_000).toISOString(),
+      message: { model: "claude-opus-5-5", content: [{ type: "text", text: "All tests pass." }] },
+    },
+    { type: "system", subtype: "turn_duration", durationMs: 134_000, timestamp: new Date(t0 + 44_500).toISOString() },
+  ]);
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: timingSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const stepsRow = chat.locator(".chat-msg.steps");
+  await expect(stepsRow.locator(".chat-steps-dur")).toHaveText("· 41s");
+  await stepsRow.getByRole("button", { name: "2 steps" }).click();
+  await expect(chat.locator(".chat-msg.tool .chat-step-dur")).toHaveText(["0.4s", "41s"]);
+
+  const foot = chat.locator(".chat-foot");
+  await expect(foot).toHaveText("Opus 5.5 · Worked 2m 14s · 2 steps");
+  await expect(foot.locator(".chat-swatch.claude")).toBeVisible();
+});
+
+test("model-change divider appears when a second turn answers with a different model", async ({ page }) => {
+  const dir = fixtureDir("chat-model");
+  const t0 = Date.now() - 60_000;
+  fakeClaude(modelSess, dir, [
+    { ...asked("First question"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 2000).toISOString(),
+      message: { model: "GLM-5.4", content: [{ type: "text", text: "First answer." }] },
+    },
+    { ...asked("Second question"), timestamp: new Date(t0 + 10_000).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      timestamp: new Date(t0 + 13_000).toISOString(),
+      message: { model: "claude-fable-5-2", content: [{ type: "text", text: "Second answer." }] },
+    },
+  ]);
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: modelSess, view: "chat" });
+
+  const chat = frontChat(page);
+  const divider = chat.locator(".chat-model-change");
+  await expect(divider).toHaveCount(1);
+  await expect(divider).toContainText("Fable 5.2");
+  await expect(divider).toContainText("answers from here");
+  await expect(divider.locator(".was")).toHaveText("· GLM-5.4 before");
+
+  const order = await chat.locator(".chat-items").evaluate((el) => {
+    const text = el.textContent ?? "";
+    return {
+      firstAns: text.indexOf("First answer."),
+      divider: text.indexOf("answers from here"),
+      secondQ: text.indexOf("Second question"),
+      secondAns: text.indexOf("Second answer."),
+    };
+  });
+  expect(order.firstAns).toBeGreaterThanOrEqual(0);
+  expect(order.divider).toBeGreaterThan(order.firstAns);
+  expect(order.secondQ).toBeGreaterThan(order.divider);
+  expect(order.secondAns).toBeGreaterThan(order.secondQ);
+});
+
+test("effort and session cost including subagent transcripts appear in the message box line", async ({ page }) => {
+  const dir = fixtureDir("chat-meta");
+  const t0 = Date.now() - 30_000;
+  // claude-opus-5-5: $4/M input, $20/M output -> main = $0.60, subagent = $0.80, total = $1.40.
+  const file = fakeClaude(metaSess, dir, [
+    { ...asked("Explain caching"), timestamp: new Date(t0).toISOString() },
+    {
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      requestId: "req_main_1",
+      effort: "high",
+      timestamp: new Date(t0 + 2000).toISOString(),
+      message: {
+        id: "msg_main_1",
+        model: "claude-opus-5-5",
+        usage: { input_tokens: 100_000, output_tokens: 10_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        content: [{ type: "text", text: "Caching avoids recomputing results." }],
+      },
+    },
+  ]);
+
+  const subDir = join(file.slice(0, -".jsonl".length), "subagents");
+  mkdirSync(subDir, { recursive: true });
+  writeFileSync(
+    join(subDir, "agent-subcost1.jsonl"),
+    JSON.stringify({
+      type: "assistant",
+      uuid: crypto.randomUUID(),
+      requestId: "req_sub_1",
+      timestamp: new Date(t0 + 2500).toISOString(),
+      message: {
+        id: "msg_sub_1",
+        model: "claude-opus-5-5",
+        usage: { input_tokens: 100_000, output_tokens: 20_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        content: [{ type: "text", text: "Subagent summary." }],
+      },
+    }) + "\n",
+  );
+
+  await page.addInitScript(() => localStorage.removeItem("blimp.sessionViews/localhost"));
+  await openApp(page, { dir, session: metaSess, view: "chat" });
+
+  const chat = frontChat(page);
+  await expect(chat.locator(".chat-ctx-effort")).toHaveText("High effort");
+  await expect(chat.locator(".chat-ctx-cost")).toHaveText("$1.40 this session");
+});
+

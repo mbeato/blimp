@@ -128,6 +128,16 @@ Run `blimpd pair` again to show the same code again. Run `blimpd pair --revoke` 
 
 A real phone cannot reach `127.0.0.1` on your Mac. It reaches the server over Tailscale instead. Put Tailscale on the server and on the iPhone, on the same tailnet. Then pair by QR code (above): `blimpd pair` puts the server's Tailscale address in the link. How the server takes the phone's requests over Tailscale: the Connection part of `docs/superpowers/specs/2026-10-19-phone-app-design.md`.
 
+## Install straight onto your iPhone (no TestFlight)
+
+To put a checkout onto your own iPhone in ~15–30 seconds without waiting for CI or TestFlight, plug the phone into your Mac (or pair it over Wi-Fi in Xcode once) and run:
+
+```
+scripts/install-iphone.sh
+```
+
+It finds your Apple Developer Team ID from Keychain (or `--team` / `APPLE_TEAM_ID` / `~/.blimp-dev-team`), builds incrementally with a cached DerivedData folder, installs via `xcrun devicectl`, and launches blimp. Debug builds use Apple's sandbox push service, which blimpd handles automatically.
+
 ## TestFlight
 
 A release tag (`v*`), or a manual run of the "iOS" workflow (`gh workflow run iOS -R mbeato/blimp --ref <branch>`), builds the app and uploads it to TestFlight, once four repository secrets are set. Without them the "iOS" workflow says "Not uploaded" in a notice and passes. You do these steps once.

@@ -42,15 +42,28 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.3
-          # The cache is shared with CI runs; a release must not pick up a bun put there.
-          no-cache: true
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: release-bun-macos-${{ hashFiles('bun.lock', 'app/bun.lock') }}
+          restore-keys: release-bun-macos-
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1 (master, 2026-10-16)
         with:
           toolchain: 1.99.1
           # Apple chips only: an Intel build too took the Mac app's build from 2.7 to 4.9 min
           targets: aarch64-apple-darwin
+      # Dedicated release Cargo cache (separate key prefix from CI) so rebuilds reuse compiled crates.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            app/src-tauri/target
+          key: release-cargo-macos-${{ hashFiles('app/src-tauri/Cargo.lock') }}
+          restore-keys: release-cargo-macos-
 
-      # bun build --compile for bun-linux-x64, bun-linux-arm64 and bun-darwin-arm64 (the root "build" script).
+      # bun build --compile for bun-linux-x64, bun-linux-arm64 and bun-darwin-arm64 (in parallel via root "build" script).
       - name: Build blimpd
         run: |
           bun install --production

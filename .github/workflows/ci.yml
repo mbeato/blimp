@@ -58,12 +58,20 @@ jobs:
           install -D -m 755 "$RUNNER_TEMP/zmx" "$HOME/.local/bin/zmx"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # Only blimpd's tests; the app's tests run in app-macos, where its packages are installed.
-      # test/server.test.ts runs isolated in blimpd-server so timing-sensitive server tests have zero CPU contention.
-      - run: bun test --parallel=4 $(find test -maxdepth 1 -name '*.test.ts' ! -name 'server.test.ts' | sort)
+      # test/server*.test.ts run isolated in blimpd-server so timing-sensitive server tests have zero CPU contention.
+      - run: bun test --parallel=4 $(find test -maxdepth 1 -name '*.test.ts' ! -name 'server*.test.ts' | sort)
       - run: bun run build
 
   blimpd-server:
+    name: blimpd-server (${{ matrix.file }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        file:
+          - server.test.ts
+          - server-features.test.ts
+          - server-channels.test.ts
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,7 +109,7 @@ jobs:
           tar xzf "$cache/$f" -C "$RUNNER_TEMP" zmx
           install -D -m 755 "$RUNNER_TEMP/zmx" "$HOME/.local/bin/zmx"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - run: bun test test/server.test.ts
+      - run: bun test test/${{ matrix.file }}
 
   app-macos:
     runs-on: macos-latest
@@ -243,15 +251,15 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: pw-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
-      - name: Install Playwright OS dependencies
+          key: pw-webkit-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+      - name: Install Playwright WebKit OS dependencies
         if: steps.pw-cache.outputs.cache-hit == 'true'
         working-directory: app
-        run: bunx playwright install-deps webkit chromium
-      - name: Install Playwright WebKit and Chromium
+        run: bunx playwright install-deps webkit
+      - name: Install Playwright WebKit
         if: steps.pw-cache.outputs.cache-hit != 'true'
         working-directory: app
-        run: bunx playwright install --with-deps webkit chromium
+        run: bunx playwright install --with-deps webkit
       - name: Run WebKit e2e tests
         working-directory: app
         env:
