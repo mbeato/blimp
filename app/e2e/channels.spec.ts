@@ -185,6 +185,15 @@ test("workspace opens on #general with nested channel sessions: order, move, col
     await expect(generalGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sWork}"]`)).toHaveCount(0);
     await expect(generalThreads).toHaveCount(2);
 
+    // Pin / unpin sWork from the nested session context menu updates #ops Pins badge count.
+    const opsPinsCount = wb.getByRole("button", { name: /Pins/ }).locator(".ch-badge-count");
+    await channelSessionRow(page, sWork).locator(".ch-thread-main").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Pin thread" }).click();
+    await expect(opsPinsCount).toHaveText("1");
+    await channelSessionRow(page, sWork).locator(".ch-thread-main").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Unpin thread" }).click();
+    await expect(opsPinsCount).toHaveText("0");
+
     // Keyboard navigation: ArrowLeft/ArrowRight collapse/expand + ArrowDown traversal across channels and nested sessions.
     await generalMain.focus();
     await page.keyboard.press("ArrowDown");
@@ -210,7 +219,7 @@ test("workspace opens on #general with nested channel sessions: order, move, col
     await expect(channelSessionRow(page, sDone).locator(".ch-thread-main")).toHaveAttribute("aria-selected", "true");
     await expect(generalRow).not.toHaveClass(/\bactive\b/);
     await expect(generalMain).toHaveAttribute("aria-selected", "false");
-    await expect(wb.locator(".thread-crumb-title")).toHaveText("Done task");
+    await expect(wb.locator(".thread-shell:not([hidden]) .thread-crumb-title")).toHaveText("Done task");
 
     await generalGroup.locator(".ch-chevron").click();
     await expect(generalGroup.locator(".ch-threads")).toHaveCount(0);
@@ -228,7 +237,7 @@ test("workspace opens on #general with nested channel sessions: order, move, col
     await expect(generalRow).toHaveClass(/\bactive\b/);
 
     await channelSessionRow(page, sDone).locator(".ch-thread-main").click();
-    await expect(wb.locator(".thread-crumb-title")).toHaveText("Done task");
+    await expect(wb.locator(".thread-shell:not([hidden]) .thread-crumb-title")).toHaveText("Done task");
     await page.keyboard.press("Meta+BracketLeft");
     await expect(wb.locator(".ch-view")).toBeVisible();
     await expect(generalRow).toHaveClass(/\bactive\b/);
@@ -276,15 +285,15 @@ test("ChannelComposer starts @claude thread and archived thread card views and r
     const archivedCard = wb.locator(".ch-msg-thread", { hasText: "Earlier auth audit" });
     await expect(archivedCard).toContainText("Archived");
     await archivedCard.click();
-    await expect(wb.locator(".thread-crumb-title")).toHaveText("Earlier auth audit");
-    await expect(wb.locator(".thread-head .ch-archived-tag")).toHaveText("Archived");
+    await expect(wb.locator(".thread-shell:not([hidden]) .thread-crumb-title")).toHaveText("Earlier auth audit");
+    await expect(wb.locator(".thread-shell:not([hidden]) .thread-head .ch-archived-tag")).toHaveText("Archived");
     await expect(wb.locator(".archived-chat")).toContainText("Audit complete.");
 
     const replyBox = wb.getByLabel("Reply to Earlier auth audit");
     await replyBox.fill("Follow up check");
     await replyBox.press("Enter");
     await expect(frontChat(page).locator(".chat-msg.user").last()).toContainText("Follow up check", { timeout: 5000 });
-    await wb.locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
+    await wb.locator(".thread-shell:not([hidden]) .view-switch").getByRole("button", { name: "Terminal" }).click();
     await expect.poll(() => screenText(frontTerm(page))).toContain("fake claude");
 
     // Back to #general and start a new thread via @claude mention.
@@ -301,8 +310,8 @@ test("ChannelComposer starts @claude thread and archived thread card views and r
     await box.type("Inspect auth flow");
     await box.press("Enter");
 
-    await expect(wb.locator(".thread-head")).toBeVisible({ timeout: 10_000 });
-    await wb.locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
+    await expect(wb.locator(".thread-shell:not([hidden]) .thread-head")).toBeVisible({ timeout: 10_000 });
+    await wb.locator(".thread-shell:not([hidden]) .view-switch").getByRole("button", { name: "Terminal" }).click();
     await expect.poll(() => screenText(frontTerm(page)).then((t) => t.replace(/\n/g, ""))).toContain("Inspect auth flow");
   } finally {
     rmSync(convFile, { force: true });
@@ -356,7 +365,7 @@ test("WorkspaceRail tiles, ⌘1/⌘2 switching, Remove workspace, and ⌘K jump 
     await page.keyboard.press("Enter");
     await expect(wsTile(page, "ch-rail-a")).toHaveAttribute("aria-current", "page");
     await expect(channelSessionRow(page, sRail)).toHaveClass(/\bactive\b/);
-    await expect(frontTab(page).locator(".thread-crumb-title")).toHaveText("Rail thread task");
+    await expect(frontTab(page).locator(".thread-shell:not([hidden]) .thread-crumb-title")).toHaveText("Rail thread task");
 
     // Right-click Remove workspace on wsB tile.
     await wsTile(page, "ch-rail-b").click({ button: "right" });

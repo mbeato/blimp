@@ -64,7 +64,7 @@ test("the @ menu lists Claude, GLM (unavailable without key), Codex, and Shell; 
   expect(name.startsWith(`${folder}-`)).toBe(true);
   await expect(channelSessionRow(page, name)).toHaveClass(/\bactive\b/);
   await expect(channelSessionRow(page, name).locator(".ch-thread-title")).toHaveText(name);
-  await expect(wb.locator(".thread-head .harness-pill")).toHaveText("Codex");
+  await expect(wb.locator(".thread-shell:not([hidden]) .thread-head .harness-pill")).toHaveText("Codex");
   // blimpd always starts Codex with blimp's tool settings: the blimp MCP (the show tool) as -c overrides.
   await expect.poll(() => screenText(splitTerm(page, name)), { timeout: 10_000 }).toContain("fake codex [");
   await expect.poll(() => screenText(splitTerm(page, name))).toContain("mcp_servers.blimp.command=");
@@ -119,9 +119,9 @@ test("Settings > Models: a pasted key makes GLM available, Remove takes it away;
   expect(existsSync(keyFile)).toBe(false);
   await page.keyboard.press("Escape");
 
-  // Remount #general's composer (open the nested session row and go back) to verify @glm is unavailable again.
-  await channelSessionRow(page, seed).locator(".ch-thread-main").click();
-  await wb.getByRole("button", { name: "Back to #general" }).click();
+  // Reload to refresh #general's model catalog and verify @glm is unavailable again.
+  await page.reload();
+  await expect(box).toBeVisible();
   await box.click();
   await box.fill("@glm");
   await expect(mentionOption(pop, "glm")).toHaveClass(/\bunavailable\b/, { timeout: 5000 });
@@ -136,7 +136,7 @@ test("Settings > Models: a pasted key makes GLM available, Remove takes it away;
   await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length, { timeout: 10_000 }).toBe(1);
   const name = zmxNames().find((n) => !before.includes(n))!;
   expect(name.startsWith(`${folder}-`)).toBe(true);
-  await expect(wb.locator(".thread-head .harness-pill")).toHaveText("Codex sign-in");
+  await expect(wb.locator(".thread-shell:not([hidden]) .thread-head .harness-pill")).toHaveText("Codex sign-in");
   await expect(channelSessionRow(page, name)).toHaveClass(/\bactive\b/);
   await expect.poll(() => screenText(splitTerm(page, name)), { timeout: 10_000 }).toContain("fake codex [login --device-auth]");
 });

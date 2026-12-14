@@ -535,11 +535,12 @@ describe("liveSessionsByChannel", () => {
 });
 
 describe("waitingSummary", () => {
-  test("prefers trimmed waitingFor, falls back to trimmed prompt.summary, then Waiting for answer", () => {
+  test("prefers waitingFor, then prompt summary/question/trust, then note.text, then Waiting for answer", () => {
     expect(
       waitingSummary({
         waitingFor: "  Approve running git push  ",
         prompt: { kind: "permission", summary: "Run command" },
+        note: { status: "question", text: "Old note", at: 1 },
       }),
     ).toBe("Approve running git push");
 
@@ -547,13 +548,61 @@ describe("waitingSummary", () => {
       waitingSummary({
         waitingFor: "   ",
         prompt: { kind: "permission", summary: "  Edit package.json  " },
+        note: { status: "question", text: "Old note", at: 1 },
       }),
     ).toBe("Edit package.json");
 
     expect(
       waitingSummary({
         waitingFor: "",
+        prompt: {
+          kind: "question",
+          summary: "   ",
+          questions: [{ question: "  Which branch?  " }],
+        },
+        note: { status: "question", text: "Old note", at: 1 },
+      }),
+    ).toBe("Which branch?");
+
+    expect(
+      waitingSummary({
+        prompt: { kind: "trust", folder: " /Users/max/blimp/ " },
+        note: { status: "question", text: "Old note", at: 1 },
+      }),
+    ).toBe("Trust blimp?");
+
+    expect(
+      waitingSummary({
+        prompt: { kind: "trust", folder: "/" },
+      }),
+    ).toBe("Trust /?");
+
+    expect(
+      waitingSummary({
+        prompt: { kind: "trust", folder: "   " },
+        note: { status: "question", text: "Old note", at: 1 },
+      }),
+    ).toBe("Trust folder?");
+
+    expect(
+      waitingSummary({
+        prompt: { kind: "trust" },
+      }),
+    ).toBe("Trust folder?");
+
+    expect(
+      waitingSummary({
+        waitingFor: "",
+        prompt: { kind: "question", summary: "   ", questions: [{ question: "   " }] },
+        note: { status: "question", text: "  Ship release?  ", at: 1 },
+      }),
+    ).toBe("Ship release?");
+
+    expect(
+      waitingSummary({
+        waitingFor: "",
         prompt: { kind: "question", summary: "   " },
+        note: { status: "question", text: "   ", at: 1 },
       }),
     ).toBe("Waiting for answer");
 

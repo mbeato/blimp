@@ -198,7 +198,9 @@ describe("ChannelView rendering", () => {
     // Channel intro block
     expect(html).toContain('class="ch-intro"');
     expect(html).toContain("># bugs<");
-    expect(html).toContain("Chat with the coordinator or use @model to start a thread. Follow active sessions in Desk.");
+    expect(html).toContain(
+      "Chat with the coordinator or use @model to start a thread. Active sessions appear under each channel in the sidebar.",
+    );
 
     // Day dividers
     expect(html).toContain('class="ch-day-pill">Yesterday<');

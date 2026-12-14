@@ -234,11 +234,23 @@ export function liveSessionsByChannel(
 }
 
 /** Concise detail line for a session waiting on user input. */
-export function waitingSummary(s: Pick<Session, "waitingFor" | "prompt">): string {
+export function waitingSummary(s: Pick<Session, "waitingFor" | "prompt" | "note">): string {
   const wf = s.waitingFor?.trim();
   if (wf) return wf;
   const ps = s.prompt?.summary?.trim();
   if (ps) return ps;
+  const q = s.prompt?.questions?.[0]?.question?.trim();
+  if (q) return q;
+  if (s.prompt?.kind === "trust") {
+    const folder = s.prompt.folder?.trim();
+    if (folder) {
+      const base = folder.split("/").filter(Boolean).pop() ?? folder;
+      return `Trust ${base}?`;
+    }
+    return "Trust folder?";
+  }
+  const note = s.note?.text?.trim();
+  if (note) return note;
   return "Waiting for answer";
 }
 

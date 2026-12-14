@@ -56,7 +56,7 @@ const mkArchivedItem = (overrides: Partial<Conversation>, pinned = false): Chann
   };
 };
 
-test("waiting and working take priority over unread in the feed and Desk", () => {
+test("waiting and working take priority over unread in the feed and channel sidebar", () => {
   expect(liveThreadState(mkSession({ state: "waiting", unread: true }))).toBe("waiting");
   expect(liveThreadState(mkSession({ state: "working", unread: true }))).toBe("working");
   expect(liveThreadState(mkSession({ state: "done", unread: true }))).toBe("unread");

@@ -1558,7 +1558,7 @@ export function ChannelView(props: {
                 <div className="ch-intro">
                   <h3># {props.channel.name}</h3>
                   <p>
-                    Chat with the coordinator or use @model to start a thread. Follow active sessions in Desk.
+                    Chat with the coordinator or use @model to start a thread. Active sessions appear under each channel in the sidebar.
                   </p>
                 </div>
               )}
@@ -1574,7 +1574,7 @@ export function ChannelView(props: {
                 <div className="ch-intro">
                   <h3># {props.channel.name}</h3>
                   <p>
-                    Chat with the coordinator or use @model to start a thread. Follow active sessions in Desk.
+                    Chat with the coordinator or use @model to start a thread. Active sessions appear under each channel in the sidebar.
                   </p>
                 </div>
               )}
