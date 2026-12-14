@@ -7,9 +7,11 @@ import {
   compactSnapshotIfNeeded,
   filterInteractiveSnapshot,
   HIDDEN_UPSTREAM_TOOLS,
+  makeSerializedWriter,
   parseEvaluateResult,
   parsePagesList,
   pickDefaultPageId,
+  readJsonRpcStream,
   readSleepingTabsForFolder,
   runBrowserProxy,
 } from "../src/browser/proxy";
@@ -52,16 +54,18 @@ test("resolveMcpCommand checks override, browserDir/mcp-bin, ~/.npm/_npx matchin
   const bDir = join(root, "browser");
   const override = join(root, "custom-bin");
   mkdirSync(root, { recursive: true });
-  writeFileSync(override, "#!/bin/sh\n");
+  writeFileSync(override, "#!/bin/sh\n", { mode: 0o755 });
+  chmodSync(override, 0o755);
 
-  const makePkg = (base: string, version: string, withBin = true) => {
+  const makePkg = (base: string, version: string, withBin = true, executable = true) => {
     const nm = join(base, "node_modules");
     mkdirSync(join(nm, "chrome-devtools-mcp"), { recursive: true });
     writeFileSync(join(nm, "chrome-devtools-mcp", "package.json"), JSON.stringify({ name: "chrome-devtools-mcp", version }));
     if (withBin) {
       mkdirSync(join(nm, ".bin"), { recursive: true });
       const bin = join(nm, ".bin", "chrome-devtools-mcp");
-      writeFileSync(bin, "#!/bin/sh\n");
+      writeFileSync(bin, "#!/bin/sh\n", { mode: executable ? 0o755 : 0o644 });
+      chmodSync(bin, executable ? 0o755 : 0o644);
       return bin;
     }
     return "";
@@ -75,8 +79,9 @@ test("resolveMcpCommand checks override, browserDir/mcp-bin, ~/.npm/_npx matchin
     MCP_PACKAGE,
   ]);
 
-  // ~/.npm/_npx mismatch (1.11.0) is ignored; match (1.16.0) is picked
+  // ~/.npm/_npx mismatch (1.11.0) and non-executable binary are ignored; executable match (1.16.0) is picked
   makePkg(join(home, ".npm", "_npx", "aaa_old"), "1.11.0");
+  makePkg(join(home, ".npm", "_npx", "aab_nonexec"), MCP_VERSION, true, false);
   expect(resolveMcpCommand(9000, "s1", "k1", { home, browserDir: bDir, binOverride: "" })[0]).toBe("npx");
 
   const npxMatch = makePkg(join(home, ".npm", "_npx", "bbb_new"), MCP_VERSION);
@@ -86,9 +91,20 @@ test("resolveMcpCommand checks override, browserDir/mcp-bin, ~/.npm/_npx matchin
   const localMatch = makePkg(join(bDir, "mcp-bin"), MCP_VERSION);
   expect(resolveMcpCommand(9000, "s1", "k1", { home, browserDir: bDir, binOverride: "" })[0]).toBe(localMatch);
 
-  // binOverride takes top precedence when present, ignored if missing
+  // binOverride takes top precedence when executable, ignored if missing, directory, or non-executable
   expect(resolveMcpCommand(9000, "s1", "k1", { home, browserDir: bDir, binOverride: override })[0]).toBe(override);
   expect(resolveMcpCommand(9000, "s1", "k1", { home, browserDir: bDir, binOverride: join(root, "missing") })[0]).toBe(
+    localMatch,
+  );
+  const nonExecOverride = join(root, "non-exec-bin");
+  writeFileSync(nonExecOverride, "#!/bin/sh\n", { mode: 0o644 });
+  chmodSync(nonExecOverride, 0o644);
+  expect(resolveMcpCommand(9000, "s1", "k1", { home, browserDir: bDir, binOverride: nonExecOverride })[0]).toBe(
+    localMatch,
+  );
+  const dirOverride = join(root, "dir-as-bin");
+  mkdirSync(dirOverride, { recursive: true });
+  expect(resolveMcpCommand(9000, "s1", "k1", { home, browserDir: bDir, binOverride: dirOverride })[0]).toBe(
     localMatch,
   );
 });
@@ -109,26 +125,29 @@ test("parseEvaluateResult parses fenced JSON, JSON with backticks, raw JSON, and
     value: { url: "https://x.test", code: "a\n```b" },
   });
 
-  // Literal triple backticks inside mock text are safely skipped by lastIndexOf("\n```")
-  const literalBackticks = {
+  // Malformed JSON inside a ```json fence returns ok: false
+  const malformedFenced = {
     content: [
       {
         type: "text",
-        text: 'Script ran on page and returned:\n```json\n{"ok":true,"note":"x\n```"}\n```',
+        text: 'Script ran on page and returned:\n```json\n{"ok":true,"note":"unterminated\n```\n```',
       },
     ],
   };
-  // Even though raw newline in mock text makes JSON.parse fail if unescaped, when escaped or when trailing text has ```:
-  const validWithInnerFenceText = {
+  const malformedRes = parseEvaluateResult(malformedFenced);
+  expect(malformedRes.ok).toBe(false);
+  expect(malformedRes.ok === false && malformedRes.error).toContain("Invalid JSON from evaluate_script");
+
+  // Trailing markdown fence in console errors after the JSON block must not break parsing
+  const validWithTrailingFence = {
     content: [
       {
         type: "text",
-        text: 'Script ran on page and returned:\n```json\n{"ok":true}\n```\n## Console errors',
+        text: 'Script ran on page and returned:\n```json\n{"ok":true,"nested":{"k":"v"}}\n```\n## Console errors during this call\n```js\nconsole.error("oops")\n```',
       },
     ],
   };
-  expect(parseEvaluateResult(validWithInnerFenceText)).toEqual({ ok: true, value: { ok: true } });
-  expect(parseEvaluateResult(literalBackticks).ok).toBe(false);
+  expect(parseEvaluateResult(validWithTrailingFence)).toEqual({ ok: true, value: { ok: true, nested: { k: "v" } } });
 
   // Raw unfenced JSON
   expect(parseEvaluateResult({ content: [{ type: "text", text: '{"count":3}' }] })).toEqual({
@@ -187,6 +206,8 @@ test("filterInteractiveSnapshot preserves headers, uids, and interactive/heading
     '    uid=1_10 heading "Welcome" level="1"',
     '    uid=1_11 textbox "Email" value=""',
     '    uid=1_12 button "Sign in" focusable',
+    '    uid=1_13 listitem "Row 1" focusable',
+    '    uid=1_14 paragraph "Bio" editable',
   ].join("\n");
 
   const filtered = filterInteractiveSnapshot(raw);
@@ -199,6 +220,8 @@ test("filterInteractiveSnapshot preserves headers, uids, and interactive/heading
   expect(filtered).toContain('uid=1_10 heading "Welcome"');
   expect(filtered).toContain('uid=1_11 textbox "Email"');
   expect(filtered).toContain('uid=1_12 button "Sign in"');
+  expect(filtered).toContain('uid=1_13 listitem "Row 1" focusable');
+  expect(filtered).toContain('uid=1_14 paragraph "Bio" editable');
 
   expect(filtered).not.toContain("uid=1_1 generic");
   expect(filtered).not.toContain("uid=1_2 none");
@@ -231,6 +254,15 @@ test("compactSnapshotIfNeeded skips small snapshots and saves oversized snapshot
   expect(res.text).toContain(res.savedPath!);
   expect(res.text).toContain("Tip:");
   expect(res.text).not.toContain("generic");
+
+  // Unwritable tempDir (a regular file path) falls back gracefully without throwing
+  const fileAsDir = join(tmp, "not-a-dir");
+  writeFileSync(fileAsDir, "occupied");
+  const fallbackRes = compactSnapshotIfNeeded(bigRaw, { tempDir: fileAsDir });
+  expect(fallbackRes.compacted).toBe(true);
+  expect(fallbackRes.savedPath).toBeUndefined();
+  expect(fallbackRes.text).toContain("could not save full snapshot");
+  expect(fallbackRes.text.length).toBeLessThanOrEqual(16_000);
 });
 
 test("readSleepingTabsForFolder filters asleep tabs for matching folder and handles invalid/missing files", () => {
@@ -592,7 +624,7 @@ test("proxy curates tools/list and handles read_page, scroll_page, and act_on_el
     name: "act_on_element",
     arguments: { action: "check", text: "Remember me", pageId: 2 },
   });
-  expect(checkRes.result.content[0].text).toContain("checked=true");
+  expect(checkRes.result.content[0].text).toContain('Set checkbox "Remember me" checked=true');
 
   const zeroRes = await h.rpc("tools/call", {
     name: "act_on_element",
@@ -841,5 +873,330 @@ test("proxy passes server-to-client requests (roots/list) and client responses t
   h.sendClient({ jsonrpc: "2.0", id: 777, result: { roots: [{ uri: "file:///tmp" }] } });
   await Bun.sleep(10);
   expect(h.upstreamNotifications.some((m) => m.id === 777 && m.result?.roots?.[0]?.uri === "file:///tmp")).toBe(true);
+  await h.closeClient();
+});
+
+test("makeSerializedWriter recovers after a rejected write and readJsonRpcStream handles pre-aborted signal", async () => {
+  const written: string[] = [];
+  let failNext = true;
+  const writer = makeSerializedWriter({
+    write(chunk) {
+      if (failNext) {
+        failNext = false;
+        return Promise.reject(new Error("disk full"));
+      }
+      written.push(String(chunk));
+    },
+  });
+
+  await expect(writer.write({ a: 1 })).rejects.toThrow("disk full");
+  await writer.write({ b: 2 });
+  await writer.flush();
+  expect(written).toEqual(['{"b":2}\n']);
+
+  const preAc = new AbortController();
+  preAc.abort();
+  let readCalls = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(new TextEncoder().encode('{"jsonrpc":"2.0","id":1,"method":"ping"}\n'));
+      c.close();
+    },
+  });
+  await readJsonRpcStream(
+    stream,
+    () => {
+      readCalls++;
+    },
+    undefined,
+    undefined,
+    preAc.signal,
+  );
+  expect(readCalls).toBe(0);
+
+  // runBrowserProxy also exits cleanly on a pre-aborted signal without touching streams
+  const clientOut: string[] = [];
+  await runBrowserProxy({
+    clientStdin: new ReadableStream({ start() {} }),
+    clientStdout: { write: (c) => clientOut.push(String(c)) },
+    upstreamStdin: { write() {} },
+    upstreamStdout: new ReadableStream({ start() {} }),
+    signal: preAc.signal,
+  });
+  expect(clientOut).toEqual([]);
+});
+
+test("proxy drops late timed-out internal responses and remaps duplicate client IDs", async () => {
+  const enc = new TextEncoder();
+  let cc!: ReadableStreamDefaultController<Uint8Array>;
+  let uc!: ReadableStreamDefaultController<Uint8Array>;
+  const clientStdin = new ReadableStream<Uint8Array>({ start: (c) => (cc = c) });
+  const upstreamStdout = new ReadableStream<Uint8Array>({ start: (c) => (uc = c) });
+  const clientOut: any[] = [];
+  const waiters: Array<() => void> = [];
+  let upBuf = "";
+  const lateInternalReplies: any[] = [];
+
+  const proxyPromise = runBrowserProxy({
+    clientStdin,
+    clientStdout: {
+      write(chunk) {
+        for (const l of String(chunk).split("\n")) {
+          if (l.trim()) clientOut.push(JSON.parse(l));
+        }
+        while (waiters.length) waiters.shift()!();
+      },
+    },
+    upstreamStdin: {
+      write(chunk) {
+        upBuf += String(chunk);
+        for (let nl; (nl = upBuf.indexOf("\n")) >= 0; ) {
+          const msg = JSON.parse(upBuf.slice(0, nl));
+          upBuf = upBuf.slice(nl + 1);
+          if (msg.method === "tools/call" && msg.params?.name === "list_pages") {
+            // Hold internal list_pages reply longer than requestTimeoutMs (30ms)
+            setTimeout(() => {
+              const late = { jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "## Pages\n1: Late (https://late.test)" }] } };
+              lateInternalReplies.push(late);
+              try {
+                uc.enqueue(enc.encode(JSON.stringify(late) + "\n"));
+              } catch {}
+            }, 60);
+          } else if (msg.method === "slow_dup") {
+            const delay = typeof msg.id === "string" ? 10 : 40;
+            setTimeout(() => {
+              try {
+                uc.enqueue(enc.encode(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { seq: delay } }) + "\n"));
+              } catch {}
+            }, delay);
+          }
+        }
+      },
+      end() {
+        try {
+          uc.close();
+        } catch {}
+      },
+    },
+    upstreamStdout,
+    requestTimeoutMs: 30,
+  });
+
+  // 1. Trigger read_page without pageId -> internal list_pages times out at 30ms; late reply at 60ms must NOT leak!
+  cc.enqueue(enc.encode(JSON.stringify({ jsonrpc: "2.0", id: "t1", method: "tools/call", params: { name: "read_page", arguments: {} } }) + "\n"));
+  for (let i = 0; i < 40 && !clientOut.some((m) => m.id === "t1"); i++) await Bun.sleep(10);
+  expect(clientOut.find((m) => m.id === "t1")?.error?.message).toContain("timed out");
+
+  await Bun.sleep(60);
+  expect(lateInternalReplies.length).toBe(1);
+  expect(clientOut.some((m) => typeof m.id === "string" && m.id.startsWith("__blimp_proxy_"))).toBe(false);
+
+  // 2. Duplicate in-flight client ID 55 restores original id=55 on both replies
+  cc.enqueue(enc.encode(JSON.stringify({ jsonrpc: "2.0", id: 55, method: "slow_dup", params: {} }) + "\n"));
+  cc.enqueue(enc.encode(JSON.stringify({ jsonrpc: "2.0", id: 55, method: "slow_dup", params: {} }) + "\n"));
+  for (let i = 0; i < 40 && clientOut.filter((m) => m.id === 55).length < 2; i++) await Bun.sleep(10);
+  const dupReplies = clientOut.filter((m) => m.id === 55);
+  expect(dupReplies).toHaveLength(2);
+  expect(dupReplies.map((r) => r.result.seq).sort()).toEqual([10, 40]);
+
+  cc.close();
+  await proxyPromise;
+});
+
+test("proxy handles notifications/cancelled immediately, batch errors, and upstreamExited stdout drain", async () => {
+  const upstreamCalls: string[] = [];
+  const cancelledUpstreamIds: Array<string | number> = [];
+  let holdClickAt = false;
+
+  const h = createProxyHarness(async (msg) => {
+    if (msg.method === "tools/call") {
+      const { name } = msg.params;
+      upstreamCalls.push(name);
+      if (name === "evaluate_script") {
+        return {
+          result: fencedJson({
+            ok: true,
+            action: "click",
+            needClickAt: true,
+            x: 10,
+            y: 20,
+            count: 1,
+            desc: 'button "Slow"',
+            url: "https://slow.test/",
+            title: "Slow",
+          }),
+        };
+      }
+      if (name === "click_at") {
+        if (holdClickAt) {
+          await Bun.sleep(500);
+        }
+        return { result: { content: [{ type: "text", text: "clicked" }] } };
+      }
+      if (name === "explode") {
+        return { error: { code: -32001, message: "boom" } };
+      }
+      if (name === "wait_batch") {
+        await Bun.sleep(200);
+        return { result: { content: [{ type: "text", text: "never" }] } };
+      }
+    }
+    if (msg.method === "ping") return { result: { ok: true } };
+    return { result: {} };
+  });
+
+  // 1. Cancel active act_on_element while click_at is pending -> aborts immediately without DOM fallback or client reply
+  holdClickAt = true;
+  h.sendClient({
+    jsonrpc: "2.0",
+    id: "cancel-me",
+    method: "tools/call",
+    params: { name: "act_on_element", arguments: { action: "click", selector: "#slow", pageId: 1 } },
+  });
+  for (let i = 0; i < 40 && !upstreamCalls.includes("click_at"); i++) await Bun.sleep(5);
+  expect(upstreamCalls).toEqual(["evaluate_script", "click_at"]);
+  const t0 = Date.now();
+  h.sendClient({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "cancel-me", reason: "user" } });
+  await Bun.sleep(40);
+  expect(Date.now() - t0).toBeLessThan(200);
+  // No DOM fallback evaluate_script was invoked, and no reply sent for cancel-me
+  expect(upstreamCalls).toEqual(["evaluate_script", "click_at"]);
+  expect(h.clientReceived.some((m) => m.id === "cancel-me")).toBe(false);
+  expect(h.upstreamNotifications.some((n) => n.method === "notifications/cancelled")).toBe(true);
+
+  // 2. Batch with 1 failing item, 1 succeeded item, and 1 cancelled item
+  h.sendClient([
+    { jsonrpc: "2.0", id: "b-ok", method: "ping", params: {} },
+    { jsonrpc: "2.0", id: "b-err", method: "tools/call", params: { name: "explode", arguments: {} } },
+    { jsonrpc: "2.0", id: "b-cancel", method: "tools/call", params: { name: "wait_batch", arguments: {} } },
+    { jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: "b-cancel" } },
+  ]);
+  const batchReply = await h.waitForBatch();
+  expect(batchReply).toHaveLength(2);
+  expect(batchReply.find((m) => m.id === "b-ok")?.result).toEqual({ ok: true });
+  expect(batchReply.find((m) => m.id === "b-err")?.error?.message).toBe("boom");
+  expect(batchReply.some((m) => m.id === "b-cancel")).toBe(false);
+
+  await h.closeClient();
+  void cancelledUpstreamIds;
+
+  // 3. upstreamExited resolving right before upstreamStdout drains a buffered reply still delivers the reply cleanly once
+  const enc = new TextEncoder();
+  let cc3!: ReadableStreamDefaultController<Uint8Array>;
+  let uc3!: ReadableStreamDefaultController<Uint8Array>;
+  let resolveExit!: () => void;
+  const exitedPromise = new Promise<void>((r) => (resolveExit = r));
+  const out3: any[] = [];
+  const p3 = runBrowserProxy({
+    clientStdin: new ReadableStream({ start: (c) => (cc3 = c) }),
+    clientStdout: {
+      write(chunk) {
+        for (const l of String(chunk).split("\n")) {
+          if (l.trim()) out3.push(JSON.parse(l));
+        }
+      },
+    },
+    upstreamStdin: {
+      write(chunk) {
+        const msg = JSON.parse(String(chunk).trim());
+        if (msg.id !== undefined) {
+          resolveExit();
+          setTimeout(() => {
+            uc3.enqueue(enc.encode(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { drained: true } }) + "\n"));
+            uc3.close();
+          }, 20);
+        }
+      },
+    },
+    upstreamStdout: new ReadableStream({ start: (c) => (uc3 = c) }),
+    upstreamExited: exitedPromise,
+  });
+
+  cc3.enqueue(enc.encode(JSON.stringify({ jsonrpc: "2.0", id: "exit-race", method: "ping", params: {} }) + "\n"));
+  await p3;
+  expect(out3.filter((m) => m.id === "exit-race")).toEqual([{ jsonrpc: "2.0", id: "exit-race", result: { drained: true } }]);
+});
+
+test("proxy protects act_on_element click errors/stale URLs and handles navigate_page missing pageId + sleeping tabs", async () => {
+  const tabsFile = join(tmp, "nav-tabs.json");
+  const folder = "/work/nav-test";
+  writeFileSync(
+    tabsFile,
+    JSON.stringify([{ folder, url: "https://asleep.test/1", title: "Sleeping One", asleep: true }]),
+  );
+
+  let openPagesText = "## Pages\n";
+  let clickAtBehavior: "runtime-error" | "navigated" | "unavailable" = "runtime-error";
+  let evalCount = 0;
+
+  const h = createProxyHarness(
+    (msg) => {
+      if (msg.method !== "tools/call") return { result: {} };
+      const { name, arguments: args } = msg.params;
+      if (name === "list_pages") {
+        return { result: { content: [{ type: "text", text: openPagesText }] } };
+      }
+      if (name === "new_page") {
+        openPagesText = `## Pages\n3: Opened (${args.url}) [selected]`;
+        return { result: { content: [{ type: "text", text: openPagesText }] } };
+      }
+      if (name === "navigate_page") {
+        return { result: { content: [{ type: "text", text: `Navigated page ${args.pageId} to ${args.url}` }] } };
+      }
+      if (name === "click_at") {
+        if (clickAtBehavior === "runtime-error") {
+          return { result: { isError: true, content: [{ type: "text", text: "Target closed during click" }] } };
+        }
+        if (clickAtBehavior === "navigated") {
+          return { result: { content: [{ type: "text", text: "Page navigated to https://next.test/landing." }] } };
+        }
+        return { result: { isError: true, content: [{ type: "text", text: "Tool click_at not found" }] } };
+      }
+      if (name === "evaluate_script") {
+        evalCount++;
+        const fn: string = args.function;
+        if (fn === "() => ({ url: location.href, title: document.title })") {
+          return { result: { isError: true, content: [{ type: "text", text: "Execution context destroyed" }] } };
+        }
+        if (fn.includes('"forceDomClick":true')) {
+          return { result: fencedJson({ ok: true, action: "click", needClickAt: false, domClicked: true, count: 1, desc: 'button "Go"', url: "https://old.test/", title: "Old" }) };
+        }
+        return { result: fencedJson({ ok: true, action: "click", needClickAt: true, x: 50, y: 60, count: 1, desc: 'button "Go"', url: "https://old.test/", title: "Old" }) };
+      }
+      return { result: {} };
+    },
+    { folder, tabsFile },
+  );
+
+  // 1. read_page with 0 open pages includes sleeping tabs block and updated hint
+  const noPages = await h.rpc("tools/call", { name: "read_page", arguments: {} });
+  expect(noPages.result.isError).toBe(true);
+  expect(noPages.result.content[0].text).toContain("No open pages found. Call new_page first.");
+  expect(noPages.result.content[0].text).toContain("Sleeping One (https://asleep.test/1)");
+
+  // 2. navigate_page WITHOUT pageId when 0 open pages -> opens new_page directly
+  const navOpen = await h.rpc("tools/call", { name: "navigate_page", arguments: { url: "https://first.test/" } });
+  expect(navOpen.result.isError).toBeUndefined();
+  expect(navOpen.result.content[0].text).toContain("Note: no tab was open yet, so opened a new page instead.");
+
+  // 3. navigate_page WITHOUT pageId when page 3 IS open -> resolves pageId=3 and navigates it
+  const navExisting = await h.rpc("tools/call", { name: "navigate_page", arguments: { url: "https://second.test/" } });
+  expect(navExisting.result.content[0].text).toBe("Navigated page 3 to https://second.test/");
+
+  // 4. act_on_element(click) does NOT double-click via DOM fallback on arbitrary click_at runtime error
+  evalCount = 0;
+  clickAtBehavior = "runtime-error";
+  const errClick = await h.rpc("tools/call", { name: "act_on_element", arguments: { action: "click", text: "Go", pageId: 3 } });
+  expect(errClick.result.isError).toBe(true);
+  expect(errClick.result.content[0].text).toBe("Target closed during click");
+  expect(evalCount).toBe(1); // Only locate eval ran; no forceDomClick retry!
+
+  // 5. act_on_element(click) when click_at reports navigation and post-eval fails -> omits stale pre-click URL/title
+  clickAtBehavior = "navigated";
+  const navClick = await h.rpc("tools/call", { name: "act_on_element", arguments: { action: "click", text: "Go", pageId: 3 } });
+  expect(navClick.result.isError).toBeUndefined();
+  expect(navClick.result.content[0].text).toBe("Page navigated to https://next.test/landing.");
+  expect(navClick.result.content[0].text).not.toContain("https://old.test/");
+
   await h.closeClient();
 });

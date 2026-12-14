@@ -67,7 +67,15 @@ const POST_ACTION_EVAL_TIMEOUT_MS = 500;
 
 const STALE_PAGE_ERROR_RE = /No page found|Page ids have changed|browser was restarted|reconnected/i;
 const NO_PAGE_FOUND_RE = /No page found/i;
+const CLICK_AT_UNAVAILABLE_RE = /unknown tool|tool .* not found|disabled|experimentalVision/i;
 const POST_ACTION_FOOTER_TOOLS = new Set(["click", "click_at", "fill_form"]);
+
+class CancelledError extends Error {
+  constructor(message = "Request cancelled") {
+    super(message);
+    this.name = "CancelledError";
+  }
+}
 
 const INTERACTIVE_OR_LANDMARK_ROLES = new Set([
   "RootWebArea",
@@ -185,13 +193,16 @@ function replaceTextInToolResult(result: ToolResult, transform: (text: string) =
 }
 
 // Reads newline-delimited and optional Content-Length: framed JSON-RPC messages from a byte stream.
-async function readJsonRpcStream(
+export async function readJsonRpcStream(
   stream: ReadableStream<Uint8Array>,
   onMessage: (msg: unknown) => void | Promise<void>,
   onParseError?: (message: string) => void | Promise<void>,
   shouldStop?: () => boolean,
   signal?: AbortSignal,
 ): Promise<void> {
+  const isStopped = () => Boolean(shouldStop?.() || signal?.aborted);
+  if (isStopped()) return;
+
   const reader = stream.getReader();
   const onAbort = () => void reader.cancel().catch(() => {});
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -255,7 +266,7 @@ async function readJsonRpcStream(
 
   try {
     for (;;) {
-      if (shouldStop?.()) break;
+      if (isStopped()) break;
       const { value, done } = await reader.read();
       if (value?.length) {
         buf = buf.length ? Buffer.concat([buf, value]) : Buffer.from(value);
@@ -265,11 +276,11 @@ async function readJsonRpcStream(
         if (!frame.done) break;
         if (frame.kind === "json") await onMessage(frame.msg);
         else if (frame.kind === "error") await onParseError?.(frame.error!);
-        if (shouldStop?.()) break;
+        if (isStopped()) break;
       }
-      if (done || shouldStop?.()) break;
+      if (done || isStopped()) break;
     }
-    if (!shouldStop?.() && buf.length > 0) {
+    if (!isStopped() && buf.length > 0) {
       const tail = buf.toString("utf8").trim();
       if (tail && !/^content-length\s*:/i.test(tail)) {
         try {
@@ -281,21 +292,22 @@ async function readJsonRpcStream(
     }
   } finally {
     signal?.removeEventListener("abort", onAbort);
-    if (shouldStop?.()) await reader.cancel().catch(() => {});
+    if (isStopped()) await reader.cancel().catch(() => {});
     else reader.releaseLock();
   }
 }
 
-function makeSerializedWriter(sink: ByteSink) {
+export function makeSerializedWriter(sink: ByteSink) {
   let chain: Promise<unknown> = Promise.resolve();
   return {
     write: (msg: unknown) => {
       const payload = JSON.stringify(msg) + "\n";
-      chain = chain.then(async () => {
+      const next = chain.then(async () => {
         await sink.write(payload);
         await sink.flush?.();
       });
-      return chain;
+      chain = next.catch(() => {});
+      return next;
     },
     flush: () => chain,
   };
@@ -346,9 +358,10 @@ export function parseEvaluateResult(result: any): { ok: true; value: unknown } |
   const fenceMatch = text.match(/```json\r?\n/);
   if (fenceMatch && fenceMatch.index !== undefined) {
     const start = fenceMatch.index + fenceMatch[0].length;
-    const close = text.lastIndexOf("\n```");
-    if (close >= start) {
-      const payload = text.slice(start, close).replace(/\r$/, "").trim();
+    const rest = text.slice(start);
+    const closeMatch = rest.match(/\r?\n```[ \t]*(?=\r?\n|$)/);
+    if (closeMatch && closeMatch.index !== undefined) {
+      const payload = rest.slice(0, closeMatch.index).trim();
       if (payload === "undefined") return { ok: true, value: undefined };
       try {
         return { ok: true, value: JSON.parse(payload) };
@@ -425,16 +438,12 @@ export function filterInteractiveSnapshot(text: string): string {
     }
 
     const role = body.split(/\s+/, 1)[0];
-    if (trimmed.includes("[selected in the DevTools Elements panel]")) {
+    if (trimmed.includes("[selected in the DevTools Elements panel]") || /(?:^|\s)(?:focused|focusable|editable)(?=\s|$)/.test(body)) {
       out.push(line);
       prevBlank = false;
       continue;
     }
     if (NOISE_ROLES.has(role)) {
-      if (/(?:^|\s)(?:focused|focusable|editable)(?=\s|$)/.test(body)) {
-        out.push(line);
-        prevBlank = false;
-      }
       continue;
     }
     if (INTERACTIVE_OR_LANDMARK_ROLES.has(role)) {
@@ -470,13 +479,22 @@ export function compactSnapshotIfNeeded(
     return { text, compacted: false };
   }
 
-  const dir = opts?.tempDir ?? tmpdir();
-  mkdirSync(dir, { recursive: true });
-  const savedPath = join(dir, `blimp-snapshot-${Date.now()}-${randomBytes(4).toString("hex")}.txt`);
-  writeFileSync(savedPath, text, { mode: 0o600 });
-  chmodSync(savedPath, 0o600);
+  let savedPath: string | undefined;
+  let saveError: string | undefined;
+  try {
+    const dir = opts?.tempDir ?? tmpdir();
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    savedPath = join(dir, `blimp-snapshot-${Date.now()}-${randomBytes(8).toString("hex")}.txt`);
+    writeFileSync(savedPath, text, { mode: 0o600, flag: "wx" });
+    chmodSync(savedPath, 0o600);
+  } catch (e) {
+    savedPath = undefined;
+    saveError = (e as Error)?.message ?? String(e);
+  }
 
-  const footer = `[Snapshot compacted from ${text.length} chars; full snapshot saved to ${savedPath}. Tip: use read_page, take_snapshot with selector/interactiveOnly, or read the saved file.]`;
+  const footer = savedPath
+    ? `[Snapshot compacted from ${text.length} chars; full snapshot saved to ${savedPath}. Tip: use read_page, take_snapshot with selector/interactiveOnly, or read the saved file.]`
+    : `[Snapshot compacted from ${text.length} chars (could not save full snapshot: ${saveError}). Tip: use read_page or take_snapshot with selector/interactiveOnly.]`;
   let body = filterInteractiveSnapshot(text).trim();
   if (!body) body = text.trim();
 
@@ -492,7 +510,7 @@ export function compactSnapshotIfNeeded(
   return {
     text: body ? `${body}\n${footer}` : footer,
     compacted: true,
-    savedPath,
+    ...(savedPath ? { savedPath } : {}),
   };
 }
 
@@ -664,11 +682,20 @@ function buildReadPageFn(args: { selector?: string; includeLinks: boolean; inclu
   const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
 
   const labelFor = (el, doc) => {
+    const root = typeof el.getRootNode === "function" ? el.getRootNode() : doc;
+    const findById = (idVal) =>
+      (root && typeof root.getElementById === "function" ? root.getElementById(idVal) : null) ||
+      (doc && typeof doc.getElementById === "function" ? doc.getElementById(idVal) : null);
+    const findLabelForId = (idVal) => {
+      if (!idVal || typeof CSS === "undefined" || !CSS.escape) return null;
+      const sel = 'label[for="' + CSS.escape(idVal) + '"]';
+      return (root && typeof root.querySelector === "function" ? root.querySelector(sel) : null) || doc?.querySelector(sel) || null;
+    };
     const aria = el.getAttribute("aria-label");
     if (aria && norm(aria)) return norm(aria);
     const lby = el.getAttribute("aria-labelledby");
-    if (lby && doc) {
-      const parts = lby.split(/\\s+/).map((id) => doc.getElementById(id)?.textContent || "").map(norm).filter(Boolean);
+    if (lby) {
+      const parts = lby.split(/\\s+/).map((id) => findById(id)?.textContent || "").map(norm).filter(Boolean);
       if (parts.length) return parts.join(" ");
     }
     if (el.labels && el.labels.length) {
@@ -676,35 +703,54 @@ function buildReadPageFn(args: { selector?: string; includeLinks: boolean; inclu
       if (parts.length) return parts.join(" ");
     }
     const id = el.getAttribute("id");
-    if (id && doc && typeof CSS !== "undefined" && CSS.escape) {
-      const lbl = doc.querySelector('label[for="' + CSS.escape(id) + '"]');
-      if (lbl && norm(lbl.textContent)) return norm(lbl.textContent);
-    }
-    const parentLabel = el.closest("label");
+    const lbl = findLabelForId(id);
+    if (lbl && norm(lbl.textContent)) return norm(lbl.textContent);
+    const parentLabel = typeof el.closest === "function" ? el.closest("label") : null;
     if (parentLabel && norm(parentLabel.textContent)) return norm(parentLabel.textContent);
     return norm(el.getAttribute("placeholder") || el.getAttribute("title") || el.getAttribute("alt") || el.getAttribute("name") || el.textContent || "");
   };
 
   const findScoped = (root, win, sel) => {
     const stack = [{ node: root, win }];
+    const seen = new WeakSet();
     while (stack.length) {
-      const cur = stack.shift();
+      const cur = stack.pop();
       const n = cur.node;
-      if (n && n.nodeType === 1) {
+      if (!n) continue;
+      if (n.nodeType === 1) {
+        if (seen.has(n)) continue;
+        seen.add(n);
+        if (SKIP_TAGS.has(n.tagName)) continue;
+        if (n.hasAttribute("hidden")) continue;
+        try {
+          if (cur.win.getComputedStyle(n).display === "none") continue;
+        } catch {}
         if (n.matches(sel)) return { el: n, win: cur.win };
-        if (n.shadowRoot) stack.unshift({ node: n.shadowRoot, win: cur.win });
         if (n.tagName === "IFRAME" || n.tagName === "FRAME") {
           try {
             if (n.contentDocument && n.contentDocument.documentElement) {
-              stack.unshift({ node: n.contentDocument.documentElement, win: n.contentWindow || cur.win });
+              stack.push({ node: n.contentDocument.documentElement, win: n.contentWindow || cur.win });
             }
           } catch {}
+          continue;
         }
+        if (n.shadowRoot) {
+          const srKids = n.shadowRoot.children;
+          for (let i = srKids.length - 1; i >= 0; i--) stack.push({ node: srKids[i], win: cur.win });
+          continue;
+        }
+        if (n.tagName === "SLOT" && typeof n.assignedElements === "function") {
+          const assigned = n.assignedElements({ flatten: true });
+          const list = assigned.length ? assigned : n.children;
+          for (let i = list.length - 1; i >= 0; i--) stack.push({ node: list[i], win: cur.win });
+          continue;
+        }
+        const children = n.children;
+        for (let i = children.length - 1; i >= 0; i--) stack.push({ node: children[i], win: cur.win });
+        continue;
       }
-      const children = n?.children || [];
-      for (let i = 0; i < children.length; i++) {
-        stack.push({ node: children[i], win: cur.win });
-      }
+      const fragChildren = n.children || [];
+      for (let i = fragChildren.length - 1; i >= 0; i--) stack.push({ node: fragChildren[i], win: cur.win });
     }
     return null;
   };
@@ -741,7 +787,17 @@ function buildReadPageFn(args: { selector?: string; includeLinks: boolean; inclu
       const inputType = (el.getAttribute("type") || el.type || tag.toLowerCase()).toLowerCase();
       if (inputType !== "hidden") {
         const ac = (el.getAttribute("autocomplete") || "").toLowerCase();
-        const sensitive = inputType === "password" || ac.includes("password") || ac.includes("cc-");
+        let textSecurity = false;
+        try {
+          const wts = win.getComputedStyle(el).webkitTextSecurity;
+          textSecurity = Boolean(wts && wts !== "none");
+        } catch {}
+        const sensitive =
+          inputType === "password" ||
+          ac.includes("password") ||
+          ac.includes("cc-") ||
+          ac.includes("one-time-code") ||
+          textSecurity;
         let val = "";
         if (sensitive) {
           val = "[redacted]";
@@ -806,6 +862,7 @@ function buildReadPageFn(args: { selector?: string; includeLinks: boolean; inclu
       if (node.tagName === "OPTION") return;
 
       recordFormAndInteractive(node, win);
+      if (node.tagName === "TEXTAREA") return;
 
       if (node.tagName === "IFRAME" || node.tagName === "FRAME") {
         let doc = null;
@@ -885,23 +942,52 @@ function buildScrollPageFn(args: { direction: string; amount: number; selector?:
   const cfg = JSON.stringify(args);
   return `async () => {
   const cfg = ${cfg};
-  const findScoped = (root, sel) => {
-    const stack = [root];
+  const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+  const findScoped = (root, win, sel) => {
+    const stack = [{ node: root, win, frameChain: [] }];
+    const seen = new WeakSet();
     while (stack.length) {
-      const n = stack.shift();
-      if (n && n.nodeType === 1) {
-        if (n.matches(sel)) return n;
-        if (n.shadowRoot) stack.unshift(n.shadowRoot);
+      const cur = stack.pop();
+      const n = cur.node;
+      if (!n) continue;
+      if (n.nodeType === 1) {
+        if (seen.has(n)) continue;
+        seen.add(n);
+        if (SKIP_TAGS.has(n.tagName)) continue;
+        if (n.hasAttribute("hidden")) continue;
+        try {
+          if (cur.win.getComputedStyle(n).display === "none") continue;
+        } catch {}
+        if (n.matches(sel)) return { el: n, frameChain: cur.frameChain };
         if (n.tagName === "IFRAME" || n.tagName === "FRAME") {
           try {
             if (n.contentDocument && n.contentDocument.documentElement) {
-              stack.unshift(n.contentDocument.documentElement);
+              stack.push({
+                node: n.contentDocument.documentElement,
+                win: n.contentWindow || cur.win,
+                frameChain: [...cur.frameChain, n],
+              });
             }
           } catch {}
+          continue;
         }
+        if (n.shadowRoot) {
+          const srKids = n.shadowRoot.children;
+          for (let i = srKids.length - 1; i >= 0; i--) stack.push({ node: srKids[i], win: cur.win, frameChain: cur.frameChain });
+          continue;
+        }
+        if (n.tagName === "SLOT" && typeof n.assignedElements === "function") {
+          const assigned = n.assignedElements({ flatten: true });
+          const list = assigned.length ? assigned : n.children;
+          for (let i = list.length - 1; i >= 0; i--) stack.push({ node: list[i], win: cur.win, frameChain: cur.frameChain });
+          continue;
+        }
+        const children = n.children;
+        for (let i = children.length - 1; i >= 0; i--) stack.push({ node: children[i], win: cur.win, frameChain: cur.frameChain });
+        continue;
       }
-      const children = n?.children || [];
-      for (let i = 0; i < children.length; i++) stack.push(children[i]);
+      const fragKids = n.children || [];
+      for (let i = fragKids.length - 1; i >= 0; i--) stack.push({ node: fragKids[i], win: cur.win, frameChain: cur.frameChain });
     }
     return null;
   };
@@ -912,11 +998,14 @@ function buildScrollPageFn(args: { direction: string; amount: number; selector?:
     } catch (e) {
       return { ok: false, error: "Invalid CSS selector: " + (e?.message || String(e)) };
     }
-    const target = findScoped(document.documentElement, cfg.selector);
-    if (!target) {
+    const found = findScoped(document.documentElement, window, cfg.selector);
+    if (!found) {
       return { ok: false, error: "No element matching selector: " + cfg.selector };
     }
-    target.scrollIntoView({ behavior: "instant", block: "center", inline: "nearest" });
+    for (const frameEl of found.frameChain) {
+      try { frameEl.scrollIntoView({ behavior: "instant", block: "nearest", inline: "nearest" }); } catch {}
+    }
+    found.el.scrollIntoView({ behavior: "instant", block: "center", inline: "nearest" });
   } else {
     const dist = cfg.amount <= 5 ? Math.round(window.innerHeight * cfg.amount) : Math.round(cfg.amount);
     if (cfg.direction === "top") {
@@ -930,7 +1019,17 @@ function buildScrollPageFn(args: { direction: string; amount: number; selector?:
     }
   }
 
-  await new Promise((r) => requestAnimationFrame(() => r()));
+  if (!document.hidden) {
+    await new Promise((resolve) => {
+      let timer;
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      timer = setTimeout(done, 50);
+      requestAnimationFrame(done);
+    });
+  }
   const y = Math.round(window.scrollY);
   const maxY = Math.max(0, Math.round(document.documentElement.scrollHeight - window.innerHeight));
   const pct = maxY > 0 ? Math.min(100, Math.max(0, Math.round((y / maxY) * 100))) : 100;
@@ -976,9 +1075,17 @@ function buildActOnElementFn(args: {
     }
   }
 
-  const isVisible = (el, win) => {
+  const canDescend = (el, win) => {
     if (!el || el.nodeType !== 1) return false;
     if (el.hasAttribute("hidden")) return false;
+    try {
+      const cs = win.getComputedStyle(el);
+      if (cs.display === "none") return false;
+    } catch {}
+    return true;
+  };
+
+  const isMatchable = (el, win) => {
     try {
       const cs = win.getComputedStyle(el);
       if (cs.display === "none" || cs.visibility === "hidden") return false;
@@ -988,6 +1095,18 @@ function buildActOnElementFn(args: {
       return false;
     }
     return true;
+  };
+
+  const safeFocus = (target) => {
+    if (typeof target.focus === "function") target.focus();
+  };
+
+  const safeClick = (target, targetWin) => {
+    if (typeof target.click === "function") {
+      target.click();
+    } else {
+      target.dispatchEvent(new targetWin.MouseEvent("click", { bubbles: true, cancelable: true, composed: true, view: targetWin }));
+    }
   };
 
   const implicitRole = (el) => {
@@ -1028,19 +1147,27 @@ function buildActOnElementFn(args: {
       const n = norm(v);
       if (n) out.push(n);
     };
+    const root = typeof el.getRootNode === "function" ? el.getRootNode() : doc;
+    const findById = (idVal) =>
+      (root && typeof root.getElementById === "function" ? root.getElementById(idVal) : null) ||
+      (doc && typeof doc.getElementById === "function" ? doc.getElementById(idVal) : null);
+    const findLabelForId = (idVal) => {
+      if (!idVal || typeof CSS === "undefined" || !CSS.escape) return null;
+      const sel = 'label[for="' + CSS.escape(idVal) + '"]';
+      return (root && typeof root.querySelector === "function" ? root.querySelector(sel) : null) || doc?.querySelector(sel) || null;
+    };
+
     push(el.getAttribute("aria-label"));
     const lby = el.getAttribute("aria-labelledby");
-    if (lby && doc) {
-      push(lby.split(/\\s+/).map((id) => doc.getElementById(id)?.textContent || "").join(" "));
+    if (lby) {
+      push(lby.split(/\\s+/).map((id) => findById(id)?.textContent || "").join(" "));
     }
     if (el.labels && el.labels.length) {
       for (const lbl of el.labels) push(lbl.textContent);
     }
     const id = el.getAttribute("id");
-    if (id && doc && typeof CSS !== "undefined" && CSS.escape) {
-      const lbl = doc.querySelector('label[for="' + CSS.escape(id) + '"]');
-      if (lbl) push(lbl.textContent);
-    }
+    const lbl = findLabelForId(id);
+    if (lbl) push(lbl.textContent);
     push(el.getAttribute("placeholder"));
     push(el.getAttribute("title"));
     push(el.getAttribute("alt"));
@@ -1072,9 +1199,11 @@ function buildActOnElementFn(args: {
       if (visited.has(root)) return;
       visited.add(root);
       if (SKIP_TAGS.has(root.tagName)) return;
-      if (!isVisible(root, win)) return;
+      if (!canDescend(root, win)) return;
 
-      entries.push({ el: root, win, doc, frameChain });
+      if (isMatchable(root, win)) {
+        entries.push({ el: root, win, doc, frameChain });
+      }
 
       if (root.tagName === "IFRAME" || root.tagName === "FRAME") {
         try {
@@ -1185,16 +1314,44 @@ function buildActOnElementFn(args: {
 
   let offsetX = 0;
   let offsetY = 0;
+  let clipLeft = 0;
+  let clipTop = 0;
+  let clipRight = window.innerWidth;
+  let clipBottom = window.innerHeight;
   for (const fc of chosen.frameChain) {
     const r = fc.frame.getBoundingClientRect();
     const cs = fc.win.getComputedStyle(fc.frame);
-    offsetX += r.left + (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0);
-    offsetY += r.top + (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.paddingTop) || 0);
+    const bl = parseFloat(cs.borderLeftWidth) || 0;
+    const bt = parseFloat(cs.borderTopWidth) || 0;
+    const br = parseFloat(cs.borderRightWidth) || 0;
+    const bb = parseFloat(cs.borderBottomWidth) || 0;
+    const pl = parseFloat(cs.paddingLeft) || 0;
+    const pt = parseFloat(cs.paddingTop) || 0;
+    const pr = parseFloat(cs.paddingRight) || 0;
+    const pb = parseFloat(cs.paddingBottom) || 0;
+    const contentLeft = offsetX + r.left + bl + pl;
+    const contentTop = offsetY + r.top + bt + pt;
+    const contentRight = offsetX + r.right - br - pr;
+    const contentBottom = offsetY + r.bottom - bb - pb;
+    clipLeft = Math.max(clipLeft, contentLeft);
+    clipTop = Math.max(clipTop, contentTop);
+    clipRight = Math.min(clipRight, contentRight);
+    clipBottom = Math.min(clipBottom, contentBottom);
+    offsetX = contentLeft;
+    offsetY = contentTop;
   }
   const rect = el.getBoundingClientRect();
   const x = offsetX + rect.left + rect.width / 2;
   const y = offsetY + rect.top + rect.height / 2;
-  const inViewport = rect.width > 0 && rect.height > 0 && x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
+  const inViewport =
+    rect.width > 0 &&
+    rect.height > 0 &&
+    clipRight > clipLeft &&
+    clipBottom > clipTop &&
+    x >= clipLeft &&
+    y >= clipTop &&
+    x <= clipRight &&
+    y <= clipBottom;
   const desc = (implicitRole(el) || el.tagName.toLowerCase()) + (getTexts(el, chosen.doc)[0] ? ' "' + getTexts(el, chosen.doc)[0].slice(0, 60) + '"' : "");
 
   if (cfg.action === "click") {
@@ -1211,7 +1368,7 @@ function buildActOnElementFn(args: {
         title: document.title || "",
       };
     }
-    el.click();
+    safeClick(el, win);
     return {
       ok: true,
       action: "click",
@@ -1225,7 +1382,7 @@ function buildActOnElementFn(args: {
   }
 
   if (cfg.action === "focus") {
-    el.focus();
+    safeFocus(el);
     return {
       ok: true,
       action: "focus",
@@ -1238,7 +1395,7 @@ function buildActOnElementFn(args: {
 
   if (cfg.action === "fill") {
     const val = String(cfg.value ?? "");
-    el.focus();
+    safeFocus(el);
     if (el instanceof win.HTMLInputElement) {
       const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")?.set;
       if (setter) setter.call(el, val);
@@ -1264,7 +1421,7 @@ function buildActOnElementFn(args: {
         title: document.title || "",
       };
     }
-    el.dispatchEvent(new win.Event("input", { bubbles: true }));
+    el.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
     el.dispatchEvent(new win.Event("change", { bubbles: true }));
     return {
       ok: true,
@@ -1278,16 +1435,21 @@ function buildActOnElementFn(args: {
 
   if (cfg.action === "check") {
     const desired = cfg.value === undefined ? true : cfg.value !== "false";
-    el.focus();
+    safeFocus(el);
     if (el instanceof win.HTMLInputElement && (el.type === "checkbox" || el.type === "radio")) {
-      const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "checked")?.set;
-      if (setter) setter.call(el, desired);
-      else el.checked = desired;
-      el.dispatchEvent(new win.Event("input", { bubbles: true }));
-      el.dispatchEvent(new win.Event("change", { bubbles: true }));
+      if (el.checked !== desired) {
+        safeClick(el, win);
+        if (el.checked !== desired) {
+          const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "checked")?.set;
+          if (setter) setter.call(el, desired);
+          else el.checked = desired;
+          el.dispatchEvent(new win.Event("input", { bubbles: true, composed: true }));
+          el.dispatchEvent(new win.Event("change", { bubbles: true }));
+        }
+      }
     } else if (["checkbox", "switch", "radio"].includes(implicitRole(el))) {
       const current = el.getAttribute("aria-checked") === "true";
-      if (current !== desired) el.click();
+      if (current !== desired) safeClick(el, win);
     } else {
       return {
         ok: false,
@@ -1453,49 +1615,92 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
 
   const callUpstream = (method: string, params?: unknown, timeoutMs = requestTimeoutMs, cancelKey?: string): Promise<JsonRpcMsg> => {
     if (stopped) return Promise.reject(new Error("Proxy stopped"));
+    const cancelSignal = cancelKey ? activeClientCancels.get(cancelKey)?.abort.signal : undefined;
+    if (cancelSignal?.aborted) return Promise.reject(new CancelledError());
     const id = `__blimp_proxy_${nonce}_${++internalSeq}`;
     return new Promise<JsonRpcMsg>((resolve, reject) => {
+      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timer);
+        cancelSignal?.removeEventListener("abort", onCancel);
+        if (cancelKey) activeClientCancels.get(cancelKey)?.upstreamIds.delete(id);
+      };
+      const finishResolve = (msg: JsonRpcMsg) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(msg);
+      };
+      const finishReject = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const onCancel = () => {
+        pendingInternal.delete(id);
+        finishReject(new CancelledError());
+      };
       const timer = setTimeout(() => {
         pendingInternal.delete(id);
-        reject(new Error(`Upstream MCP request "${method}" timed out after ${timeoutMs}ms`));
+        finishReject(new Error(`Upstream MCP request "${method}" timed out after ${timeoutMs}ms`));
       }, timeoutMs);
-      pendingInternal.set(id, { resolve, reject, timer });
+      pendingInternal.set(id, { resolve: finishResolve, reject: finishReject, timer });
       if (cancelKey) {
         activeClientCancels.get(cancelKey)?.upstreamIds.add(id);
       }
+      cancelSignal?.addEventListener("abort", onCancel, { once: true });
       void upstreamWriter.write({ jsonrpc: "2.0", id, method, ...(params !== undefined && { params }) }).catch((e) => {
         if (pendingInternal.delete(id)) {
-          clearTimeout(timer);
-          reject(e instanceof Error ? e : new Error(String(e)));
+          finishReject(e instanceof Error ? e : new Error(String(e)));
         }
       });
-    }).finally(() => {
-      if (cancelKey) activeClientCancels.get(cancelKey)?.upstreamIds.delete(id);
     });
   };
 
-  const forwardWithClientId = (msg: JsonRpcMsg): Promise<JsonRpcMsg> => {
+  const forwardWithClientId = (msg: JsonRpcMsg, cancelKey?: string): Promise<JsonRpcMsg> => {
     const rawId = msg.id as JsonRpcId;
     const key = idKey(rawId);
+    const cKey = cancelKey ?? key;
     if (pendingClient.has(key)) {
-      return callUpstream(String(msg.method), msg.params, requestTimeoutMs, key);
+      return callUpstream(String(msg.method), msg.params, requestTimeoutMs, cKey).then((res) => ({ ...res, id: rawId }));
     }
+    const cancelSignal = activeClientCancels.get(cKey)?.abort.signal;
+    if (cancelSignal?.aborted) return Promise.reject(new CancelledError());
     return new Promise<JsonRpcMsg>((resolve, reject) => {
-      pendingClient.set(key, { rawId, resolve, reject });
-      activeClientCancels.get(key)?.upstreamIds.add(rawId);
+      let settled = false;
+      const cleanup = () => {
+        cancelSignal?.removeEventListener("abort", onCancel);
+        activeClientCancels.get(cKey)?.upstreamIds.delete(rawId);
+      };
+      const finishResolve = (replyMsg: JsonRpcMsg) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(replyMsg);
+      };
+      const finishReject = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+      const onCancel = () => {
+        pendingClient.delete(key);
+        finishReject(new CancelledError());
+      };
+      pendingClient.set(key, { rawId, resolve: finishResolve, reject: finishReject });
+      activeClientCancels.get(cKey)?.upstreamIds.add(rawId);
+      cancelSignal?.addEventListener("abort", onCancel, { once: true });
       void upstreamWriter.write(msg).catch((e) => {
         if (pendingClient.delete(key)) {
-          reject(e instanceof Error ? e : new Error(String(e)));
+          finishReject(e instanceof Error ? e : new Error(String(e)));
         }
       });
-    }).finally(() => {
-      activeClientCancels.get(key)?.upstreamIds.delete(rawId);
     });
   };
 
-  // Enriches `list_pages` responses with sleeping tabs for the current folder.
-  const enrichListPagesResult = (result: ToolResult): ToolResult => {
-    if (!isRecord(result) || result.isError) return result;
+  const appendSleepingTabs = (result: ToolResult): ToolResult => {
     if (!opts.folder || !opts.tabsFile) return result;
     const sleeping = readSleepingTabsForFolder(opts.tabsFile, opts.folder);
     if (sleeping.length === 0) return result;
@@ -1506,25 +1711,32 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
     return appendTextToToolResult(result, block);
   };
 
+  // Enriches `list_pages` responses with sleeping tabs for the current folder.
+  const enrichListPagesResult = (result: ToolResult): ToolResult => {
+    if (!isRecord(result) || result.isError) return result;
+    return appendSleepingTabs(result);
+  };
+
   // Fetches live `list_pages` (capped at 2s, silent on failure) for stale-tab error recovery.
-  const fetchLivePagesText = async (): Promise<string> => {
+  const fetchLivePagesText = async (cancelKey?: string): Promise<string> => {
     try {
-      const res = await callUpstream("tools/call", { name: "list_pages", arguments: {} }, ERROR_RECOVERY_LIST_TIMEOUT_MS);
+      const res = await callUpstream("tools/call", { name: "list_pages", arguments: {} }, ERROR_RECOVERY_LIST_TIMEOUT_MS, cancelKey);
       if (res.error || !isRecord(res.result) || res.result.isError) return "";
       const enriched = enrichListPagesResult(res.result as ToolResult);
       return extractResultText(enriched).trim();
-    } catch {
+    } catch (e) {
+      if (e instanceof CancelledError) throw e;
       return "";
     }
   };
 
-  const attachLivePagesOnStaleError = async (res: JsonRpcMsg): Promise<JsonRpcMsg> => {
+  const attachLivePagesOnStaleError = async (res: JsonRpcMsg, cancelKey?: string): Promise<JsonRpcMsg> => {
     const rpcErrMsg = res.error !== undefined ? formatRpcError(res.error) : "";
     const toolErrText = isRecord(res.result) && res.result.isError ? extractResultText(res.result) : "";
     const textToMatch = rpcErrMsg || toolErrText;
     if (!textToMatch || !STALE_PAGE_ERROR_RE.test(textToMatch)) return res;
 
-    const pagesText = await fetchLivePagesText();
+    const pagesText = await fetchLivePagesText(cancelKey);
     if (!pagesText) return res;
 
     if (res.error !== undefined) {
@@ -1538,7 +1750,10 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
     };
   };
 
-  const resolveTargetPageId = async (explicitPageId: unknown, cancelKey?: string): Promise<{ pageId: number } | { errorResult: ToolResult }> => {
+  const resolveTargetPageId = async (
+    explicitPageId: unknown,
+    cancelKey?: string,
+  ): Promise<{ pageId: number } | { errorResult: ToolResult; empty?: boolean }> => {
     if (typeof explicitPageId === "number" && Number.isFinite(explicitPageId)) {
       return { pageId: explicitPageId };
     }
@@ -1553,8 +1768,8 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
     const pagesText = extractResultText(listTool);
     const picked = pickDefaultPageId(pagesText);
     if (picked === undefined) {
-      const enriched = enrichListPagesResult(makeToolError("No open pages found. Call new_page or navigate_page first."));
-      return { errorResult: enriched };
+      const enriched = appendSleepingTabs(makeToolError("No open pages found. Call new_page first."));
+      return { errorResult: enriched, empty: true };
     }
     return { pageId: picked };
   };
@@ -1596,7 +1811,7 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
     });
     if (!evalRes.ok) {
       if (evalRes.rawRes) {
-        const healed = await attachLivePagesOnStaleError(evalRes.rawRes);
+        const healed = await attachLivePagesOnStaleError(evalRes.rawRes, cancelKey);
         if (isRecord(healed.result) && healed.result.isError) return healed.result as ToolResult;
         if (healed.error !== undefined) return makeToolError(formatRpcError(healed.error));
       }
@@ -1625,7 +1840,7 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
     });
     if (!evalRes.ok) {
       if (evalRes.rawRes) {
-        const healed = await attachLivePagesOnStaleError(evalRes.rawRes);
+        const healed = await attachLivePagesOnStaleError(evalRes.rawRes, cancelKey);
         if (isRecord(healed.result) && healed.result.isError) return healed.result as ToolResult;
         if (healed.error !== undefined) return makeToolError(formatRpcError(healed.error));
       }
@@ -1677,7 +1892,7 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
     );
     if (!evalRes.ok) {
       if (evalRes.rawRes) {
-        const healed = await attachLivePagesOnStaleError(evalRes.rawRes);
+        const healed = await attachLivePagesOnStaleError(evalRes.rawRes, cancelKey);
         if (isRecord(healed.result) && healed.result.isError) return healed.result as ToolResult;
         if (healed.error !== undefined) return makeToolError(formatRpcError(healed.error));
       }
@@ -1700,6 +1915,10 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
         const cx = Math.round(v.x);
         const cy = Math.round(v.y);
         let clickedTrusted = false;
+        let clickAtUnavailable = false;
+        let clickAtError = "";
+        let hasNavUrl = false;
+        let refreshedUrl = false;
         try {
           const clickRes = await callUpstream(
             "tools/call",
@@ -1707,28 +1926,42 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
             requestTimeoutMs,
             cancelKey,
           );
-          if (!clickRes.error && isRecord(clickRes.result) && !clickRes.result.isError) {
+          if (clickRes.error !== undefined) {
+            clickAtError = formatRpcError(clickRes.error);
+            if (CLICK_AT_UNAVAILABLE_RE.test(clickAtError)) clickAtUnavailable = true;
+          } else if (isRecord(clickRes.result) && clickRes.result.isError) {
+            clickAtError = extractResultText(clickRes.result) || "click_at failed";
+            if (CLICK_AT_UNAVAILABLE_RE.test(clickAtError)) clickAtUnavailable = true;
+          } else {
             clickedTrusted = true;
             const clickText = extractResultText(clickRes.result);
-            if (!/https?:\/\//i.test(clickText)) {
-              try {
-                const post = await runEvalOnPage(pageId, "() => ({ url: location.href, title: document.title })", {
-                  timeoutMs: POST_ACTION_EVAL_TIMEOUT_MS,
-                  waitForStableDom: false,
-                  cancelKey,
-                });
-                if (post.ok && isRecord(post.value) && typeof post.value.url === "string") {
-                  pageTitle = post.value.title;
-                  pageUrl = post.value.url;
-                }
-              } catch {}
-            } else {
-              summary = clickText.trim() || summary;
+            hasNavUrl = /https?:\/\//i.test(clickText);
+            if (hasNavUrl) summary = clickText.trim() || summary;
+            try {
+              const post = await runEvalOnPage(pageId, "() => ({ url: location.href, title: document.title })", {
+                timeoutMs: POST_ACTION_EVAL_TIMEOUT_MS,
+                waitForStableDom: false,
+                cancelKey,
+              });
+              if (post.ok && isRecord(post.value) && typeof post.value.url === "string") {
+                pageTitle = post.value.title;
+                pageUrl = post.value.url;
+                refreshedUrl = true;
+              }
+            } catch (e) {
+              if (e instanceof CancelledError) throw e;
             }
           }
-        } catch {}
+        } catch (e) {
+          if (e instanceof CancelledError) throw e;
+          clickAtError = (e as Error)?.message ?? String(e);
+          if (CLICK_AT_UNAVAILABLE_RE.test(clickAtError)) clickAtUnavailable = true;
+        }
 
         if (!clickedTrusted) {
+          if (!clickAtUnavailable) {
+            return makeToolError(clickAtError || "click_at failed");
+          }
           const domRes = await runEvalOnPage(
             pageId,
             buildActOnElementFn({ action, selector, text, role, value, index, exact, forceDomClick: true }),
@@ -1740,6 +1973,8 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
           pageTitle = domRes.value.title;
           pageUrl = domRes.value.url;
           summary = `Clicked ${domRes.value.desc || v.desc || "element"} (DOM fallback)`;
+        } else if (hasNavUrl && !refreshedUrl) {
+          return makeToolText(`${summary}${multiNote}`);
         }
       } else {
         summary = `Clicked ${v.desc || "element"} (DOM fallback)`;
@@ -1775,6 +2010,19 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
       return reply({ result: await handleActOnElement(rawArgs, cKey) });
     }
 
+    const openViaNewPage = async (url: string, timeout?: number): Promise<JsonRpcMsg> => {
+      const newPageArgs: Record<string, unknown> = { url };
+      if (typeof timeout === "number") newPageArgs.timeout = timeout;
+      const opened = await callUpstream("tools/call", { name: "new_page", arguments: newPageArgs }, requestTimeoutMs, cKey);
+      if (opened.error !== undefined) {
+        return reply({ error: opened.error });
+      }
+      const openedResult = isRecord(opened.result) ? (opened.result as ToolResult) : makeToolText("");
+      const note = "Note: no tab was open yet, so opened a new page instead.";
+      const finalResult = openedResult.isError ? openedResult : appendTextToToolResult(openedResult, note);
+      return reply({ result: finalResult });
+    };
+
     let forwardArgs = rawArgs;
     let interactiveOnly = false;
     const hasFilePath = typeof rawArgs.filePath === "string" && rawArgs.filePath.trim().length > 0;
@@ -1784,45 +2032,46 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
       forwardArgs = rest;
     }
 
+    const isNavigateUrl =
+      name === "navigate_page" &&
+      typeof rawArgs.url === "string" &&
+      rawArgs.url.length > 0 &&
+      (rawArgs.type === undefined || rawArgs.type === "url");
+
+    if (isNavigateUrl && rawArgs.pageId === undefined) {
+      const resolved = await resolveTargetPageId(undefined, cKey);
+      if ("pageId" in resolved) {
+        forwardArgs = { ...forwardArgs, pageId: resolved.pageId };
+      } else if (resolved.empty) {
+        return await openViaNewPage(rawArgs.url, typeof rawArgs.timeout === "number" ? rawArgs.timeout : undefined);
+      } else {
+        return reply({ result: resolved.errorResult });
+      }
+    }
+
     const forwardMsg: JsonRpcMsg = {
       ...msg,
       params: { ...params, arguments: forwardArgs },
     };
 
     let res = useClientId && hasId(msg)
-      ? await forwardWithClientId(forwardMsg)
+      ? await forwardWithClientId(forwardMsg, cKey)
       : await callUpstream("tools/call", forwardMsg.params, requestTimeoutMs, cKey);
 
     // Auto-heal `navigate_page` when no tab exists yet.
-    if (
-      name === "navigate_page" &&
-      typeof rawArgs.url === "string" &&
-      rawArgs.url.length > 0 &&
-      (rawArgs.type === undefined || rawArgs.type === "url")
-    ) {
+    if (isNavigateUrl) {
       const errText = res.error !== undefined
         ? formatRpcError(res.error)
         : isRecord(res.result) && res.result.isError
           ? extractResultText(res.result)
           : "";
       if (NO_PAGE_FOUND_RE.test(errText)) {
-        const newPageArgs: Record<string, unknown> = { url: rawArgs.url };
-        if (typeof rawArgs.timeout === "number") newPageArgs.timeout = rawArgs.timeout;
-        const opened = await callUpstream("tools/call", { name: "new_page", arguments: newPageArgs }, requestTimeoutMs, cKey);
-        if (opened.error !== undefined) {
-          return reply({ error: opened.error });
-        }
-        const openedResult = isRecord(opened.result) ? (opened.result as ToolResult) : makeToolText("");
-        const note = "Note: no tab was open yet, so opened a new page instead.";
-        const finalResult = openedResult.isError
-          ? openedResult
-          : appendTextToToolResult(openedResult, note);
-        return reply({ result: finalResult });
+        return await openViaNewPage(rawArgs.url, typeof rawArgs.timeout === "number" ? rawArgs.timeout : undefined);
       }
     }
 
     // Attach live `list_pages` on stale tab / browser restart errors.
-    res = await attachLivePagesOnStaleError(res);
+    res = await attachLivePagesOnStaleError(res, cKey);
 
     if (res.error !== undefined) {
       return reply({ error: res.error });
@@ -1846,64 +2095,90 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
       }
     }
 
-    if (POST_ACTION_FOOTER_TOOLS.has(name) && !result.isError && typeof rawArgs.pageId === "number") {
+    if (POST_ACTION_FOOTER_TOOLS.has(name) && !result.isError && typeof forwardArgs.pageId === "number") {
       const outText = extractResultText(result);
       if (!/https?:\/\//i.test(outText)) {
         try {
           const post = await runEvalOnPage(
-            rawArgs.pageId,
+            forwardArgs.pageId,
             "() => ({ url: location.href, title: document.title })",
-            { timeoutMs: POST_ACTION_EVAL_TIMEOUT_MS, cancelKey: cKey },
+            { timeoutMs: POST_ACTION_EVAL_TIMEOUT_MS, waitForStableDom: false, cancelKey: cKey },
           );
           if (post.ok && isRecord(post.value) && typeof post.value.url === "string") {
             result = appendTextToToolResult(result, pageFooter(post.value.title, post.value.url));
           }
-        } catch {}
+        } catch (e) {
+          if (e instanceof CancelledError) throw e;
+        }
       }
     }
 
     return reply({ result });
   };
 
+  const handleCancelledNotification = (msg: Record<string, any>) => {
+    if (msg.method === "notifications/cancelled" && isRecord(msg.params) && msg.params.requestId !== undefined) {
+      const entry = activeClientCancels.get(idKey(msg.params.requestId));
+      if (entry) {
+        const upstreamIds = [...entry.upstreamIds];
+        entry.abort.abort();
+        for (const uid of upstreamIds) {
+          void upstreamWriter
+            .write({
+              jsonrpc: "2.0",
+              method: "notifications/cancelled",
+              params: { ...msg.params, requestId: uid },
+            })
+            .catch(() => {});
+        }
+        return true;
+      }
+    }
+    return false;
+  };
+
   const processBatchItem = async (item: unknown): Promise<JsonRpcMsg | undefined> => {
     if (!isRecord(item)) return undefined;
     if (!hasId(item) || typeof item.method !== "string") {
-      if (item.method === "notifications/cancelled" && isRecord(item.params) && item.params.requestId !== undefined) {
-        const entry = activeClientCancels.get(idKey(item.params.requestId));
-        if (entry) {
-          entry.abort.abort();
-          for (const uid of entry.upstreamIds) {
-            void upstreamWriter.write({
-              jsonrpc: "2.0",
-              method: "notifications/cancelled",
-              params: { ...item.params, requestId: uid },
-            });
-          }
-          return undefined;
-        }
+      if (!handleCancelledNotification(item)) {
+        void upstreamWriter.write(item).catch(() => {});
       }
-      void upstreamWriter.write(item);
       return undefined;
     }
 
-    if (item.method === "tools/list") {
-      const res = await callUpstream("tools/list", item.params, requestTimeoutMs);
+    const cKey = idKey(item.id);
+    const prevCancel = activeClientCancels.get(cKey);
+    const cancelEntry = { abort: new AbortController(), upstreamIds: new Set<JsonRpcId>() };
+    activeClientCancels.set(cKey, cancelEntry);
+    try {
+      if (item.method === "tools/list") {
+        const res = await callUpstream("tools/list", item.params, requestTimeoutMs, cKey);
+        if (res.error !== undefined) return { jsonrpc: "2.0", id: item.id, error: res.error };
+        return { jsonrpc: "2.0", id: item.id, result: curateToolsListResult(res.result) };
+      }
+      if (item.method === "tools/call") {
+        return await handleToolsCall(item as JsonRpcMsg, false);
+      }
+      const res = await callUpstream(item.method, item.params, requestTimeoutMs, cKey);
       if (res.error !== undefined) return { jsonrpc: "2.0", id: item.id, error: res.error };
-      return { jsonrpc: "2.0", id: item.id, result: curateToolsListResult(res.result) };
+      return { jsonrpc: "2.0", id: item.id, result: res.result };
+    } catch (e) {
+      if (e instanceof CancelledError || stopped) return undefined;
+      return { jsonrpc: "2.0", id: item.id, error: { code: -32000, message: (e as Error)?.message ?? String(e) } };
+    } finally {
+      if (activeClientCancels.get(cKey) === cancelEntry) {
+        if (prevCancel) activeClientCancels.set(cKey, prevCancel);
+        else activeClientCancels.delete(cKey);
+      }
     }
-    if (item.method === "tools/call") {
-      return await handleToolsCall(item as JsonRpcMsg, false);
-    }
-    const res = await callUpstream(item.method, item.params, requestTimeoutMs);
-    if (res.error !== undefined) return { jsonrpc: "2.0", id: item.id, error: res.error };
-    return { jsonrpc: "2.0", id: item.id, result: res.result };
   };
 
-  const handleClientFrame = async (msg: unknown): Promise<void> => {
+  const handleClientFrame = async (msg: unknown, waitInit?: Promise<void>): Promise<void> => {
     if (Array.isArray(msg)) {
+      if (waitInit) await waitInit;
       const results = await Promise.all(msg.map((item) => processBatchItem(item)));
       const replies = results.filter((r): r is JsonRpcMsg => r !== undefined);
-      if (replies.length > 0) await clientWriter.write(replies);
+      if (replies.length > 0 && !stopped) await clientWriter.write(replies).catch(() => {});
       return;
     }
 
@@ -1911,30 +2186,25 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
 
     // Notifications (no id) or client responses to upstream server requests (no method): forward directly.
     if (!hasId(msg) || typeof msg.method !== "string") {
-      if (msg.method === "notifications/cancelled" && isRecord(msg.params) && msg.params.requestId !== undefined) {
-        const entry = activeClientCancels.get(idKey(msg.params.requestId));
-        if (entry) {
-          entry.abort.abort();
-          for (const uid of entry.upstreamIds) {
-            await upstreamWriter.write({
-              jsonrpc: "2.0",
-              method: "notifications/cancelled",
-              params: { ...msg.params, requestId: uid },
-            });
-          }
-          return;
-        }
+      if (waitInit && typeof msg.method === "string" && msg.method !== "notifications/cancelled") {
+        await waitInit;
       }
-      await upstreamWriter.write(msg);
+      if (!handleCancelledNotification(msg)) {
+        await upstreamWriter.write(msg).catch(() => {});
+      }
       return;
     }
 
     const cKey = idKey(msg.id);
+    const prevCancel = activeClientCancels.get(cKey);
     const cancelEntry = { abort: new AbortController(), upstreamIds: new Set<JsonRpcId>() };
     activeClientCancels.set(cKey, cancelEntry);
     try {
+      if (waitInit) await waitInit;
+      if (cancelEntry.abort.signal.aborted) return;
+
       if (msg.method === "tools/list") {
-        const res = await forwardWithClientId(msg as JsonRpcMsg);
+        const res = await forwardWithClientId(msg as JsonRpcMsg, cKey);
         if (res.error !== undefined) {
           await clientWriter.write({ jsonrpc: "2.0", id: msg.id, error: res.error });
         } else {
@@ -1945,22 +2215,28 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
 
       if (msg.method === "tools/call") {
         const reply = await handleToolsCall(msg as JsonRpcMsg, true);
-        await clientWriter.write(reply);
+        if (!cancelEntry.abort.signal.aborted) {
+          await clientWriter.write(reply);
+        }
         return;
       }
 
-      const res = await forwardWithClientId(msg as JsonRpcMsg);
-      await clientWriter.write(res);
-    } catch (e) {
-      if (!stopped) {
-        await clientWriter.write({
-          jsonrpc: "2.0",
-          id: msg.id,
-          error: { code: -32000, message: (e as Error)?.message ?? String(e) },
-        }).catch(() => {});
+      const res = await forwardWithClientId(msg as JsonRpcMsg, cKey);
+      if (!cancelEntry.abort.signal.aborted) {
+        await clientWriter.write(res);
       }
+    } catch (e) {
+      if (e instanceof CancelledError || stopped) return;
+      await clientWriter.write({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32000, message: (e as Error)?.message ?? String(e) },
+      }).catch(() => {});
     } finally {
-      activeClientCancels.delete(cKey);
+      if (activeClientCancels.get(cKey) === cancelEntry) {
+        if (prevCancel) activeClientCancels.set(cKey, prevCancel);
+        else activeClientCancels.delete(cKey);
+      }
     }
   };
 
@@ -1980,11 +2256,14 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
       if (c) {
         pendingClient.delete(idKey(item.id));
         c.resolve(item as JsonRpcMsg);
-        return;
       }
+      return;
     }
-    await clientWriter.write(item);
+    await clientWriter.write(item).catch(() => {});
   };
+
+  let upstreamSettled = false;
+  let exitGraceTimer: ReturnType<typeof setTimeout> | undefined;
 
   const upstreamDone = readJsonRpcStream(
     upstreamStdout,
@@ -1998,15 +2277,25 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
     undefined,
     () => stopped,
     ac.signal,
-  ).finally(() => {
-    failAllPending("Upstream MCP closed");
-    stopped = true;
-    ac.abort();
-  });
+  )
+    .catch(() => {})
+    .finally(() => {
+      upstreamSettled = true;
+      clearTimeout(exitGraceTimer);
+      failAllPending("Upstream MCP closed");
+      stopped = true;
+      ac.abort();
+    });
 
   if (opts.upstreamExited) {
     void opts.upstreamExited.then(() => {
-      failAllPending("Upstream MCP exited");
+      if (upstreamSettled) return;
+      exitGraceTimer = setTimeout(() => {
+        if (upstreamSettled) return;
+        stopped = true;
+        ac.abort();
+        failAllPending("Upstream MCP exited");
+      }, 150);
     });
   }
 
@@ -2021,20 +2310,18 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
       (msg) => {
         const isInit = isInitMsg(msg);
         const waitInit = !isInit && !isClientReply(msg) ? initInFlight : undefined;
-        const task = (async () => {
-          if (waitInit) await waitInit;
-          await handleClientFrame(msg);
-        })();
+        const task = handleClientFrame(msg, waitInit).catch(() => {});
         if (isInit) {
-          initInFlight = task.finally(() => {
-            if (initInFlight === task) initInFlight = undefined;
+          const p = task.finally(() => {
+            if (initInFlight === p) initInFlight = undefined;
           });
+          initInFlight = p;
         }
         inFlightTasks.add(task);
         void task.finally(() => inFlightTasks.delete(task));
       },
       (message) => {
-        void clientWriter.write({ jsonrpc: "2.0", id: null, error: { code: -32700, message } });
+        void clientWriter.write({ jsonrpc: "2.0", id: null, error: { code: -32700, message } }).catch(() => {});
       },
       () => stopped,
       ac.signal,
@@ -2046,6 +2333,7 @@ export async function runBrowserProxy(opts: BrowserProxyOptions): Promise<void> 
     await clientWriter.flush().catch(() => {});
   } finally {
     opts.signal?.removeEventListener("abort", onOuterAbort);
+    clearTimeout(exitGraceTimer);
     stopped = true;
     ac.abort();
     failAllPending("Proxy closed");

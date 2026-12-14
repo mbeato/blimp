@@ -10,11 +10,11 @@
 // which other users could see in ps, but they can't pass the uid check.
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { enabledIntegrations, type IntegrationRecord } from "../integrations/store";
-import { blimpDir, realDir } from "../sessions";
+import { blimpDir, parseZmxList, realDir, zmxListAsync } from "../sessions";
 import { runBrowserProxy } from "./proxy";
 
 export const MCP_VERSION = "1.16.0";
@@ -106,6 +106,16 @@ export const mcpArgs = (port: number, session: string, key: string) => [
   ...mcpServerArgs(port, session, key),
 ];
 
+function isExecutableFile(p: string): boolean {
+  try {
+    if (!statSync(p).isFile()) return false;
+    accessSync(p, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function findInstalledMcpBin(nodeModulesDir: string): string | null {
   try {
     const pkgPath = join(nodeModulesDir, "chrome-devtools-mcp", "package.json");
@@ -113,7 +123,7 @@ function findInstalledMcpBin(nodeModulesDir: string): string | null {
     const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
     if (pkg?.name !== "chrome-devtools-mcp" || pkg?.version !== MCP_VERSION) return null;
     const binPath = join(nodeModulesDir, ".bin", "chrome-devtools-mcp");
-    return existsSync(binPath) ? binPath : null;
+    return isExecutableFile(binPath) ? binPath : null;
   } catch {
     return null;
   }
@@ -128,7 +138,7 @@ export function resolveMcpCommand(
 ): string[] {
   const serverArgs = mcpServerArgs(port, session, key);
   const override = opts?.binOverride ?? process.env.BLIMP_BROWSER_MCP_BIN;
-  if (override && existsSync(override)) {
+  if (override && isExecutableFile(override)) {
     return [override, ...serverArgs];
   }
 
@@ -152,6 +162,14 @@ function bestEffortCwd(): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+async function resolveSessionFolder(session: string): Promise<string | undefined> {
+  try {
+    const z = parseZmxList(await zmxListAsync()).find((s) => s.name === session);
+    if (z?.dir) return realDir(z.dir);
+  } catch {}
+  return bestEffortCwd();
 }
 
 // `blimpd browser-mcp`: speaks MCP on stdin and stdout through the agent-first proxy.
@@ -178,6 +196,11 @@ export async function runBrowserMcp(): Promise<number> {
     console.error(`blimpd browser-mcp: failed to start "${cmd[0]}": ${(e as Error).message}`);
     return 1;
   }
+
+  let childExited = false;
+  void p.exited.finally(() => {
+    childExited = true;
+  });
 
   const ac = new AbortController();
   let killing: Promise<void> | undefined;
@@ -211,8 +234,9 @@ export async function runBrowserMcp(): Promise<number> {
       upstreamStdin: p.stdin,
       upstreamStdout: p.stdout,
       upstreamExited: p.exited,
-      folder: bestEffortCwd(),
+      folder: await resolveSessionFolder(session),
       tabsFile: join(browserDir(), "tabs.json"),
+      tempDir: join(browserDir(), "snapshots"),
       signal: ac.signal,
     });
     const exitedCleanly = await Promise.race([p.exited.then(() => true).catch(() => true), Bun.sleep(1000).then(() => false)]);
@@ -221,6 +245,9 @@ export async function runBrowserMcp(): Promise<number> {
     }
     return await p.exited;
   } finally {
+    if (!childExited) {
+      await terminateChild("SIGTERM");
+    }
     for (const [sig, fn] of listeners) process.off(sig, fn);
   }
 }
