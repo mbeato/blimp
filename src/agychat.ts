@@ -10,11 +10,11 @@
 // Tool calls take the names the apps already know where there is one (run_command reads as Claude's Bash, read_file
 // as Read…); agy's other tools keep their own names, with plain words of their own.
 
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { antigravityDir, parseAntigravityTime } from "./antigravity";
 import { parseAgyQuestions } from "./agyprompt";
-import { type AgentInfo, cap, type ChatMessage, type ChatScan, cut, newScan, num, rel, str, type ToolMessage } from "./chat";
+import { type AgentInfo, cap, type ChatMessage, type ChatScan, cut, newScan, num, rel, scanJsonlTail, str, type ToolMessage } from "./chat";
 import { diffFromAgyToolInput } from "./chatdiff";
 import { costOf, readPrices } from "./usage/prices";
 import { agyFamily } from "./usage/scan";
@@ -24,12 +24,65 @@ import { agyFamily } from "./usage/scan";
 export const newAgyScan = (dir: string): ChatScan => ({ ...newScan(dir), parse: agyMessagesFromLine });
 
 const SAFE_ID = /^[A-Za-z0-9_.-]+$/;
+const REPLIED_CACHE_MAX = 500;
+const agyRepliedCache = new Map<string, number | undefined>();
 
 // The conversation's log: the full one, else the one with long fields cut (both are written as agy works).
 export function agyTranscriptPath(conversationId: string, dir = antigravityDir()): string | undefined {
   if (!conversationId || conversationId === "." || conversationId === ".." || !SAFE_ID.test(conversationId)) return;
   const logs = join(dir, "brain", conversationId, ".system_generated", "logs");
   return [join(logs, "transcript_full.jsonl"), join(logs, "transcript.jsonl")].find((f) => existsSync(f));
+}
+
+function statLogFile(file: string) {
+  try {
+    const st = statSync(file);
+    return st.isFile() && st.size > 0 ? st : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function matchAgyReplied(line: string): number | undefined {
+  if (!line.includes('"PLANNER_RESPONSE"')) return undefined;
+  let r: any;
+  try {
+    r = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (r?.type !== "PLANNER_RESPONSE" || typeof r.content !== "string" || r.content.trim().length === 0) return undefined;
+  const at = parseAntigravityTime(r.created_at);
+  return at > 0 ? at : undefined;
+}
+
+/** Timestamp (ms) of the latest non-empty PLANNER_RESPONSE reply in an Antigravity conversation log. */
+export function agyLastReplied(conversationId: string, dir = antigravityDir()): number | undefined {
+  if (!conversationId || conversationId === "." || conversationId === ".." || !SAFE_ID.test(conversationId)) return undefined;
+  const logs = join(dir, "brain", conversationId, ".system_generated", "logs");
+  let file = join(logs, "transcript.jsonl");
+  let st = statLogFile(file);
+  if (!st) {
+    file = join(logs, "transcript_full.jsonl");
+    st = statLogFile(file);
+  }
+  if (!st) return undefined;
+  const key = `${file}\0${st.mtimeMs}\0${st.size}`;
+  if (agyRepliedCache.has(key)) {
+    const cached = agyRepliedCache.get(key);
+    agyRepliedCache.delete(key);
+    agyRepliedCache.set(key, cached);
+    return cached;
+  }
+  let found: number | undefined;
+  try {
+    found = scanJsonlTail(file, st.size, matchAgyReplied);
+  } catch {
+    return undefined;
+  }
+  if (agyRepliedCache.size >= REPLIED_CACHE_MAX) agyRepliedCache.delete(agyRepliedCache.keys().next().value!);
+  agyRepliedCache.set(key, found);
+  return found;
 }
 
 // The name an agy tool goes by in the chat: the Claude tool the apps word and draw it as, else its own.

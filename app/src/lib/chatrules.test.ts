@@ -9,6 +9,7 @@ import {
   markLastShown,
   mentionAt,
   readLastShown,
+  resolveSinceYouLeft,
   sinceYouLeftFirst,
   slashAt,
 } from "./chatrules";
@@ -50,6 +51,37 @@ test("sinceYouLeftFirst returns undefined when read, never shown, nothing new, a
 test("sinceYouLeftFirst returns the first newer message even when a tool or user message precedes the assistant reply", () => {
   const msgs = [user("u1", 100), says("a1", 200), tool("t1", 250), says("a2", 300)];
   expect(sinceYouLeftFirst(msgs, 200, true)).toBe("t1");
+});
+
+test("resolveSinceYouLeft preserves multi-turn rules and adds single-turn unread fallback", () => {
+  const multi = [user("u1", 100), says("a1", 200), user("u2", 300), says("a2", 400)];
+  // Multi-turn normal delegates to sinceYouLeftFirst
+  expect(resolveSinceYouLeft(multi, 200, true)).toBe("u2");
+  expect(resolveSinceYouLeft(multi, 300, true)).toBe("a2");
+  // Multi-turn with lastShown undefined or older than first message stays undefined
+  expect(resolveSinceYouLeft(multi, undefined, true)).toBeUndefined();
+  expect(resolveSinceYouLeft(multi, 50, true)).toBeUndefined();
+
+  // Single-turn brand-new unread with lastShown === undefined or lastShown < messages[0].at
+  const single = [user("u1", 100), says("a1", 200)];
+  expect(resolveSinceYouLeft(single, undefined, true)).toBe("a1");
+  expect(resolveSinceYouLeft(single, 50, true)).toBe("a1");
+  // Once lastShown >= u1.at and <= a1.at, sinceYouLeftFirst already handles it directly
+  expect(resolveSinceYouLeft(single, 100, true)).toBe("a1");
+  // Read stays undefined
+  expect(resolveSinceYouLeft(single, undefined, false)).toBeUndefined();
+  expect(resolveSinceYouLeft(single, 50, false)).toBeUndefined();
+
+  // Single-turn with tool call before assistant reply places divider before the first non-user message
+  const withTools = [user("u1", 100), tool("t1", 150), says("a1", 200), tool("t2", 250), says("a2", 300)];
+  expect(resolveSinceYouLeft(withTools, undefined, true)).toBe("t1");
+  expect(resolveSinceYouLeft(withTools, 50, true)).toBe("t1");
+
+  // Single message or no assistant reply yet stays undefined
+  expect(resolveSinceYouLeft([user("u1", 100)], undefined, true)).toBeUndefined();
+  expect(resolveSinceYouLeft([user("u1", 100), tool("t1", 150)], undefined, true)).toBeUndefined();
+  // Assistant-first conversation stays undefined
+  expect(resolveSinceYouLeft([says("a1", 100), says("a2", 200)], undefined, true)).toBeUndefined();
 });
 
 test("readLastShown and markLastShown persist per sessionKey and prune entries older than 30 days", () => {

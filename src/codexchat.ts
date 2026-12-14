@@ -1,12 +1,16 @@
 // A Codex (codex-cli 0.170) rollout JSONL transcript as chat messages (same ChatMessage shape as chat.ts
 // and agychat.ts, so the chat socket and the apps treat all three harnesses alike).
 
+import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { cap, type ChatMessage, type ChatScan, cut, type DiffPreview, newScan, num, rel, str, type ToolMessage } from "./chat";
+import { cap, type ChatMessage, type ChatScan, cut, type DiffPreview, newScan, num, rel, scanJsonlTail, str, type ToolMessage } from "./chat";
 import { MAX_DIFF_LINES } from "./chatdiff";
 import { costOf, readPrices } from "./usage/prices";
 
 export const newCodexScan = (dir: string): ChatScan => ({ ...newScan(dir), parse: codexMessagesFromLine });
+
+const REPLIED_CACHE_MAX = 500;
+const codexRepliedCache = new Map<string, number | undefined>();
 
 function unwrapCommand(v: unknown): string {
   if (typeof v === "string") return v;
@@ -292,6 +296,48 @@ export function assistantMessageText(content: unknown): string {
     .filter((c: any) => c && typeof c === "object" && (c.type === "output_text" || c.type === "text") && typeof c.text === "string")
     .map((c: any) => c.text)
     .join("\n");
+}
+
+function matchCodexReplied(line: string): number | undefined {
+  if (!line.includes('"response_item"') || !line.includes('"assistant"')) return undefined;
+  let r: any;
+  try {
+    r = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (r?.type !== "response_item" || r.payload?.type !== "message" || r.payload?.role !== "assistant") return undefined;
+  if (assistantMessageText(r.payload.content).trim().length === 0) return undefined;
+  const at = typeof r.timestamp === "string" ? Date.parse(r.timestamp) : NaN;
+  return Number.isFinite(at) && at > 0 ? at : undefined;
+}
+
+/** Timestamp (ms) of the latest non-empty assistant message in a Codex rollout JSONL file. */
+export function codexLastReplied(file: string): number | undefined {
+  if (!file) return undefined;
+  let st;
+  try {
+    st = statSync(file);
+  } catch {
+    return undefined;
+  }
+  if (!st.isFile() || st.size === 0) return undefined;
+  const key = `${file}\0${st.mtimeMs}\0${st.size}`;
+  if (codexRepliedCache.has(key)) {
+    const cached = codexRepliedCache.get(key);
+    codexRepliedCache.delete(key);
+    codexRepliedCache.set(key, cached);
+    return cached;
+  }
+  let found: number | undefined;
+  try {
+    found = scanJsonlTail(file, st.size, matchCodexReplied);
+  } catch {
+    return undefined;
+  }
+  if (codexRepliedCache.size >= REPLIED_CACHE_MAX) codexRepliedCache.delete(codexRepliedCache.keys().next().value!);
+  codexRepliedCache.set(key, found);
+  return found;
 }
 
 export function codexMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {

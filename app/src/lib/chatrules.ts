@@ -23,6 +23,26 @@ export function sinceYouLeftFirst(
   return messages[i].id;
 }
 
+// Same as sinceYouLeftFirst, plus a single-turn unread fallback: when an unread conversation only has
+// one user turn so far (and either was never shown here or started after lastShown), place the divider
+// right after the user prompt (above messages[1]) once an assistant reply has arrived.
+export function resolveSinceYouLeft(
+  messages: ChatMessage[],
+  lastShown: number | undefined,
+  unread: boolean,
+): string | undefined {
+  const direct = sinceYouLeftFirst(messages, lastShown, unread);
+  if (direct) return direct;
+  if (!unread || messages.length < 2) return undefined;
+  if ((lastShown === undefined || messages[0].at > lastShown) && messages[0].role === "user") {
+    const firstAssistant = messages.findIndex((m) => m.role === "assistant");
+    if (firstAssistant > 0 && !messages.slice(firstAssistant + 1).some((m) => m.role === "user")) {
+      return messages[1].id;
+    }
+  }
+  return undefined;
+}
+
 const defaultStorage = (): Storage | undefined => (typeof localStorage !== "undefined" ? localStorage : undefined);
 
 export function readLastShown(storage: Storage | undefined = defaultStorage()): Record<string, number> {

@@ -35,7 +35,7 @@ export function groupDeskSessions(
   }
 
   needsYou.sort((a, b) => a.updatedAt - b.updatedAt || a.key.localeCompare(b.key));
-  working.sort((a, b) => b.updatedAt - a.updatedAt || a.key.localeCompare(b.key));
+  working.sort((a, b) => b.createdAt - a.createdAt || a.key.localeCompare(b.key));
   ready.sort(
     (a, b) =>
       Number(!!b.session.unread) - Number(!!a.session.unread) ||

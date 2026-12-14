@@ -65,22 +65,23 @@ export function agyPendingCall(file: string, step: number): AgyCall | undefined 
 }
 
 type Row = { n: number; label: string; ticked?: boolean };
-const ROW = /^([> ]) (\d+)\. (.*)$/;
-const BOX = /^\[( |x)\] (.*)$/;
+const ROW = /^\s*([>❯])?\s*(\d+)\.\s+(.*)$/;
+const BOX = /^\[( |x|X|✓|✔)\] (.*)$/;
 const stopRow = (l: string) => {
   const t = l.trimStart();
   return (
     t.startsWith("─") ||
     t.startsWith("● ") ||
-    t.startsWith("↑/↓") ||
-    t.startsWith("esc ") ||
+    /^↑\/↓/.test(t) ||
+    /^esc\b/i.test(t) ||
+    /^enter\b/i.test(t) ||
     t.startsWith("? for shortcuts") ||
     t.trimEnd() === "Your answer:"
   );
 };
 
-// The numbered rows from line `from` on, to the first blank line or dialog footer/subagent/rule after them;
-// a wrapped row's lines joined. The line of the row with ">" before it is the cursor.
+// The numbered rows from line `from` on, to the end of sequential numbering or dialog footer/subagent/rule;
+// blank lines between sequential rows are kept when numbering continues (`n === out.length + 1`); wrapped lines joined.
 function rows(lines: string[], from: number, ticks: boolean): { rows: Row[]; cursor?: number; end: number } {
   const out: Row[] = [];
   let cursor: number | undefined;
@@ -89,11 +90,25 @@ function rows(lines: string[], from: number, ticks: boolean): { rows: Row[]; cur
     const l = lines[i];
     const m = ROW.exec(l);
     if (m) {
+      const n = Number(m[2]);
+      if (n !== out.length + 1) {
+        if (out.length) break;
+        return { rows: [], end: i };
+      }
       const box = ticks ? BOX.exec(m[3]) : null;
-      out.push({ n: Number(m[2]), label: box ? box[2] : m[3], ...(box && { ticked: box[1] === "x" }) });
-      if (m[1] === ">") cursor = Number(m[2]);
+      out.push({ n, label: box ? box[2] : m[3], ...(box && { ticked: box[1] !== " " }) });
+      if (m[1] === ">" || m[1] === "❯") cursor = n;
     } else if (!l.trim()) {
-      if (out.length) break;
+      if (out.length) {
+        let next = i + 1;
+        while (next < lines.length && !lines[next].trim()) next++;
+        const nextM = next < lines.length ? ROW.exec(lines[next]) : null;
+        if (nextM && Number(nextM[2]) === out.length + 1) {
+          i = next - 1;
+          continue;
+        }
+        break;
+      }
     } else if (stopRow(l)) {
       if (out.length) break;
       return { rows: [], end: i };
@@ -123,10 +138,10 @@ const HIDDEN = /^\s*(?:…|⋯|\.\.\.) \(\d+ lines? hidden\)$/;
 // command's start (command) and maybe its end (tail), with "… (N lines hidden)" for the rest.
 export function parseAgyApproval(screen: string): { command: string; rows: { n: number; label: string }[]; hidden?: true; tail?: string } | undefined {
   const lines = screenLines(screen);
-  const q = lines.findLastIndex((l) => l === "Run this command?");
+  const q = lines.findLastIndex((l) => /^Run this command\b.*\?$/.test(l.trim()));
   if (q < 0 || !last(lines, q)) return;
-  const from = lines.slice(0, q).findLastIndex((l) => l === "Requesting permission for:");
-  if (from < 0) return;
+  const from = lines.slice(0, q).findLastIndex((l) => l.trim() === "Requesting permission for:");
+  if (from < 0 || lines.slice(from + 1, q).some((l) => l.trimStart().startsWith("─"))) return;
   const shown = lines.slice(from + 1, q);
   const cut = shown.findIndex((l) => HIDDEN.test(l));
   const command = squash((cut < 0 ? shown : shown.slice(0, cut)).join(" "));
@@ -138,8 +153,8 @@ export function parseAgyApproval(screen: string): { command: string; rows: { n: 
 
 const AGY_TRUST_YES = "Yes, I trust this folder";
 const AGY_TRUST_NO = "No, exit";
-const AGY_TRUST_YES_ROW = /^\s*([>❯])?\s*Yes, I trust this folder\s*$/;
-const AGY_TRUST_NO_ROW = /^\s*([>❯])?\s*No, exit\s*$/;
+const AGY_TRUST_YES_ROW = /^\s*([>❯])?\s*(?:\d+\.\s+)?Yes, I trust this folder\s*$/;
+const AGY_TRUST_NO_ROW = /^\s*([>❯])?\s*(?:\d+\.\s+)?No, exit\s*$/;
 
 // Antigravity's folder trust prompt: "Accessing workspace:", optional folder path,
 // "Do you trust the contents of this project?", and the two rows ("Yes, I trust this folder", "No, exit")
@@ -172,26 +187,88 @@ export function agyTrustSteps(pick: number): { cursor: "yes" | "no"; keys: strin
   if (pick === 1) return [{ cursor: "yes", keys: "\x1b[B" }, { cursor: "no", keys: "\r" }];
 }
 
-// A generic tool approval on screen: a question line ending in "?" near the bottom followed by numbered rows
-// (digits 1..9, at least 2), with any preview lines between "Requesting permission for:" and the question as body.
+// A generic tool approval on screen: bottom-up scan for the last active sequential numbered option block (digits 1..9,
+// >= 2 rows, excluding ask_question dialogs), with the closest question/heading line and any preview/path/command lines as body.
 export function parseAgyGenericApproval(screen: string): { question: string; body: string; rows: { n: number; label: string }[] } | undefined {
   const lines = screenLines(screen);
-  for (let q = lines.length - 1; q >= 0; q--) {
-    if (!last(lines, q)) break;
-    const question = lines[q].trim();
-    if (question.length <= 1 || !question.endsWith("?") || /^Question \d+\/\d+:/.test(question)) continue;
-    const r = rows(lines, q + 1, false);
+  for (let start = lines.length - 1; start >= 0; start--) {
+    const m = ROW.exec(lines[start]);
+    if (!m || Number(m[2]) !== 1) continue;
+    const r = rows(lines, start, false);
     const valid = r.rows.filter((x) => x.n >= 1 && x.n <= 9);
     if (valid.length < 2) continue;
-    const from = lines.slice(0, q).findLastIndex((l) => l.trim() === "Requesting permission for:");
-    const body =
-      from >= 0 && !lines.slice(from + 1, q).some((l) => l.startsWith("─"))
-        ? lines
-            .slice(from + 1, q)
-            .map((l) => l.trim())
-            .filter(Boolean)
-            .join("\n")
-        : "";
+    const blockEnd = Math.max(start, r.end - 1);
+    if (!last(lines, blockEnd)) return;
+
+    let boundary = Math.max(0, start - 12);
+    let hasReqHeader = false;
+    const scanLimit = Math.max(0, start - 30);
+    for (let k = start - 1; k >= scanLimit; k--) {
+      const t = lines[k].trim();
+      if (t.startsWith("─") || t.startsWith("● ")) {
+        boundary = k + 1;
+        break;
+      }
+      if (t === "Requesting permission for:") {
+        boundary = k + 1;
+        hasReqHeader = true;
+        break;
+      }
+    }
+
+    let hasDialogFooter = false;
+    for (let k = r.end; k < lines.length; k++) {
+      const t = lines[k].trim();
+      if (!t || t.startsWith("─") || t.startsWith("● ")) continue;
+      hasDialogFooter = /^(?:↑\/↓|esc\b|enter\b)/i.test(t);
+      break;
+    }
+    if (r.cursor === undefined && !hasReqHeader && !hasDialogFooter) return;
+
+    const rawCtx = lines.slice(boundary, start);
+    if (rawCtx.some((l) => /^\s*Question \d+\/\d+:/.test(l)) || r.rows.some((x) => x.label === WRITE_IN)) return;
+    const ctx = rawCtx.map((raw) => ({ raw, t: raw.trim() })).filter((x) => x.t.length > 0);
+    if (!ctx.length && !hasReqHeader) continue;
+
+    let qIdx = -1;
+    for (let k = ctx.length - 1; k >= 0; k--) {
+      if (ctx[k].t.length > 1 && ctx[k].t.endsWith("?") && !/^[+-@]/.test(ctx[k].t)) {
+        qIdx = k;
+        break;
+      }
+    }
+    if (qIdx < 0) {
+      for (let k = ctx.length - 1; k >= 0; k--) {
+        if (ctx[k].t.length > 1 && ctx[k].t.endsWith("?")) {
+          qIdx = k;
+          break;
+        }
+      }
+    }
+    const isPreview = (t: string) => /^[+\-@$│╭╰┌└\/.~{[]/.test(t);
+    if (qIdx < 0) {
+      for (let k = ctx.length - 1; k >= 0; k--) {
+        if (!/^\s/.test(ctx[k].raw) && !isPreview(ctx[k].t)) {
+          qIdx = k;
+          break;
+        }
+      }
+    }
+    if (qIdx < 0 && !hasReqHeader) {
+      for (let k = ctx.length - 1; k >= 0; k--) {
+        if (!isPreview(ctx[k].t)) {
+          qIdx = k;
+          break;
+        }
+      }
+      if (qIdx < 0) qIdx = ctx.length - 1;
+    }
+
+    const question = qIdx >= 0 ? ctx[qIdx].t : "Requesting permission for:";
+    const body = ctx
+      .filter((_, idx) => idx !== qIdx)
+      .map((x) => x.t)
+      .join("\n");
     return { question, body, rows: valid.map(({ n, label }) => ({ n, label })) };
   }
 }
@@ -203,7 +280,11 @@ function sameCommand(a: { command: string; hidden?: true; tail?: string }, comma
   const c = bare(command);
   const head = bare(a.command);
   const tail = bare(a.tail ?? "");
-  if (!a.hidden) return c === head;
+  if (!a.hidden) {
+    if (c === head) return true;
+    const trunc = /^(.*?)(?:…|⋯|\.\.\.)$/.exec(head);
+    return !!trunc && trunc[1].length > 0 && c.length > trunc[1].length && c.startsWith(trunc[1]);
+  }
   return c.length > head.length + tail.length && c.startsWith(head) && c.endsWith(tail);
 }
 
@@ -213,14 +294,18 @@ export function parseAgyQuestion(
   screen: string,
 ): { q: number; of: number; rows: Row[]; cursor?: number; writing?: boolean; answer?: string } | undefined {
   const lines = screenLines(screen);
-  const at = lines.findLastIndex((l) => /^Question \d+\/\d+: /.test(l));
+  const at = lines.findLastIndex((l) => /^\s*Question \d+\/\d+: /.test(l));
   if (at < 0 || !last(lines, at)) return;
-  const [, q, of] = /^Question (\d+)\/(\d+): /.exec(lines[at])!;
-  const first = lines.findIndex((l, i) => i > at && ROW.test(l));
+  const [, q, of] = /^\s*Question (\d+)\/(\d+): /.exec(lines[at])!;
+  const first = lines.findIndex((l, i) => {
+    if (i <= at) return false;
+    const m = ROW.exec(l);
+    return !!m && Number(m[2]) === 1;
+  });
   if (first < 0) return;
   const r = rows(lines, first, true);
   if (!r.rows.length) return;
-  const field = lines.findIndex((l, i) => i >= r.end && l === "  Your answer:");
+  const field = lines.findIndex((l, i) => i >= r.end && l.trim() === "Your answer:");
   const out = { q: Number(q), of: Number(of), rows: r.rows, ...(r.cursor !== undefined && { cursor: r.cursor }) };
   if (field < 0) return out;
   const typed: string[] = [];
@@ -252,13 +337,12 @@ const options = (q: any): Question["options"] =>
     typeof o === "string" ? { label: o } : { label: str(o?.label), ...(typeof o?.description === "string" && { description: o.description }) },
   );
 
-// The rows a question shows for its options: each option's label, then Write-in.
+// The rows a question shows for its options: each option's label, optionally followed by Write-in.
 // Whitespace is stripped so wrapped hyphenated/slashed labels ("side-\nby-side") match the call's label.
 const sameRows = (rows: Row[], opts: Question["options"]) =>
-  rows.length === opts.length + 1 &&
+  (rows.length === opts.length || (rows.length === opts.length + 1 && rows[opts.length].label === WRITE_IN)) &&
   rows.every((r, i) => r.n === i + 1) &&
-  opts.every((o, i) => bare(o.label) !== "" && bare(rows[i].label).startsWith(bare(o.label))) &&
-  rows[opts.length].label === WRITE_IN;
+  opts.every((o, i) => bare(o.label) !== "" && bare(rows[i].label).startsWith(bare(o.label)));
 
 // The Prompt the chat shows, or undefined for "send them to the terminal".
 export function agyPrompt(p: AntigravityPending, call: AgyCall | undefined, screen: string): Prompt | undefined {
@@ -266,21 +350,38 @@ export function agyPrompt(p: AntigravityPending, call: AgyCall | undefined, scre
     if (p.tool === "Bash" && call?.name === "run_command") {
       const command = str(call.args?.CommandLine);
       const a = parseAgyApproval(screen);
-      if (!a || !command || !sameCommand(a, command)) return;
-      const row = (start: string) => a.rows.find((r) => r.label.startsWith(start) && !r.label.includes(PERSIST));
-      const picked = [row(RUN), row(ALWAYS), row(NO)];
-      if (picked.some((r) => !r || r.n < 1 || r.n > 9)) return;
-      const input = Array.from(redact(command)).slice(0, 2000).join("");
-      return {
-        kind: "permission",
-        tool: "Bash",
-        summary: squash(str(call.args?.toolSummary)) || "Run a command",
-        input,
-        options: [RUN, ALWAYS, NO],
-        keys: picked.map((r) => String(r!.n)),
-        answerable: true,
-        ...(riskyCommand(command) && { risky: true }),
-      };
+      if (a) {
+        if (!command || !sameCommand(a, command)) return;
+        const row = (start: string) => a.rows.find((r) => r.label.startsWith(start) && !r.label.includes(PERSIST));
+        const picked = [row(RUN), row(ALWAYS), row(NO)];
+        const summary = squash(redact(str(call.args?.toolSummary))) || "Run a command";
+        const input = Array.from(redact(command)).slice(0, 2000).join("");
+        if (picked.every((r) => r && r.n >= 1 && r.n <= 9)) {
+          return {
+            kind: "permission",
+            tool: "Bash",
+            summary,
+            input,
+            options: [RUN, ALWAYS, NO],
+            keys: picked.map((r) => String(r!.n)),
+            answerable: true,
+            ...(riskyCommand(command) && { risky: true }),
+          };
+        }
+        const kept = a.rows.filter((r) => r.n >= 1 && r.n <= 9 && !/persist to /i.test(r.label));
+        if (kept.length >= 2) {
+          return {
+            kind: "permission",
+            tool: "Bash",
+            summary,
+            input,
+            options: kept.map((r) => r.label),
+            keys: kept.map((r) => String(r.n)),
+            answerable: true,
+            ...(riskyCommand(command) && { risky: true }),
+          };
+        }
+      }
     }
     const generic = parseAgyGenericApproval(screen);
     if (!generic) return;

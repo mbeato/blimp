@@ -24,7 +24,6 @@ import { ActiveSessionsDock } from "./ActiveSessionsDock";
 import { ArchivedThreadView, ThreadBackButton, ThreadHeader } from "./ArchivedThreadView";
 import { ChannelView } from "./ChannelView";
 import { ChatView, type PendingInitialSend } from "./ChatView";
-import { Icon } from "./ChatIcons";
 import { Dialog } from "./Dialog";
 import { OverlapBanner } from "./OverlapBanner";
 import { RelevanceBanner } from "./RelevanceBanner";
@@ -167,7 +166,6 @@ export function WorkspaceCenter(props: {
   const [hiddenRuns, setHiddenRuns] = useState<string[]>([]);
   const [dismissedOverlaps, setDismissedOverlaps] = useState<Record<string, string>>({});
   const [dismissedPings, setDismissedPings] = useState<Set<string>>(() => new Set());
-  const [freshPort, setFreshPort] = useState<Port | null>(null);
   const [, setPendingTick] = useState(0);
 
   const mountedRef = useRef(true);
@@ -193,7 +191,6 @@ export function WorkspaceCenter(props: {
   const pendingStartsRef = useRef(new Map<string, number>());
   const lastSessionIdsRef = useRef(new Map<string, string>());
   const lastHarnessesRef = useRef(new Map<string, Harness>());
-  const seenPortsRef = useRef<Set<number> | null>(null);
 
   const archivingRef = useRef(new Set<string>());
   const startingKindRef = useRef(false);
@@ -221,13 +218,11 @@ export function WorkspaceCenter(props: {
     setHiddenRuns([]);
     setDismissedOverlaps({});
     setDismissedPings(new Set());
-    setFreshPort(null);
     chattedRef.current.clear();
     endedRef.current.clear();
     pendingStartsRef.current.clear();
     lastSessionIdsRef.current.clear();
     lastHarnessesRef.current.clear();
-    seenPortsRef.current = null;
     archivingRef.current.clear();
     startingKindRef.current = false;
     mutatingRef.current.clear();
@@ -312,27 +307,6 @@ export function WorkspaceCenter(props: {
       changeViews((q) => pruneViews(q, liveNames));
     }
   }, [serverNamesKey, link.status, link.key]);
-
-  // Announce newly opened ports from workspace sessions (matching TerminalPane).
-  const ports = useMemo(() => link.ports.filter((x) => wsSessions.some((s) => s.name === x.session)), [link.ports, wsSessions]);
-  const portsKey = ports.map((x) => x.port).join(",");
-  const portsKnown = link.portsKnown;
-  useEffect(() => {
-    if (!loaded || !portsKnown) return;
-    if (!seenPortsRef.current) {
-      seenPortsRef.current = new Set(ports.map((x) => x.port));
-      return;
-    }
-    const added = ports.find((x) => !seenPortsRef.current!.has(x.port));
-    for (const x of ports) seenPortsRef.current.add(x.port);
-    if (added) setFreshPort(added);
-    else if (freshPort && !ports.some((x) => x.port === freshPort.port)) setFreshPort(null);
-  }, [portsKey, loaded, portsKnown]);
-  useEffect(() => {
-    if (!freshPort) return;
-    const t = setTimeout(() => setFreshPort(null), 20_000);
-    return () => clearTimeout(t);
-  }, [freshPort]);
 
   // Close archive confirmation if the target session ended elsewhere.
   useEffect(() => {
@@ -980,7 +954,6 @@ export function WorkspaceCenter(props: {
   const confirmChannelName = confirmTarget
     ? (channels.find((c) => c.id === sessionChannelId(confirmTarget, link.channels, dir))?.name ?? channel.name)
     : channel.name;
-  const portOwner = freshPort ? wsSessions.find((s) => s.name === freshPort.session) : undefined;
 
   const showDesk = props.showDesk ?? true;
 
@@ -989,29 +962,6 @@ export function WorkspaceCenter(props: {
       <div className="ws-center-split">
         <div className="ws-center-main">
           {body}
-
-          {freshPort && props.front && (
-            <div className="port-notice" role="status">
-              <span>
-                Port {freshPort.port} is open{" "}
-                <span className="port-by">
-                  ({freshPort.command} in {portOwner ? sessionTitle(portOwner) : freshPort.session})
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  props.onOpenPort(freshPort);
-                  setFreshPort(null);
-                }}
-              >
-                Open
-              </button>
-              <button type="button" className="tab-close" aria-label="Dismiss" onClick={() => setFreshPort(null)}>
-                <Icon name="close" />
-              </button>
-            </div>
-          )}
         </div>
 
         {showDesk && (

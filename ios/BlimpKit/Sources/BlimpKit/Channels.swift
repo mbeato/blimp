@@ -675,7 +675,7 @@ public enum Channels {
             return a.id < b.id
         }
         working.sort { a, b in
-            if a.updatedAt != b.updatedAt { return a.updatedAt > b.updatedAt }
+            if a.session.created != b.session.created { return a.session.created > b.session.created }
             return a.id < b.id
         }
         ready.sort { a, b in

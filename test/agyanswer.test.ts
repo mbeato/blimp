@@ -91,6 +91,50 @@ describe("an approval", () => {
     expect(bad.keys).toEqual([]);
   });
 
+  test("fallback Bash (BypassSandbox / truncated) and non-? generic approvals answer cleanly", async () => {
+    const bypassScreen = [
+      "  Requesting permission for:",
+      "   rm -rf /tmp/sandbox-out",
+      "",
+      "Run this command outside the sandbox?",
+      "❯ 1. Yes, run outside sandbox",
+      "  2. No, cancel",
+    ].join("\n");
+    const bashPending = { kind: "approval" as const, tool: "Bash", step: 7 };
+    const bashCall = { name: "run_command", args: { CommandLine: "rm -rf /tmp/sandbox-out", toolSummary: "Clean temp dir" } };
+    const p1 = { ...agyPrompt(bashPending, bashCall, bypassScreen)!, at: 12 } as Prompt & { at: number };
+    const a1 = fakeTypist();
+    await agyAnswer(
+      a1.t,
+      "fb-bash-bypass",
+      { type: "answer", at: 12, pick: 0, label: "Yes, run outside sandbox" },
+      io(session(p1), () => bypassScreen, a1.keys, (_s, scr) => agyPrompt(bashPending, bashCall, scr)),
+    );
+    expect(a1.keys).toEqual(["1"]);
+
+    const nonQAltScreen = [
+      "Patch",
+      "─".repeat(60),
+      "Approve file changes",
+      "  - old line",
+      "  + new line",
+      "❯ 1. Apply patch",
+      "  2. Always apply (Persist to settings.json)",
+      "  3. Reject patch",
+    ].join("\n");
+    const editPending = { kind: "approval" as const, tool: "Edit", step: 8 };
+    const editCall = { name: "edit_file", args: { TargetFile: "/tmp/app.ts" } };
+    const p2 = { ...agyPrompt(editPending, editCall, nonQAltScreen)!, at: 13 } as Prompt & { at: number };
+    const a2 = fakeTypist();
+    await agyAnswer(
+      a2.t,
+      "fb-nonq",
+      { type: "answer", at: 13, pick: 1, label: "Reject patch" },
+      io(session(p2), () => nonQAltScreen, a2.keys, (_s, scr) => agyPrompt(editPending, editCall, scr)),
+    );
+    expect(a2.keys).toEqual(["3"]);
+  });
+
   test("Dismiss on an approval is Esc", async () => {
     const { t, keys } = fakeTypist();
     await agyAnswer(t, "d", { type: "interrupt", at: 7 }, io(session(approvalPrompt), () => fixture("approval.txt"), keys));
