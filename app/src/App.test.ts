@@ -290,19 +290,16 @@ describe("App shell helpers", () => {
       groups: [],
       channelId: "ch_bugs",
     };
-    expect(viewingChannelsForFrontTab(wsBugs, "/home/max")).toEqual(["srv//w/repo#ch_bugs"]);
-    expect(viewingChannelsForFrontTab({ ...wsBugs, channelId: undefined }, "/home/max")).toEqual([
+    expect(viewingChannelsForFrontTab(wsBugs)).toEqual(["srv//w/repo#ch_bugs"]);
+    expect(viewingChannelsForFrontTab({ ...wsBugs, channelId: undefined })).toEqual([
       "srv//w/repo#general",
     ]);
 
     expect(
-      viewingChannelsForFrontTab({ ...wsBugs, activeThread: { kind: "live", name: "repo-1" } }, "/home/max"),
+      viewingChannelsForFrontTab({ ...wsBugs, activeThread: { kind: "live", name: "repo-1" } }),
     ).toEqual([]);
     expect(
-      viewingChannelsForFrontTab(
-        { ...wsBugs, activeThread: { kind: "archived", sessionId: "uuid-1", harness: "claude" } },
-        "/home/max",
-      ),
+      viewingChannelsForFrontTab({ ...wsBugs, activeThread: { kind: "archived", sessionId: "uuid-1", harness: "claude" } }),
     ).toEqual([]);
   });
 });

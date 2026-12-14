@@ -149,8 +149,8 @@ export function HomeView(props: {
             {hasSwitch(s) && (
               <ViewSwitch
                 view={view}
-                whyNoChat={whyNoChat(s)}
-                onChange={(next) => setView(next)}
+                off={whyNoChat(s)}
+                onPick={(next) => setView(next)}
               />
             )}
           </div>
@@ -176,7 +176,8 @@ export function HomeView(props: {
             <TerminalView
               key={`term:${link.key}/${s.name}`}
               link={link}
-              session={s}
+              name={s.name}
+              dir={s.dir}
               visible={props.shown}
               focused={props.shown}
               onOpenPath={props.onOpenPath}

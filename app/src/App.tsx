@@ -1,16 +1,16 @@
 import { lazy, Suspense, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { AddServerDialog } from "./components/AddServerDialog";
 import { ChannelSidebar } from "./components/ChannelSidebar";
+import { HomeView } from "./components/HomeView";
 import { ManageServersDialog } from "./components/ManageServersDialog";
 import { OpenFolderDialog } from "./components/OpenFolderDialog";
 import { Palette } from "./components/Palette";
-import { DragGhost, noActions, TerminalPane, type PaneActions } from "./components/TerminalPane";
+import { DragGhost, noActions, type PaneActions } from "./components/TerminalPane";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { StatusBar } from "./components/StatusBar";
 import { TransferList } from "./components/TransferList";
 import { UpdateBars } from "./components/UpdateBars";
-import { Welcome } from "./components/Welcome";
 import { Workbench, type FileDrop, type Opener, type PageOpener } from "./components/Workbench";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { WorkspaceRail } from "./components/WorkspaceRail";
@@ -28,10 +28,9 @@ import { commandForKey, inChord, REPO, runner, type Action } from "./lib/command
 import { menuSpec, onMenu, setMenu } from "./lib/menu";
 import { errorText, inTauri, loadServers, onServersChanged, saveServers, serverKey, ServerLink, serverName, type Server } from "./lib/connection";
 import { baseName, parentDir } from "./lib/files";
+import { buildHomeWorkspaces, fetchServerActivity, workspaceDisplayName, type HomeWorkspaceSummary, type ServerActivity } from "./lib/home";
 import { dropPoint, type Item } from "./lib/transfers";
-import type { Panes } from "./lib/panes";
 import {
-  dropSession,
   focusProject,
   focusSession,
   onDragHover,
@@ -56,13 +55,11 @@ import {
   type Place,
 } from "./lib/place";
 import { openWebLink } from "./lib/links";
-import { forgetProject, lastLayout, lastServer, recentProjects, rememberLayout, rememberProject } from "./lib/recent";
+import { lastLayout, lastServer, recentProjects, rememberLayout, rememberProject } from "./lib/recent";
 import { tildify } from "./lib/sessions";
 import {
-  addOwned,
   backToChannel,
   closeTab,
-  homeTab,
   keepServers,
   moveTab,
   newLayout,
@@ -73,7 +70,6 @@ import {
   selectChannel,
   selectWorkspaceAt,
   setPageOrder,
-  setPanes,
   stepTab,
   tabKey,
   type Layout,
@@ -214,8 +210,12 @@ export function App() {
   }, []);
   const [convsByWorkspace, setConvsByWorkspace] = useState<Record<string, Conversation[]>>({});
   const [loadingConvsByWorkspace, setLoadingConvsByWorkspace] = useState<Record<string, boolean>>({});
+  const [activityByServer, setActivityByServer] = useState<Record<string, ServerActivity>>({});
+  const [homeServerFilter, setHomeServerFilter] = useState("all");
   const convReqRef = useRef(new Map<string, number>());
   const convLoadedRef = useRef(new Set<string>());
+  const activityReqRef = useRef(new Map<string, number>());
+  const activityFallbackRef = useRef(new Map<string, number>());
   const prevWsSigsRef = useRef(new Map<string, string>());
   const prevFrontKeyRef = useRef<string | null>(null);
   const frontRef = useRef<Tab | null>(null);
@@ -349,7 +349,7 @@ export function App() {
 
   const linkList = (servers ?? []).map((s) => links.get(serverKey(s))).filter((l): l is ServerLink => !!l);
   const connected = linkList.filter((l) => l.status === "connected");
-  const rootOf = (t: Tab) => t.dir ?? (links.get(t.server)?.home || null);
+  const rootOf = (t: Tab) => t.dir;
   const front = layout ? layout.tabs[layout.active] : null;
   frontRef.current = front;
   const link = front ? (links.get(front.server) ?? null) : null;
@@ -367,10 +367,13 @@ export function App() {
     if (inTauri()) saveWindowLayout(layout);
     else void rememberLayout(layout);
   }, [layout]);
-  const projects = (layout?.tabs ?? []).map((t) => (rootOf(t) ? projectKey(t.server, rootOf(t)!) : "")).filter(Boolean);
+  const projects = (layout?.tabs ?? []).filter((t): t is Tab & { dir: string } => t.dir !== null).map((t) => projectKey(t.server, t.dir));
   const projectsKey = projects.join("\t");
   useEffect(() => setWindowProjects(projects), [projectsKey]);
-  useEffect(() => void setWindowTitle(root && front?.dir ? `${baseName(root)} — blimp` : "blimp"), [root, front?.dir]);
+  useEffect(
+    () => void setWindowTitle(root ? `${workspaceDisplayName(root, link?.home)} — blimp` : "blimp"),
+    [root, link?.home],
+  );
 
   // What this window shows (the front tab's splits on Home, the viewed live thread, or an open channel's live coordinator),
   // while it has focus: no notification for those sessions from any window, nor for the jobs of a
@@ -401,7 +404,6 @@ export function App() {
   // per project ("<server key>\n<dir>"): each running session appears in at most one open window's
   // session list at a time.
   const [ownership, setOwnershipState] = useState<Ownership>({ claimed: {}, primary: {} });
-  const [ownershipReady, setOwnershipReady] = useState(() => !inTauri());
   const [myLabel, setMyLabel] = useState("");
   const me = useRef<string | null>(null);
   // Another window took one of this window's sessions, or has one this window filled in on its own.
@@ -427,7 +429,6 @@ export function App() {
       if (live) {
         setMyLabel(me.current ?? "");
         setOwnershipState(o);
-        setOwnershipReady(true);
       }
     })();
     return () => void (live = false);
@@ -438,7 +439,6 @@ export function App() {
       me.current = label;
       setMyLabel(label);
       setOwnershipState(o);
-      if (label) setOwnershipReady(true);
     }).then((f) => (off = f));
     return () => {
       off();
@@ -552,6 +552,91 @@ export function App() {
     prevFrontKeyRef.current = nextFrontKey;
   }, [wsRefreshDep]);
 
+  const refreshActivity = (l: ServerLink) => {
+    if (l.status !== "connected" || !l.api) return;
+    const api = l.api;
+    const key = l.key;
+    const linkId = l.id;
+    const reqId = (activityReqRef.current.get(key) ?? 0) + 1;
+    activityReqRef.current.set(key, reqId);
+    setActivityByServer((prev) => ({
+      ...prev,
+      [key]: { items: prev[key]?.items ?? [], folders: prev[key]?.folders ?? [], loading: true },
+    }));
+    const useFallback = activityFallbackRef.current.get(key) === linkId;
+    void fetchServerActivity(api, { limit: 50, useFallback }).then(
+      (res) => {
+        if (!mountedRef.current || activityReqRef.current.get(key) !== reqId) return;
+        const curLink = links.get(key);
+        if (!curLink || curLink.api !== api || curLink.status !== "connected") return;
+        if (res.usedFallback) activityFallbackRef.current.set(key, linkId);
+        setActivityByServer((prev) => ({
+          ...prev,
+          [key]: { items: res.items, folders: res.folders, loading: false },
+        }));
+      },
+      (e) => {
+        if (!mountedRef.current || activityReqRef.current.get(key) !== reqId) return;
+        const curLink = links.get(key);
+        if (!curLink || curLink.api !== api) return;
+        setActivityByServer((prev) => ({
+          ...prev,
+          [key]: {
+            items: prev[key]?.items ?? [],
+            folders: prev[key]?.folders ?? [],
+            loading: false,
+            error: errorText(e),
+          },
+        }));
+      },
+    );
+  };
+
+  const refreshAllActivity = () => {
+    for (const l of linkList) {
+      if (l.status === "connected" && l.api) refreshActivity(l);
+    }
+  };
+  const refreshAllActivityRef = useRef(refreshAllActivity);
+  refreshAllActivityRef.current = refreshAllActivity;
+
+  // Refresh cross-workspace activity whenever Home is active and connected server state changes (or window refocuses).
+  const homeActive = layout?.active === 0;
+  const homeActivitySig = linkList
+    .map((l) => {
+      if (l.status !== "connected" || !l.api) return `${l.key}:off`;
+      const sessSig = (l.sessions ?? []).map((s) => `${s.name}:${s.sessionId ?? ""}:${s.state}`).join(",");
+      const botSig = (l.botPosts ?? []).map((p) => `${p.id}:${p.status}`).join(",");
+      return `${l.key}:${l.id}:${sessSig}:${botSig}`;
+    })
+    .join("\x01");
+  useEffect(() => {
+    if (!homeActive) return;
+    refreshAllActivityRef.current();
+  }, [homeActive, homeActivitySig]);
+  useEffect(() => {
+    if (!homeActive) return;
+    const onFocus = () => refreshAllActivityRef.current();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [homeActive]);
+
+  // Drop activity state for removed servers and reset serverFilter if the filtered server was removed.
+  const serverKeysSig = linkList.map((l) => l.key).join("\n");
+  useEffect(() => {
+    const valid = new Set(linkList.map((l) => l.key));
+    setActivityByServer((prev) => {
+      let changed = false;
+      const next: Record<string, ServerActivity> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (valid.has(k)) next[k] = v;
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    setHomeServerFilter((cur) => (cur === "all" || valid.has(cur) ? cur : "all"));
+  }, [serverKeysSig]);
+
   // Reconcile deleted channels across all open project tabs when connected servers push channel updates.
   const channelsSig = (layout?.tabs ?? [])
     .slice(1)
@@ -633,17 +718,6 @@ export function App() {
 
   const newWindow = (p: Place = { server: link?.key }) => void openWindow(p);
 
-  // Sessions of tab t leaving for another window: a drag let go at a point on screen (that
-  // window, or a new one there), or Open in New Window (a new window with them split side by
-  // side, in their folder's tab).
-  const moveOut = (t: Tab, names: string[], at?: { x: number; y: number }) => {
-    const dir = rootOf(t);
-    if (!dir) return;
-    if (at && names.length === 1) return void dropSession({ server: t.server, dir, session: names[0], scoped: true }, at.x, at.y);
-    const folder = { ...homeTab(t.server), dir: t.dir, panes: names, owned: names };
-    void openWindow(t.dir ? { tabs: [homeTab(t.server), folder], active: 1, show: layout!.show } : { tabs: [folder], active: 0, show: layout!.show });
-  };
-
   // A session dragged here from another window, let go at (x, y): into its folder's tab, at that
   // point once the tab is in front (the pane places it after the render that shows the tab).
   const dropped = useRef<{ server: string; dir: string | null; name: string; x: number; y: number } | null>(null);
@@ -670,20 +744,24 @@ export function App() {
   useEffect(() => {
     const d = dropped.current;
     const l = d && links.get(d.server);
-    const r = d && l && (d.dir ?? (l.home || null));
+    const r = d && l ? d.dir : null;
     if (!d || !l || !r) return;
     dropped.current = null;
     actions.get(wbKey(l, r))?.current.dropIn(d.name, d.x, d.y);
   });
 
-  // Settings' Codex sign-in: a session in the front tab's folder, if that tab is on the server;
-  // else in the server's Home tab, once it's in front (its pane starts it after that render).
+  // Settings' Codex sign-in: a session in the front workspace if it's on the server, else an open workspace
+  // on that server, else the server's home folder (~) workspace.
   const pendingKind = useRef<{ server: string; kind: string } | null>(null);
   const startKind = (l: ServerLink, kind: string) => {
     setDialog(null);
     setSettingsAt(undefined);
     pendingKind.current = { server: l.key, kind };
-    if (front?.server !== l.key) open(l.key, null);
+    if (front?.server !== l.key || !front.dir) {
+      const existing = layout?.tabs.slice(1).find((t) => t.server === l.key && t.dir);
+      const targetDir = existing?.dir ?? (l.home || null);
+      if (targetDir) open(l.key, tabDir(l.key, targetDir));
+    }
     rerender();
   };
   useEffect(() => {
@@ -747,15 +825,6 @@ export function App() {
       return openThread(next, next.active, { kind: "archived", sessionId, harness }, channelId);
     });
   };
-
-  const updatePanes = (key: string, f: (p: Panes) => Panes) =>
-    setLayout((l) => {
-      const i = l ? l.tabs.findIndex((t) => tabKey(t) === key) : -1;
-      if (!l || i < 0) return l;
-      const t = l.tabs[i];
-      const p = f(t);
-      return p === t ? l : setPanes(l, i, p);
-    });
 
   const toggle = (k: keyof Show) => setLayout((l) => {
     if (!l) return l;
@@ -1012,7 +1081,12 @@ export function App() {
       usage: { run: () => setDialog("usage"), enabled: link?.status === "connected" },
       "prev-tab": { run: () => setLayout((l) => l && stepTab(l, -1)), enabled: tabs > 1 },
       "next-tab": { run: () => setLayout((l) => l && stepTab(l, 1)), enabled: tabs > 1 },
-      home: { run: () => setLayout((l) => l && { ...l, active: 0 }) },
+      home: {
+        run: () =>
+          setLayout((l) =>
+            l ? (l.active === 0 && l.tabs[0]?.activeThread ? backToChannel(l, 0) : { ...l, active: 0 }) : l,
+          ),
+      },
       shortcuts: { run: () => setDialog("shortcuts") },
       help: { run: () => openWebLink(`${REPO}#readme`) },
       report: { run: () => openWebLink(`${REPO}/issues/new`) },
@@ -1071,6 +1145,24 @@ export function App() {
     };
   }, []);
 
+  // If Home was viewing Assistant and that session ended on its connected server, return cleanly to Activity.
+  const homeTabRef = layout?.tabs[0] ?? null;
+  const homeTabLink = homeTabRef ? (links.get(homeTabRef.server) ?? null) : null;
+  const homeAssistantName = homeTabRef?.activeThread?.kind === "live" ? homeTabRef.activeThread.name : null;
+  const homeAssistantResolved =
+    homeAssistantName && homeTabLink?.status === "connected" && homeTabLink.sessions
+      ? homeTabLink.sessions.find((s) => s.name === homeAssistantName) ?? null
+      : null;
+  const homeAssistantEnded =
+    !!homeAssistantName &&
+    homeTabLink?.status === "connected" &&
+    homeTabLink.sessions !== null &&
+    !homeAssistantResolved;
+  useEffect(() => {
+    if (!homeAssistantEnded) return;
+    setLayout((l) => (l ? backToChannel(l, 0) : l));
+  }, [homeAssistantEnded]);
+
   if (!servers) return <div className="app" />;
   if (!servers.length)
     return (
@@ -1092,35 +1184,52 @@ export function App() {
     );
   if (!layout || !link) return <div className="app" />;
 
-  const home = layout.tabs[0];
-  const homeLink = links.get(home.server)!;
-  const welcome = (
-    <Welcome
-      link={homeLink}
-      shown={layout.active === 0}
-      links={linkList}
-      onServer={(l) => open(l.key, null)}
-      onOpen={(d) => void openProject(homeLink, d)}
-      onOpenFolder={() => setDialog("open")}
-      onNewWindow={() => newWindow()}
-      onAddServer={() => setDialog("add")}
-      onRemoveServer={removeServer}
-      onForget={(d) => void forgetProject(homeLink.key, d).then(() => menuSoon(false))}
-      onShortcuts={() => setDialog("shortcuts")}
-      onPick={(l, n) => void pickSession(l, n)}
-      onPickChannel={(l, ws, ch) => void pickChannel(l.key, ws, ch)}
-    />
-  );
+  const homeTabState = layout.tabs[0];
+  const homeLink = links.get(homeTabState.server)!;
+  const activeAssistant = homeAssistantResolved ? { link: homeLink, session: homeAssistantResolved } : null;
+  const homeWorkspaces = buildHomeWorkspaces({
+    servers: linkList,
+    tabs: layout.tabs,
+    activityByServer,
+    serverFilter: homeServerFilter,
+  });
+  const selectHomeWorkspace = (ws: HomeWorkspaceSummary) => {
+    if (ws.openTabIndex !== null) {
+      setLayout((l) => l && selectWorkspaceAt(l, ws.openTabIndex!));
+      return;
+    }
+    const srv = links.get(ws.server);
+    if (srv?.status === "connected" && srv.api) {
+      void openProject(srv, ws.dir);
+    } else {
+      open(ws.server, tabDir(ws.server, ws.dir));
+    }
+  };
+  const openAssistantPath = (p: string, line?: number, col?: number) => {
+    const srvKey = activeAssistant?.link.key ?? homeLink.key;
+    const matchIdx = layout.tabs.findIndex(
+      (t, idx) => idx > 0 && t.server === srvKey && t.dir && (sameDir(p, t.dir) || p.startsWith(t.dir.replace(/\/+$/, "") + "/")),
+    );
+    if (matchIdx > 0) {
+      const targetTab = layout.tabs[matchIdx];
+      const srv = links.get(targetTab.server);
+      if (srv && targetTab.dir) {
+        setLayout((l) => l && selectWorkspaceAt(l, matchIdx));
+        openers.get(wbKey(srv, targetTab.dir))?.current(p, line, col);
+        return;
+      }
+    }
+    setNotice(`Open a workspace containing ${tildify(p, homeLink.home)} to view this file.`);
+  };
   const show = layout.show;
-  const select = (i: number) => setLayout((l) => l && selectWorkspaceAt(l, i));
+  const select = (i: number) =>
+    setLayout((l) => {
+      if (!l) return l;
+      if (i === 0 && l.active === 0 && l.tabs[0]?.activeThread) return backToChannel(l, 0);
+      return selectWorkspaceAt(l, i);
+    });
   const close = (i: number) => setLayout((l) => l && closeTab(l, i));
-  const focusedSession = front
-    ? front.dir === null
-      ? front.panes[front.focus]
-      : front.activeThread?.kind === "live"
-        ? front.activeThread.name
-        : undefined
-    : undefined;
+  const focusedSession = front?.activeThread?.kind === "live" ? front.activeThread.name : undefined;
 
   // Where a drag from another window would land here: in the front tab when it's that session's
   // folder (the pane shows which half of which split); else the whole window, as a drop does.
@@ -1166,105 +1275,66 @@ export function App() {
 
         {layout.tabs.map((t, i) => {
           const l = links.get(t.server);
-          const r = rootOf(t);
           const isFront = i === layout.active;
-          // Home before the server has answered: there's no folder to show yet.
-          if (!l || !r) {
-            if (!isFront) return null;
+
+          if (i === 0) {
+            if (!l) return null;
             return (
-              <div key={tabKey(t)} className="wb">
-                {i === 0 && l && show.sessions && (
+              <div key={tabKey(t)} className="wb wb-home" hidden={!isFront}>
+                {show.sessions && (
                   <ChannelSidebar
                     mode="home"
                     links={linkList}
                     homeLink={l}
+                    activeView={activeAssistant ? "assistant" : "activity"}
+                    workspaces={homeWorkspaces}
                     onSelectServer={(srv) => open(srv.key, null)}
                     onAddServer={() => setDialog("add")}
                     onManageServers={() => setDialog("manage")}
+                    onSelectActivity={() => setLayout((cur) => (cur ? backToChannel(cur, 0) : cur))}
+                    onSelectWorkspace={selectHomeWorkspace}
                     onPickSession={(srv, name) => void pickSession(srv, name)}
+                    onOpenFolder={() => setDialog("open")}
+                    onNewWindow={() => newWindow()}
+                    onShortcuts={() => setDialog("shortcuts")}
                   />
                 )}
-                <div className="wb-connecting">{i === 0 ? welcome : null}</div>
+                <HomeView
+                  links={linkList}
+                  homeLink={l}
+                  tabs={layout.tabs}
+                  shown={isFront}
+                  activeAssistant={activeAssistant}
+                  activityByServer={activityByServer}
+                  serverFilter={homeServerFilter}
+                  onServerFilter={setHomeServerFilter}
+                  onBackToActivity={() => setLayout((cur) => (cur ? backToChannel(cur, 0) : cur))}
+                  onRefreshActivity={refreshAllActivity}
+                  onPickSession={(srv, name) => void pickSession(srv, name)}
+                  onPickChannel={(srv, ws, ch) => void pickChannel(srv.key, ws, ch)}
+                  onPickArchived={pickArchived}
+                  onOpenFolder={() => setDialog("open")}
+                  onRemoveServer={removeServer}
+                  onOpenPath={openAssistantPath}
+                  onOpenUrl={(u) => openWebLink(u)}
+                  onNotice={setNotice}
+                />
+              </div>
+            );
+          }
+
+          const r = rootOf(t);
+          if (!l || !r) {
+            if (!isFront) return null;
+            return (
+              <div key={tabKey(t)} className="wb">
+                <div className="wb-connecting" />
               </div>
             );
           }
           const key = wbKey(l, r);
           const opener = refFor(openers, key, () => {});
           const pk = projectKey(t.server, r);
-          const isPrimary = t.owned === undefined && ownershipReady && (!inTauri() || !ownership.primary[pk] || ownership.primary[pk] === myLabel);
-
-          if (i === 0) {
-            return (
-              <Workbench
-                key={key}
-                link={l}
-                root={r}
-                front={isFront}
-                showFiles={show.files}
-                showEditor={show.editor}
-                onShowEditor={() => setLayout((cur) => cur && { ...cur, show: { ...cur.show, editor: true } })}
-                showTerm={show.term}
-                showBrowsers={show.browsers}
-                pageOrder={t.pageOrder}
-                onPageOrder={(o) => setLayout((x) => x && setPageOrder(x, x.tabs.findIndex((y) => tabKey(y) === tabKey(t)), o))}
-                onShowBrowsers={() => setLayout((cur) => cur && { ...cur, show: { ...cur.show, editor: true, browsers: true } })}
-                sidebar={
-                  show.sessions ? (
-                    <ChannelSidebar
-                      mode="home"
-                      links={linkList}
-                      homeLink={l}
-                      onSelectServer={(srv) => open(srv.key, null)}
-                      onAddServer={() => setDialog("add")}
-                      onManageServers={() => setDialog("manage")}
-                      onPickSession={(srv, name) => void pickSession(srv, name)}
-                    />
-                  ) : null
-                }
-                welcome={welcome}
-                opener={opener}
-                onDrop={refFor(fileDrops, key, () => {})}
-                pages={refFor(pageOpeners, key, () => {})}
-                commands={refFor(wbCommands, key, {})}
-                onCommands={() => menuSoon(false)}
-                pane={refFor(actions, key, noActions)}
-                onShowFiles={() => setLayout((cur) => cur && { ...cur, show: { ...cur.show, files: true } })}
-                onNotice={setNotice}
-                terminal={
-                  <TerminalPane
-                    link={l}
-                    dir={r}
-                    panes={t}
-                    onPanes={(f) => updatePanes(tabKey(t), f)}
-                    owned={t.owned}
-                    onAddOwned={(names) =>
-                      setLayout((x) => {
-                        const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
-                        return x && idx >= 0 ? addOwned(x, idx, names, { scope: ownershipReady && !isPrimary }) : x;
-                      })
-                    }
-                    isPrimary={isPrimary}
-                    front={isFront}
-                    showList={show.sessions}
-                    onOpenPath={(p, line, col) => opener.current(p, line, col)}
-                    onNotice={setNotice}
-                    onMoveOut={(names, at) => moveOut(t, names, at)}
-                    claimedElsewhere={(n) => elsewhere.has(`${t.server}/${n}`)}
-                    hoverAt={hover && hoverHere(t) ? hover : null}
-                    onTake={(n) => takeSession(`${t.server}/${n}`)}
-                    onOpenPort={(p) => pageOpeners.get(key)?.current(p)}
-                    onOpenUrl={(u) => pageOpeners.get(key)?.current(u)}
-                    onModels={() => {
-                      setSettingsAt("models");
-                      setDialog("settings");
-                    }}
-                    onPick={(n) => void pickSession(l, n)}
-                    actions={refFor(actions, key, noActions)}
-                  />
-                }
-              />
-            );
-          }
 
           const wsConvs = convsByWorkspace[pk] ?? [];
           const wsLoadingConvs = !!loadingConvsByWorkspace[pk];
@@ -1403,7 +1473,13 @@ export function App() {
           );
         })}
         {/* Under every workbench: where the front tab is (its server, branch, sessions, jobs), then its server's limits and today's cost. */}
-        <StatusBar link={link} folder={root} focused={focusedSession} onOpen={() => setDialog("usage")} onJump={() => setLayout((l) => l && { ...l, active: 0 })} />
+        <StatusBar
+          link={link}
+          folder={front?.dir ?? null}
+          focused={focusedSession}
+          onOpen={() => setDialog("usage")}
+          onJump={() => setLayout((l) => l && backToChannel({ ...l, active: 0 }, 0))}
+        />
       </div>
 
       {dialog === "palette" && (

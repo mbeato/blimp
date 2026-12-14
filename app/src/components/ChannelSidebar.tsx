@@ -3,7 +3,6 @@ import { createPortal } from "react-dom";
 import type { Channel, Conversation } from "../lib/api";
 import { channelBadges, channelsForWorkspace, GENERAL_CHANNEL_ID } from "../lib/channels";
 import { errorText, type ServerLink } from "../lib/connection";
-import { baseName } from "../lib/files";
 import { home, workspaceDisplayName, type HomeWorkspaceSummary } from "../lib/home";
 import { byOrder, moved, startReorder } from "../lib/reorder";
 import { tildify } from "../lib/sessions";

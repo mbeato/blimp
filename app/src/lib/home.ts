@@ -349,10 +349,10 @@ export function buildHomeActivity(opts: {
     const act = opts.activityByServer[srv.key];
     for (const item of act?.items ?? []) {
       if (liveIds.has(item.sessionId)) continue;
-      const pinned = convPinned(item, srv.channels, item.workspace);
+      const pinned = convPinned(item, srv.channels ?? null, item.workspace);
       if (botThreadIds.has(item.sessionId) && !pinned) continue;
       if (!matchesWorkspace(srv.key, item.workspace)) continue;
-      const channelId = convChannelId(item, srv.channels, item.workspace);
+      const channelId = convChannelId(item, srv.channels ?? null, item.workspace);
       const label = workspaceChannelLabel(item.workspace, channelId, srv.channels, srv.home);
       const preview = item.note?.text || item.openingPrompt || "";
       out.push({
