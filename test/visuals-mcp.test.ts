@@ -153,3 +153,21 @@ test("blimpd visuals-mcp: a blimpd that never answers is given up on after 15 s"
     fake.stop(true);
   }
 }, 30_000);
+
+test("visuals-mcp exposes coordinator read tools only when coord context is provided", async () => {
+  const coord = {
+    workspace: "/w/repo",
+    channelId: "general",
+    overview: async () => "active: blimp-1",
+    readThread: async (s: string) => `thread ${s}`,
+  };
+  const listed: any = await handle({ jsonrpc: "2.0", id: 1, method: "tools/list" }, shown, coord);
+  expect(listed.result.tools.map((t: any) => t.name)).toEqual(["show", "overview", "read_thread", "list_schedules"]);
+  const ov: any = await handle({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "overview", arguments: {} } }, shown, coord);
+  expect(ov.result).toEqual({ content: [{ type: "text", text: "active: blimp-1" }] });
+  const rd: any = await handle({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_thread", arguments: { session: "blimp-1" } } }, shown, coord);
+  expect(rd.result).toEqual({ content: [{ type: "text", text: "thread blimp-1" }] });
+  // Without coordinator context, coordinator read tools are not exposed.
+  const normal: any = await handle({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "overview", arguments: {} } }, shown);
+  expect(normal.error.code).toBe(-32602);
+});

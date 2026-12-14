@@ -32,7 +32,15 @@ import {
 } from "./siblings";
 import { packPingsContext, pendingPingsFor, pingsFile, pingsOn, readPings } from "./pings";
 import { appendSiblingsLog, siblingsLogFile } from "./siblings-log";
-import { CHANNEL_SNAPSHOT_STALE_MS, channelSnapshotsFile, readChannelSnapshots } from "./coordinator";
+import {
+  CHANNEL_SNAPSHOT_STALE_MS,
+  VOICE_ANCHOR_EVERY_TURNS,
+  channelSnapshotsFile,
+  coordinatorVoiceAnchorFile,
+  parseCoordinatorName,
+  readChannelSnapshots,
+  readCoordinatorVoiceAnchor,
+} from "./coordinator";
 
 const EVENTS = ["Notification", "Stop", "UserPromptSubmit", "PostToolUse", "PermissionRequest", "PreToolUse", "Elicitation", "StopFailure"];
 
@@ -166,6 +174,7 @@ export function writeHookStatus(
   pFile = pingsFile(dirname(statusDir)),
   logFile = siblingsLogFile(dirname(statusDir)),
   snapshotsFile = channelSnapshotsFile(dirname(statusDir)),
+  voiceAnchorFile = coordinatorVoiceAnchorFile(dirname(statusDir)),
 ): string | undefined {
   let ev: any;
   try {
@@ -259,6 +268,16 @@ export function writeHookStatus(
     : [];
   let channelSnapshotHash: string | undefined =
     sameConv && typeof prev.channelSnapshotHash === "string" ? prev.channelSnapshotHash : undefined;
+  let voiceAnchorTurns: number | undefined =
+    sameConv && typeof prev.voiceAnchorTurns === "number" && Number.isInteger(prev.voiceAnchorTurns) && prev.voiceAnchorTurns >= 0
+      ? prev.voiceAnchorTurns
+      : undefined;
+  let voiceAnchorToolDirty: boolean = sameConv && prev.voiceAnchorToolDirty === true;
+
+  const isCoordinatorMain = !agent && !!parseCoordinatorName(session);
+  if (isCoordinatorMain && ev.hook_event_name === "PostToolUse") {
+    voiceAnchorToolDirty = true;
+  }
 
   const editedPaths =
     ev.hook_event_name === "PostToolUse" && isEditTool(ev.tool_name)
@@ -398,6 +417,21 @@ export function writeHookStatus(
           parts.push(snap.text);
         }
       } catch {}
+      if (isCoordinatorMain) {
+        if (voiceAnchorToolDirty || (voiceAnchorTurns !== undefined && voiceAnchorTurns >= VOICE_ANCHOR_EVERY_TURNS)) {
+          try {
+            const anchor = readCoordinatorVoiceAnchor(voiceAnchorFile);
+            if (anchor) parts.push(anchor);
+          } catch {}
+          voiceAnchorTurns = 1;
+          voiceAnchorToolDirty = false;
+        } else if (voiceAnchorTurns === undefined) {
+          // Turn 1 of a conversation already loaded blimp.md; wait for tool use or periodic refresh.
+          voiceAnchorTurns = 1;
+        } else {
+          voiceAnchorTurns += 1;
+        }
+      }
       if (parts.length) {
         output = JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: parts.join("\n\n") } });
       }
@@ -422,6 +456,8 @@ export function writeHookStatus(
       ...(warnedOverlaps.length && { warnedOverlaps }),
       ...(deliveredPings.length && { deliveredPings }),
       ...(channelSnapshotHash && { channelSnapshotHash }),
+      ...(voiceAnchorTurns !== undefined && { voiceAnchorTurns }),
+      ...(voiceAnchorToolDirty && { voiceAnchorToolDirty: true }),
       ...failure,
     }),
   );

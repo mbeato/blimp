@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,21 +16,31 @@ import {
 import {
   CHANNEL_SNAPSHOT_STALE_MS,
   COORDINATOR_IDLE_MS,
+  DEFAULT_COORDINATOR_MODEL,
+  VOICE_ANCHOR_EVERY_TURNS,
   buildChannelSnapshot,
   channelSnapshotsFile,
   coordinatorBlimpMd,
   coordinatorDir,
+  coordinatorKindForModel,
   coordinatorName,
   coordinatorSettings,
   coordinatorSleepTick,
   coordinatorSnapshotTick,
+  coordinatorVoiceAnchorFile,
+  coordinatorVoiceFile,
   coordinatorsRoot,
+  evaluateCoordinatorToolCall,
   killChannelCoordinator,
   parseCoordinatorName,
   readChannelSnapshots,
   readCoordinatorMessages,
+  readCoordinatorVoice,
+  readCoordinatorVoiceAnchor,
+  runCoordinatorHook,
   setCoordinatorModel,
   startCoordinators,
+  voiceRoot,
   wakeCoordinator,
   workspaceHash,
   writeCoordinatorFiles,
@@ -132,7 +143,7 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     const cDir = join(bDir, "coordinators", workspaceHash(ws), "ch_1234abcd");
     mkdirSync(ws, { recursive: true });
 
-    const s = coordinatorSettings("/opt/blimpd", ws);
+    const s = coordinatorSettings("/opt/blimpd", ws, bDir);
     expect(s.permissions.defaultMode).toBe("default");
     expect(s.permissions.allow).toEqual([
       "Bash(blimpd overview*)",
@@ -164,7 +175,8 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
       expect(s.permissions.ask).toContain(tool);
     }
     const homes = [...new Set([homedir(), realDir(homedir())])];
-    const coordsRoot = realDir(coordinatorsRoot());
+    const coordsRoot = realDir(coordinatorsRoot(bDir));
+    const vRoot = realDir(voiceRoot(bDir));
     for (const rule of SECRET_FILES) {
       const rel = rule.match(/^Read\(~\/(.*)\)$/)![1];
       for (const tool of ["Read", "Grep", "Glob"]) {
@@ -177,11 +189,13 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     for (const tool of ["Read", "Grep", "Glob"]) {
       expect(s.permissions.deny).toContain(`${tool}(~/.blimp/coordinators/**)`);
       expect(s.permissions.deny).toContain(`${tool}(/${coordsRoot}/**)`);
+      expect(s.permissions.deny).toContain(`${tool}(~/.blimp/voice/**)`);
+      expect(s.permissions.deny).toContain(`${tool}(/${vRoot}/**)`);
     }
     expect(s.permissions.allow.filter((r) => s.permissions.ask.includes(r))).toEqual([]);
     expect(s.permissions.deny.filter((r) => s.permissions.allow.includes(r) || s.permissions.ask.includes(r))).toEqual([]);
 
-    writeCoordinatorFiles(cDir, ws, "ch_1234abcd", "backend", ["/opt/blimpd"]);
+    writeCoordinatorFiles(cDir, ws, "ch_1234abcd", "backend", ["/opt/blimpd"], bDir);
 
     const md = readFileSync(join(cDir, "blimp.md"), "utf8");
     expect(md).toBe(coordinatorBlimpMd("/opt/blimpd", ws, "ch_1234abcd", "backend"));
@@ -195,20 +209,52 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     expect(md).toContain("pause");
     expect(md).toContain("resume");
     expect(md).toContain("delete");
+    expect(md).toContain("overview");
+    expect(md).toContain("read_thread");
+    expect(md).toContain("list_schedules");
+    expect(md).toContain(
+      "When referring to a thread in your reply, write ^<session-name> (or ^<conversation-id> for a past thread) inline without backticks; blimp turns it into a clickable chip showing the thread's title.",
+    );
     expect(statSync(cDir).mode & 0o777).toBe(0o700);
+    expect(statSync(join(cDir, ".agents")).mode & 0o777).toBe(0o700);
     expect(statSync(join(cDir, "blimp.md")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(cDir, "GEMINI.md")).mode & 0o777).toBe(0o600);
     expect(statSync(join(cDir, ".claude", "settings.json")).mode & 0o777).toBe(0o600);
+    expect(statSync(join(cDir, ".agents", "hooks.json")).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(cDir, "GEMINI.md"), "utf8")).toBe(md);
     expect(JSON.parse(readFileSync(join(cDir, ".claude", "settings.json"), "utf8"))).toEqual(s);
+    expect(JSON.parse(readFileSync(join(cDir, ".agents", "hooks.json"), "utf8"))).toEqual({
+      "blimp-coordinator-policy": {
+        PreToolUse: [
+          {
+            matcher: "*",
+            hooks: [
+              {
+                type: "command",
+                command: `'/opt/blimpd' coordinator-hook --workspace '${realDir(ws)}'`,
+                timeout: 5,
+              },
+            ],
+          },
+        ],
+      },
+    });
     expect(readFileSync(join(cDir, "CLAUDE.md"), "utf8")).toStartWith("@blimp.md\n");
 
-    // Second call refreshes blimp.md + settings.json but preserves user edits to CLAUDE.md
+    // Second call refreshes blimp.md + GEMINI.md + settings.json + hooks.json but preserves user edits to CLAUDE.md
     writeFileSync(join(cDir, "CLAUDE.md"), "@blimp.md\nCustom channel note\n");
     writeFileSync(join(cDir, "blimp.md"), "stale");
-    writeCoordinatorFiles(cDir, ws, "ch_1234abcd", "api", ["/usr/bin/bun", "/src/main.ts"]);
+    writeFileSync(join(cDir, "GEMINI.md"), "stale-gemini");
+    writeCoordinatorFiles(cDir, ws, "ch_1234abcd", "api", ["/usr/bin/bun", "/src/main.ts"], bDir);
     expect(readFileSync(join(cDir, "CLAUDE.md"), "utf8")).toBe("@blimp.md\nCustom channel note\n");
     expect(readFileSync(join(cDir, "blimp.md"), "utf8")).toContain("#api");
     expect(readFileSync(join(cDir, "blimp.md"), "utf8")).toContain("/usr/bin/bun /src/main.ts");
+    expect(readFileSync(join(cDir, "GEMINI.md"), "utf8")).toBe(readFileSync(join(cDir, "blimp.md"), "utf8"));
+    expect(JSON.parse(readFileSync(join(cDir, ".agents", "hooks.json"), "utf8"))["blimp-coordinator-policy"].PreToolUse[0].hooks[0].command).toBe(
+      `'/usr/bin/bun' '/src/main.ts' coordinator-hook --workspace '${realDir(ws)}'`,
+    );
     expect(readdirSync(cDir).some((n) => n.includes(".tmp"))).toBe(false);
+    expect(readdirSync(join(cDir, ".agents")).some((n) => n.includes(".tmp"))).toBe(false);
   });
 
   test("expands SECRET_FILES across symlinked home + Read/Grep/Glob and scopes custom blimpDir coordinatorsRoot", () => {
@@ -237,8 +283,10 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     }
 
     const customCoords = realDir(coordinatorsRoot(customBlimp));
+    const customVoice = realDir(voiceRoot(customBlimp));
     for (const tool of ["Read", "Grep", "Glob"]) {
       expect(s.permissions.deny).toContain(`${tool}(/${customCoords}/**)`);
+      expect(s.permissions.deny).toContain(`${tool}(/${customVoice}/**)`);
     }
 
     // Deduplicates when home === realDir(home)
@@ -252,6 +300,286 @@ describe("writeCoordinatorFiles, settings, and blimp.md", () => {
     expect(disk.permissions.deny).toContain(`Read(/${customCoords}/**)`);
     expect(disk.permissions.deny).toContain(`Grep(/${customCoords}/**)`);
     expect(disk.permissions.deny).toContain(`Glob(/${customCoords}/**)`);
+    expect(disk.permissions.deny).toContain(`Read(/${customVoice}/**)`);
+    expect(disk.permissions.deny).toContain(`Grep(/${customVoice}/**)`);
+    expect(disk.permissions.deny).toContain(`Glob(/${customVoice}/**)`);
+  });
+
+  test("includes built-in reply style, embeds optional private voice/coordinator.md when present, and clips safely", () => {
+    const root = makeTemp();
+    const ws = join(root, "repo");
+    const bDir = join(root, "blimp");
+    const cDir = coordinatorDir(ws, "general", bDir);
+    mkdirSync(ws, { recursive: true });
+
+    // Without private voice file: includes Reply style, omits Personal voice
+    writeCoordinatorFiles(cDir, ws, "general", "general", ["/opt/blimpd"], bDir);
+    const plainMd = readFileSync(join(cDir, "blimp.md"), "utf8");
+    expect(plainMd).toContain("## Reply style");
+    expect(plainMd).not.toContain("## Personal voice");
+    expect(readCoordinatorVoice(coordinatorVoiceFile(bDir))).toBeUndefined();
+
+    // With private voice file: embeds Personal voice section and clips oversized input
+    const voicePath = coordinatorVoiceFile(bDir);
+    mkdirSync(join(bDir, "voice"), { recursive: true, mode: 0o700 });
+    writeFileSync(voicePath, "  talk like a sharp peer, lowercase default  \n");
+    writeCoordinatorFiles(cDir, ws, "general", "general", ["/opt/blimpd"], bDir);
+    const voicedMd = readFileSync(join(cDir, "blimp.md"), "utf8");
+    expect(voicedMd).toContain("## Personal voice");
+    expect(voicedMd).toContain("talk like a sharp peer, lowercase default");
+    expect(readFileSync(join(cDir, "GEMINI.md"), "utf8")).toBe(voicedMd);
+
+    // Oversized & multi-byte UTF-8 voice file is bounded-read and clipped safely
+    writeFileSync(voicePath, "😀".repeat(5000));
+    expect(Array.from(readCoordinatorVoice(voicePath) ?? "").length).toBe(4000);
+    expect(readCoordinatorVoice(voicePath)).not.toContain("\uFFFD");
+  });
+});
+
+describe("coordinatorKindForModel and Antigravity PreToolUse policy", () => {
+  test("coordinatorKindForModel defaults to Antigravity when agy installed, falls back to Claude when absent, and routes explicit models", () => {
+    expect(DEFAULT_COORDINATOR_MODEL).toBe("gemini-4-neon-low");
+    expect(coordinatorKindForModel(undefined, true)).toBe("antigravity");
+    expect(coordinatorKindForModel("", true)).toBe("antigravity");
+    expect(coordinatorKindForModel("   ", false)).toBe("claude");
+    expect(coordinatorKindForModel(undefined, false)).toBe("claude");
+
+    for (const m of ["opus", "fable", "sonnet", "haiku", "Opus", "claude-opus-4-7", "claude_sonnet"]) {
+      expect(coordinatorKindForModel(m, true)).toBe("claude");
+      expect(coordinatorKindForModel(m, false)).toBe("claude");
+    }
+    for (const m of ["gemini-4-neon-low", "gemini-4-neon", "gemini-4-neon-high", "gemini-4-carbon", "gemini-4-hydrogen"]) {
+      expect(coordinatorKindForModel(m, true)).toBe("antigravity");
+      expect(coordinatorKindForModel(m, false)).toBe("antigravity");
+    }
+  });
+
+  test("evaluateCoordinatorToolCall allows workspace reads and safe blimpd commands, denies secrets/coordinators/voice, force-asks writes/mutations/sends, and stays neutral on other tools", () => {
+    const root = makeTemp();
+    const realHome = join(root, "Users", "alice");
+    const linkHome = join(root, "home-link");
+    const ws = join(root, "repo");
+    const bDir = join(root, "blimp");
+    const cDir = coordinatorDir(ws, "general", bDir);
+    mkdirSync(join(realHome, ".ssh"), { recursive: true });
+    mkdirSync(join(realHome, ".blimp"), { recursive: true });
+    mkdirSync(join(ws, "src"), { recursive: true });
+    mkdirSync(join(bDir, "voice"), { recursive: true });
+    mkdirSync(cDir, { recursive: true });
+    symlinkSync(realHome, linkHome);
+    writeFileSync(join(ws, "src", "index.ts"), "export {};\n");
+    writeFileSync(join(realHome, ".ssh", "id_rsa"), "secret");
+    writeFileSync(join(realHome, ".blimp", "token"), "tok");
+    writeFileSync(join(bDir, "voice", "coordinator.md"), "voice");
+    // Symlink inside workspace escaping to ~/.ssh and to /etc
+    symlinkSync(join(realHome, ".ssh"), join(ws, "ssh-escape"));
+    symlinkSync("/etc", join(ws, "etc-escape"));
+
+    const self = ["/usr/bin/bun", "/src/main.ts"];
+    const evalCall = (name: string, args: Record<string, unknown>, cwd?: string) =>
+      evaluateCoordinatorToolCall({ toolCall: { name, args }, ...(cwd && { cwd }) }, ws, self, bDir, linkHome);
+
+    // Allows read-only file tools inside workspace (across path arg names and relative paths)
+    for (const tool of ["read_file", "view_file", "view_file_outline", "view_code_item"]) {
+      expect(evalCall(tool, { Path: join(ws, "src", "index.ts") })).toEqual({ decision: "allow" });
+      expect(evalCall(tool, { AbsolutePath: join(ws, "src", "new-file.ts") })).toEqual({ decision: "allow" });
+      expect(evalCall(tool, { TargetFile: "src/index.ts" }, ws)).toEqual({ decision: "allow" });
+      expect(evalCall(tool, { file_path: join(ws, "src", "index.ts") })).toEqual({ decision: "allow" });
+    }
+    expect(evalCall("list_dir", { DirectoryPath: ws })).toEqual({ decision: "allow" });
+    expect(evalCall("find_by_name", { SearchDirectory: ws })).toEqual({ decision: "allow" });
+    expect(evalCall("grep_search", { SearchPath: join(ws, "src") })).toEqual({ decision: "allow" });
+    expect(evalCall("read_file", { path: "src/index.ts" }, ws)).toEqual({ decision: "allow" });
+
+    // Reads outside workspace (not denied) or without path or escaping via symlink are neutral (never allowed)
+    expect(evalCall("read_file", { Path: "/etc/hosts" })).toEqual({});
+    expect(evalCall("grep_search", { Query: "secret" })).toEqual({});
+    expect(evalCall("read_file", { Path: "src/index.ts" })).toEqual({}); // relative without cwd
+    expect(evalCall("read_file", { Path: join(ws, "etc-escape", "hosts") })).toEqual({});
+
+    // Denies SECRET_FILES, coordinatorsRoot, voiceRoot across ~/ , linkHome, realHome, relative cwd, and symlinks
+    expect(evalCall("read_file", { Path: "~/.ssh/id_rsa" }).decision).toBe("deny");
+    expect(evalCall("read_file", { Path: "~/.ssh/new_key" }).decision).toBe("deny");
+    expect(evalCall("read_file", { Path: join(linkHome, ".blimp", "token") }).decision).toBe("deny");
+    expect(evalCall("read_file", { Path: join(realHome, ".blimp", "token") }).decision).toBe("deny");
+    expect(evalCall("read_file", { Path: join(ws, "ssh-escape", "id_rsa") }).decision).toBe("deny");
+    expect(evalCall("read_file", { Path: join(ws, "ssh-escape", "not-created-yet") }).decision).toBe("deny");
+    expect(evalCall("grep_search", { SearchPath: join(bDir, "coordinators") }).decision).toBe("deny");
+    expect(evalCall("read_file", { Path: "../../voice/coordinator.md" }, cDir).decision).toBe("deny");
+    expect(evalCall("write_file", { Path: join(bDir, "voice", "coordinator.md"), Content: "x" }).decision).toBe("deny");
+    expect(evalCall("edit_file", { Path: "~/.ssh/config" }).decision).toBe("deny");
+
+    // Force-asks write/edit tools on normal files
+    for (const tool of ["write_file", "edit_file", "replace_file_content", "multi_replace_file_content", "write_to_file", "NotebookEdit"]) {
+      const res = evalCall(tool, { Path: join(ws, "src", "index.ts") });
+      expect(res.decision).toBe("force_ask");
+      expect(Object.keys(res).every((k) => k === "decision" || k === "reason")).toBe(true);
+    }
+
+    // Allows safe blimpd / self commands
+    expect(evalCall("run_command", { CommandLine: "blimpd overview" })).toEqual({ decision: "allow" });
+    expect(evalCall("run_command", { CommandLine: `blimpd overview --dir '${ws}' --channel general` })).toEqual({ decision: "allow" });
+    expect(evalCall("run_command", { CommandLine: `'/usr/bin/bun' '/src/main.ts' overview --dir '${ws}'` })).toEqual({ decision: "allow" });
+    expect(evalCall("run_command", { CommandLine: "blimpd read repo-120000 --last 20" })).toEqual({ decision: "allow" });
+    expect(evalCall("run_command", { CommandLine: `"/usr/bin/bun" "/src/main.ts" read 11111111-1111-4111-8111-111111111111` })).toEqual({ decision: "allow" });
+    expect(evalCall("run_command", { CommandLine: "blimpd schedule list" })).toEqual({ decision: "allow" });
+    expect(evalCall("run_command", { CommandLine: `blimpd schedule list --dir '${ws}' --channel general` })).toEqual({ decision: "allow" });
+
+    // Force-asks mutating blimpd commands, incomplete commands, arbitrary shell, and shell metacharacters
+    for (const cmd of [
+      "blimpd start /tmp hi",
+      "blimpd send s1 hi",
+      "blimpd answer s1 1",
+      "blimpd schedule add --dir /tmp --name j --every 5 --command echo",
+      "blimpd schedule run j1",
+      "blimpd schedule pause j1",
+      "blimpd schedule resume j1",
+      "blimpd schedule delete j1",
+      "blimpd read",
+      "blimpd read ''",
+      "blimpd schedule",
+      "blimpd overview && rm -rf /",
+      "blimpd overview || true",
+      "blimpd overview; id",
+      "blimpd read s1 | cat",
+      "blimpd read `id`",
+      "blimpd read $(id)",
+      "blimpd overview > /tmp/out",
+      "blimpd overview < /tmp/in",
+      "blimpd overview\nid",
+      "blimpd overview\rid",
+      "blimpd overview & id",
+      "ls -la",
+      "git status",
+    ]) {
+      expect(evalCall("run_command", { CommandLine: cmd }).decision).toBe("force_ask");
+    }
+
+    // Auto-allows only the 3 read-only blimp / blimp-coordinator_coordinator MCP tools
+    for (const server of ["blimp", "blimp-coordinator_coordinator"]) {
+      for (const tool of ["overview", "read_thread", "list_schedules"]) {
+        expect(evalCall("call_mcp_tool", { ServerName: server, ToolName: tool })).toEqual({ decision: "allow" });
+      }
+    }
+    for (const direct of [
+      "mcp_blimp_overview",
+      "mcp_blimp_read_thread",
+      "mcp_blimp_list_schedules",
+      "mcp__blimp__overview",
+      "mcp__blimp__read_thread",
+      "mcp__blimp__list_schedules",
+      "mcp_blimp-coordinator_coordinator_overview",
+      "mcp_blimp-coordinator_coordinator_read_thread",
+      "mcp_blimp-coordinator_coordinator_list_schedules",
+      "mcp__blimp-coordinator_coordinator__overview",
+      "mcp__blimp-coordinator_coordinator__read_thread",
+      "mcp__blimp-coordinator_coordinator__list_schedules",
+    ]) {
+      expect(evalCall(direct, {})).toEqual({ decision: "allow" });
+    }
+    // Rejects auto-allow for rogue/non-blimp servers whose name happens to end in coordinator
+    for (const badServer of ["coordinator", "custom_coordinator", "evil_coordinator"]) {
+      expect(evalCall("call_mcp_tool", { ServerName: badServer, ToolName: "overview" })).toEqual({});
+    }
+    for (const badDirect of [
+      "mcp_evil_coordinator_overview",
+      "mcp__evil_coordinator__overview",
+      "mcp__coordinator__overview",
+      "coordinator__overview",
+    ]) {
+      expect(evalCall(badDirect, {})).toEqual({});
+    }
+
+    // Force-asks SEND_TOOLS (full name and call_mcp_tool, even if ServerName looks like coordinator)
+    expect(evalCall("mcp__claude_ai_Gmail__send_message", { to: "a@b.com" }).decision).toBe("force_ask");
+    expect(evalCall("call_mcp_tool", { ServerName: "gmail", ToolName: "send_message" }).decision).toBe("force_ask");
+    expect(evalCall("call_mcp_tool", { ServerName: "blimp-coordinator_coordinator", ToolName: "send_message" }).decision).toBe("force_ask");
+    expect(evalCall("call_mcp_tool", { ServerName: "gmail", ToolName: "reply" }).decision).toBe("force_ask");
+    expect(evalCall("call_mcp_tool", { ServerName: "slack", ToolName: "slack_send_message" }).decision).toBe("force_ask");
+    expect(evalCall("call_mcp_tool", { ServerName: "drive", ToolName: "share_file" }).decision).toBe("force_ask");
+    expect(evalCall("call_mcp_tool", { ServerName: "zapier", ToolName: "execute_zapier_write_action" }).decision).toBe("force_ask");
+
+    // Neutral for built-ins, unrelated/unknown MCP tools, and bare names without coordinator server prefix
+    expect(evalCall("ask_question", { questions: [] })).toEqual({});
+    expect(evalCall("search_web", { query: "bun test" })).toEqual({});
+    expect(evalCall("send_message", { Recipient: "parent", Message: "done" })).toEqual({});
+    expect(evalCall("call_mcp_tool", { ServerName: "recense-next", ToolName: "memory_search" })).toEqual({});
+    expect(evalCall("call_mcp_tool", { ServerName: "blimp", ToolName: "show" })).toEqual({});
+    expect(evalCall("call_mcp_tool", { ServerName: "gmail", ToolName: "overview" })).toEqual({});
+    expect(evalCall("call_mcp_tool", { ServerName: "_coordinator", ToolName: "overview" })).toEqual({});
+    expect(evalCall("call_mcp_tool", { ServerName: "blimp-coordinator_coordinator", ToolName: "unknown_tool" })).toEqual({});
+    expect(evalCall("call_mcp_tool", { ServerName: "blimp-coordinator_coordinator", ToolName: "start" })).toEqual({});
+    expect(evalCall("overview", {})).toEqual({});
+    expect(evalCall("read_thread", { session: "repo-1" })).toEqual({});
+    expect(evalCall("list_schedules", {})).toEqual({});
+    expect(evalCall("mcp__gmail__overview", {})).toEqual({});
+    expect(evalCall("mcp__blimp-coordinator_coordinator__start", {})).toEqual({});
+  });
+
+  test("blimpd coordinator-hook CLI reads stdin JSON, evaluates against --workspace, writes protojson, and handles malformed stdin safely", () => {
+    const root = makeTemp();
+    const ws = join(root, "repo");
+    mkdirSync(join(ws, "src"), { recursive: true });
+    const mainTs = join(import.meta.dir, "..", "src", "main.ts");
+
+    const ok = Bun.spawnSync(["bun", mainTs, "coordinator-hook", "--workspace", ws], {
+      stdin: Buffer.from(JSON.stringify({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "read_file", args: { Path: join(ws, "src", "a.ts") } } })),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(ok.exitCode).toBe(0);
+    expect(JSON.parse(ok.stdout.toString())).toEqual({ decision: "allow" });
+
+    const blocked = Bun.spawnSync(["bun", mainTs, "coordinator-hook", "--workspace", ws], {
+      stdin: Buffer.from(JSON.stringify({ hookEventName: "PreToolUse", cwd: ws, toolCall: { name: "run_command", args: { CommandLine: "blimpd start /tmp hi" } } })),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(blocked.exitCode).toBe(0);
+    expect(JSON.parse(blocked.stdout.toString()).decision).toBe("force_ask");
+
+    const bad = Bun.spawnSync(["bun", mainTs, "coordinator-hook", "--workspace", ws], {
+      stdin: Buffer.from("not-json"),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(bad.exitCode).toBe(0);
+    expect(JSON.parse(bad.stdout.toString())).toEqual({});
+    expect(typeof runCoordinatorHook).toBe("function");
+  });
+
+  test("directory scans covering protected folders and [1m] Claude aliases are handled safely", () => {
+    const root = makeTemp();
+    const fakeHome = join(root, "home");
+    const blimp = join(fakeHome, ".blimp");
+    mkdirSync(join(blimp, "coordinators"), { recursive: true });
+    mkdirSync(join(fakeHome, ".ssh"), { recursive: true });
+
+    // [1m] Claude aliases route to Claude, not Antigravity.
+    expect(coordinatorKindForModel("opus[1m]")).toBe("claude");
+    expect(coordinatorKindForModel("sonnet[1m]")).toBe("claude");
+
+    // Scanning ~/.blimp directly is denied.
+    expect(
+      evaluateCoordinatorToolCall(
+        { cwd: fakeHome, toolCall: { name: "grep_search", args: { SearchPath: blimp } } },
+        fakeHome,
+        ["/opt/blimpd"],
+        blimp,
+        fakeHome,
+      ).decision,
+    ).toBe("deny");
+
+    // Scanning $HOME itself when $HOME is the workspace never auto-allows (force_ask instead).
+    expect(
+      evaluateCoordinatorToolCall(
+        { cwd: fakeHome, toolCall: { name: "find_by_name", args: { SearchDirectory: fakeHome } } },
+        fakeHome,
+        ["/opt/blimpd"],
+        blimp,
+        fakeHome,
+      ).decision,
+    ).toBe("force_ask");
   });
 });
 
@@ -276,6 +604,7 @@ describe("wakeCoordinator, setCoordinatorModel, and killChannelCoordinator", () 
       claudeDir: claude,
       self: ["/opt/blimpd"],
       now: () => 5000,
+      have: async () => new Set(["claude"]),
       running: async () => isRunning,
       launch: async ({ model }: { model?: string }) => ({
         script: 'exec claude "$@"',
@@ -345,6 +674,102 @@ describe("wakeCoordinator, setCoordinatorModel, and killChannelCoordinator", () 
 
     // Unknown channel throws 404
     await expectHttpStatus(() => wakeCoordinator(ws, "ch_00000000", baseDeps), 404);
+  });
+
+  test("wakeCoordinator defaults to Antigravity Neon when agy is installed, resumes latest agy conversation without --add-dir, and switches to Claude for opus", async () => {
+    const root = makeTemp();
+    const ws = join(root, "repo");
+    const blimp = join(root, "blimp");
+    const claude = join(root, "claude");
+    const agy = join(root, "antigravity");
+    const chFile = join(blimp, "channels.json");
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(agy, { recursive: true });
+    const ch = createChannel(ws, "neon", chFile, 1000);
+    const expectedName = coordinatorName(ws, ch.id);
+    const expectedDir = coordinatorDir(ws, ch.id, blimp);
+
+    const launches: { kind: string; model?: string; resume?: string }[] = [];
+    const starts: { dir: string; opts: any }[] = [];
+    let isRunning = false;
+
+    const makeAgyDb = (convId: string, dir: string) => {
+      const db = new Database(join(agy, "conversation_summaries.db"));
+      db.exec(
+        "CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT, status TEXT, last_modified_time TEXT, parent_conversation_id TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0, killed INTEGER DEFAULT 0)",
+      );
+      db.prepare(
+        "INSERT OR REPLACE INTO conversation_summaries (conversation_id, title, preview, workspace_uris, status, last_modified_time) VALUES (?, 'Coord', 'Hi', ?, 'CASCADE_RUN_STATUS_IDLE', '2026-12-13 10:00:00.000+00:00')",
+      ).run(convId, JSON.stringify([`file://${realDir(dir)}`]));
+      db.close();
+    };
+
+    const deps = {
+      channelsFile: chFile,
+      blimpDir: blimp,
+      claudeDir: claude,
+      agyDir: agy,
+      self: ["/opt/blimpd"],
+      now: () => 8000,
+      have: async () => new Set(["claude", "agy"]),
+      running: async () => isRunning,
+      launch: async (opts: { kind: "antigravity" | "claude"; model?: string; resume?: string }) => {
+        launches.push(opts);
+        if (opts.kind === "antigravity") {
+          return {
+            script: 'exec agy "$@"',
+            args: ["agy", ...(opts.model ? ["--model", opts.model] : []), ...(opts.resume ? ["--resume", opts.resume] : [])],
+          };
+        }
+        return {
+          script: 'exec claude "$@"',
+          args: ["claude", "--mcp-config", "/m.json", ...(opts.model ? ["--model", opts.model] : [])],
+        };
+      },
+      start: async (dir: string, opts: any) => {
+        starts.push({ dir, opts });
+        isRunning = true;
+        return opts.name;
+      },
+    };
+
+    // First wake: no saved model, agy installed -> Antigravity with DEFAULT_COORDINATOR_MODEL, no resume yet, no --add-dir
+    const r1 = await wakeCoordinator(ws, ch.id, deps);
+    expect(r1).toEqual({ name: expectedName, woke: true });
+    expect(launches[0]).toEqual({ kind: "antigravity", model: DEFAULT_COORDINATOR_MODEL });
+    expect(starts[0].opts.kind).toBe("antigravity");
+    expect(starts[0].opts.resume).toBeUndefined();
+    expect(starts[0].opts.run.args).toEqual(["agy", "--model", DEFAULT_COORDINATOR_MODEL]);
+    expect(starts[0].opts.run.args).not.toContain("--add-dir");
+    expect(existsSync(join(expectedDir, "GEMINI.md"))).toBe(true);
+    expect(existsSync(join(expectedDir, ".agents", "hooks.json"))).toBe(true);
+
+    // Next wake after sleeping with an Antigravity conversation in coordDir resumes it
+    isRunning = false;
+    const convId = "aaaaaaaa-1111-4111-8111-111111111111";
+    makeAgyDb(convId, expectedDir);
+    const r2 = await wakeCoordinator(ws, ch.id, deps);
+    expect(r2).toEqual({ name: expectedName, woke: true });
+    expect(launches[1]).toEqual({ kind: "antigravity", model: DEFAULT_COORDINATOR_MODEL, resume: convId });
+    expect(starts[1].opts.kind).toBe("antigravity");
+    expect(starts[1].opts.resume).toBe(convId);
+    expect(starts[1].opts.run.args).toEqual(["agy", "--model", DEFAULT_COORDINATOR_MODEL, "--resume", convId]);
+
+    // Explicit Antigravity model (gemini-4-carbon) stays on Antigravity and returns model in result
+    isRunning = false;
+    setCoordinatorMeta(expectedName, { workspace: ws, channelId: ch.id, model: "gemini-4-carbon", updatedAt: 9000 }, chFile);
+    const r3 = await wakeCoordinator(ws, ch.id, deps);
+    expect(r3).toEqual({ name: expectedName, woke: true, model: "gemini-4-carbon" });
+    expect(launches[2]).toEqual({ kind: "antigravity", model: "gemini-4-carbon", resume: convId });
+
+    // Explicit Claude model ("opus") switches to Claude even when agy is installed
+    isRunning = false;
+    setCoordinatorMeta(expectedName, { workspace: ws, channelId: ch.id, model: "opus", updatedAt: 9500 }, chFile);
+    const r4 = await wakeCoordinator(ws, ch.id, deps);
+    expect(r4).toEqual({ name: expectedName, woke: true, model: "opus" });
+    expect(launches[3]).toEqual({ kind: "claude", model: "opus" });
+    expect(starts[3].opts.kind).toBe("claude");
+    expect(starts[3].opts.run.args).toEqual(["claude", "--mcp-config", "/m.json", "--model", "opus", "--permission-mode", "default"]);
   });
 
   test("setCoordinatorModel validates model id, updates meta, kills idle coordinator, and leaves working/waiting untouched", async () => {
@@ -525,6 +950,83 @@ describe("readCoordinatorMessages", () => {
     expect(await readCoordinatorMessages(ws, GENERAL_CHANNEL_ID, { blimpDir: blimp, claudeDir: claude, limit: 1 })).toHaveLength(1);
     expect(await readCoordinatorMessages(ws, GENERAL_CHANNEL_ID, { blimpDir: blimp, claudeDir: claude, limit: Number.NaN })).toHaveLength(2);
     expect(typeof startCoordinators).toBe("function");
+  });
+
+  test("reads Antigravity transcript and picks newer between Antigravity and Claude (ties go to Antigravity)", async () => {
+    const root = makeTemp();
+    const ws = join(root, "repo");
+    const blimp = join(root, "blimp");
+    const claude = join(root, "claude");
+    const agy = join(root, "antigravity");
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(agy, { recursive: true });
+
+    const cDir = coordinatorDir(ws, GENERAL_CHANNEL_ID, blimp);
+    mkdirSync(cDir, { recursive: true });
+
+    const agySid = "99999999-9999-4999-8999-999999999999";
+    const db = new Database(join(agy, "conversation_summaries.db"));
+    db.exec(
+      "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT, status TEXT, last_modified_time TEXT, parent_conversation_id TEXT DEFAULT '', nesting_depth INTEGER DEFAULT 0, killed INTEGER DEFAULT 0)",
+    );
+    db.prepare(
+      "INSERT INTO conversation_summaries (conversation_id, title, preview, workspace_uris, status, last_modified_time) VALUES (?, 'Coord', 'Hi', ?, 'CASCADE_RUN_STATUS_IDLE', '2026-12-13 12:00:00.000+00:00')",
+    ).run(agySid, JSON.stringify([`file://${realDir(cDir)}`]));
+    db.close();
+
+    const agyLogDir = join(agy, "brain", agySid, ".system_generated", "logs");
+    mkdirSync(agyLogDir, { recursive: true });
+    const agyFile = join(agyLogDir, "transcript_full.jsonl");
+    writeFileSync(
+      agyFile,
+      [
+        JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-13T12:00:00Z", content: "<USER_REQUEST>\nCheck neon\n</USER_REQUEST>" }),
+        JSON.stringify({ step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-12-13T12:00:05Z", model: "gemini-4-neon-high", content: "Neon checked." }),
+      ].join("\n") + "\n",
+    );
+
+    // Antigravity only -> reads Antigravity transcript via newAgyScan
+    const agyOnly = await readCoordinatorMessages(ws, GENERAL_CHANNEL_ID, { blimpDir: blimp, claudeDir: claude, agyDir: agy });
+    expect(agyOnly.map((m) => [m.role, "text" in m ? m.text : undefined])).toEqual([
+      ["user", "Check neon"],
+      ["assistant", "Neon checked."],
+    ]);
+
+    // Add a Claude transcript with newer mtime -> picks Claude
+    const proj = join(claude, "projects", projectFolderName(realDir(cDir)));
+    mkdirSync(proj, { recursive: true });
+    const claudeFile = join(proj, "33333333-3333-4333-8333-333333333333.jsonl");
+    writeFileSync(
+      claudeFile,
+      [
+        JSON.stringify({ type: "user", uuid: "cu1", timestamp: "2026-12-13T13:00:00.000Z", message: { role: "user", content: "Check claude" } }),
+        JSON.stringify({ type: "assistant", uuid: "ca1", timestamp: "2026-12-13T13:00:05.000Z", message: { role: "assistant", model: "claude-opus-4-7", content: [{ type: "text", text: "Claude checked." }] } }),
+      ].join("\n") + "\n",
+    );
+    utimesSync(agyFile, 1000, 1000);
+    utimesSync(claudeFile, 2000, 2000);
+
+    const claudeNewer = await readCoordinatorMessages(ws, GENERAL_CHANNEL_ID, { blimpDir: blimp, claudeDir: claude, agyDir: agy });
+    expect(claudeNewer.map((m) => [m.role, "text" in m ? m.text : undefined])).toEqual([
+      ["user", "Check claude"],
+      ["assistant", "Claude checked."],
+    ]);
+
+    // Equal mtime -> tie goes to Antigravity
+    utimesSync(agyFile, 2000, 2000);
+    const tie = await readCoordinatorMessages(ws, GENERAL_CHANNEL_ID, { blimpDir: blimp, claudeDir: claude, agyDir: agy });
+    expect(tie.map((m) => [m.role, "text" in m ? m.text : undefined])).toEqual([
+      ["user", "Check neon"],
+      ["assistant", "Neon checked."],
+    ]);
+
+    // Antigravity newer -> picks Antigravity
+    utimesSync(agyFile, 3000, 3000);
+    const agyNewer = await readCoordinatorMessages(ws, GENERAL_CHANNEL_ID, { blimpDir: blimp, claudeDir: claude, agyDir: agy });
+    expect(agyNewer.map((m) => [m.role, "text" in m ? m.text : undefined])).toEqual([
+      ["user", "Check neon"],
+      ["assistant", "Neon checked."],
+    ]);
   });
 });
 
@@ -734,6 +1236,79 @@ describe("buildChannelSnapshot, coordinatorSnapshotTick, and hook snapshot injec
       conversations: () => [],
     });
     expect(readChannelSnapshots(snapFile).byCoordinator).toEqual({});
+  });
+
+  test("writeHookStatus injects private voice/anchor.txt only for coordinator main turns after tool use or every N turns", () => {
+    const root = makeTemp();
+    const ws = join(root, "repo");
+    const blimp = join(root, "blimp");
+    const statusDir = join(blimp, "status");
+    const cfgFile = join(blimp, "config.json");
+    const noteFile = join(blimp, "auth-success.json");
+    const snapFile = channelSnapshotsFile(blimp);
+    const anchorFile = coordinatorVoiceAnchorFile(blimp);
+    mkdirSync(ws, { recursive: true });
+    mkdirSync(join(blimp, "voice"), { recursive: true, mode: 0o700 });
+    writeFileSync(cfgFile, JSON.stringify({ siblings: false }));
+    writeFileSync(anchorFile, "[blimp: coordinator-voice]\nKeep top-level channel tone casual and direct.\n");
+
+    const coord = coordinatorName(ws, GENERAL_CHANNEL_ID);
+    const runHook = (session: string, ev: object, convId = "conv-voice-1") =>
+      writeHookStatus(
+        JSON.stringify({ session_id: convId, ...ev }),
+        session,
+        statusDir,
+        false,
+        noteFile,
+        undefined,
+        undefined,
+        join(blimp, "whiteboard.json"),
+        cfgFile,
+        join(blimp, "pings.json"),
+        join(blimp, "siblings.log"),
+        snapFile,
+        anchorFile,
+      );
+
+    // Individual thread sessions never receive the coordinator voice anchor (even after tool calls)
+    expect(runHook("blimp-123456", { hook_event_name: "UserPromptSubmit" })).toBeUndefined();
+    expect(runHook("blimp-123456", { hook_event_name: "PostToolUse", tool_name: "Read" })).toBeUndefined();
+    expect(runHook("blimp-123456", { hook_event_name: "UserPromptSubmit" })).toBeUndefined();
+    expect(runHook("assistant", { hook_event_name: "UserPromptSubmit" })).toBeUndefined();
+
+    // Coordinator subagent never receives the voice anchor or flips tool-dirty state
+    expect(runHook(coord, { hook_event_name: "UserPromptSubmit", agent_id: "sub-1" })).toBeUndefined();
+    expect(runHook(coord, { hook_event_name: "PostToolUse", tool_name: "Read", agent_id: "sub-1" })).toBeUndefined();
+
+    // Turn 1 of a fresh coordinator conversation skips anchor (blimp.md just loaded)
+    expect(runHook(coord, { hook_event_name: "UserPromptSubmit" })).toBeUndefined();
+
+    // Tool use during Turn 1 triggers immediate anchor injection on Turn 2
+    expect(runHook(coord, { hook_event_name: "PostToolUse", tool_name: "Read" })).toBeUndefined();
+    const afterTool = runHook(coord, { hook_event_name: "UserPromptSubmit" });
+    expect(afterTool).toBeDefined();
+    expect(JSON.parse(afterTool!).hookSpecificOutput).toEqual({
+      hookEventName: "UserPromptSubmit",
+      additionalContext: "[blimp: coordinator-voice]\nKeep top-level channel tone casual and direct.",
+    });
+
+    // Without tool calls, next (VOICE_ANCHOR_EVERY_TURNS - 1) pure-chat turns skip anchor, then periodic turn injects
+    for (let i = 1; i < VOICE_ANCHOR_EVERY_TURNS; i++) {
+      expect(runHook(coord, { hook_event_name: "UserPromptSubmit" })).toBeUndefined();
+    }
+    const periodic = runHook(coord, { hook_event_name: "UserPromptSubmit" });
+    expect(periodic).toBeDefined();
+    expect(JSON.parse(periodic!).hookSpecificOutput.additionalContext).toContain("[blimp: coordinator-voice]");
+
+    // Non-UserPromptSubmit events do not emit the anchor
+    expect(runHook(coord, { hook_event_name: "Stop" })).toBeUndefined();
+
+    // New conversation resets counter cleanly (Turn 1 skips again)
+    expect(runHook(coord, { hook_event_name: "UserPromptSubmit" }, "conv-voice-2")).toBeUndefined();
+
+    // Oversized anchor is bounded-read and clipped safely at 600 chars
+    writeFileSync(anchorFile, "a".repeat(900));
+    expect(readCoordinatorVoiceAnchor(anchorFile)?.length).toBe(600);
   });
 });
 

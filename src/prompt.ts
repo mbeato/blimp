@@ -308,7 +308,8 @@ export function screenMeets(p: Prompt, d: Dialog | undefined, e: Expect): boolea
 // `  Yes, I trust this folder`, the cursor on No; ↓ / ↑ move it and Enter takes it. No hook fires and
 // Claude writes no status file until it's answered, so only the screen says it's there.
 export const TRUST_OPTIONS = ["Yes, I trust this folder", "No, exit"];
-export type Trust = { folder: string; cursor?: "yes" | "no" };
+const TRUST_NO_LABELS = ["No, exit", "No, continue without these permissions"];
+export type Trust = { folder: string; cursor?: "yes" | "no"; noLabel?: string };
 
 // The question as the screen's end shows it: the folder under "Accessing workspace:", the question (wrapped
 // on a narrow screen), No then Yes, and after them only the footer. Anything else is not that question.
@@ -317,22 +318,28 @@ export function parseTrust(screen: string): Trust | undefined {
   const head = lines.findLastIndex((l) => /^\s*Accessing workspace:\s*$/.test(l));
   if (head < 0) return;
   const rest = lines.slice(head + 1);
-  const row = (label: string) => rest.findIndex((l) => l.replace(/^\s*❯?/, "").trim() === label);
-  const no = row("No, exit");
-  const yes = row("Yes, I trust this folder");
-  if (no < 0 || yes !== no + 1) return;
+  const strip = (l: string) => l.replace(/^\s*❯?/, "").trim();
+  const yes = rest.findIndex((l) => strip(l) === "Yes, I trust this folder");
+  const no = yes - 1;
+  if (no < 0) return;
+  const noLabel = strip(rest[no]);
+  if (!TRUST_NO_LABELS.includes(noLabel)) return;
   if (!squash(rest.slice(0, no).join("")).includes(squash("Is this a project you created or one you trust?"))) return;
-  if (rest.slice(yes + 1).some((l) => l.trim() && !/^\s*Enter to confirm/.test(l))) return;
+  if (rest.slice(yes + 1).some((l) => l.trim() && !/^\s*enter to confirm/i.test(l))) return;
   // A long path wraps onto more lines.
   const ask = rest.findIndex((l) => /^\s*Quick safety/.test(l));
   const folder = rest.slice(0, ask < 0 ? no : ask).map((l) => l.trim()).join("");
   const on = (i: number) => /^\s*❯/.test(rest[i]);
-  return { folder, ...(on(no) ? { cursor: "no" as const } : on(yes) ? { cursor: "yes" as const } : {}) };
+  return {
+    folder,
+    ...(on(no) ? { cursor: "no" as const } : on(yes) ? { cursor: "yes" as const } : {}),
+    ...(noLabel !== "No, exit" && { noLabel }),
+  };
 }
 
 export function trustPrompt(screen: string): Prompt | undefined {
   const t = parseTrust(screen);
-  return t && { kind: "trust", folder: t.folder, options: [...TRUST_OPTIONS], answerable: true };
+  return t && { kind: "trust", folder: t.folder, options: ["Yes, I trust this folder", t.noLabel ?? "No, exit"], answerable: true };
 }
 
 // Where the cursor must be before each key: Yes is ↓ from No, then Enter; No is Enter.

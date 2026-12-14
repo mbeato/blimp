@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runStart } from "../src/act";
 import type { ChatMessage } from "../src/chat";
-import { ago, asks, messagesText, overviewText, type OverviewInput, type Past, readTargetMessages, resolveReadTarget, runOverview, speakerForHarness } from "../src/overview";
+import { ago, asks, messagesText, overviewReport, overviewText, type OverviewInput, type Past, readTargetMessages, readThreadReport, resolveReadTarget, runOverview, runRead, speakerForHarness } from "../src/overview";
 import { promptFromHook } from "../src/prompt";
 import type { Session } from "../src/sessions";
 
@@ -344,6 +344,31 @@ describe("dir, channel, and coordinator filtering", () => {
         expect(await runStart(argv)).toBe(1);
         expect(errs[0]).toStartWith("blimpd start: usage:");
       }
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  test("overviewReport and readThreadReport validate arguments and throw descriptive errors", async () => {
+    await expect(overviewReport({ dir: "   " })).rejects.toThrow("dir must not be empty");
+    await expect(overviewReport({ channel: "" })).rejects.toThrow("channel must not be empty");
+    await expect(readThreadReport("")).rejects.toThrow("session or conversation id is required");
+    await expect(readThreadReport("   ")).rejects.toThrow("session or conversation id is required");
+    await expect(readThreadReport("repo-1", 0)).rejects.toThrow("last must be an integer from 1 to 200");
+    await expect(readThreadReport("repo-1", 201)).rejects.toThrow("last must be an integer from 1 to 200");
+    await expect(readThreadReport("repo-1", 1.5)).rejects.toThrow("last must be an integer from 1 to 200");
+    await expect(readThreadReport("11111111-1111-4111-8111-111111111111")).rejects.toThrow(
+      "no conversation 11111111-1111-4111-8111-111111111111",
+    );
+
+    const errs: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation((...args: unknown[]) => errs.push(args.map(String).join(" ")));
+    try {
+      expect(await runRead([])).toBe(1);
+      expect(errs[0]).toStartWith("blimpd read: usage:");
+      errs.length = 0;
+      expect(await runRead(["11111111-1111-4111-8111-111111111111"])).toBe(1);
+      expect(errs[0]).toBe("blimpd read: no conversation 11111111-1111-4111-8111-111111111111");
     } finally {
       spy.mockRestore();
     }

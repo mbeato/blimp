@@ -42,6 +42,8 @@ import { runAnswer, runHandoff, runStart } from "./act";
 import { runAssistant } from "./assistant";
 import { chromeHint, findChrome } from "./browser/chrome";
 import { runBrowserMcp } from "./browser/mcp";
+import { runCoordinatorHook } from "./coordinator";
+import { runCoordinatorMcp } from "./coordinator-mcp";
 import { CODEX_HOOKS, codexHooksFile, installHooks, runHook, uninstallHooks } from "./hooks";
 import { runIntegrationMcp } from "./integrations/bridge";
 import { runMessages } from "./messages/cli";
@@ -109,6 +111,10 @@ if (cmd === "sessions") {
   });
 } else if (cmd === "hook") {
   await runHook(args[0] === "codex");
+} else if (cmd === "coordinator-hook") {
+  process.exit(await runCoordinatorHook(args));
+} else if (cmd === "coordinator-mcp") {
+  process.exit(await runCoordinatorMcp(args));
 } else if (cmd === "pair") {
   process.exit(runPair(args));
 } else if (cmd === "push-key") {

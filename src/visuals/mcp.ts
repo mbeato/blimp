@@ -7,6 +7,9 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import pkg from "../../package.json";
+import { readChannels } from "../channels";
+import { parseCoordinatorName } from "../coordinator";
+import { COORDINATOR_MCP_TOOLS, type CoordinatorMcpDeps, handleCoordinatorMcp } from "../coordinator-mcp";
 import { blimpDir, socketPath } from "../sessions";
 
 export const SHOW_DESCRIPTION = `Show the user a visual on their phone and Mac: a chart, a diagram, a table, a timeline, a small report or a 3D scene they can turn, as an HTML page you wrote. Use it when a picture explains better than text, or when the user asks to see something.
@@ -49,7 +52,7 @@ const TOOLS = [
 type Show = (path: string, title: string) => Promise<string>;
 
 // The answer to one message, or undefined for a notification (no id), which gets none.
-export async function handle(msg: unknown, show: Show): Promise<object | undefined> {
+export async function handle(msg: unknown, show: Show, coord?: CoordinatorMcpDeps): Promise<object | undefined> {
   const { id, method, params } = (msg ?? {}) as { id?: string | number | null; method?: string; params?: any };
   if (id === undefined || id === null) return;
   const result = (r: object) => ({ jsonrpc: "2.0", id, result: r });
@@ -65,8 +68,11 @@ export async function handle(msg: unknown, show: Show): Promise<object | undefin
     case "ping":
       return result({});
     case "tools/list":
-      return result({ tools: TOOLS });
+      return result({ tools: coord ? [...TOOLS, ...COORDINATOR_MCP_TOOLS] : TOOLS });
     case "tools/call": {
+      if (coord && (params?.name === "overview" || params?.name === "read_thread" || params?.name === "list_schedules")) {
+        return handleCoordinatorMcp(msg, coord);
+      }
       if (params?.name !== "show") return failure(-32602, `no tool called ${params?.name}`);
       const { path, title } = params.arguments ?? {};
       try {
@@ -108,6 +114,12 @@ async function postShow(session: string, path: string, title: string): Promise<s
 
 export async function runVisualsMcp(): Promise<number> {
   const session = process.env.ZMX_SESSION;
+  let coord: CoordinatorMcpDeps | undefined;
+  if (session && parseCoordinatorName(session)) {
+    const store = readChannels();
+    const meta = store.coordinators && Object.hasOwn(store.coordinators, session) ? store.coordinators[session] : undefined;
+    if (meta) coord = { workspace: meta.workspace, channelId: meta.channelId };
+  }
   const show: Show = (path, title) =>
     session ? postShow(session, path, title) : Promise.reject(new Error("this runs inside a blimp session (ZMX_SESSION isn't set)"));
   // One line at a time, in order: an answer longer than a pipe's buffer must not be cut into by another.
@@ -130,7 +142,7 @@ export async function runVisualsMcp(): Promise<number> {
         continue;
       }
       // A slow show doesn't hold up a ping behind it.
-      const p = handle(msg, show).then((r) => r && write(r));
+      const p = handle(msg, show, coord).then((r) => r && write(r));
       pending.add(p);
       p.finally(() => pending.delete(p));
     }
