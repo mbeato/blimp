@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator } from "@playwright/test";
-import { deskRow, e2e, fixtureDir, frontTab, killSession, openApp, PREFIX, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
+import { channelSessionRow, e2e, fixtureDir, frontTab, killSession, openApp, PREFIX, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
 
 const pid = process.pid;
 const folder = `${PREFIX}kinds-${pid}`;
@@ -62,8 +62,8 @@ test("the @ menu lists Claude, GLM (unavailable without key), Codex, and Shell; 
   await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length, { timeout: 10_000 }).toBe(1);
   const name = zmxNames().find((n) => !before.includes(n))!;
   expect(name.startsWith(`${folder}-`)).toBe(true);
-  await expect(deskRow(page, name)).toHaveClass(/\bactive\b/);
-  await expect(deskRow(page, name).locator(".desk-row-title")).toHaveText(name);
+  await expect(channelSessionRow(page, name)).toHaveClass(/\bactive\b/);
+  await expect(channelSessionRow(page, name).locator(".ch-thread-title")).toHaveText(name);
   await expect(wb.locator(".thread-head .harness-pill")).toHaveText("Codex");
   // blimpd always starts Codex with blimp's tool settings: the blimp MCP (the show tool) as -c overrides.
   await expect.poll(() => screenText(splitTerm(page, name)), { timeout: 10_000 }).toContain("fake codex [");
@@ -76,7 +76,7 @@ test("Settings > Models: a pasted key makes GLM available, Remove takes it away;
   startSession(seed, dir);
   await openApp(page, { dir });
   const wb = frontTab(page);
-  await expect(deskRow(page, seed)).toBeVisible({ timeout: 10_000 });
+  await expect(channelSessionRow(page, seed)).toBeVisible({ timeout: 10_000 });
   const keyFile = join(e2e().fixtures, ".config", "zai", "key");
 
   // Trying @glm without a key offers "Open Models settings", which opens Settings at Models.
@@ -119,8 +119,8 @@ test("Settings > Models: a pasted key makes GLM available, Remove takes it away;
   expect(existsSync(keyFile)).toBe(false);
   await page.keyboard.press("Escape");
 
-  // Remount #general's composer (open the Desk row and go back) to verify @glm is unavailable again.
-  await deskRow(page, seed).locator(".desk-row-main").click();
+  // Remount #general's composer (open the nested session row and go back) to verify @glm is unavailable again.
+  await channelSessionRow(page, seed).locator(".ch-thread-main").click();
   await wb.getByRole("button", { name: "Back to #general" }).click();
   await box.click();
   await box.fill("@glm");
@@ -137,6 +137,6 @@ test("Settings > Models: a pasted key makes GLM available, Remove takes it away;
   const name = zmxNames().find((n) => !before.includes(n))!;
   expect(name.startsWith(`${folder}-`)).toBe(true);
   await expect(wb.locator(".thread-head .harness-pill")).toHaveText("Codex sign-in");
-  await expect(deskRow(page, name)).toHaveClass(/\bactive\b/);
+  await expect(channelSessionRow(page, name)).toHaveClass(/\bactive\b/);
   await expect.poll(() => screenText(splitTerm(page, name)), { timeout: 10_000 }).toContain("fake codex [login --device-auth]");
 });

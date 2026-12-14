@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { deskRow, fixtureDir, killSession, openApp, startSession, zmxEnv } from "./helpers";
+import { channelSessionRow, fixtureDir, killSession, openApp, startSession, zmxEnv } from "./helpers";
 
 const name = `blimpe2e-unread-${process.pid}`;
 const other = `blimpe2e-unreadb-${process.pid}`;
@@ -28,8 +28,8 @@ test("a new reply shows a blue dot until its session is on screen", async ({ pag
 
   await openApp(page, { dir, session: other });
   await page.bringToFront();
-  const row = deskRow(page, name);
+  const row = channelSessionRow(page, name);
   await expect(row.locator(".ch-state-dot.unread")).toBeVisible({ timeout: 5000 });
-  await row.locator(".desk-row-main").click();
+  await row.locator(".ch-thread-main").click();
   await expect(row.locator(".ch-state-dot.unread")).toHaveCount(0, { timeout: 5000 });
 });

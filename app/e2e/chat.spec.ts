@@ -4,7 +4,7 @@ import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "@playwright/test";
-import { agyAsked, agySaid, asked, deskRow, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, startSession, waiting } from "./helpers";
+import { agyAsked, agySaid, asked, channelSessionRow, e2e, elicitationHook, fakeAgy, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, killSession, notWaiting, openApp, permissionHook, questionHook, ran, said, screenText, startSession, waiting } from "./helpers";
 
 const name = `blimpe2e-chat-${process.pid}`;
 const shell = `blimpe2e-chatsh-${process.pid}`;
@@ -38,7 +38,7 @@ test("the chat names the selected session and keeps its controls inside a narrow
   const tab = frontTab(page);
   const chat = frontChat(page);
   await expect(tab.locator(".thread-head .thread-crumb-title")).toHaveText(title);
-  await expect(deskRow(page, frame).locator(".ch-state-dot")).toBeVisible();
+  await expect(channelSessionRow(page, frame).locator(".ch-state-dot")).toBeVisible();
   const bar = tab.locator(".runbar");
   await expect(bar).toBeVisible();
   const commands = (await bar.boundingBox())!;
@@ -48,11 +48,9 @@ test("the chat names the selected session and keeps its controls inside a narrow
   const hints = chat.locator(".chat-box-tools .chat-hints");
   await expect(hints).toContainText("! shell");
   await expect(hints).toBeVisible();
-  const row = deskRow(page, frame);
-  await expect(row.locator(".desk-row-title")).toHaveText(title);
-  await expect(row.locator(".desk-row-sub")).not.toContainText(/Idle|Working/);
-  const titleBox = (await row.locator(".desk-row-title").boundingBox())!;
-  expect((await row.locator(".desk-row-sub").boundingBox())!.y).toBeGreaterThanOrEqual(titleBox.y + titleBox.height);
+  const row = channelSessionRow(page, frame);
+  await expect(row.locator(".ch-thread-title")).toHaveText(title);
+  await expect(row.locator(".ch-thread-wait")).toHaveCount(0);
   await page.setViewportSize({ width: 790, height: 680 });
   await expect(hints).toBeHidden();
   await chat.getByLabel("Message").press("!");
@@ -138,13 +136,13 @@ test("a message is refused while the session asks something, and can be sent aga
   writeFileSync(status, JSON.stringify({ state: "waiting", at: Date.now(), event: "Notification" }));
   try {
     const chat = frontChat(page);
-    await expect(deskRow(page, name).locator(".ch-state-dot.waiting")).toBeVisible({ timeout: 5000 });
+    await expect(channelSessionRow(page, name).locator(".ch-state-dot.waiting")).toBeVisible({ timeout: 5000 });
     await chat.getByLabel("Message").fill("not now");
     await expect(chat.getByRole("button", { name: "Send" })).toBeEnabled();
     await chat.getByLabel("Message").press("Enter");
     await expect(chat.locator(".chat-msg.user.failed")).toContainText("Answer it first");
     rmSync(status);
-    await expect(deskRow(page, name).locator(".ch-state-dot.waiting")).toHaveCount(0, { timeout: 5000 });
+    await expect(channelSessionRow(page, name).locator(".ch-state-dot.waiting")).toHaveCount(0, { timeout: 5000 });
     await chat.getByRole("button", { name: "Send again" }).click();
     await expect(chat.locator(".chat-msg.user.failed")).toHaveCount(0);
   } finally {

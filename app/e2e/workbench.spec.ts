@@ -1,5 +1,5 @@
 // The window layout: Home Activity & Open Folder (with New folder), the tree's New file and New
-// folder, the workspace Desk & channel feed (@shell, archive, archived conversations), ⌘-click on a
+// folder, the workspace channel sidebar & feed (@shell, archive, archived conversations), ⌘-click on a
 // path, and ⌘K to another folder. Sessions blimpd starts here are named after their folder, so the
 // folders are named blimpe2e-* and only those sessions are ever ended.
 
@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import {
   asked,
-  deskRow,
+  channelSessionRow,
   e2e,
   fixtureDir,
   frontTab,
@@ -120,7 +120,7 @@ test("the tree makes new files and folders where you last clicked", async ({ pag
   expect(readdirSync(join(dir, "sub/inner"))).toEqual(["hello.txt"]);
 });
 
-test("workspace Desk and channel feed: only this folder's sessions; archived conversation; @shell starts and archives", async ({ page }) => {
+test("workspace channel sidebar and feed: only this folder's sessions; archived conversation; @shell starts and archives", async ({ page }) => {
   const folder = `blimpe2e-wblist-${pid}`;
   const dir = fixtureDir(folder);
   const sub = join(dir, "sub");
@@ -140,15 +140,15 @@ test("workspace Desk and channel feed: only this folder's sessions; archived con
     await openApp(page, { dir });
     const ws = frontTab(page);
     await expect(ws.locator(".ch-view")).toBeVisible();
-    await expect(deskRow(page, listed)).toBeVisible({ timeout: 10_000 });
-    // Started in a subfolder: not listed in this workspace's Desk.
-    await expect(deskRow(page, other)).toHaveCount(0);
+    await expect(channelSessionRow(page, listed)).toBeVisible({ timeout: 10_000 });
+    // Started in a subfolder: not listed in this workspace's channel sidebar.
+    await expect(channelSessionRow(page, other)).toHaveCount(0);
     // Archived conversation appears in #general's channel thread feed.
     const archivedCard = ws.locator(".ch-msg-thread", { hasText: "an earlier chat about tests" });
     await expect(archivedCard).toBeVisible({ timeout: 10_000 });
     await expect(archivedCard).toContainText("Archived");
 
-    // Starting a Shell via @shell in #general opens its terminal and adds it to the Desk.
+    // Starting a Shell via @shell in #general opens its terminal and nests it under #general.
     const before = zmxNames();
     const box = ws.getByLabel("Message #general");
     await box.click();
@@ -157,21 +157,22 @@ test("workspace Desk and channel feed: only this folder's sessions; archived con
     await expect.poll(() => zmxNames().filter((n) => !before.includes(n)).length, { timeout: 10_000 }).toBe(1);
     shell = zmxNames().find((n) => !before.includes(n))!;
     expect(shell.startsWith(`${folder}-`)).toBe(true);
-    const row = deskRow(page, shell);
+    const row = channelSessionRow(page, shell);
     await expect(row).toHaveClass(/\bactive\b/);
-    await expect(row.locator(".desk-row-title")).toHaveText(shell);
+    await expect(row.locator(".ch-thread-title")).toHaveText(shell);
     const term = frontTerm(page);
     await expect(term.locator(".xterm")).toBeVisible();
     await term.locator(".xterm").click();
     await page.keyboard.type("echo shell-$((40+2))\n");
     await expect.poll(() => screenText(term)).toContain("shell-42");
 
-    // Archiving an idle shell via the Desk row ends it immediately on the server and removes it from the Desk.
-    await row.locator(".desk-row-x").click();
+    // Archiving an idle shell via the nested row ends it immediately on the server and removes it from the sidebar.
+    await row.hover();
+    await row.locator(".ch-thread-x").click();
     await expect(row).toHaveCount(0, { timeout: 5000 });
     await expect.poll(() => zmxNames()).not.toContain(shell);
     shell = "";
-    await expect(deskRow(page, listed)).toBeVisible();
+    await expect(channelSessionRow(page, listed)).toBeVisible();
   } finally {
     for (const n of zmxNames()) {
       if (n.startsWith(`${folder}-`) || n === shell) killSession(n);
@@ -245,7 +246,7 @@ test("⌘K to a session in another folder opens it in a tab, and back to the fir
   };
   await jump(jumpB);
   await expect(wsTile(page, "wbjump-b")).toHaveAttribute("aria-current", "page");
-  await expect(deskRow(page, jumpB)).toHaveClass(/\bactive\b/);
+  await expect(channelSessionRow(page, jumpB)).toHaveClass(/\bactive\b/);
   const layout = JSON.parse(new URL(page.url()).searchParams.get("layout")!);
   expect(layout.tabs.map((t: { dir: string | null }) => t.dir)).toEqual([null, a, b]);
   expect(layout.tabs[2].panes).toEqual([jumpB]);

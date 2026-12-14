@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { deskRow, e2e, fixtureDir, frontTerm, killSession, openApp, openSessionTab, projectTab, startSession, zmxEnv } from "./helpers";
+import { channelSessionRow, e2e, fixtureDir, frontTerm, killSession, openApp, openSessionTab, projectTab, startSession, zmxEnv } from "./helpers";
 
 const made: string[] = [];
 const named = (s: string) => {
@@ -75,7 +75,7 @@ test("a waiting session is under Needs you with its folder and command; Allow an
   // a click on the row, not on a button
   await row.locator(".home-words").click();
   await expect(projectTab(page, "homeperm")).toHaveAttribute("aria-current", "page");
-  await expect(deskRow(page, name)).toHaveClass(/\bactive\b/);
+  await expect(channelSessionRow(page, name)).toHaveClass(/\bactive\b/);
   await expect(frontTerm(page).locator(".xterm")).toBeVisible();
   killSession(name);
 });

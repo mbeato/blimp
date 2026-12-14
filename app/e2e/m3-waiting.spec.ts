@@ -3,7 +3,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { deskRow, e2e, fixtureDir, killSession, notifications, openApp, startSession } from "./helpers";
+import { channelSessionRow, e2e, fixtureDir, killSession, notifications, openApp, startSession } from "./helpers";
 
 const name = `blimpe2e-m3-${process.pid}`;
 const shown = `blimpe2e-m3shown-${process.pid}`;
@@ -17,7 +17,7 @@ test("waiting shows within 5 s and fires a notification", async ({ page }) => {
   // The terminal shows the other session: no notification is sent for the one on screen.
   await openApp(page, { dir, session: shown });
   // Seen once first: the app doesn't announce sessions that were already waiting when it opened.
-  const row = deskRow(page, name);
+  const row = channelSessionRow(page, name);
   await expect(row).toBeVisible();
   await expect(row.locator(".ch-state-dot.waiting")).toHaveCount(0);
 

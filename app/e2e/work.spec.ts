@@ -1,12 +1,12 @@
-// Which session is on what: ActiveSessionsDock shows each session's branch, GET /sessions reports
-// the branch's pull requests, and ⌘K shows the branch beside the channel and folder. Two sessions
+// Which session is on what: channel feed cards and StatusBar show each session's branch, GET /sessions
+// reports the branch's pull requests, and ⌘K shows the branch beside the channel and folder. Two sessions
 // on one branch show no overlap warning.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { deskRow, e2e, fixtureDir, frontTab, killSession, openApp, startSession, zmxEnv } from "./helpers";
+import { channelSessionRow, e2e, fixtureDir, frontTab, killSession, openApp, startSession, zmxEnv } from "./helpers";
 
 const pid = process.pid;
 const repoName = `blimpe2e-work-${pid}`;
@@ -21,7 +21,7 @@ test.afterEach(async ({ context }) => {
   rmSync(join(dirname(process.env.BLIMP_E2E_CLAUDE!), "bin", "gh"), { force: true });
 });
 
-test("two sessions on one branch show their branch in the Desk and ⌘K, no overlap warning, and report PRs", async ({ page }) => {
+test("two sessions on one branch show their branch in the channel feed, status bar, and ⌘K, no overlap warning, and report PRs", async ({ page }) => {
   const claude = process.env.BLIMP_E2E_CLAUDE!;
   // A stand-in gh, first on the test blimpd's PATH: three pull requests for the branch (gh's --limit 3).
   writeFileSync(
@@ -54,10 +54,15 @@ test("two sessions on one branch show their branch in the Desk and ⌘K, no over
   }
 
   await openApp(page, { dir: repo, session: b });
-  await expect(deskRow(page, a).locator(".desk-row-detail")).toHaveText("feat", { timeout: 10_000 });
-  await expect(deskRow(page, b).locator(".desk-row-detail")).toHaveText("feat");
+  await expect(channelSessionRow(page, a)).toBeVisible({ timeout: 10_000 });
+  await expect(channelSessionRow(page, b)).toHaveClass(/\bactive\b/);
+  await expect(page.locator(".sb-branch")).toHaveText("feat", { timeout: 10_000 });
   // No overlap warning banner when both sessions are on the same branch.
   await expect(frontTab(page).locator(".overlap-banner")).toHaveCount(0);
+  // Both thread cards in #general show the branch.
+  await frontTab(page).getByRole("button", { name: "Back to #general" }).click();
+  await expect(frontTab(page).locator(`.ch-msg-thread[data-thread-key="live:${a}"] .ch-branch`)).toHaveText("feat", { timeout: 10_000 });
+  await expect(frontTab(page).locator(`.ch-msg-thread[data-thread-key="live:${b}"] .ch-branch`)).toHaveText("feat");
 
   // The PR is looked up after the checkout is found: it can come a tick later.
   const { base, token } = e2e();

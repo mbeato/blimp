@@ -173,16 +173,16 @@ export const cspViolations = (page: Page) => page.evaluate(() => (window as any)
 
 export const notifications = (page: Page) => page.evaluate(() => (window as any).__notifications as { title: string; body?: string }[]);
 
-// A running session's row in Home's session list (.srow) or a workspace's Active Sessions Dock (.desk-row).
+// A running session's row in Home's session list (.srow) or a workspace channel's nested live list (.ch-thread-row).
 export const sessionRow = (page: Page, name: string) => page.locator(`.wb:not([hidden]) .srow[data-session="${name}"]`);
-export const deskRow = (page: Page, name: string) => page.locator(`.wb:not([hidden]) .desk-row[data-desk-session="${name}"]`);
+export const channelSessionRow = (page: Page, name: string) => page.locator(`.wb:not([hidden]) .ch-thread-row[data-channel-session="${name}"]`);
 
 // Opens the folder as the window's project and shows the session's terminal (or opens the folder's
-// first active session from the Desk when no session is specified).
+// first active session from the channel sidebar when no session is specified).
 export async function openSessionTab(page: Page, dir: string, session?: string, opts: { webgl?: boolean } = {}) {
   await openApp(page, { dir, session, ...opts });
   if (!session) {
-    const first = frontTab(page).locator(".desk-row .desk-row-main").first();
+    const first = frontTab(page).locator(".ch-thread-row .ch-thread-main").first();
     await first.waitFor({ state: "visible", timeout: 10_000 });
     await first.click();
   }

@@ -44,8 +44,8 @@ test("Markdown that is slow or too deep for marked shows a note, and the window 
   await expect(ws.locator(".view-note", { hasText: "Can't show this Markdown: Maximum call stack" })).toBeVisible({ timeout: 15_000 });
   expect(await page.evaluate(() => (window as any).__maxGap)).toBeLessThan(1000);
 
-  // Still the whole app: the desk list, the terminal, and other files render.
-  await expect(ws.locator(".desk-row").first()).toBeVisible();
+  // Still the whole app: the sidebar session list, the terminal, and other files render.
+  await expect(ws.locator(".ch-thread-row").first()).toBeVisible();
   await expect(page.locator(".wb:not([hidden]) .term:not([hidden]) .xterm")).toBeVisible();
   await tree.getByText("fine.md").click();
   await expect(ws.locator(".md-view h1")).toHaveText("Fine");

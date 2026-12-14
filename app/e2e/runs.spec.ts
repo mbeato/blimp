@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { deskRow, e2e, fixtureDir, frontTab, killSession, openSessionTab, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
+import { channelSessionRow, e2e, fixtureDir, frontTab, killSession, openSessionTab, screenText, splitTerm, startSession, zmxEnv } from "./helpers";
 
 const folder = `blimpe2e-runs-${process.pid}`;
 const name = folder;
@@ -62,22 +62,22 @@ test("Run starts a command from Claude's reply, shows its output, and sends its 
   expect(run.startsWith(`${folder}-`)).toBe(true);
   runs.push(run);
 
-  // Clicking the exit chip opens the run session; clicking Claude's Desk row returns to Claude.
+  // Clicking the exit chip opens the run session; clicking Claude's sidebar row returns to Claude.
   await bar.locator(".runbar-status").first().click();
   await expect.poll(() => screenText(splitTerm(page, run)), { timeout: 10_000 }).toContain("── exit 0 ──");
   expect(await screenText(splitTerm(page, run))).toContain("e2e-42");
 
-  await deskRow(page, name).locator(".desk-row-main").click();
+  await channelSessionRow(page, name).locator(".ch-thread-main").click();
   await expect(bar.locator(".runbar-status").first()).toHaveText("exit 0", { timeout: 5000 });
 
   // At narrower viewports, commands that don't fit move to +N without overflowing; the ran command stays.
-  for (const width of [1300, 1050]) {
+  for (const width of [1050, 800]) {
     await page.setViewportSize({ width, height: 900 });
     await expect.poll(() => bar.locator(".runbar-items").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
     const fit = await bar.locator(".runbar-run").count();
     await expect(bar.locator(".runbar-more")).toHaveText(`+${4 - fit}`);
     await expect(bar.locator(".runbar-run").first()).toContainText("echo e2e");
-    if (width === 1050) expect(fit).toBe(1);
+    if (width === 800) expect(fit).toBe(1);
   }
   await page.setViewportSize({ width: 1400, height: 900 });
 

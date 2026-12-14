@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { deskRow, e2e, fixtureDir, frontTab, homeTile, killSession, openSessionTab, startSessionPty, zmxEnv } from "./helpers";
+import { channelSessionRow, e2e, fixtureDir, frontTab, homeTile, killSession, openSessionTab, startSessionPty, zmxEnv } from "./helpers";
 
 test.skip(!process.env.BLIMP_SHOTS || !process.env.ZMX_DIR, "set BLIMP_SHOTS=1 and ZMX_DIR");
 
@@ -93,7 +93,7 @@ test("screenshots", async ({ page }) => {
     await page.keyboard.type("Add Apple Pay");
     await page.keyboard.press("Enter");
     const ws = frontTab(page);
-    await expect(deskRow(page, "blimpe2e-web-1")).toBeVisible({ timeout: 10_000 });
+    await expect(channelSessionRow(page, "blimpe2e-web-1")).toBeVisible({ timeout: 10_000 });
     await expect(ws.locator(".term:not([hidden]) .xterm-rows")).toContainText("Wiring up the payment sheet");
     await ws.locator(".tree").getByText("README.md").click();
     await expect(ws.locator(".md-view h1")).toHaveText("webshop");

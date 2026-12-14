@@ -3,7 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { deskRow, e2e, fixtureDir, frontTab, frontTerm, homeTile, killSession, openSessionTab, projectTab, screenText, startSession } from "./helpers";
+import { channelSessionRow, e2e, fixtureDir, frontTab, frontTerm, homeTile, killSession, openSessionTab, projectTab, screenText, startSession } from "./helpers";
 
 const pid = process.pid;
 const tabA = `blimpe2e-taba-${pid}`;
@@ -53,7 +53,7 @@ test("each project tab keeps its files and terminal; tabs close, and come back a
   await page.reload();
   await expect(page.locator(".ws-rail [data-ws-tile]")).toHaveCount(2);
   await expect(projectTab(page, "tabs-a")).toHaveAttribute("aria-current", "page");
-  await expect(deskRow(page, tabA)).toHaveClass(/active/);
+  await expect(channelSessionRow(page, tabA)).toHaveClass(/active/);
 
   // So does a new start (no tabs in the URL): the last window's workspaces reopen.
   const { base, token } = e2e();
@@ -71,7 +71,7 @@ test("each project tab keeps its files and terminal; tabs close, and come back a
   await expect.poll(() => layoutOf(page).tabs.map((t: { dir: string | null }) => t.dir)).toEqual([null, b]);
 });
 
-test("the buttons at the top right (and ⌘B, ⌥⌘J, ⌘⌥B) show and hide channels, files, editor and desk", async ({ page }) => {
+test("the buttons at the top right (and ⌘B, ⌥⌘J, ⌘⌥B) show and hide channels, files, editor and browser", async ({ page }) => {
   const dir = fixtureDir("tabs-toggle");
   writeFileSync(join(dir, "a.txt"), "hello\n");
   startSession(toggled, dir);
@@ -81,10 +81,12 @@ test("the buttons at the top right (and ⌘B, ⌥⌘J, ⌘⌥B) show and hide ch
   await expect(ws.locator(".wb-editor")).toBeVisible();
 
   const toggles = ws.locator(".layout-toggles");
+  await expect(toggles.getByRole("button")).toHaveCount(4);
   const channels = toggles.getByRole("button", { name: "Channels", exact: true });
   const files = toggles.getByRole("button", { name: "Files", exact: true });
   const editor = toggles.getByRole("button", { name: "Editor", exact: true });
-  const desk = toggles.getByRole("button", { name: "Desk", exact: true });
+  const browser = toggles.getByRole("button", { name: /browser/i });
+  await expect(browser).toBeVisible();
 
   await expect(files).toHaveAttribute("aria-pressed", "true");
   await files.click();
@@ -107,13 +109,6 @@ test("the buttons at the top right (and ⌘B, ⌥⌘J, ⌘⌥B) show and hide ch
   await expect(channels).toHaveAttribute("aria-pressed", "false");
   await page.keyboard.press("Meta+Alt+b");
   await expect(ws.locator(".ch-sidebar")).toBeVisible();
-
-  await expect(desk).toHaveAttribute("aria-pressed", "true");
-  await desk.click();
-  await expect(ws.locator(".desk-dock")).toBeHidden();
-  await expect(desk).toHaveAttribute("aria-pressed", "false");
-  await desk.click();
-  await expect(ws.locator(".desk-dock")).toBeVisible();
 
   // They're the window's: kept over a reload.
   await files.click();

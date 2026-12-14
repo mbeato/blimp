@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { deskRow, e2e, fixtureDir, frontTab, frontTerm, homeTile, killSession, openApp, projectTab, startSession, zmxEnv } from "./helpers";
+import { channelSessionRow, e2e, fixtureDir, frontTab, frontTerm, homeTile, killSession, openApp, projectTab, startSession, zmxEnv } from "./helpers";
 
 const job = `blimpe2e-asstjob-${process.pid}`;
 const other = `blimpe2e-asstother-${process.pid}`;
@@ -67,7 +67,7 @@ test("the pinned Assistant group shows the assistant and its job, folds, and ope
   // A job's row opens it in its own workspace's live thread.
   await jobRow.click();
   await expect(projectTab(page, "asst-work")).toHaveAttribute("aria-current", "page");
-  await expect(deskRow(page, job)).toHaveClass(/active/);
+  await expect(channelSessionRow(page, job)).toHaveClass(/active/);
   await expect(frontTerm(page).locator(".xterm")).toBeVisible();
 
   // Back to Home: the assistant's row opens it inline in HomeView; its folder never joins the recent projects.

@@ -1,12 +1,13 @@
-// 0.4.0 Channels & Desk: channel CRUD + pins + badges, ActiveSessionsDock scope/grouping/archiving,
+// Channels & nested active sessions: channel CRUD + pins + smart badges + collapse persistence,
+// nested live session ordering/moving/highlight/keyboard navigation/hover +/archive,
 // ChannelComposer @claude thread start + archived thread resume, WorkspaceRail + Palette navigation.
 
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import {
-  asked, deskRow, e2e, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, homeTile,
+  asked, channelSessionRow, e2e, fakeClaude, fixtureDir, frontChat, frontTab, frontTerm, homeTile,
   killSession, killTestSessions, notWaiting, openApp, permissionHook, said, screenText,
   startSession, waiting, wsTile, zmxEnv,
 } from "./helpers";
@@ -29,6 +30,11 @@ test.afterAll(async () => {
 const zmxNames = () =>
   execFileSync("zmx", ["list", "--short"], { env: zmxEnv(), encoding: "utf8", timeout: 10_000 }).split("\n").filter(Boolean);
 
+const channelGroup = (wb: Locator, name: string) =>
+  wb.locator(".ch-group").filter({
+    has: wb.page().locator(".ch-row-main .ch-name", { hasText: new RegExp(`^${name}$`) }),
+  });
+
 function writeConv(dir: string, sid: string, lines: unknown[]): string {
   const projects = join(process.env.BLIMP_E2E_CLAUDE!, "projects", dir.replace(/[^A-Za-z0-9]/g, "-"));
   mkdirSync(projects, { recursive: true });
@@ -37,7 +43,7 @@ function writeConv(dir: string, sid: string, lines: unknown[]): string {
   return file;
 }
 
-test("channel create, pin + move, badges, Pins popover, rename, and delete preserving pin", async ({ page }) => {
+test("channel create, pin + move, smart badges, collapse persistence, Pins popover, rename, and delete preserving pin", async ({ page }) => {
   const dir = fixtureDir("ch-crud");
   fakeClaude(sCrud, dir, [asked("Fix checkout race"), said("Looking at locks.")]);
 
@@ -51,12 +57,14 @@ test("channel create, pin + move, badges, Pins popover, rename, and delete prese
     await wb.getByLabel("New channel name").fill("bugs");
     await wb.getByLabel("New channel name").press("Enter");
     await expect(wb.locator(".ch-topbar-name")).toHaveText("bugs");
-    const bugsRow = wb.locator(".ch-row", { hasText: "bugs" });
-    await expect(bugsRow).toHaveAttribute("aria-selected", "true");
+    const generalGroup = channelGroup(wb, "general");
+    const bugsGroup = channelGroup(wb, "bugs");
+    const bugsMain = bugsGroup.locator(".ch-row-main");
+    await expect(bugsMain).toHaveAttribute("aria-selected", "true");
 
     // Open thread in #general, pin it, and move it to #bugs.
-    await wb.locator(".ch-row", { hasText: "general" }).click();
-    await deskRow(page, sCrud).locator(".desk-row-main").click();
+    await generalGroup.locator(".ch-row-main").click();
+    await channelSessionRow(page, sCrud).locator(".ch-thread-main").click();
     await wb.getByRole("button", { name: "Pin", exact: true }).click();
     await expect(wb.getByRole("button", { name: "Unpin", exact: true })).toHaveAttribute("aria-pressed", "true");
     await wb.getByRole("button", { name: "Move to channel", exact: true }).click();
@@ -64,10 +72,33 @@ test("channel create, pin + move, badges, Pins popover, rename, and delete prese
     await expect(wb.getByRole("button", { name: "Back to #bugs" })).toBeVisible();
     await wb.getByRole("button", { name: "Back to #bugs" }).click();
 
-    // Waiting session updates ChannelSidebar waiting dot & active count, and appears in Pins popover.
+    // Waiting session nests under #bugs with dot + waiting detail line; parent badges are suppressed while expanded.
     waiting(sCrud, permissionHook("Bash", { command: "git status" }));
-    await expect(bugsRow.locator(".ch-badges .ch-state-dot.waiting")).toBeVisible({ timeout: 5000 });
-    await expect(bugsRow.locator(".ch-badges .ch-badge-count")).toHaveText("1");
+    const bugsCrudRow = bugsGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sCrud}"]`);
+    await expect(bugsCrudRow.locator(".ch-state-dot.waiting")).toBeVisible({ timeout: 5000 });
+    await expect(bugsCrudRow.locator(".ch-thread-wait")).toBeVisible();
+    await expect(bugsMain.locator(".ch-badges")).toHaveCount(0);
+
+    // Collapsing #bugs hides .ch-threads, rolls up waiting dot & count onto #bugs, and persists across reload.
+    await bugsGroup.locator(".ch-chevron").click();
+    await expect(bugsGroup.locator(".ch-chevron")).toHaveAttribute("aria-expanded", "false");
+    await expect(bugsGroup.locator(".ch-threads")).toHaveCount(0);
+    await expect(bugsMain.locator(".ch-badges .ch-state-dot.waiting")).toBeVisible();
+    await expect(bugsMain.locator(".ch-badges .ch-badge-count")).toHaveText("1");
+
+    await page.reload();
+    await expect(bugsGroup.locator(".ch-chevron")).toHaveAttribute("aria-expanded", "false", { timeout: 10_000 });
+    await expect(bugsGroup.locator(".ch-threads")).toHaveCount(0);
+    await expect(bugsMain.locator(".ch-badges .ch-state-dot.waiting")).toBeVisible();
+    await expect(bugsMain.locator(".ch-badges .ch-badge-count")).toHaveText("1");
+
+    // Expand #bugs again via chevron before checking Pins popover, rename, and delete.
+    await bugsGroup.locator(".ch-chevron").click();
+    await expect(bugsGroup.locator(".ch-chevron")).toHaveAttribute("aria-expanded", "true");
+    await expect(bugsCrudRow.locator(".ch-state-dot.waiting")).toBeVisible();
+    await expect(bugsMain.locator(".ch-badges")).toHaveCount(0);
+
+    await bugsMain.click();
     const pinsBtn = wb.getByRole("button", { name: /Pins/ });
     await expect(pinsBtn.locator(".ch-badge-count")).toHaveText("1");
     await pinsBtn.click();
@@ -77,23 +108,26 @@ test("channel create, pin + move, badges, Pins popover, rename, and delete prese
     await expect(pinsPop).toHaveCount(0);
 
     // Rename #bugs -> #triage.
-    await bugsRow.click({ button: "right" });
+    await bugsMain.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Rename…" }).click();
     await wb.getByLabel("Rename #bugs").fill("triage");
     await wb.getByLabel("Rename #bugs").press("Enter");
-    const triageRow = wb.locator(".ch-row", { hasText: "triage" });
-    await expect(triageRow).toBeVisible();
+    const triageGroup = channelGroup(wb, "triage");
+    const triageMain = triageGroup.locator(".ch-row-main");
+    await expect(triageMain).toBeVisible();
     await expect(wb.locator(".ch-topbar-name")).toHaveText("triage");
 
-    // Delete #triage: moves pinned thread back to #general while preserving pin.
-    await triageRow.click({ button: "right" });
+    // Delete #triage: moves pinned thread back underneath #general while preserving pin.
+    await triageMain.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Delete…" }).click();
     const ask = page.locator(".dialog.ask");
     await expect(ask).toContainText("Delete #triage? Threads in #triage will move to #general.");
     await ask.getByRole("button", { name: "Delete" }).click();
-    await expect(triageRow).toHaveCount(0);
+    await expect(triageGroup).toHaveCount(0);
     await expect(wb.locator(".ch-topbar-name")).toHaveText("general");
-    await expect(wb.locator(".ch-row", { hasText: "general" }).locator(".ch-badges .ch-badge-count")).toHaveText("1");
+    const generalCrudRow = generalGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sCrud}"]`);
+    await expect(generalCrudRow.locator(".ch-state-dot.waiting")).toBeVisible({ timeout: 5000 });
+    await expect(generalCrudRow.locator(".ch-thread-wait")).toBeVisible();
     await wb.getByRole("button", { name: /Pins/ }).click();
     await expect(page.getByRole("dialog", { name: "Pinned threads in #general" })).toContainText("Fix checkout race");
   } finally {
@@ -102,8 +136,8 @@ test("channel create, pin + move, badges, Pins popover, rename, and delete prese
   }
 });
 
-test("workspace opens on #general and ActiveSessionsDock scopes, groups, opens, goes back, and archives", async ({ page }) => {
-  const dir = fixtureDir("ch-desk");
+test("workspace opens on #general with nested channel sessions: order, move, collapse, keyboard nav, highlight, +, and archive", async ({ page }) => {
+  const dir = fixtureDir("ch-nested");
   fakeClaude(sWait, dir, [asked("Wait task")]);
   fakeClaude(sWork, dir, [asked("Work task")]);
   startSession(sDone, dir);
@@ -123,42 +157,103 @@ test("workspace opens on #general and ActiveSessionsDock scopes, groups, opens, 
     await expect(wb.locator(".ch-view")).toBeVisible();
     await expect(wb.locator(".ch-topbar-name")).toHaveText("general");
 
-    // Needs you / Working / Done groups in Desk.
-    const dock = wb.locator(".desk-dock");
-    await expect(dock.locator(".desk-count")).toHaveText("3");
-    await expect(dock.getByRole("group", { name: "Needs you" }).locator(`[data-desk-session="${sWait}"]`)).toBeVisible();
-    await expect(dock.getByRole("group", { name: "Working" }).locator(`[data-desk-session="${sWork}"]`)).toBeVisible();
-    await expect(dock.getByRole("group", { name: "Done" }).locator(`[data-desk-session="${sDone}"]`)).toBeVisible();
+    // Right-side dock is gone; live sessions nest under #general with waiting pinned first + detail line.
+    await expect(wb.locator(".desk-dock")).toHaveCount(0);
+    const generalGroup = channelGroup(wb, "general");
+    const generalRow = generalGroup.locator(".ch-row");
+    const generalMain = generalGroup.locator(".ch-row-main");
+    const generalThreads = generalGroup.locator(".ch-threads .ch-thread-row");
+    await expect(generalThreads).toHaveCount(3, { timeout: 10_000 });
+    await expect(generalThreads.first()).toHaveAttribute("data-channel-session", sWait);
+    await expect(channelSessionRow(page, sWait).locator(".ch-thread-wait")).toBeVisible();
+    await expect(generalGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sWork}"]`)).toBeVisible();
+    await expect(generalGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sDone}"]`)).toBeVisible();
+    await expect(channelSessionRow(page, sWork).locator(".ch-thread-wait")).toHaveCount(0);
+    await expect(channelSessionRow(page, sDone).locator(".ch-thread-wait")).toHaveCount(0);
 
-    // Scope toggle: All channels vs empty #ops.
+    // Create #ops and move sWork underneath it via the nested session context menu.
     await wb.getByRole("button", { name: "New channel" }).first().click();
     await wb.getByLabel("New channel name").fill("ops");
     await wb.getByLabel("New channel name").press("Enter");
     await expect(wb.locator(".ch-topbar-name")).toHaveText("ops");
-    await dock.locator(".desk-scope").getByRole("button", { name: "#ops" }).click();
-    await expect(dock.locator(".desk-count")).toHaveText("0");
-    await expect(dock.locator(".desk-empty")).toContainText("Desk is clear.");
-    await dock.locator(".desk-scope").getByRole("button", { name: "All channels" }).click();
-    await expect(dock.locator(".desk-count")).toHaveText("3");
+    const opsGroup = channelGroup(wb, "ops");
+    const opsMain = opsGroup.locator(".ch-row-main");
 
-    // Click row -> live thread; ThreadHeader back button & ⌘[ return to channel.
-    await deskRow(page, sDone).locator(".desk-row-main").click();
-    await expect(deskRow(page, sDone)).toHaveClass(/\bactive\b/);
+    await channelSessionRow(page, sWork).locator(".ch-thread-main").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Move to #ops" }).click();
+    await expect(opsGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sWork}"]`)).toBeVisible({ timeout: 5000 });
+    await expect(generalGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sWork}"]`)).toHaveCount(0);
+    await expect(generalThreads).toHaveCount(2);
+
+    // Keyboard navigation: ArrowLeft/ArrowRight collapse/expand + ArrowDown traversal across channels and nested sessions.
+    await generalMain.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(channelSessionRow(page, sWait).locator(".ch-thread-main")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(channelSessionRow(page, sDone).locator(".ch-thread-main")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(opsMain).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(channelSessionRow(page, sWork).locator(".ch-thread-main")).toBeFocused();
+
+    await opsMain.focus();
+    await page.keyboard.press("ArrowLeft");
+    await expect(opsGroup.locator(".ch-chevron")).toHaveAttribute("aria-expanded", "false");
+    await expect(opsGroup.locator(".ch-threads")).toHaveCount(0);
+    await page.keyboard.press("ArrowRight");
+    await expect(opsGroup.locator(".ch-chevron")).toHaveAttribute("aria-expanded", "true");
+    await expect(opsGroup.locator(`.ch-threads .ch-thread-row[data-channel-session="${sWork}"]`)).toBeVisible();
+
+    // Active highlight: clicking sDone highlights only sDone; collapsing #general moves highlight to #general; expanding restores sDone.
+    await channelSessionRow(page, sDone).locator(".ch-thread-main").click();
+    await expect(channelSessionRow(page, sDone)).toHaveClass(/\bactive\b/);
+    await expect(channelSessionRow(page, sDone).locator(".ch-thread-main")).toHaveAttribute("aria-selected", "true");
+    await expect(generalRow).not.toHaveClass(/\bactive\b/);
+    await expect(generalMain).toHaveAttribute("aria-selected", "false");
     await expect(wb.locator(".thread-crumb-title")).toHaveText("Done task");
+
+    await generalGroup.locator(".ch-chevron").click();
+    await expect(generalGroup.locator(".ch-threads")).toHaveCount(0);
+    await expect(generalRow).toHaveClass(/\bactive\b/);
+    await expect(generalMain).toHaveAttribute("aria-selected", "true");
+
+    await generalGroup.locator(".ch-chevron").click();
+    await expect(channelSessionRow(page, sDone)).toHaveClass(/\bactive\b/);
+    await expect(generalRow).not.toHaveClass(/\bactive\b/);
+
+    // ThreadHeader back button & ⌘[ return to #general and highlight #general.
     await wb.getByRole("button", { name: "Back to #general" }).click();
     await expect(wb.locator(".ch-view")).toBeVisible();
     await expect(wb.locator(".ch-topbar-name")).toHaveText("general");
+    await expect(generalRow).toHaveClass(/\bactive\b/);
 
-    await deskRow(page, sDone).locator(".desk-row-main").click();
+    await channelSessionRow(page, sDone).locator(".ch-thread-main").click();
     await expect(wb.locator(".thread-crumb-title")).toHaveText("Done task");
     await page.keyboard.press("Meta+BracketLeft");
     await expect(wb.locator(".ch-view")).toBeVisible();
+    await expect(generalRow).toHaveClass(/\bactive\b/);
 
-    // Archive via .desk-row-x removes live row and leaves archived card in #general.
-    await deskRow(page, sDone).locator(".desk-row-x").click();
-    await expect(deskRow(page, sDone)).toHaveCount(0, { timeout: 5000 });
-    await expect(dock.locator(".desk-count")).toHaveText("2");
+    // Hover + (.ch-add-btn) on #ops switches to #ops and focuses its composer.
+    await opsGroup.locator(".ch-row").hover();
+    await opsGroup.locator(".ch-add-btn").click();
+    await expect(wb.locator(".ch-topbar-name")).toHaveText("ops");
+    await expect(wb.getByLabel("Message #ops")).toBeFocused();
+
+    // Archive via .ch-thread-x: idle sDone archives immediately and leaves archived card in #general.
+    await generalMain.click();
+    await channelSessionRow(page, sDone).hover();
+    await channelSessionRow(page, sDone).locator(".ch-thread-x").click();
+    await expect(channelSessionRow(page, sDone)).toHaveCount(0, { timeout: 5000 });
     await expect(wb.locator(".ch-msg-thread", { hasText: "Done task" })).toContainText("Archived", { timeout: 5000 });
+
+    // Archive via .ch-thread-x on working sWork prompts confirmation dialog; cancelling keeps it live.
+    await channelSessionRow(page, sWork).hover();
+    await channelSessionRow(page, sWork).locator(".ch-thread-x").click();
+    const ask = page.locator(".dialog.ask");
+    await expect(ask).toContainText("Archive active thread?");
+    await ask.getByRole("button", { name: "Cancel" }).click();
+    await expect(ask).toHaveCount(0);
+    await expect(channelSessionRow(page, sWork)).toBeVisible();
   } finally {
     rmSync(doneConv, { force: true });
     notWaiting(sWait);
@@ -224,14 +319,14 @@ test("WorkspaceRail tiles, ⌘1/⌘2 switching, Remove workspace, and ⌘K jump 
 
   try {
     const tab = (dir: string | null) => ({ server: "localhost", dir, panes: [], focus: 0, groups: [] });
-    const layout = { tabs: [tab(null), tab(wsA), tab(wsB)], active: 1, show: { files: true, editor: true, term: true, sessions: true, browsers: true, desk: true } };
+    const layout = { tabs: [tab(null), tab(wsA), tab(wsB)], active: 1, show: { files: true, editor: true, term: true, sessions: true, browsers: true } };
     const { base, token } = e2e();
     await page.goto(`/?${new URLSearchParams({ blimpd: base, token, layout: JSON.stringify(layout) })}`);
 
     await expect(page.locator(".ws-rail .ws-home")).toBeVisible();
     await expect(page.locator(".ws-rail [data-ws-tile]")).toHaveCount(2);
     await expect(wsTile(page, "ch-rail-a")).toHaveAttribute("aria-current", "page");
-    await expect(deskRow(page, sRail)).toBeVisible({ timeout: 10_000 });
+    await expect(channelSessionRow(page, sRail)).toBeVisible({ timeout: 10_000 });
 
     // ⌘1 -> Home, ⌘3 -> wsB (create #design), ⌘2 -> wsA.
     await page.keyboard.press("Meta+Digit1");
@@ -260,7 +355,7 @@ test("WorkspaceRail tiles, ⌘1/⌘2 switching, Remove workspace, and ⌘K jump 
     await palette.fill("Rail thread task");
     await page.keyboard.press("Enter");
     await expect(wsTile(page, "ch-rail-a")).toHaveAttribute("aria-current", "page");
-    await expect(deskRow(page, sRail)).toHaveClass(/\bactive\b/);
+    await expect(channelSessionRow(page, sRail)).toHaveClass(/\bactive\b/);
     await expect(frontTab(page).locator(".thread-crumb-title")).toHaveText("Rail thread task");
 
     // Right-click Remove workspace on wsB tile.
