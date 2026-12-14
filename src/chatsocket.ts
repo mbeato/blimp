@@ -14,7 +14,7 @@ import { type ChatMessage, type ChatScan, claudeLineCost, cut, newScan, readAppe
 import { codexTranscriptPath } from "./codex";
 import { newCodexScan } from "./codexchat";
 import { answer } from "./answer";
-import { agyBoxText, agyDraftFrom, agyQueuedFrom } from "./agydraft";
+import { agyBoxText, agyDraftFrom, agyHasInputBox, agyQueuedFrom } from "./agydraft";
 import { boxText, draftFrom, queuedFrom, sameStart } from "./draft";
 import { cleanText } from "./prompt";
 import { isClaudeKind, readKindsFile } from "./kinds";
@@ -341,6 +341,17 @@ const asking = (s?: Session) =>
   s && isAgy(s) && !s.prompt && s.note?.text === ANTIGRAVITY_TRUST_NOTE
     ? new Error(ANTIGRAVITY_TRUST_REFUSAL)
     : new Asking(s && isAgy(s) ? "Antigravity" : s && isCodex(s) ? "Codex" : "Claude");
+
+// A wake can attach to zmx before agy starts reading input. Even a resumed conversation
+// can have a transcript before its input box appears. Wait inside the per-session typing queue.
+async function waitForCoordinatorInput(d: ChatData) {
+  const end = Date.now() + 10_000;
+  while (!agyHasInputBox(await (d.screen ?? readScreen)(d.name))) {
+    if (d.session?.state === "waiting") throw asking(d.session);
+    if (Date.now() >= end) throw new Error("Coordinator is not ready yet. No message was sent.");
+    await Bun.sleep(100);
+  }
+}
 
 // A session the socket can serve now. An agy or Codex session's conversation may be named at its first prompt: until
 // then it is an empty chat that takes that prompt (a new id is then a reset and its history, as for any session).
@@ -706,7 +717,12 @@ async function handle(ws: ServerWebSocket<ChatData>, msg: string | Buffer) {
         d.typist,
         id,
         async () => {
+          const coordinator = d.session?.coordinator && isAgy(d.session) ? d.session : undefined;
+          if (coordinator) await waitForCoordinatorInput(d);
           const s = await (d.find ?? find)(d.name);
+          if (coordinator && (!s?.coordinator || !isAgy(s) || s.pid !== coordinator.pid)) {
+            throw new Error("The coordinator session changed. Send again.");
+          }
           if (s?.state === "waiting") throw asking(s);
           d.typist.out = "";
           const target = s ?? d.session;

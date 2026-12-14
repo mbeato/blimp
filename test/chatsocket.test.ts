@@ -184,7 +184,7 @@ type Agy = { ws: any; sent: any[]; name: string; sid: string; blimp: string; agy
 async function agySession(
   suffix: string,
   run: (a: Agy) => Promise<void>,
-  o: { drafts?: boolean; screen?: () => string; fresh?: boolean; trusted?: boolean; cmd?: string[] } = {},
+  o: { drafts?: boolean; screen?: () => string; fresh?: boolean; trusted?: boolean; cmd?: string[]; coordinator?: boolean } = {},
 ) {
   const zDir = mkdtempSync("/tmp/bz-agy-");
   chmodSync(zDir, 0o700);
@@ -194,7 +194,7 @@ async function agySession(
   const agy = join(root, "antigravity");
   const work = join(root, "work");
   for (const d of [blimp, join(claude, "projects", "-tmp"), agy, work]) mkdirSync(d, { recursive: true });
-  const name = `blimpunit-agy${suffix}-${process.pid}`;
+  const name = o.coordinator ? "coord-0123456789ab-general" : `blimpunit-agy${suffix}-${process.pid}`;
   const sid = crypto.randomUUID();
   const log = (id: string) => join(agy, "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
   mkdirSync(join(agy, "brain", sid, ".system_generated", "logs"), { recursive: true });
@@ -270,8 +270,9 @@ test("an Antigravity session's chat is agy's log: its history, then its new step
   );
 });
 
+const shot = (f: string) => readFileSync(join(import.meta.dir, "fixtures", "agydraft", f), "utf8");
+
 test("an Antigravity session's reply being written and its queued messages come off agy's screen", async () => {
-  const shot = (f: string) => readFileSync(join(import.meta.dir, "fixtures", "agydraft", f), "utf8");
   let screen = shot("queued-one.txt");
   await agySession(
     "draft",
@@ -302,6 +303,79 @@ test("a message to an Antigravity session is typed as one paste and Enter, its l
     expect(keys).toEqual(["\x1b[200~first line\nsecond line\x1b[201~\r"]);
     expect(sent.at(-1)).toEqual({ type: "ack", id: "m1" });
   });
+});
+
+function startingCoordinator() {
+  const data = chatData("coord-" + crypto.randomUUID());
+  const sent: any[] = [];
+  const ws: any = { data, send: (raw: string) => sent.push(JSON.parse(raw)) };
+  data.session = { name: data.name, harness: "antigravity", state: "done", coordinator: { workspace: "/tmp", channelId: "general" } } as sessions.Session;
+  data.fresh = true;
+  data.find = async () => data.session;
+  const keys = fakeClient(ws);
+  const send = () => chatMessage(ws, JSON.stringify({ type: "input", id: "first", text: "hello" }));
+  return { data, sent, keys, send };
+}
+
+test("a woken coordinator waits for agy's input box before typing or acknowledging, even on a duplicate send", async () => {
+  await agySession("coordinator", async ({ ws, sent, name, blimp }) => {
+    await openChat(ws);
+    expect(ws.data.session.coordinator).toBeDefined();
+    let reads = 0;
+    ws.data.screen = async () => {
+      reads++;
+      return sessions.zmxOutput("history", name);
+    };
+    const input = JSON.stringify({ type: "input", id: "first", text: "hello" });
+    const sends = Promise.all([chatMessage(ws, input), chatMessage(ws, input)]);
+    await until(() => reads >= 2 || sent.length > 1, "the coordinator to wait for its prompt");
+    expect(sent).toEqual([{ type: "history", messages: [] }]);
+    expect(ws.data.typist.typed).toBe(false);
+    writeFileSync(join(blimp, "ready"), "");
+    await sends;
+    expect(sent.slice(1)).toEqual([{ type: "ack", id: "first" }, { type: "ack", id: "first" }]);
+    await until(async () => (await sessions.zmxOutput("history", name)).includes("received:hello"), "the first prompt");
+    expect((await sessions.zmxOutput("history", name)).match(/received:hello/g)).toHaveLength(1);
+  }, {
+    coordinator: true,
+    fresh: true,
+    cmd: ["sh", "-c", `stty -echo; while [ ! -e ../blimp/ready ]; do sleep 0.02; done
+      printf '───────────\n>\n───────────\n'
+      while IFS= read -r line; do case "$line" in *hello*) echo received:hello;; esac; done`],
+  });
+});
+
+test("a coordinator startup timeout types nothing and the same input can be retried", async () => {
+  const { data, sent, keys, send } = startingCoordinator();
+  const start = Date.now();
+  const clock = spyOn(Date, "now").mockReturnValue(start);
+  try {
+    data.screen = async () => {
+      clock.mockReturnValue(start + 60_000);
+      return "";
+    };
+    await send();
+  } finally {
+    clock.mockRestore();
+  }
+  expect(keys).toEqual([]);
+  expect(sent).toEqual([{ type: "error", id: "first", error: expect.stringContaining("not ready") }]);
+  data.screen = async () => shot("done.txt");
+  await send();
+  expect(keys).toEqual(["\x1b[200~hello\x1b[201~\r"]);
+  expect(sent.at(-1)).toEqual({ type: "ack", id: "first" });
+});
+
+test("a resumed coordinator checks again for questions before typing", async () => {
+  const { data, sent, keys, send } = startingCoordinator();
+  data.session!.sessionId = "resumed";
+  data.screen = async () => {
+    data.session = { ...data.session!, state: "waiting" };
+    return shot("done.txt");
+  };
+  await send();
+  expect(keys).toEqual([]);
+  expect(sent.at(-1)).toEqual({ type: "error", id: "first", error: expect.stringContaining("asking") });
 });
 
 test("a new agy conversation with no log yet is an empty chat, then its steps once the log is written", async () => {
@@ -383,7 +457,6 @@ test("while agy asks whether to trust its folder, a message is refused in words 
 });
 
 test("Edit on an Antigravity session's queue: Up, its box read, emptied with Ctrl+U, the text sent back", async () => {
-  const shot = (f: string) => readFileSync(join(import.meta.dir, "fixtures", "agydraft", f), "utf8");
   let keys: string[] = [];
   // agy's box after Up, less one line per two Ctrl+U.
   const box = () => {

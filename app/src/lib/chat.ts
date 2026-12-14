@@ -304,10 +304,15 @@ export class ChatClient {
     this.write({ type: "input", ...this.input(o) });
   }
 
-  // A failed input, again, with the same id: blimpd remembers an id only once it typed it.
+  // A refusal can reuse its id. An explicit resend after ack needs a new one:
+  // blimpd remembers the original even if the terminal dropped the input.
   retry(id: string) {
-    const o = this.s.outgoing.find((x) => x.id === id && x.state === "failed");
-    if (!o) return;
+    const o = this.s.outgoing.find((x) => x.id === id);
+    if (!o || o.state === "sending") return;
+    if (o.state === "sent") {
+      this.discard(id);
+      return this.send(o.text, o.files);
+    }
     this.set({ ...this.s, outgoing: this.s.outgoing.map((x) => (x === o ? { id: o.id, text: o.text, files: o.files, state: "sending" } : x)) });
     this.write({ type: "input", ...this.input(o) });
   }

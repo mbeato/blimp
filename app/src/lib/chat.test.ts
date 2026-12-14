@@ -149,6 +149,29 @@ test("the client sends an input with an id and marks it sent on ack", () => {
   c.close();
 });
 
+test("retry reuses a refused input's id, but a manual resend after ack needs a new id and stops on a late echo", () => {
+  FakeSocket.all = [];
+  let n = 0;
+  const c = new ChatClient(() => "ws://x/chat", () => {}, { WebSocket: FakeSocket as any, id: () => `i${++n}` });
+  const ws = FakeSocket.all[0];
+  ws.open();
+  ws.frame({ type: "history", messages: [] });
+  c.send("hello", ["file"]);
+  ws.frame({ type: "error", id: "i1", error: "Not ready" });
+  c.retry("i1");
+  expect(ws.sent[1]).toEqual(ws.sent[0]);
+  ws.frame({ type: "ack", id: "i1" });
+  c.retry("i1");
+  expect(ws.sent[2]).toEqual({ ...ws.sent[0], id: "i2" });
+  expect(c.state.outgoing.map((o) => o.id)).toEqual(["i2"]);
+  ws.frame({ type: "ack", id: "i2" });
+  ws.frame({ type: "append", messages: [{ id: "u1", role: "user", at: 1, text: "hello" }] });
+  c.retry("i2");
+  expect(ws.sent).toHaveLength(3);
+  expect(c.state.outgoing).toEqual([]);
+  c.close();
+});
+
 test("answers, stop, dismiss and deny go out as the protocol's messages", () => {
   FakeSocket.all = [];
   let n = 0;

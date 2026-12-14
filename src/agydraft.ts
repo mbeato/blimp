@@ -36,6 +36,8 @@ function inputBox(screen: string) {
   return { lines, b1, b2, cols: lines[b1].length };
 }
 
+export const agyHasInputBox = (screen: string) => !!inputBox(screen);
+
 // Where the queued lines right above the box start (b1 when there are none).
 function queueStart(lines: string[], b1: number): number {
   let i = b1;
