@@ -49,6 +49,8 @@ struct HomeView: View {
     @State private var rightPull: CGFloat?
     /// Whether the swipe going on pulls the left or right drawer (decided once at its start).
     @State private var pulling: DrawerPull?
+    /// Suppresses accidental thread-card button taps fired on touch-up of a horizontal drawer swipe.
+    @State private var suppressCardTapUntil: Date = .distantPast
     /// Where the chat's sideways scrollers are, so a swipe that starts in one scrolls it and pulls no drawer.
     @State private var sideScrollers = SideScrollers()
     @State private var folders: [RecentFolder] = []
@@ -128,6 +130,9 @@ struct HomeView: View {
                 .onEnded { v in
                     let active = pulling
                     pulling = nil
+                    if active == .left || active == .right {
+                        suppressCardTapUntil = Date().addingTimeInterval(0.35)
+                    }
                     withAnimation(.snappy) {
                         if let active, !drawer, !rightDrawer {
                             switch active {
@@ -361,6 +366,10 @@ struct HomeView: View {
         }
     }
 
+    private var isSwipingDrawer: Bool {
+        pulling == .left || pulling == .right || Date() < suppressCardTapUntil
+    }
+
     @ViewBuilder private var chat: some View {
         switch opened {
         case .inbox:
@@ -374,9 +383,18 @@ struct HomeView: View {
                         needs: needs,
                         botAlerts: liveBotAlerts,
                         actions: actions,
-                        onOpenSession: { show(.session($0)) },
-                        onOpenPast: { show(.past($0)) },
-                        onJumpChannel: jumpToChannel,
+                        onOpenSession: { name in
+                            guard !isSwipingDrawer else { return }
+                            show(.session(name))
+                        },
+                        onOpenPast: { conv in
+                            guard !isSwipingDrawer else { return }
+                            show(.past(conv))
+                        },
+                        onJumpChannel: { targetDir, channelId in
+                            guard !isSwipingDrawer else { return }
+                            jumpToChannel(targetDir, channelId)
+                        },
                         onShowPinsSheet: { channelSheet = .pins },
                         onShowJobsSheet: { channelSheet = .jobs },
                         onShowCoordinatorModelSheet: { channelSheet = .coordinatorModel },
@@ -389,7 +407,14 @@ struct HomeView: View {
                     StartView(dir: dir, past: nil,
                               inbox: InboxView(dir: dir, inbox: Inbox(dir: dir, sessions: store.sessions, earlier: earlier), needs: needs,
                                                sessions: store.sessions, left: away, actions: actions,
-                                               onPick: open, onOpen: { show(.session($0)) }),
+                                               onPick: { row in
+                                                   guard !isSwipingDrawer else { return }
+                                                   open(row)
+                                               },
+                                               onOpen: { name in
+                                                   guard !isSwipingDrawer else { return }
+                                                   show(.session(name))
+                                               }),
                               takeFocus: $newSession) {
                         show(.session($0))
                     }
@@ -401,7 +426,10 @@ struct HomeView: View {
         case .session(let name):
             SessionView(
                 name: name,
-                onOpen: { show(.session($0)) },
+                onOpen: { target in
+                    guard !isSwipingDrawer else { return }
+                    show(.session(target))
+                },
                 onTogglePin: (store.channels != nil && name != AssistantJobs.assistant) ? { session in
                     guard session.assistant != true, !session.isCoordinator else { return }
                     let ws = canonicalProjectDir(session.canonicalWorkspace)
