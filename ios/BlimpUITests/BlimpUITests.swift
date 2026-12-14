@@ -42,17 +42,18 @@ final class BlimpUITests: XCTestCase {
         try until(connect, "isHittable == true", "Connect with the keyboard up")
         connect.tap()
 
-        // A project's channel view; #general lists blimp-demo's live and archived threads, and Active Threads shows
-        // demo-chat by title with a reply not seen yet (the stand-ins' replies came after blimpd started)
+        // A project's channel view; #general lists blimp-demo's live and archived threads, and the drawer nests
+        // demo-chat under #general by title with a reply not seen yet (the stand-ins' replies came after blimpd started)
         try wait(homeButton(), "Home")
         shot("1-inbox")
         try pickProject("blimp-demo")
         try wait(element("threadCard-live:demo-chat"), "demo-chat in #general")
         try wait(element("threadCard-archived:e2e00000-0000-0000-0000-000000000004"), "the past conversation in #general")
         try wait(labeled("Fix the login redirect"), "the past conversation's title in #general")
-        let drawer = try openActiveSessionsDrawer("Active Sessions drawer")
-        let chatRow = element("activeThreadRow-demo-chat")
-        try scrollTo(chatRow, in: drawer, direction: .down, "the demo-chat row in Active Sessions")
+        try openDrawer()
+        try ensureChannelExpanded("general")
+        let chatRow = element("drawerSession-demo-chat")
+        try scrollTo(chatRow, direction: .down, "the demo-chat row under #general")
         try until(chatRow, "label CONTAINS 'Add a dark mode toggle to settings'", "the demo-chat row's title")
         try until(chatRow, "label CONTAINS 'New reply'", "demo-chat's reply to be unread")
         shot("1-drawer")
@@ -115,28 +116,24 @@ final class BlimpUITests: XCTestCase {
         try wait(message("message.assistant", "Shipped: Thanks, ship it"), "the reply to it")
         shot("3-sent")
 
-        // The keyboard goes as the drawer opens. Read now: its row in Active Threads has no blue dot any more.
+        // The keyboard goes as the drawer opens. Read now: its row under #general has no blue dot any more,
+        // and the open nested session (not #general) carries the selection highlight.
         try focus(input)
         try openDrawer()
         try until(app.keyboards.firstMatch, "exists == false", "the keyboard to go as the drawer opens")
-        try closeDrawer()
-        let back = element("inboxBack")
-        try wait(back, "back arrow to #general")
-        back.tap()
-        try until(element("channelTitle"), "label == '#general'", "#general after back")
-        try openActiveSessionsDrawer("Active Sessions drawer after reading demo-chat")
-        try scrollTo(chatRow, in: drawer, direction: .down, "the demo-chat row after reading")
+        try ensureChannelExpanded("general")
+        try scrollTo(chatRow, direction: .down, "the demo-chat row after reading")
         try until(chatRow, "NOT (label CONTAINS 'New reply')", "demo-chat to be read once open")
-        let done = element("activeThreadsDone")
-        try wait(done, "Close in Active Sessions")
-        done.tap()
-        try until(drawer, "exists == false", "Active Sessions drawer to close")
+        try until(chatRow, "isSelected == true", "demo-chat to be selected in the drawer")
+        if element("channel-general").isSelected { throw failed("#general not selected while its nested session is open") }
+        try closeDrawer()
 
         // The waiting session, marked as asking: its permission prompt as buttons
         try pickProject("api-server")
-        try openActiveSessionsDrawer("Active Sessions drawer in api-server")
-        let askRow = element("activeThreadRow-demo-ask")
-        try scrollTo(askRow, in: drawer, direction: .down, "the demo-ask row in Active Sessions")
+        try openDrawer()
+        try ensureChannelExpanded("general")
+        let askRow = element("drawerSession-demo-ask")
+        try scrollTo(askRow, direction: .down, "the demo-ask row in the drawer")
         try until(askRow, "label CONTAINS 'Asking you something'", "demo-ask's asking mark")
         askRow.tap()
         let yes = app.buttons["choice-Yes"]
@@ -207,13 +204,13 @@ final class BlimpUITests: XCTestCase {
     // MARK: - Start and end a session
 
     /// #general's box: @claude + prompt starts Claude in the project with the message as its first prompt (the job
-    /// checks its arguments). Archiving from Active Threads and confirming End ends it.
+    /// checks its arguments). Ending from the drawer's menu and confirming End ends it.
     func test4StartAndEnd() throws {
         try launchPaired()
         try pickProject("blimp-demo")
         try until(element("channelTitle"), "label == '#general'", "#general channel title")
         try until(element("projectTitle"), "label == 'blimp-demo'", "blimp-demo project title")
-        let before = Set(newRows().map { "activeThreadRow-" + String($0.identifier.dropFirst("threadCard-live:".count)) })
+        let before = Set(newRows().map { "drawerSession-" + String($0.identifier.dropFirst("threadCard-live:".count)) })
         try wait(app.buttons["Talk"], "the mic in #general's box")
         shot("10-blank")
         let input = element("messageField")
@@ -234,22 +231,27 @@ final class BlimpUITests: XCTestCase {
         try wait(labeled("No messages yet"), "the new session's chat", timeout: 40)
         try wait(app.buttons["Talk"], "the new session's mic")
         shot("11-started")
-        // Back to #general, then Active Sessions drawer lists it
+        // Back to #general, then the drawer lists it nested under #general
         back.tap()
         try until(element("channelTitle"), "label == '#general'", "#general after back")
-        let drawer = try openActiveSessionsDrawer("Active Sessions drawer")
-        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'activeThreadRow-blimp-demo-' AND NOT (identifier IN %@)", Array(before) as NSArray)).firstMatch
-        try scrollTo(row, in: drawer, direction: .down, "the new session in Active Sessions")
-        let sessionName = String(row.identifier.dropFirst("activeThreadRow-".count))
+        try openDrawer()
+        try ensureChannelExpanded("general")
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'drawerSession-blimp-demo-' AND NOT (identifier IN %@)", Array(before) as NSArray)).firstMatch
+        try scrollTo(row, direction: .down, "the new session in the drawer")
+        let rowId = row.identifier
+        let sessionName = String(rowId.dropFirst("drawerSession-".count))
         shot("12-drawer-started")
 
-        // Archive it: dismisses Active Threads and shows the End confirmation dialog
-        let archive = element("activeThreadArchive-" + sessionName)
-        try wait(archive, "Archive on the new session's row")
-        archive.tap()
+        // End it: press and hold, End session, confirm
+        row.press(forDuration: 1.2)
+        let end = app.buttons["End session"]
+        try wait(end, "End session on the row's menu")
+        end.tap()
         try wait(labeled("End this session?"), "the end question")
         shot("13-end-confirm")
         try confirmEnd()
+        try until(element(rowId), "exists == false", "the ended session to leave the drawer")
+        try closeDrawer()
         try until(element("threadCard-live:" + sessionName), "exists == false", "the ended session to leave #general")
         shot("14-ended")
     }
@@ -310,6 +312,8 @@ final class BlimpUITests: XCTestCase {
         try until(labeled("Reconnecting…"), "exists == false", "the app to be online")
         try openDrawer()
         try wait(element("channel-general"), "the channel list after the restart")
+        try ensureChannelExpanded("general")
+        try wait(element("drawerSession-demo-chat"), "demo-chat nested under #general after the restart")
         shot("19-drawer-after-restart")
     }
 
@@ -358,13 +362,14 @@ final class BlimpUITests: XCTestCase {
     // MARK: - Folder trust
 
     /// demo-trust is Claude Code asking whether to trust its folder, before anything else (no hook, no status
-    /// file): blimpd reads it off the screen. It's marked as asking in Active Threads; Yes in the chat, and Claude starts.
+    /// file): blimpd reads it off the screen. It's marked as asking in the drawer; Yes in the chat, and Claude starts.
     func test8TrustFolder() throws {
         try launchPaired()
         try pickProject("api-server")
-        let drawer = try openActiveSessionsDrawer("Active Sessions drawer")
-        let row = element("activeThreadRow-demo-trust")
-        try scrollTo(row, in: drawer, direction: .down, "the demo-trust row in Active Sessions")
+        try openDrawer()
+        try ensureChannelExpanded("general")
+        let row = element("drawerSession-demo-trust")
+        try scrollTo(row, direction: .down, "the demo-trust row in the drawer")
         try until(row, "label CONTAINS 'Asking you something'", "demo-trust's asking mark")
         shot("24-drawer-trust")
         row.tap()
@@ -379,16 +384,14 @@ final class BlimpUITests: XCTestCase {
         try wait(labeled("No messages yet"), "the new conversation's empty chat")
         try wait(element("messageField"), "the message field")
         shot("26-trusted")
-        // The names in Active Sessions (demo-quiz's is blimpd's, a long-ish one)
-        element("inboxBack").tap()
-        try until(element("channelTitle"), "label == '#general'", "#general after back")
-        try openActiveSessionsDrawer("Active Sessions drawer for names")
-        let quiz = element("activeThreadRow-demo-quiz")
-        try scrollTo(quiz, in: drawer, direction: .down, "demo-quiz's name in Active Sessions")
-        try until(quiz, "label CONTAINS 'Configure Integration Test Pipeline Runs'", "demo-quiz's title in Active Sessions")
+        // The names in the drawer (demo-quiz's is blimpd's, a long-ish one)
+        try openDrawer()
+        try ensureChannelExpanded("general")
+        let quiz = element("drawerSession-demo-quiz")
+        try scrollTo(quiz, direction: .down, "demo-quiz's name in the drawer")
+        try until(quiz, "label CONTAINS 'Configure Integration Test Pipeline Runs'", "demo-quiz's title in the drawer")
         shot("27-drawer-names")
-        element("activeThreadsDone").tap()
-        try until(drawer, "exists == false", "Active Sessions drawer to close")
+        try closeDrawer()
     }
 
     // MARK: - The drawer from a swipe
@@ -544,17 +547,43 @@ final class BlimpUITests: XCTestCase {
 
     // MARK: - New session
 
-    /// The drawer lists channels and New channel; typing "@" in ChannelView's box opens the mention strip with Claude
+    /// The drawer nests live sessions under each channel, collapses/expands with smart parent badges, and
+    /// channel `+` closes the drawer with #general's composer focused; typing "@" opens the mention strip with Claude
     /// and starts nothing until Send.
     func testNewSessionFromTheDrawer() throws {
         try launchPaired()
         try pickProject("blimp-demo")
         let started = hostFile("claude.args")
         try openDrawer()
-        try wait(element("channel-general"), "#general in the drawer")
+        let general = element("channel-general")
+        try wait(general, "#general in the drawer")
         try wait(element("drawerNewChannel"), "New channel in the drawer")
+        try ensureChannelExpanded("general")
+        let chatRow = element("drawerSession-demo-chat")
+        try wait(chatRow, "demo-chat nested under #general")
+        let toggle = element("channelToggle-general")
+        try wait(toggle, "collapse chevron on #general")
+        try until(general, "NOT (label CONTAINS 'active')", "no duplicate active count while #general is expanded")
         shot("36a-drawer-new-session")
-        try closeDrawer()
+
+        // Collapse #general: nested rows hide and parent row rolls up active count
+        toggle.tap()
+        try until(chatRow, "exists == false", "demo-chat to hide when #general collapses")
+        try until(toggle, "label BEGINSWITH 'Expand '", "chevron label to switch to Expand")
+        try until(general, "label CONTAINS 'active'", "#general to roll up active count when collapsed")
+
+        // Expand #general again: nested rows return and parent active count hides
+        toggle.tap()
+        try wait(chatRow, "demo-chat to return when #general expands")
+        try until(toggle, "label BEGINSWITH 'Collapse '", "chevron label to switch back to Collapse")
+        try until(general, "NOT (label CONTAINS 'active')", "#general active count to clear when expanded")
+
+        // Channel + closes the drawer and focuses #general's composer
+        let newInChannel = element("channelNewSession-general")
+        try wait(newInChannel, "+ on #general in the drawer")
+        newInChannel.tap()
+        try until(element("drawerStrip"), "exists == false", "the drawer to close on #general +")
+        try wait(app.keyboards.firstMatch, "the keyboard from #general +")
         let input = element("messageField")
         try type("@", into: input)
         try wait(element("mentionStrip"), "the @ mention strip")
@@ -1013,24 +1042,22 @@ final class BlimpUITests: XCTestCase {
         try until(e, "isHittable == true", what, timeout: 10)
     }
 
-    /// Swipes left in a channel or chat to open the Active Sessions right drawer.
-    @discardableResult
-    private func openActiveSessionsDrawer(_ what: String = "Active Sessions drawer") throws -> XCUIElement {
-        let drawer = element("activeSessionsDrawer")
-        if drawer.exists { return drawer }
-        // Start high (dy 0.35), clear of the composer, keyboard, and sideways chip strips.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35))
-            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.35)))
-        try wait(drawer, what)
-        return drawer
+    /// Ensures a channel with live sessions is expanded in the open drawer.
+    private func ensureChannelExpanded(_ channelId: String) throws {
+        let toggle = element("channelToggle-" + channelId)
+        if toggle.waitForExistence(timeout: 2), toggle.label.hasPrefix("Expand ") {
+            toggle.tap()
+            try until(toggle, "label BEGINSWITH 'Collapse '", "#\(channelId) to expand")
+        }
     }
 
-    /// Opens a session from Active Sessions of its project.
+    /// Opens a session from the drawer of its project (nested under its channel).
     private func openSession(_ name: String, in project: String) throws {
         try pickProject(project)
-        let drawer = try openActiveSessionsDrawer("Active Sessions drawer")
-        let row = element("activeThreadRow-" + name)
-        try scrollTo(row, in: drawer, direction: .down, "the \(name) row in Active Sessions")
+        try openDrawer()
+        try ensureChannelExpanded("general")
+        let row = element("drawerSession-" + name)
+        try scrollTo(row, direction: .down, "the \(name) row in the drawer")
         row.tap()
     }
 

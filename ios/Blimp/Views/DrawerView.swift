@@ -49,13 +49,21 @@ struct DrawerView: View {
     var channels: [Channel]? = nil
     var selectedChannelId: String = Channels.generalId
     var channelBadges: [String: ChannelBadges] = [:]
+    var sessionsByChannel: [String: [ChannelLiveSession]] = [:]
+    var activeSessionName: String? = nil
     var onSelectChannel: (String) -> Void = { _ in }
+    var onOpenSession: (Session, String) -> Void = { _, _ in }
+    var onNewSessionInChannel: (String) -> Void = { _ in }
+    var onTogglePinSession: (Session) -> Void = { _ in }
+    var onMoveSessionToChannel: (Session, String) -> Void = { _, _ in }
     var onCreateChannel: @MainActor (String) async throws -> Void = { _ in }
     var onRenameChannel: @MainActor (Channel, String) async throws -> Void = { _, _ in }
     var onDeleteChannel: @MainActor (Channel) async throws -> Void = { _ in }
     @Environment(Store.self) private var store
     /// Earlier folds away (folded at first), as on the Mac; kept on this phone.
     @AppStorage("drawerEarlierOpen") private var earlierOpen = false
+    /// Collapsed channel keys (`"<dir>\n<channelId>"`) stored as a JSON array; expanded by default.
+    @AppStorage("drawerCollapsedChannels") private var collapsedChannelsData: String = "[]"
     /// A swipe left that's pushing it back: how far it has gone (at most 0), nil while there's none.
     @State private var push: CGFloat?
     /// Whether the swipe going on is sideways (decided once, at its start), so scrolling the list never moves it.
@@ -228,11 +236,45 @@ struct DrawerView: View {
         .accessibilityIdentifier("drawerNewTab")
     }
 
+    private var collapsedKeys: Set<String> {
+        guard let data = collapsedChannelsData.data(using: .utf8),
+              let list = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return Set(list)
+    }
+
+    private func collapseKey(_ channelId: String) -> String {
+        "\(dir ?? "")\n\(channelId)"
+    }
+
+    private func toggleCollapsed(_ channelId: String) {
+        var keys = collapsedKeys
+        let key = collapseKey(channelId)
+        if keys.contains(key) {
+            keys.remove(key)
+        } else {
+            keys.insert(key)
+        }
+        if let data = try? JSONEncoder().encode(Array(keys).sorted()),
+           let json = String(data: data, encoding: .utf8) {
+            collapsedChannelsData = json
+        }
+    }
+
     private func channelsList(_ channels: [Channel]) -> some View {
         List {
             Section("Channels") {
                 ForEach(channels) { ch in
-                    channelRow(ch)
+                    let chSessions = sessionsByChannel[ch.id] ?? []
+                    let hasSessions = !chSessions.isEmpty
+                    let isCollapsed = hasSessions && collapsedKeys.contains(collapseKey(ch.id))
+                    channelRow(ch, sessions: chSessions, isCollapsed: isCollapsed)
+                    if hasSessions && !isCollapsed {
+                        ForEach(chSessions) { item in
+                            nestedSessionRow(item, channels: channels)
+                        }
+                    }
                 }
                 Button {
                     newChannelName = ""
@@ -255,57 +297,109 @@ struct DrawerView: View {
         .scrollContentBackground(.hidden)
     }
 
-    private func channelRow(_ ch: Channel) -> some View {
-        let isSelected = ch.id == selectedChannelId
+    private func channelRow(_ ch: Channel, sessions: [ChannelLiveSession], isCollapsed: Bool) -> some View {
+        let hasSessions = !sessions.isEmpty
+        let expandedWithSessions = hasSessions && !isCollapsed
+        let hasActiveLive = activeSessionName.map { name in
+            sessions.contains { $0.session.name == name }
+        } ?? false
+        let channelIsSelected = hasActiveLive ? isCollapsed : (activeSessionName == nil && ch.id == selectedChannelId)
         let isCustom = ch.id != Channels.generalId
         let badges = channelBadges[ch.id] ?? ChannelBadges()
-        return Button {
-            onSelectChannel(ch.id)
-            open = false
-        } label: {
-            HStack(spacing: 8) {
-                Text("#")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
-                Text(ch.name)
-                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                if badges.waiting {
-                    Image(systemName: "questionmark")
-                        .font(.caption.weight(.heavy))
-                        .foregroundStyle(Brand.waiting)
-                        .accessibilityLabel("Asking you something")
-                }
-                if badges.unread || badges.botAlert {
-                    Circle()
-                        .fill(.blue)
-                        .frame(width: 8, height: 8)
-                        .accessibilityLabel(badges.botAlert ? "Scheduled job needs attention" : "Unread replies")
-                }
-                if badges.activeCount > 0 {
-                    Text("\(badges.activeCount)")
-                        .font(.caption2.weight(.semibold).monospacedDigit())
+        let shownWaiting = expandedWithSessions ? badges.channelWaiting : badges.waiting
+        let shownUnread = expandedWithSessions ? (badges.channelUnread || badges.botAlert) : (badges.unread || badges.botAlert)
+        let shownActiveCount = isCollapsed && badges.activeCount > 0 ? badges.activeCount : 0
+
+        return HStack(spacing: 4) {
+            if hasSessions {
+                Button {
+                    toggleCollapsed(ch.id)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.quaternary, in: Capsule())
+                        .rotationEffect(.degrees(isCollapsed ? -90 : 0))
+                        .frame(width: 20, height: 28)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isCollapsed ? "Expand #\(ch.name)" : "Collapse #\(ch.name)")
+                .accessibilityIdentifier("channelToggle-" + ch.id)
+            } else {
+                Color.clear.frame(width: 20, height: 1)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+
+            Button {
+                onSelectChannel(ch.id)
+                open = false
+            } label: {
+                HStack(spacing: 6) {
+                    Text("#")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(channelIsSelected ? .primary : .secondary)
+                    Text(ch.name)
+                        .font(.subheadline.weight(channelIsSelected ? .semibold : .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if shownWaiting {
+                        Image(systemName: "questionmark")
+                            .font(.caption.weight(.heavy))
+                            .foregroundStyle(Brand.waiting)
+                            .accessibilityHidden(true)
+                    }
+                    if shownUnread {
+                        Circle()
+                            .fill(.blue)
+                            .frame(width: 8, height: 8)
+                            .accessibilityHidden(true)
+                    }
+                    if shownActiveCount > 0 {
+                        Text("\(shownActiveCount)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Self.channelLabel(
+                ch,
+                waiting: shownWaiting,
+                unread: shownUnread,
+                botAlert: badges.botAlert,
+                activeCount: shownActiveCount
+            ))
+            .accessibilityAddTraits(channelIsSelected ? .isSelected : [])
+            .accessibilityIdentifier("channel-" + ch.id)
+
+            Button {
+                onNewSessionInChannel(ch.id)
+                open = false
+            } label: {
+                Image(systemName: "plus")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 26, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("New session in #\(ch.name)")
+            .accessibilityIdentifier("channelNewSession-" + ch.id)
         }
         .foregroundStyle(.primary)
+        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
         .listRowSeparator(.hidden)
         .listRowBackground(
             RoundedRectangle(cornerRadius: 12)
-                .fill(isSelected ? Brand.selection : Color.clear)
+                .fill(channelIsSelected ? Brand.selection : Color.clear)
                 .padding(.horizontal, 8)
         )
-        .accessibilityLabel(Self.channelLabel(ch, badges: badges))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .accessibilityIdentifier("channel-" + ch.id)
         .swipeActions(edge: .leading, allowsFullSwipe: false) {
             if isCustom {
                 Button("Delete", systemImage: "trash", role: .destructive) {
@@ -319,7 +413,12 @@ struct DrawerView: View {
             }
         }
         .contextMenu {
+            Button("New session in #\(ch.name)", systemImage: "square.and.pencil") {
+                onNewSessionInChannel(ch.id)
+                open = false
+            }
             if isCustom {
+                Divider()
                 Button("Rename", systemImage: "pencil") {
                     renameChannelName = ch.name
                     renamingChannel = ch
@@ -331,12 +430,169 @@ struct DrawerView: View {
         }
     }
 
-    private static func channelLabel(_ ch: Channel, badges: ChannelBadges) -> String {
+    private func nestedSessionRow(_ item: ChannelLiveSession, channels: [Channel]) -> some View {
+        let session = item.session
+        let isSelected = activeSessionName == session.name
+        let isWaiting = session.state == .waiting
+        let waitSummary = isWaiting ? Channels.waitingSummary(session) : nil
+        let waitAttributed = waitSummary.map(Inline.summary)
+        let waitPlain = waitAttributed.map { String($0.characters) }
+
+        return Button {
+            onOpenSession(session, item.channelId)
+            open = false
+        } label: {
+            HStack(alignment: isWaiting ? .top : .center, spacing: 8) {
+                nestedSessionMark(session.mark)
+                    .padding(.top, isWaiting ? 2 : 0)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title)
+                        .font(.subheadline.weight(isSelected || session.unread == true ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let waitAttributed {
+                        Text(waitAttributed)
+                            .font(.caption)
+                            .foregroundStyle(Brand.waiting)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 10)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Color(.separator).opacity(0.6))
+                    .frame(width: 1.5)
+            }
+            .padding(.leading, 27)
+            .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+        .listRowSeparator(.hidden)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(isSelected ? Brand.selection : Color.clear)
+                .padding(.horizontal, 8)
+        )
+        .accessibilityLabel(Self.nestedSessionLabel(item, waitingDetail: waitPlain))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityIdentifier("drawerSession-" + session.name)
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            if session.state == .working && session.isChatCapable {
+                Button("Stop", systemImage: "stop.fill") {
+                    Task { await actions.stop(session, api: store.api) }
+                }
+                .tint(.red)
+            }
+            if session.unread == true, let sid = session.sessionId {
+                Button("Mark read", systemImage: "envelope.open") {
+                    Task { await actions.markRead(sid, api: store.api) }
+                }
+                .tint(.blue)
+            }
+            Button("End", systemImage: "xmark.circle") {
+                actions.pendingEnd = session
+            }
+            .tint(.gray)
+        }
+        .contextMenu {
+            if session.state == .working && session.isChatCapable {
+                Button("Stop", systemImage: "stop.fill") {
+                    Task { await actions.stop(session, api: store.api) }
+                }
+            }
+            if session.unread == true, let sid = session.sessionId {
+                Button("Mark read", systemImage: "envelope.open") {
+                    Task { await actions.markRead(sid, api: store.api) }
+                }
+            }
+            Button(item.pinned ? "Unpin" : "Pin", systemImage: item.pinned ? "pin.slash" : "pin") {
+                onTogglePinSession(session)
+            }
+            if channels.count > 1 {
+                Menu("Move to channel", systemImage: "arrow.right.square") {
+                    ForEach(channels) { dest in
+                        Button {
+                            if dest.id != item.channelId {
+                                onMoveSessionToChannel(session, dest.id)
+                            }
+                        } label: {
+                            if dest.id == item.channelId {
+                                Label("#\(dest.name)", systemImage: "checkmark")
+                            } else {
+                                Text("#\(dest.name)")
+                            }
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("End session", systemImage: "xmark.circle", role: .destructive) {
+                actions.pendingEnd = session
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func nestedSessionMark(_ mark: Mark) -> some View {
+        Group {
+            switch mark {
+            case .asking:
+                Image(systemName: "questionmark")
+                    .font(.caption.weight(.heavy))
+                    .foregroundStyle(Brand.waiting)
+            case .unread:
+                Circle()
+                    .fill(.blue)
+                    .frame(width: 8, height: 8)
+            case .working:
+                ProgressView()
+                    .controlSize(.mini)
+            case .none:
+                Circle()
+                    .fill(Color.secondary.opacity(0.45))
+                    .frame(width: 7, height: 7)
+            }
+        }
+        .frame(width: 14, height: 14)
+        .accessibilityHidden(true)
+    }
+
+    private static func nestedSessionLabel(_ item: ChannelLiveSession, waitingDetail: String?) -> String {
+        var parts = [item.title]
+        switch item.session.mark {
+        case .asking:
+            parts.append("Asking you something")
+        case .unread:
+            parts.append("New reply")
+        case .working:
+            parts.append("Working")
+        case .none:
+            break
+        }
+        if let waitingDetail, !waitingDetail.isEmpty {
+            parts.append(waitingDetail)
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private static func channelLabel(
+        _ ch: Channel,
+        waiting: Bool,
+        unread: Bool,
+        botAlert: Bool,
+        activeCount: Int
+    ) -> String {
         var parts = ["#\(ch.name)"]
-        if badges.waiting { parts.append("asking you something") }
-        if badges.botAlert { parts.append("scheduled job needs attention") }
-        else if badges.unread { parts.append("unread replies") }
-        if badges.activeCount > 0 { parts.append("\(badges.activeCount) active") }
+        if waiting { parts.append("asking you something") }
+        if unread {
+            parts.append(botAlert ? "scheduled job needs attention" : "unread replies")
+        }
+        if activeCount > 0 { parts.append("\(activeCount) active") }
         return parts.joined(separator: ", ")
     }
 

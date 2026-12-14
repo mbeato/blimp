@@ -20,21 +20,12 @@ enum Opened: Equatable {
     case past(Conversation)
 }
 
-/// Which drawer an active horizontal swipe is pulling open (or `.ignored` once rejected for this drag).
-private enum DrawerPull {
-    case left
-    case right
-    case ignored
-}
-
 struct HomeView: View {
     @Environment(Store.self) private var store
     @Environment(\.covered) private var covered
     @Environment(\.scenePhase) private var scenePhase
     @State private var opened: Opened = .inbox
     @State private var drawer = false
-    /// Active sessions drawer pulled from the right edge (swipe left anywhere).
-    @State private var rightDrawer = false
     /// The server browser tab open over the chat (BrowserView), by id.
     @State private var browserTab: String?
     /// The feed, full screen over everything (FeedView), from the drawer's Feed button.
@@ -43,12 +34,10 @@ struct HomeView: View {
     @State private var openVisual = OpenVisual()
     /// The drawer's New session was tapped: the inbox's box takes the keyboard, and sets this back.
     @State private var newSession = false
-    /// A swipe right that's pulling the left drawer out: how far it has gone; nil while there's none.
+    /// A swipe right that's pulling the drawer out: how far it has gone; nil while there's none.
     @State private var pull: CGFloat?
-    /// A swipe left that's pulling the right drawer out (<= 0); nil while there's none.
-    @State private var rightPull: CGFloat?
-    /// Whether the swipe going on pulls the left or right drawer (decided once at its start).
-    @State private var pulling: DrawerPull?
+    /// Whether the swipe going on pulls the drawer (decided once at its start), nil before decided.
+    @State private var pulling: Bool?
     /// Suppresses accidental thread-card button taps fired on touch-up of a horizontal drawer swipe.
     @State private var suppressCardTapUntil: Date = .distantPast
     /// Where the chat's sideways scrollers are, so a swipe that starts in one scrolls it and pulls no drawer.
@@ -94,62 +83,34 @@ struct HomeView: View {
                 }
                 .animation(.snappy, value: banner)
         }
-        // A swipe right anywhere pulls the left drawer out; a swipe left anywhere pulls the Active Sessions right
-        // drawer out (when a workspace with channels is active). Swipes that start mostly vertical, or inside sideways
-        // scrollers (code blocks, reply chips, input box) latch `.ignored` for the drag so they never hijack mid-scroll.
+        // A swipe right anywhere pulls the drawer out. Swipes that start mostly vertical, or inside sideways
+        // scrollers (code blocks, reply chips, input box) latch `false` for the drag so they never hijack mid-scroll.
         .simultaneousGesture(
             DragGesture(minimumDistance: 10, coordinateSpace: .global)
                 .onChanged { v in
-                    if drawer || rightDrawer { return }
+                    if drawer { return }
                     if pulling == nil {
                         let free = !sideScrollers.contain(v.startLocation)
-                        let sideways = abs(v.translation.width) > abs(v.translation.height) * 1.5
-                        if free && sideways {
-                            if v.translation.width > 0 {
-                                pulling = .left
-                                hideKeyboard()
-                            } else if v.translation.width < 0 && store.dir != nil && store.channels != nil {
-                                pulling = .right
-                                hideKeyboard()
-                            } else {
-                                pulling = .ignored
-                            }
-                        } else {
-                            pulling = .ignored
-                        }
+                        let sideways = v.translation.width > abs(v.translation.height) * 1.5
+                        pulling = free && sideways
+                        if pulling == true { hideKeyboard() }
                     }
-                    switch pulling {
-                    case .left:
+                    if pulling == true {
                         pull = max(0, v.translation.width)
-                    case .right:
-                        rightPull = min(0, v.translation.width)
-                    case .ignored, nil:
-                        break
                     }
                 }
                 .onEnded { v in
-                    let active = pulling
+                    let wasPulling = pulling == true
                     pulling = nil
-                    if active == .left || active == .right {
+                    if wasPulling {
                         suppressCardTapUntil = Date().addingTimeInterval(0.35)
                     }
                     withAnimation(.snappy) {
-                        if let active, !drawer, !rightDrawer {
-                            switch active {
-                            case .left:
-                                if v.translation.width > 120 || v.predictedEndTranslation.width > 260 {
-                                    drawer = true
-                                }
-                            case .right:
-                                if v.translation.width < -120 || v.predictedEndTranslation.width < -260 {
-                                    rightDrawer = true
-                                }
-                            case .ignored:
-                                break
-                            }
+                        if wasPulling, !drawer,
+                           v.translation.width > 120 || v.predictedEndTranslation.width > 260 {
+                            drawer = true
                         }
                         pull = nil
-                        rightPull = nil
                     }
                 }
         )
@@ -167,26 +128,16 @@ struct HomeView: View {
                        channels: drawerChannels,
                        selectedChannelId: activeChannelId,
                        channelBadges: drawerChannelBadges,
+                       sessionsByChannel: drawerSessionsByChannel,
+                       activeSessionName: onScreen,
                        onSelectChannel: selectChannel,
+                       onOpenSession: openDrawerSession,
+                       onNewSessionInChannel: startNewInChannel,
+                       onTogglePinSession: togglePinDrawerSession,
+                       onMoveSessionToChannel: moveDrawerSession,
                        onCreateChannel: createChannel,
                        onRenameChannel: renameChannel,
                        onDeleteChannel: deleteChannel)
-        }
-        .overlay {
-            if store.channels != nil, let dir = store.dir {
-                ActiveSessionsDrawerView(
-                    open: $rightDrawer,
-                    pull: rightPull,
-                    dir: dir,
-                    channel: activeChannel(for: dir),
-                    activeSessionName: onScreen,
-                    onOpenSession: { show(.session($0)) },
-                    onArchive: { session in
-                        actions.pendingEnd = session
-                    },
-                    onNewSession: startNew
-                )
-            }
         }
         .overlay {
             if !covered, let browserTab, let tab = store.browserTabs.first(where: { $0.id == browserTab }) {
@@ -220,7 +171,7 @@ struct HomeView: View {
                 channelSheetContent(for: kind, dir: dir)
             }
         }
-        .modifier(KeepsPlace(opened: $opened, drawer: drawer || rightDrawer, suppressReopen: deepLinked))
+        .modifier(KeepsPlace(opened: $opened, drawer: drawer, suppressReopen: deepLinked))
         .endConfirmation(Binding(get: { actions.pendingEnd }, set: { actions.pendingEnd = $0 }), store: store)
         .plainAlert("Couldn't do that", message: Binding(get: { actions.failure }, set: { actions.failure = $0 }))
         .sensoryFeedback(.warning, trigger: waitingTicks)
@@ -236,19 +187,8 @@ struct HomeView: View {
             pull = nil
             pulling = nil
             if open {
-                rightDrawer = false
-                rightPull = nil
                 hideKeyboard()
                 store.refreshKinds()
-            }
-        }
-        .onChange(of: rightDrawer) { _, open in
-            rightPull = nil
-            pulling = nil
-            if open {
-                drawer = false
-                pull = nil
-                hideKeyboard()
             }
         }
         // The lock's cover is an overlay, and a sheet sits above it: close the folder browser as the cover goes on,
@@ -260,7 +200,6 @@ struct HomeView: View {
             withTransaction(t) {
                 showFolders = false
                 pull = nil
-                rightPull = nil
                 pulling = nil
             }
         }
@@ -359,7 +298,6 @@ struct HomeView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active {
                 pull = nil
-                rightPull = nil
                 pulling = nil
             }
             if phase == .background { leftAt = Self.now() }
@@ -367,7 +305,7 @@ struct HomeView: View {
     }
 
     private var isSwipingDrawer: Bool {
-        pulling == .left || pulling == .right || Date() < suppressCardTapUntil
+        pulling == true || Date() < suppressCardTapUntil
     }
 
     @ViewBuilder private var chat: some View {
@@ -597,11 +535,6 @@ struct HomeView: View {
             }
         }
         .accessibilityElement(children: isChannelTitle ? .contain : .combine)
-        .accessibilityAction(named: "Active Sessions") {
-            if store.channels != nil, store.dir != nil {
-                rightDrawer = true
-            }
-        }
         .accessibilityIdentifier("screenTitle")
         .accessibilityHidden(covered)
     }
@@ -778,6 +711,11 @@ struct HomeView: View {
         return map
     }
 
+    private var drawerSessionsByChannel: [String: [ChannelLiveSession]] {
+        guard let state = store.channels, let dir = store.dir else { return [:] }
+        return Channels.liveSessionsByChannel(store.sessions, state: state, workspace: dir)
+    }
+
     private func activeChannel(for dir: String) -> Channel {
         let list = Channels.channelsForWorkspace(store.channels, workspace: dir)
         let targetId = store.channelId(for: dir)
@@ -816,7 +754,6 @@ struct HomeView: View {
 
     private func closeOverlaysForDeepLink() {
         drawer = false
-        rightDrawer = false
         browserTab = nil
         showFeed = false
         openVisual.message = nil
@@ -890,6 +827,34 @@ struct HomeView: View {
     private func startNew() {
         show(.inbox)
         newSession = store.dir != nil
+    }
+
+    private func startNewInChannel(_ channelId: String) {
+        if let dir = store.dir {
+            store.selectChannel(channelId, for: dir)
+        }
+        startNew()
+    }
+
+    private func openDrawerSession(_ session: Session, channelId: String) {
+        show(.session(session.name))
+    }
+
+    private func togglePinDrawerSession(_ session: Session) {
+        guard let dir = store.dir else { return }
+        togglePin(liveThreadItem(for: session, dir: dir), dir: dir)
+    }
+
+    private func moveDrawerSession(_ session: Session, to channelId: String) {
+        guard let dir = store.dir else { return }
+        let item = liveThreadItem(for: session, dir: dir)
+        Task {
+            do {
+                try await moveThread(item, dir: dir, to: channelId)
+            } catch {
+                actions.failure = Store.words(for: error)
+            }
+        }
     }
 
     /// A project from the strip: its inbox, behind the drawer, which stays open with its sessions.
@@ -1036,7 +1001,6 @@ struct HomeView: View {
                     self.fromAssistant = false
                     opened = .inbox
                     drawer = false
-                    rightDrawer = false
                     return
                 }
                 if s.assistant != true {
@@ -1064,7 +1028,6 @@ struct HomeView: View {
         self.fromAssistant = fromAssistant
         opened = o
         drawer = false
-        rightDrawer = false
     }
 
     /// A new session list: the titles kept, a banner and a haptic for what started waiting or finished (only while
