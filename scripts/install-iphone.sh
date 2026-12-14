@@ -53,8 +53,20 @@ done
 start_ts=$(date +%s)
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
-if ! command -v xcodebuild >/dev/null 2>&1; then
-  echo "xcodebuild not found. Install Xcode first." >&2
+# If xcode-select still points to CommandLineTools, use Xcode.app directly (no sudo needed).
+if [ -z "${DEVELOPER_DIR:-}" ]; then
+  if ! xcodebuild -version >/dev/null 2>&1; then
+    for candidate in /Applications/Xcode.app /Applications/Xcode_*.app; do
+      if [ -d "$candidate/Contents/Developer" ]; then
+        export DEVELOPER_DIR="$candidate/Contents/Developer"
+        break
+      fi
+    done
+  fi
+fi
+
+if ! xcodebuild -version >/dev/null 2>&1; then
+  echo "Full Xcode not found. Install Xcode from the App Store first." >&2
   exit 1
 fi
 
