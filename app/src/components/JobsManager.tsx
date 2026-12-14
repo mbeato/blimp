@@ -11,6 +11,7 @@ import type {
 } from "../lib/api";
 import { formatScheduleSummary } from "../lib/channels";
 import { errorText } from "../lib/connection";
+import { Icon } from "./ChatIcons";
 import { Dialog, DialogClose } from "./Dialog";
 import { PopoverShell } from "./ThreadPopovers";
 
@@ -736,7 +737,7 @@ export function ChannelJobsPopover(props: ChannelJobsPopoverProps) {
       <div className="ch-pop-head ch-jobs-head">
         <span className="ch-jobs-head-title">Scheduled jobs in #{props.channelName}</span>
         <button type="button" className="ch-pop-action ch-jobs-new" onClick={handleNew}>
-          + New job
+          <Icon name="plus" />New job
         </button>
       </div>
 
@@ -749,7 +750,7 @@ export function ChannelJobsPopover(props: ChannelJobsPopoverProps) {
             aria-label="Dismiss error"
             onClick={() => setError(null)}
           >
-            ×
+            <Icon name="close" />
           </button>
         </div>
       )}
@@ -758,7 +759,7 @@ export function ChannelJobsPopover(props: ChannelJobsPopoverProps) {
         <div className="ch-pop-empty ch-jobs-empty">
           <div>No scheduled jobs in #{props.channelName} yet.</div>
           <button type="button" className="ch-pop-action ch-jobs-create" onClick={handleNew}>
-            + Create a scheduled job
+            <Icon name="plus" />Create a scheduled job
           </button>
         </div>
       ) : (

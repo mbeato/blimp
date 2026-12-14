@@ -6,7 +6,6 @@ import { hasState } from "../lib/sessions";
 import type { ThreadRef } from "../lib/tabs";
 import { overlapHarnessLabel, overlapLabel, overlapTooltip } from "../lib/work";
 import { HarnessLogo, shortPillText } from "./HarnessLogo";
-import { StateMark } from "./StateMark";
 
 export function threadRefOf(item: ChannelThreadItem): ThreadRef {
   return item.kind === "live"
@@ -39,19 +38,28 @@ export function ThreadPill({ pill }: { pill: Pill }) {
   );
 }
 
+export function liveThreadState(s: Session) {
+  if (s.state === "waiting" || s.state === "working") return s.state;
+  return s.unread ? "unread" : "live-ready";
+}
+
+export const threadStateLabel = {
+  waiting: "Needs you",
+  working: "Working",
+  unread: "New reply",
+  "live-ready": "Active",
+};
+
 export function LiveThreadMark({ session }: { session: Session }) {
   if (!hasState(session) && session.state === "unknown") {
     return (
-      <span className="srow-mark shell" aria-label={session.label ?? "Shell"}>
-        {">_"}
+      <span role="img" aria-label={session.label ?? "Shell"}>
+        <HarnessLogo harness="shell" size={14} />
       </span>
     );
   }
-  return (
-    <span className={"srow-mark state-" + session.state} aria-hidden>
-      <StateMark s={session} />
-    </span>
-  );
+  const state = liveThreadState(session);
+  return <span className={`ch-state-dot ${state}`} role="img" aria-label={threadStateLabel[state]} />;
 }
 
 function popoverStyle(anchorRect?: DOMRect | null, maxWidth = 340): CSSProperties {

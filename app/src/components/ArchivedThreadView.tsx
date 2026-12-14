@@ -105,12 +105,12 @@ export function ThreadBackButton(props: { channelName: string; onClick: () => vo
     >
       <svg
         className="thread-crumb-back-icon"
-        width="12"
-        height="12"
+        width="14"
+        height="14"
         viewBox="0 0 16 16"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.6"
+        strokeWidth="1.5"
         strokeLinecap="round"
         strokeLinejoin="round"
         aria-hidden
@@ -178,9 +178,6 @@ export function ThreadHeader(props: {
     <header className="thread-head">
       <div className="thread-crumb">
         <ThreadBackButton channelName={props.channel.name} onClick={props.onBack} />
-        <span className="thread-crumb-sep" aria-hidden>
-          ›
-        </span>
         <span className="thread-crumb-title" title={props.title}>
           {props.title}
         </span>
@@ -197,12 +194,7 @@ export function ThreadHeader(props: {
           aria-label={props.pinned ? "Unpin" : "Pin"}
           onClick={() => props.onPin(!props.pinned)}
         >
-          <span className="ch-btn-icon" aria-hidden="true">
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M5.5 2.5h5l-.7 3.8 1.9 2.2v1.2H4.3V8.5l1.9-2.2z" />
-              <path d="M8 9.7v4.3" />
-            </svg>
-          </span>
+          <Icon name="pin" />
           <span className="ch-btn-label">{props.pinned ? "Unpin" : "Pin"}</span>
         </button>
 
@@ -218,12 +210,7 @@ export function ThreadHeader(props: {
               aria-label="Move to channel"
               onClick={() => setMoveOpen((o) => !o)}
             >
-              <span className="ch-btn-icon" aria-hidden="true">
-                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M2 4.5h4l1.5 1.5H14v6.5H2z" />
-                  <path d="M7.5 9.25h3.5M9.5 7.5L11.25 9.25 9.5 11" />
-                </svg>
-              </span>
+              <Icon name="move" />
               <span className="ch-btn-label">Move</span>
               <PickerChevron />
             </button>
@@ -259,12 +246,7 @@ export function ThreadHeader(props: {
             aria-label="Archive"
             onClick={props.onArchive}
           >
-            <span className="ch-btn-icon" aria-hidden="true">
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="2" y="3" width="12" height="3" rx="1" />
-                <path d="M3.25 6v6.5a1 1 0 0 0 1 1h7.5a1 1 0 0 0 1-1V6M6.5 9h3" />
-              </svg>
-            </span>
+            <Icon name="archive" />
             <span className="ch-btn-label">Archive</span>
           </button>
         )}
@@ -737,7 +719,7 @@ export function ArchivedThreadView(props: {
             <div className="ch-composer-error" role="alert">
               <span className="ch-composer-error-msg">{error}</span>
               <button type="button" className="tab-close" aria-label="Dismiss error" onClick={() => setError(null)}>
-                ×
+                <Icon name="close" />
               </button>
             </div>
           )}
@@ -759,7 +741,7 @@ export function ArchivedThreadView(props: {
                       disabled={submitting}
                       onClick={() => removeAttachment(att.id)}
                     >
-                      ×
+                      <Icon name="close" />
                     </button>
                   </span>
                 ))}

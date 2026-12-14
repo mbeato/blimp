@@ -2,6 +2,14 @@
 // (docs/superpowers/specs/chat-quiet-document/a.html).
 
 const PATHS = {
+  pin: <path d="M5 2.25h6l-.8 4L12 8.5v1.25H4V8.5l1.8-2.25zM8 9.75v4.5" />,
+  archive: <><rect x="2" y="2.5" width="12" height="3.5" rx="1" /><path d="M3.25 6v7.5h9.5V6M6.5 9h3" /></>,
+  move: <path d="M1.75 3.5H6L7.5 5h6.75v8H1.75zM6 9h4M8.5 7.25L10.25 9 8.5 10.75" />,
+  branch: <><circle cx="4" cy="12" r="2" /><circle cx="12" cy="4" r="2" /><path d="M4 2v8m8-4a6 6 0 0 1-6 6" /></>,
+  person: <><circle cx="8" cy="5" r="3" /><path d="M2.75 14a5.25 4 0 0 1 10.5 0" /></>,
+  bot: <><path d="M8 1.5v3M1 8.5h1.5m11 0H15M6 8v1m4-1v1" /><rect x="2.5" y="4.5" width="11" height="8.5" rx="2" /></>,
+  plus: <path d="M8 2.5v11M2.5 8h11" />,
+  close: <path d="m3.75 3.75 8.5 8.5m0-8.5-8.5 8.5" />,
   read: <><path d="M4 1.75h5.5L12.5 4.75v9.5H4z" /><path d="M9.25 1.75v3.25h3.25M6 8h4.5M6 10.75h4.5" /></>,
   edit: <><path d="M10.5 2.5l3 3L6 13H3v-3z" /><path d="M9 4l3 3" /></>,
   run: <path d="M5 3.25v9.5L12.5 8z" />,

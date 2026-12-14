@@ -1064,7 +1064,7 @@ export function ChannelComposer(props: {
             </button>
           )}
           <button type="button" className="tab-close" aria-label="Dismiss error" onClick={() => setError(null)}>
-            ×
+            <Icon name="close" />
           </button>
         </div>
       )}
@@ -1157,7 +1157,7 @@ export function ChannelComposer(props: {
                   disabled={submitting}
                   onClick={() => removeAttachment(att.id)}
                 >
-                  ×
+                  <Icon name="close" />
                 </button>
               </span>
             ))}
@@ -1245,7 +1245,7 @@ export function ChannelComposer(props: {
                           onClick={() => chooseCoordinatorModel(opt.id)}
                         >
                           <span className="ch-model-check" aria-hidden>
-                            {active ? "✓" : ""}
+                            {active && <Icon name="check" />}
                           </span>
                           <HarnessLogo harness="claude" size={12} />
                           <span>{opt.label}</span>
@@ -1294,7 +1294,7 @@ export function ChannelComposer(props: {
                             onClick={() => chooseDefaultModel(opt)}
                           >
                             <span className="ch-model-check" aria-hidden>
-                              {active ? "✓" : ""}
+                              {active && <Icon name="check" />}
                             </span>
                             <HarnessLogo harness={opt.harness} size={12} />
                             <span>{opt.label}</span>

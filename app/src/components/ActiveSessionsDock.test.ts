@@ -153,7 +153,7 @@ describe("deskSessionDetail", () => {
 });
 
 describe("ActiveSessionsDock rendering", () => {
-  test("renders header, scope buttons, non-empty grouped rows with active/waiting/unread states, pills, channel tags, and archive controls", () => {
+  test("renders header, scope buttons, non-empty grouped rows with active/waiting/unread states, channel tags, and archive controls", () => {
     const now = 1_000_000;
     const waitingItem = mkLive(
       {
@@ -204,16 +204,20 @@ describe("ActiveSessionsDock rendering", () => {
     expect(html).toContain('<aside class="desk-dock" aria-label="Active sessions">');
     expect(html).toContain(">Active<");
     expect(html).toContain('class="desk-count">3<');
-    expect(html).toContain(">+ New<");
+    expect(html).toContain("</svg>New<");
     expect(html).toContain(">All channels<");
     expect(html).toContain(">#general<");
 
     expect(html).toContain('class="desk-group waiting">Needs you<');
     expect(html).toContain('class="desk-group">Working<');
-    expect(html).toContain('class="desk-group">Done / Ready<');
+    expect(html).toContain('class="desk-group">Done<');
 
     expect(html).toContain("desk-row waiting");
     expect(html).toContain("desk-row active");
+    expect(html).toContain('aria-current="true"');
+    expect(html).toContain('class="ch-state-dot waiting"');
+    expect(html).toContain('class="ch-state-dot unread"');
+    expect(html).not.toContain("harness-pill");
     expect(html).toContain("desk-row unread");
     expect(html).toContain("Wire APNs redaction");
     expect(html).toContain("Allow editing payload.ts");
@@ -244,7 +248,7 @@ describe("ActiveSessionsDock rendering", () => {
     );
     expect(partialHtml).toContain(">Working<");
     expect(partialHtml).not.toContain(">Needs you<");
-    expect(partialHtml).not.toContain(">Done / Ready<");
+    expect(partialHtml).not.toContain(">Done<");
 
     const emptyHtml = renderToStaticMarkup(
       createElement(ActiveSessionsDock, {
@@ -261,6 +265,6 @@ describe("ActiveSessionsDock rendering", () => {
     expect(emptyHtml).toContain("Desk is clear. Type @model in #ios or click + New to start a session.");
     expect(emptyHtml).not.toContain(">Needs you<");
     expect(emptyHtml).not.toContain(">Working<");
-    expect(emptyHtml).not.toContain(">Done / Ready<");
+    expect(emptyHtml).not.toContain(">Done<");
   });
 });

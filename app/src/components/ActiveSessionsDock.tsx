@@ -3,7 +3,8 @@ import type { Channel, Session } from "../lib/api";
 import type { ChannelThreadItem } from "../lib/channels";
 import type { ThreadRef } from "../lib/tabs";
 import { relTime } from "../lib/time";
-import { LiveThreadMark, ThreadPill, threadPillOf } from "./ThreadPopovers";
+import { Icon } from "./ChatIcons";
+import { LiveThreadMark, threadPillOf } from "./ThreadPopovers";
 
 export type LiveDeskItem = Extract<ChannelThreadItem, { kind: "live" }>;
 
@@ -111,6 +112,8 @@ export function ActiveSessionsDock(props: {
         <button
           type="button"
           className="desk-row-main"
+          aria-current={isActive || undefined}
+          title={pill?.text}
           onClick={() => props.onOpenThread({ kind: "live", name: s.name }, item.channelId)}
         >
           <span className="desk-row-top">
@@ -120,7 +123,6 @@ export function ActiveSessionsDock(props: {
             </span>
           </span>
           <span className="desk-row-sub">
-            {pill && <ThreadPill pill={pill} />}
             {scope === "all" && <span className="desk-row-chan">#{channelName}</span>}
             {scope === "all" && (
               <span className="desk-row-sep" aria-hidden>
@@ -139,7 +141,7 @@ export function ActiveSessionsDock(props: {
           aria-label={`Archive ${item.title}`}
           onClick={() => props.onArchive(s)}
         >
-          ×
+          <Icon name="close" />
         </button>
       </div>
     );
@@ -158,7 +160,7 @@ export function ActiveSessionsDock(props: {
           title={`New session in #${props.activeChannel.name}`}
           onClick={props.onNewSession}
         >
-          + New
+          <Icon name="plus" />New
         </button>
       </div>
 
@@ -202,8 +204,8 @@ export function ActiveSessionsDock(props: {
               </div>
             )}
             {grouped.ready.length > 0 && (
-              <div className="desk-section" role="group" aria-label="Done / Ready">
-                <div className="desk-group">Done / Ready</div>
+              <div className="desk-section" role="group" aria-label="Done">
+                <div className="desk-group">Done</div>
                 {grouped.ready.map(renderRow)}
               </div>
             )}

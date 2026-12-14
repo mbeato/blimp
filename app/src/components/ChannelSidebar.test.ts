@@ -124,11 +124,11 @@ test("ChannelSidebar workspace mode renders channels-only (#general first, custo
   expect(opsIdx).toBeGreaterThan(generalIdx);
   expect(bugsIdx).toBeGreaterThan(opsIdx);
 
-  // Active row, unread row, waiting ?, unread dot, active count pill
+  // Active row, unread row, waiting and unread dots, active count
   expect(html).toContain('data-channel-id="ch_aaaaaaaa"');
   expect(html).toContain('aria-selected="true"');
   expect(html).toContain("ch-row unread");
-  expect(html).toContain('class="ask"');
+  expect(html).toContain('class="ch-state-dot waiting"');
   expect(html).toContain('class="unread-dot"');
   expect(html).toContain('class="ch-badge-count"');
 
@@ -261,7 +261,7 @@ test("ChannelSidebar lights up unread dot for unread error/attention bot posts a
   // ch_err and ch_attn must have unread class and unread-dot, without waiting '?'
   expect(html).toMatch(/data-channel-id="ch_err"[^>]*class="ch-row unread"/);
   expect(html).toMatch(/data-channel-id="ch_attn"[^>]*class="ch-row unread"/);
-  expect(html).not.toContain('class="ask"');
+  expect(html).not.toContain('class="ch-state-dot waiting"');
 
   // ch_ok and general (seen) stay completely quiet
   expect(html).not.toMatch(/data-channel-id="ch_ok"[^>]*unread/);

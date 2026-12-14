@@ -598,9 +598,9 @@ describe("ChannelJobsPopover SSR", () => {
     expect(html).toContain('role="dialog"');
     expect(html).toContain('aria-label="Scheduled jobs in #general"');
     expect(html).toContain("Scheduled jobs in #general");
-    expect(html).toContain("+ New job");
+    expect(html).toContain("</svg>New job");
     expect(html).toContain("No scheduled jobs in #general yet.");
-    expect(html).toContain("+ Create a scheduled job");
+    expect(html).toContain("</svg>Create a scheduled job");
   });
 
   test("renders populated jobs with status dots, schedule summary, next run, and inline controls", () => {

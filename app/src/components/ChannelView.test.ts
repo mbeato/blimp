@@ -185,7 +185,8 @@ describe("ChannelView rendering", () => {
     expect(html).toContain(">bugs<");
     expect(html).not.toContain('title="Active threads in #bugs"');
     expect(html).not.toContain(">Threads<");
-    expect(html).toContain("📌");
+    expect(html).toMatch(/aria-label="Pins"[^>]*><svg /);
+    expect(html).not.toMatch(/[📌🧵🤖✦]/);
     expect(html).toContain("Pins");
     expect(html).toContain('placeholder="Filter #bugs…"');
     expect(html).toContain('data-wb-toggle="files"');
@@ -193,7 +194,7 @@ describe("ChannelView rendering", () => {
     // Channel intro block
     expect(html).toContain('class="ch-intro"');
     expect(html).toContain("># bugs<");
-    expect(html).toContain("Chat with the channel coordinator or start a thread with @model. Active threads live on your right Desk.");
+    expect(html).toContain("Chat with the coordinator or use @model to start a thread. Follow active sessions in Desk.");
 
     // Day dividers
     expect(html).toContain('class="ch-day-pill">Yesterday<');
@@ -204,10 +205,9 @@ describe("ChannelView rendering", () => {
     expect(html).toContain("Investigate test flake in runner");
     expect(html).toContain("4 replies");
     expect(html).toContain("ch-msg ch-msg-thread clickable unread archived");
-    expect(html).toContain('class="ch-thread-wrap"');
     expect(html).toContain("ch-thread-bar archived");
     expect(html).toContain(">Archived<");
-    expect(html).toContain("View thread ›");
+    expect(html).toMatch(/class="ch-thread-bar archived"><span class="ch-state"><svg /);
     expect(html).toContain(">Sonnet<");
     expect(html).toContain('aria-label="Unpin Fix flaky CI"');
 
@@ -216,7 +216,7 @@ describe("ChannelView rendering", () => {
     expect(html).toContain("Run migration script?");
     expect(html).toContain("ch-msg ch-msg-thread clickable waiting");
     expect(html).toContain("ch-thread-bar waiting");
-    expect(html).toContain("ch-state-pill waiting");
+    expect(html).toContain("ch-state-dot waiting");
     expect(html).toContain("Needs you");
     expect(html).toContain("feat/channels");
     expect(html).toContain("PR #42 · checks pass");
@@ -509,26 +509,22 @@ describe("ChannelView rendering", () => {
       }),
     );
 
-    expect(html).toContain('class="ch-thread-wrap"');
     expect(html).toContain("ch-msg ch-msg-thread clickable working");
     expect(html).toContain('class="ch-thread-bar working"');
-    expect(html).toContain('class="ch-state-pill working"');
-    expect(html).toContain('class="ch-state-dot working"');
+    expect(html).toContain('class="ch-state"><span class="ch-state-dot working"');
     expect(html).toContain("Working");
 
     expect(html).toContain("ch-msg ch-msg-thread clickable unread");
     expect(html).toContain('class="ch-thread-bar unread"');
-    expect(html).toContain('class="ch-state-pill unread"');
     expect(html).toContain('class="ch-state-dot unread"');
     expect(html).toContain("New reply");
 
     expect(html).toContain("ch-msg ch-msg-thread clickable live-ready");
     expect(html).toContain('class="ch-thread-bar live-ready"');
-    expect(html).toContain('class="ch-state-pill ready"');
-    expect(html).toContain('class="ch-state-dot ready"');
+    expect(html).toContain('class="ch-state-dot live-ready"');
     expect(html).toContain("Active");
 
-    expect(html).toContain("Open thread ›");
+    expect(html.match(/class="ch-thread-bar /g)).toHaveLength(3);
     expect(html).toContain('class="ch-topbar-name"');
     expect(html).toContain('class="ch-btn-label"');
     expect(html).not.toContain('class="ch-card');
@@ -562,7 +558,7 @@ describe("ChannelView rendering", () => {
     );
     expect(assistantHtml).toContain('class="ch-msg ch-msg-assistant"');
     expect(assistantHtml).toContain('class="ch-msg-av coord"');
-    expect(assistantHtml).toContain(">✦<");
+    expect(assistantHtml).toMatch(/class="ch-msg-av coord"[^>]*><svg /);
     expect(assistantHtml).toContain(">Coordinator<");
     expect(assistantHtml).toContain("harness-pill harness-claude");
     expect(assistantHtml).toContain(">Opus 4.6<");
@@ -1070,7 +1066,8 @@ describe("ChannelView scheduled jobs & bot posts", () => {
     expect(html).not.toContain("ch-msg ch-msg-bot status-ok unread");
     expect(html).toContain("ch-bot-stripe status-ok");
     expect(html).toContain("ch-bot-badge");
-    expect(html).toContain(">BOT<");
+    expect(html).toContain(">Bot<");
+    expect(html).toMatch(/class="ch-msg-av bot[^"]*"[^>]*><svg /);
     expect(html).toContain("Green lint");
     expect(html).toContain(">OK<");
     expect(html).toContain("0 lint warnings");

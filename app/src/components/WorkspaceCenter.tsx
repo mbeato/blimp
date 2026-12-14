@@ -24,6 +24,7 @@ import { ActiveSessionsDock } from "./ActiveSessionsDock";
 import { ArchivedThreadView, ThreadBackButton, ThreadHeader } from "./ArchivedThreadView";
 import { ChannelView } from "./ChannelView";
 import { ChatView, type PendingInitialSend } from "./ChatView";
+import { Icon } from "./ChatIcons";
 import { Dialog } from "./Dialog";
 import { OverlapBanner } from "./OverlapBanner";
 import { RelevanceBanner } from "./RelevanceBanner";
@@ -797,9 +798,6 @@ export function WorkspaceCenter(props: {
           <header className="thread-head">
             <div className="thread-crumb">
               <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
-              <span className="thread-crumb-sep" aria-hidden>
-                ›
-              </span>
               <span className="thread-crumb-title">Loading thread…</span>
               <span className="ch-archived-tag">Archived</span>
             </div>
@@ -818,9 +816,6 @@ export function WorkspaceCenter(props: {
           <header className="thread-head">
             <div className="thread-crumb">
               <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
-              <span className="thread-crumb-sep" aria-hidden>
-                ›
-              </span>
               <span className="thread-crumb-title">Thread not found</span>
             </div>
             <div className="thread-actions">{props.workbenchControls}</div>
@@ -950,9 +945,6 @@ export function WorkspaceCenter(props: {
         <header className="thread-head">
           <div className="thread-crumb">
             <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
-            <span className="thread-crumb-sep" aria-hidden>
-              ›
-            </span>
             <span className="thread-crumb-title">{activeThread.name}</span>
           </div>
           <div className="thread-actions">{props.workbenchControls}</div>
@@ -1008,7 +1000,7 @@ export function WorkspaceCenter(props: {
                 Open
               </button>
               <button type="button" className="tab-close" aria-label="Dismiss" onClick={() => setFreshPort(null)}>
-                ×
+                <Icon name="close" />
               </button>
             </div>
           )}

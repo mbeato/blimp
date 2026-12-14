@@ -8,6 +8,7 @@ import { home } from "../lib/home";
 import { byOrder, moved, startReorder } from "../lib/reorder";
 import { tildify } from "../lib/sessions";
 import { AssistantGroup } from "./AssistantGroup";
+import { Icon } from "./ChatIcons";
 import { Dialog } from "./Dialog";
 import { ServerDot, ServerSwitcher } from "./ServerSwitcher";
 
@@ -538,9 +539,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
         {(badges.waiting || badges.unread || badges.activeCount > 0) && (
           <span className="ch-badges">
             {badges.waiting && (
-              <span className="ask" title="Waiting for you" aria-label="Waiting for you">
-                ?
-              </span>
+              <span className="ch-state-dot waiting" title="Waiting for you" aria-label="Waiting for you" />
             )}
             {badges.unread && (
               <span
@@ -584,7 +583,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
             title={newChannelTitle}
             onClick={openCreate}
           >
-            +
+            <Icon name="plus" />
           </button>
         </div>
         <div className="ch-list-items" role="listbox" aria-label="Channels" onKeyDown={onListKeyDown}>
@@ -654,9 +653,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
             title={newChannelTitle}
             onClick={openCreate}
           >
-            <span className="ch-add-plus" aria-hidden>
-              +
-            </span>
+            <Icon name="plus" />
             <span>New channel</span>
           </button>
         )}
