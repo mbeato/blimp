@@ -2,11 +2,12 @@
 // terminal; a Markdown web link opens on a plain click. Both go to the system browser (here the
 // browser build's window.open, recorded), http and https only, and nothing navigates the app.
 
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { agyAsked, agySaid, fakeAgy, fixtureDir, frontChat, frontTab, killSession, linkMod, openApp, openSessionTab, startSession, startSessionPty, useClipboard } from "./helpers";
 
+const inline = `blimpe2e-linkinline-${process.pid}`;
 const chat = `blimpe2e-linkchat-${process.pid}`;
 const term = `blimpe2e-linkterm-${process.pid}`;
 const md = `blimpe2e-linkmd-${process.pid}`;
@@ -15,6 +16,7 @@ const menuSess = `blimpe2e-linkmenu-${process.pid}`;
 const split = `blimpe2e-linksplit-${process.pid}`;
 
 test.afterAll(() => {
+  killSession(inline);
   killSession(chat);
   killSession(term);
   killSession(md);
@@ -71,6 +73,27 @@ test("chat opens a Slack channel externally and a linked MP4 in the file viewer"
   });
   await expect(frontChat(page).getByRole("alert")).toContainText(channel);
   await page.evaluate(() => delete (window as any).__TAURI_INTERNALS__);
+});
+
+test("an inline filename opens the video linked earlier in the same chat", async ({ page }) => {
+  const dir = fixtureDir("linkinline");
+  const folder = join(dir, "notes", "demo viewer");
+  mkdirSync(folder, { recursive: true });
+  const name = "acme-cloud-demo.mp4";
+  const path = join(folder, name);
+  writeFileSync(path, new Uint8Array([0, 0, 0, 8]));
+  fakeAgy(inline, dir, [
+    agyAsked(0, "Make the video"),
+    agySaid(1, `Attach [${name}](file://${encodeURI(path)}).`),
+    agyAsked(2, "Was it posted?"),
+    agySaid(3, "Posted with `acme-cloud-demo.mp4` (1.8 MB) attached.\n\n```\nacme-cloud-demo.mp4\n```"),
+  ]);
+  await openApp(page, { dir, session: inline, view: "chat" });
+  const reply = frontChat(page).locator(".chat-msg.assistant").last();
+  await expect(reply.locator("pre code")).toBeVisible();
+  await expect(reply.locator("pre a")).toHaveCount(0);
+  await reply.getByRole("link", { name }).click();
+  await expect(page.locator(".wb:not([hidden]) video[controls]")).toHaveAttribute("src", /^blob:/);
 });
 
 const URL_TEXT = "https://example.com/blimp-e2e";

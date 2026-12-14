@@ -3,6 +3,7 @@ import DOMPurify from "dompurify";
 import type { ChatMessage } from "../lib/chat";
 import { clockTime, codeLabel, exactSessionName, findSessionNames, formatDuration, hasTrailingStandaloneCaret, stepsWords } from "../lib/chatdoc";
 import { didWords, peerMessage } from "../lib/chatrows";
+import { baseName, isImage } from "../lib/files";
 import { limiter } from "../lib/gallery";
 import { chatFilePath, openWebLink } from "../lib/links";
 import { parseMarkdown } from "../lib/markdown";
@@ -209,9 +210,21 @@ function markHtml(mark: Mark): string {
 // Stage 1 of chat decoration: wrap each code block in a frame with its language and Copy (the label and the button's
 // word are drawn by CSS, so they're never part of the text a selection or Copy takes). Independent of session links.
 function decorateCode(html: string): string {
-  if (!html.includes("<pre")) return html;
+  if (!html.includes("<pre") && !html.includes("<code")) return html;
   const t = document.createElement("template");
   t.innerHTML = html;
+  // A reply can refer to an attachment by just its name in backticks.
+  for (const code of t.content.querySelectorAll("code")) {
+    if (code.closest("pre, a, button") || code.children.length) continue;
+    const name = code.textContent ?? "";
+    if (!/^[\p{L}\p{N}_.+@/-]+$/u.test(name) || name.startsWith("//")) continue;
+    if (!isImage(name) && !/\.(mp4|pdf|md|markdown|html?|txt|csv)$/i.test(name)) continue;
+    const a = document.createElement("a");
+    a.className = "chat-inline-file";
+    a.setAttribute("href", name);
+    code.replaceWith(a);
+    a.append(code);
+  }
   for (const pre of t.content.querySelectorAll("pre")) {
     const fig = document.createElement("figure");
     fig.className = "chat-code";
@@ -228,6 +241,22 @@ function decorateCode(html: string): string {
     fig.append(head, pre);
   }
   return t.innerHTML;
+}
+
+// A bare filename may be several folders deep. Use the most recent explicit link in
+// this conversation, never one in a different tab or a later reply.
+function inlineFilePath(a: Element, name: string): string {
+  if (name.includes("/")) return name;
+  const chat = a.closest(".chat-items, .ch-feed-inner");
+  if (!chat) return name;
+  let path = name;
+  for (const link of chat.querySelectorAll(".chat-msg.assistant a[href]")) {
+    if (link === a) break;
+    if (link.classList.contains("chat-inline-file")) continue;
+    const candidate = chatFilePath(link.getAttribute("href")!);
+    if (candidate && baseName(candidate) === name) path = candidate;
+  }
+  return path;
 }
 
 function chipTitle(label: string): string {
@@ -385,7 +414,7 @@ export function MarkdownText(props: {
         const href = a.getAttribute("href") ?? "";
         const path = chatFilePath(href);
         props.onLinkError?.("");
-        if (path) props.onOpenPath?.(path);
+        if (path) props.onOpenPath?.(a.classList.contains("chat-inline-file") ? inlineFilePath(a, path) : path);
         else openWebLink(href, props.onLinkError);
       }}
     />

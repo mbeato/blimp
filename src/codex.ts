@@ -512,6 +512,15 @@ export function codexSummary(id: string, dir = codexDir()): CodexSummary | undef
   return row ? toSummary(row) : undefined;
 }
 
+// Automatic approval reviews share the parent chat’s folder and can be newer than
+// the chat. Keep them out of both the channel list and live session matching.
+function visibleThreads(cols: Set<string>): string[] {
+  const where: string[] = [];
+  if (cols.has("archived")) where.push("COALESCE(archived, 0) = 0");
+  if (cols.has("thread_source")) where.push("thread_source IS NOT 'guardian_review'");
+  return where;
+}
+
 export function codexFindSessionForCwd(cwd: string, createdMs: number, dir = codexDir()): CodexSummary | undefined {
   if (!cwd) return undefined;
   const dbPath = join(dir, "state_5.sqlite");
@@ -538,9 +547,8 @@ export function codexFindSessionForCwd(cwd: string, createdMs: number, dir = cod
             ? "created_at * 1000"
             : undefined;
     const updatedExpr = updatedAtSql(cols);
-    const where: string[] = [];
+    const where = visibleThreads(cols);
     const params: number[] = [];
-    if (cols.has("archived")) where.push("COALESCE(archived, 0) = 0");
     if (createdExpr) {
       where.push(`${createdExpr} >= ?`);
       params.push(createdMs - 5000);
@@ -567,8 +575,7 @@ export function codexConversations(cwd: string, dir = codexDir(), limit = 50): C
   return withDb(dir, [] as CodexSummary[], (db, cols) => {
     if (!cols.has("id") || !cols.has("cwd")) return [];
     const updatedExpr = updatedAtSql(cols);
-    const where: string[] = [];
-    if (cols.has("archived")) where.push("COALESCE(archived, 0) = 0");
+    const where = visibleThreads(cols);
     if (cols.has("parent_thread_id")) where.push("(parent_thread_id IS NULL OR parent_thread_id = '')");
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const orderSql = updatedExpr ? `ORDER BY ${updatedExpr} DESC` : "";
