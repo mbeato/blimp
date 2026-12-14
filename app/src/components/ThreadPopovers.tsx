@@ -1,7 +1,7 @@
 import { useEffect, useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
-import type { Harness, Pill, Session } from "../lib/api";
+import type { Conversation, Harness, Pill, Session } from "../lib/api";
 import type { ChannelThreadItem } from "../lib/channels";
-import { chatModelName } from "../lib/chatdoc";
+import { chatModelName, modelSwatch } from "../lib/chatdoc";
 import { hasState } from "../lib/sessions";
 import type { ThreadRef } from "../lib/tabs";
 import { overlapHarnessLabel, overlapLabel, overlapTooltip } from "../lib/work";
@@ -11,6 +11,12 @@ export function threadRefOf(item: ChannelThreadItem): ThreadRef {
   return item.kind === "live"
     ? { kind: "live", name: item.session.name }
     : { kind: "archived", sessionId: item.conversation.sessionId, harness: item.conversation.harness ?? "claude" };
+}
+
+export function threadLogoOf(thread: Session | Conversation): Harness {
+  const swatch = modelSwatch(thread.model ?? "");
+  if (swatch !== "other") return swatch === "agy" ? "antigravity" : swatch;
+  return thread.pill?.harness ?? thread.harness ?? ("kind" in thread && thread.kind === "shell" ? "shell" : "custom");
 }
 
 export function threadPillOf(item: ChannelThreadItem): Pill | null {
@@ -29,10 +35,10 @@ export function threadPillOf(item: ChannelThreadItem): Pill | null {
   return null;
 }
 
-export function ThreadPill({ pill }: { pill: Pill }) {
+export function ThreadPill({ pill, showLogo = true }: { pill: Pill; showLogo?: boolean }) {
   return (
     <span className={`harness-pill harness-${pill.harness}`} title={pill.text}>
-      <HarnessLogo harness={pill.harness} />
+      {showLogo && <HarnessLogo harness={pill.harness} />}
       <span>{shortPillText(pill)}</span>
     </span>
   );
@@ -50,7 +56,7 @@ export const threadStateLabel = {
   "live-ready": "Active",
 };
 
-export function LiveThreadMark({ session }: { session: Session }) {
+export function LiveThreadMark({ session, showLogo = false }: { session: Session; showLogo?: boolean }) {
   if (!hasState(session) && session.state === "unknown") {
     return (
       <span role="img" aria-label={session.label ?? "Shell"}>
@@ -59,6 +65,15 @@ export function LiveThreadMark({ session }: { session: Session }) {
     );
   }
   const state = liveThreadState(session);
+  const logo = showLogo && threadLogoOf(session);
+  if (logo && logo !== "custom" && logo !== "shell" && logo !== "run") {
+    return (
+      <span className={`ch-thread-mark harness-${logo}`} role="img" aria-label={`${overlapHarnessLabel(logo)}, ${threadStateLabel[state]}`}>
+        <HarnessLogo harness={logo} size={15} />
+        <span className={`ch-state-dot ${state}`} />
+      </span>
+    );
+  }
   return <span className={`ch-state-dot ${state}`} role="img" aria-label={threadStateLabel[state]} />;
 }
 

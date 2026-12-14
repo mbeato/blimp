@@ -342,6 +342,10 @@ export function ArchivedThreadView(props: {
 
   const linkRef = useRef(props.link);
   linkRef.current = props.link;
+  const links = useMemo(() => ({
+    ...DISABLED_LINKS,
+    images: { api: props.link.api, dir: props.dir },
+  }), [props.link.api, props.dir]);
   const dirRef = useRef(props.dir);
   dirRef.current = props.dir;
   const sessionIdRef = useRef(props.conversation.sessionId);
@@ -505,7 +509,6 @@ export function ArchivedThreadView(props: {
         : undefined,
     [hasOpenPath],
   );
-  const fileUrl = useCallback(() => null, []);
 
   const addAttachments = (items: Item[]) => {
     if (!items.length || submittingRef.current) return;
@@ -709,7 +712,7 @@ export function ArchivedThreadView(props: {
             </button>
           </div>
         ) : (
-          <LinksContext value={DISABLED_LINKS}>
+          <LinksContext value={links}>
             {props.front && <ConversationFind list={listRef} messages={messages} />}
             <div className="chat-scroll">
               <div className="chat-list" ref={listRef}>
@@ -739,7 +742,7 @@ export function ArchivedThreadView(props: {
                           ) : r.kind === "agent" ? (
                             <AgentCard m={r.m} />
                           ) : (
-                            <ChatMessageView m={r.m} onOpenVisual={openVisual} onOpenPath={openPath} fileUrl={fileUrl} />
+                            <ChatMessageView m={r.m} onOpenVisual={openVisual} onOpenPath={openPath} />
                           )}
                           {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={openPath} />}
                           {end && end.footer && <TurnFooter footer={end.footer} />}

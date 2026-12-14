@@ -88,14 +88,15 @@ function relativeTarget(mdPath: string, href: string): string | null {
   return resolvePath(parentDir(mdPath), rel);
 }
 
-// A relative image would load from the app's own origin, not the server. Move its src aside so
-// the browser never requests it; MarkdownView fetches it from blimpd instead.
+// Keep server paths out of the browser's URL resolver. The file preview and chat load
+// images through blimpd with the token in a header. Embedded data images need no request.
 if (typeof DOMPurify.addHook === "function") {
   DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     if (node.tagName !== "IMG") return;
     const src = node.getAttribute("src") ?? "";
     node.removeAttribute("srcset");
-    if (src && !/^([a-z][a-z0-9+.-]*:|\/)/i.test(src)) {
+    node.removeAttribute("data-blimp-src");
+    if (src && !/^data:image\//i.test(src)) {
       node.setAttribute("data-blimp-src", src);
       node.removeAttribute("src");
     }

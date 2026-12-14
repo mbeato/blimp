@@ -86,7 +86,6 @@ describe("LinkedText and ChatMessageView session reference chips", () => {
             text: `Compare ^blimp-235356 with ^${archivedId} and ^foo-bar`,
           },
           onOpenVisual: () => {},
-          fileUrl: () => null,
         }),
       ),
     );
@@ -113,7 +112,6 @@ describe("LinkedText and ChatMessageView session reference chips", () => {
             text: 'Another Claude session sent a message:\n<teammate-message teammate_id="blimp-235356">done</teammate-message>',
           },
           onOpenVisual: () => {},
-          fileUrl: () => null,
         }),
       ),
     );

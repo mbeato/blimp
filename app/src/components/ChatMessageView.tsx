@@ -1,5 +1,6 @@
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+import { createContext, memo, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import DOMPurify from "dompurify";
+import type { Api } from "../lib/api";
 import type { ChatMessage } from "../lib/chat";
 import { clockTime, codeLabel, exactSessionName, findSessionNames, formatDuration, hasTrailingStandaloneCaret, stepsWords } from "../lib/chatdoc";
 import { didWords, peerMessage } from "../lib/chatrows";
@@ -41,7 +42,13 @@ type Tool = Extract<ChatMessage, { role: "tool" }>;
 // The sessions in the app's list, for the session chips in Claude's text and in a peer message's line: their names,
 // each one's state mark and row title, and what a click does (the list row's own click, passed down by TerminalPane).
 export type Mark = "waiting" | "unread" | "working" | "idle";
-export type ChatLinks = { names: string[]; mark: (name: string) => Mark; title: (name: string) => string; open: (name: string) => void };
+export type ChatLinks = {
+  names: string[];
+  mark: (name: string) => Mark;
+  title: (name: string) => string;
+  open: (name: string) => void;
+  images?: { api: Api | null; dir: string };
+};
 export const LinksContext = createContext<ChatLinks>({ names: [], mark: () => "idle", title: (n) => n, open: () => {} });
 
 // The chat is one grid for every row (app.css .chat-r): the rail (marks, step icons), the reading column, and the
@@ -53,7 +60,6 @@ export const ChatMessageView = memo(function ChatMessageView(props: {
   m: ChatMessage;
   onOpenVisual: (id: string, title: string) => void;
   onOpenPath?: (path: string) => void;
-  fileUrl: (path: string) => string | null;
 }) {
   const { m } = props;
   switch (m.role) {
@@ -102,17 +108,8 @@ export const ChatMessageView = memo(function ChatMessageView(props: {
           </div>
         </div>
       );
-    case "file": {
-      const url = m.image && !m.gone ? props.fileUrl(m.file) : null;
-      return (
-        <div className="chat-r">
-          <div className={"chat-msg " + m.role} data-id={m.id} title={m.file}>
-            <span className="chat-file-name">{m.name}</span>
-            {url && <img src={url} alt={m.name} draggable={false} />}
-          </div>
-        </div>
-      );
-    }
+    case "file":
+      return <ChatFile m={m} />;
     case "notice":
       // A message from another session or background task folds like Claude's teammate messages; a switch divider
       // marks an explicit model/tool swap; an error is one quiet line.
@@ -158,6 +155,71 @@ export const ChatMessageView = memo(function ChatMessageView(props: {
       );
   }
 });
+
+function ChatFile({ m }: { m: Extract<ChatMessage, { role: "file" }> }) {
+  const box = useRef<HTMLDivElement>(null);
+  const src = m.image && !m.gone ? m.file : null;
+  useChatImages(box, src);
+  return (
+    <div className="chat-r">
+      <div className="chat-msg file" ref={box} data-id={m.id} title={m.file}>
+        <span className="chat-file-name">{m.name}</span>
+        {src && <img data-blimp-src={src} alt={m.name} draggable={false} />}
+      </div>
+    </div>
+  );
+}
+
+// The Markdown cache is shared by servers. Only the mounted message owns its authenticated
+// image reads and blob URLs, and hidden threads wait until they scroll into view.
+const imageReads = limiter(4);
+
+function useChatImages(box: RefObject<HTMLDivElement | null>, content: string | null) {
+  const { api, dir } = useContext(LinksContext).images ?? {};
+  useEffect(() => {
+    if (!content || !box.current) return;
+    const images = box.current.querySelectorAll<HTMLImageElement>("img[data-blimp-src]");
+    if (!images.length) return;
+    const ac = new AbortController();
+    const urls: string[] = [];
+    const notes: Text[] = [];
+    const seen = new IntersectionObserver((entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      seen.disconnect();
+      for (const img of images) {
+        const unavailable = () => {
+          if (ac.signal.aborted || img.hidden) return;
+          img.hidden = true;
+          const note = document.createTextNode(img.alt ? `Image unavailable (${img.alt})` : "Image unavailable");
+          notes.push(note);
+          img.after(note);
+        };
+        void imageReads(async () => {
+          if (ac.signal.aborted) return;
+          const blob = await api?.chatImage(img.dataset.blimpSrc!, dir ?? "", ac.signal);
+          if (!blob) return unavailable();
+          if (ac.signal.aborted) return;
+          const url = URL.createObjectURL(blob);
+          urls.push(url);
+          img.onerror = unavailable;
+          img.src = url;
+        }).catch(unavailable);
+      }
+    });
+    seen.observe(box.current);
+    return () => {
+      ac.abort();
+      seen.disconnect();
+      for (const img of images) {
+        img.onerror = null;
+        img.removeAttribute("src");
+        img.hidden = false;
+      }
+      for (const note of notes) note.remove();
+      for (const url of urls) URL.revokeObjectURL(url);
+    };
+  }, [box, content, api, dir]);
+}
 
 // A message's time, in the margin.
 function When(props: { at: number }) {
@@ -375,9 +437,12 @@ export function MarkdownText(props: {
     () => (framedHtml !== null && props.chat && relevantLinksKey ? decorateLinks(framedHtml, matchedNames, links) : framedHtml),
     [framedHtml, props.chat, relevantLinksKey],
   );
+  const box = useRef<HTMLDivElement>(null);
+  useImperativeHandle(props.ref, () => box.current!, []);
+  useChatImages(box, shown);
   if (shown === null)
     return (
-      <div className={props.className + " plain"} data-id={props.id} ref={props.ref}>
+      <div className={props.className + " plain"} data-id={props.id} ref={box}>
         {props.text}
       </div>
     );
@@ -385,7 +450,7 @@ export function MarkdownText(props: {
     <div
       className={props.className}
       data-id={props.id}
-      ref={props.ref}
+      ref={box}
       dangerouslySetInnerHTML={{ __html: shown }}
       onClick={(e) => {
         const el = e.target as Element | null;

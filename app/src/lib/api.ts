@@ -1,6 +1,7 @@
 // Typed client for blimpd (docs/DESIGN.md, "blimpd API"). One instance per connected server.
 
 import type { ChatMessage } from "./chat";
+import { isImage, resolvePath } from "./files";
 import type { NowView, UsageView } from "./usage";
 
 export type SessionState = "working" | "waiting" | "done" | "unknown";
@@ -320,6 +321,14 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+}
+
+function chatImagePath(source: string, dir: string, home: string): string | null {
+  const src = decodeURIComponent(source.split(/[?#]/, 1)[0]);
+  if (!isImage(src) || /^(?:[a-z][a-z0-9+.-]*:|\/\/)|[\x00-\x1f\\]/i.test(src)) return null;
+  if (src.startsWith("/")) return src;
+  if (src.startsWith("~/")) return home ? resolvePath(home, src.slice(2)) : null;
+  return dir ? resolvePath(dir, src) : null;
 }
 
 export class Api {
@@ -695,6 +704,14 @@ export class Api {
 
   fsList(path: string) {
     return this.json<DirListing>("/fs/list", { query: { path } });
+  }
+
+  async chatImage(source: string, dir: string, signal: AbortSignal): Promise<Blob | null> {
+    const path = chatImagePath(source, dir, this.conn.home);
+    if (!path) return null;
+    const temp = /^\/(?:private\/)?tmp\/[^/]+$/.test(path);
+    const res = await this.req(temp ? "/chat/temp-image" : "/fs/file", { query: { path }, signal });
+    return res.blob();
   }
 
   async fsRead(path: string): Promise<FileBody> {

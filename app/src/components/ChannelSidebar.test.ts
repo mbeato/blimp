@@ -267,6 +267,23 @@ describe("ChannelSidebar workspace mode", () => {
     expect(html).not.toContain("Archived conversation never in sidebar");
   });
 
+  test("pairs the channel logo with the live state and keeps shell rows to one icon", () => {
+    const link = mkLink({
+      sessions: [
+        mkSession({ name: "worker", kind: "codex", harness: "codex", state: "working" }),
+        mkSession({ name: "review", model: "glm-5.4", state: "waiting", waitingFor: "Approve changes?" }),
+        mkSession({ name: "shell", kind: "shell", harness: "shell", state: "unknown" }),
+      ],
+    });
+    const html = renderToStaticMarkup(createElement(ChannelSidebar, wsProps({ link })));
+
+    expect(html).toMatch(/ch-thread-mark harness-codex[^>]*><svg class="harness-logo".*?<span class="ch-state-dot working"/);
+    expect(html).toMatch(/ch-thread-mark harness-glm[^>]*><svg class="harness-logo".*?<span class="ch-state-dot waiting"/);
+    expect(html).toContain(">Approve changes?<");
+    expect(html.match(/class="harness-logo"/g)).toHaveLength(3);
+    expect(html.match(/class="ch-state-dot /g)).toHaveLength(2);
+  });
+
   test("renders waiting second line (.ch-thread-wait) only when session.state === waiting", () => {
     const link = mkLink({
       sessions: [

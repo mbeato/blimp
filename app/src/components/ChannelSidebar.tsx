@@ -802,7 +802,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                     }}
                   >
                     <span className="ch-thread-top">
-                      <LiveThreadMark session={s} />
+                      <LiveThreadMark session={s} showLogo />
                       <span className="ch-thread-title">
                         {item.title}
                       </span>
