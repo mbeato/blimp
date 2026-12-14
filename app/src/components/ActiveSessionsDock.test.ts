@@ -73,14 +73,14 @@ describe("groupDeskSessions", () => {
     expect(grouped.ready).toEqual([]);
   });
 
-  test("groups and sorts needsYou (oldest first), working (newest first), and ready (unread first, then newest first)", () => {
+  test("groups and sorts needsYou (oldest first), working (stable by created newest first), and ready (unread first, then newest first)", () => {
     const items: ChannelThreadItem[] = [
       mkLive({ name: "w-new", state: "waiting" }, { updatedAt: 300 }),
       mkLive({ name: "w-old-b", state: "waiting" }, { updatedAt: 100 }),
       mkLive({ name: "w-old-a", state: "waiting" }, { updatedAt: 100 }),
-      mkLive({ name: "wk-old", state: "working" }, { updatedAt: 150 }),
-      mkLive({ name: "wk-new-b", state: "working" }, { updatedAt: 400 }),
-      mkLive({ name: "wk-new-a", state: "working" }, { updatedAt: 400 }),
+      mkLive({ name: "wk-old", state: "working", created: 100 }, { updatedAt: 999 }),
+      mkLive({ name: "wk-new-b", state: "working", created: 200 }, { updatedAt: 150 }),
+      mkLive({ name: "wk-new-a", state: "working", created: 200 }, { updatedAt: 400 }),
       mkLive({ name: "r-read-new", state: "done", unread: false }, { updatedAt: 900 }),
       mkLive({ name: "r-unread-old", state: "done", unread: true }, { updatedAt: 100 }),
       mkLive({ name: "r-unread-new", state: "unknown", unread: true }, { updatedAt: 500 }),

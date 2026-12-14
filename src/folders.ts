@@ -6,12 +6,12 @@ import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, s
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { agyTranscriptPath, newAgyScan } from "./agychat";
+import { agyLastReplied, agyTranscriptPath, newAgyScan } from "./agychat";
 import { antigravityConversations, antigravityDir, antigravityModel, antigravityRecentFolders } from "./antigravity";
 import { channelsFile, readChannels, resolveBinding } from "./channels";
 import { type ChatMessage, cut, newScan, readLast } from "./chat";
 import { codexConversations, codexDir, codexTranscriptPath } from "./codex";
-import { newCodexScan } from "./codexchat";
+import { codexLastReplied, newCodexScan } from "./codexchat";
 import { coordinatorsRoot } from "./coordinator";
 import { type Custom, customKindModel, type Harness, harnessOf, isAntigravityKind, type Pill, pillFor, readKindsFile } from "./kinds";
 import { type Marker, type Markers, readMarkers, shownMarker } from "./markers";
@@ -230,7 +230,7 @@ export function conversations(
       sessionId: c.sessionId,
       title: c.title,
       updatedAt: c.updatedAt,
-      unread: false,
+      unread: isUnread(seen, c.sessionId, agyLastReplied(c.sessionId, agyDir)),
       harness: "antigravity",
       ...(c.model && { model: c.model }),
       pill: pillFor("antigravity", c.model, kinds.kinds, kinds.glm.model),
@@ -249,7 +249,7 @@ export function conversations(
       updatedAt: c.updatedAt ?? c.createdAt ?? 0,
       ...(c.createdAt !== undefined && { createdAt: c.createdAt }),
       ...(openingPrompt && { openingPrompt }),
-      unread: false,
+      unread: isUnread(seen, c.id, c.rolloutPath ? codexLastReplied(c.rolloutPath) : undefined),
       harness: "codex",
       ...(c.model && { model: c.model }),
       pill: pillFor("codex", c.model, kinds.kinds, kinds.glm.model),

@@ -213,6 +213,10 @@ describe("parseCodexApproval and withCodexScreenOptions", () => {
       "Would you like to send input to the existing terminal?",
       "Would you like to send input to terminal proc-1?",
       "Approval needed in worker-1",
+      "Allow this tool execution?",
+      "Approve network request to api.example.com?",
+      "Confirm file modifications?",
+      "Run this command outside the sandbox?",
     ]) {
       const scr = `${h}\n  rm -rf /tmp/old\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)\n`;
       const base = codexPromptFromHook({ hook_event_name: "PermissionRequest", tool_name: "Codex" })!;
@@ -222,6 +226,32 @@ describe("parseCodexApproval and withCodexScreenOptions", () => {
       expect(enriched.input).toBe("rm -rf /tmp/old");
       expect(enriched.risky).toBe(true);
     }
+
+    // Wrapped Allow/Approve header is also parsed, while composer/stale tail/request_user_input remain rejected.
+    const wrappedAllow = [
+      "  Allow this shell command to access",
+      "  the production cluster?",
+      "    $ kubectl get pods",
+      "› 1. Yes, proceed (y)",
+      "  2. No, cancel (esc)",
+      "",
+      "  Press enter to confirm or esc to cancel",
+    ].join("\n");
+    expect(parseCodexApproval(wrappedAllow)?.header).toBe("Allow this shell command to access the production cluster?");
+    expect(parseCodexApproval(`${wrappedAllow}\n› Ask Codex to do anything`)).toBeUndefined();
+    expect(parseCodexApproval(`${wrappedAllow}\n■ Conversation interrupted`)).toBeUndefined();
+    expect(
+      parseCodexApproval(
+        [
+          "  Question 1/1 (1 unanswered)",
+          "  Allow dark mode?",
+          "› 1. Yes",
+          "  2. No",
+          "  3. None of the above",
+          "  tab to add notes | enter to submit answer",
+        ].join("\n"),
+      ),
+    ).toBeUndefined();
   });
 
   test("ignores stale scrollback approvals when composer or later output is below, and recovers bare approvals", () => {

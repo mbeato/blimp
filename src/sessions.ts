@@ -59,7 +59,8 @@ import { type Names, shownNames } from "./names";
 import { type Notes, type ShownNote, shownNote, shownNotes } from "./notes";
 import { type Prompt, screenPermissionPrompt, trustPrompt, withScreenOptions } from "./prompt";
 import { agyPendingCall, agyPrompt, parseAgyTrust } from "./agyprompt";
-import { agyTranscriptPath } from "./agychat";
+import { agyLastReplied, agyTranscriptPath } from "./agychat";
+import { codexLastReplied } from "./codexchat";
 import { readRun, type Run } from "./runs";
 import { isUnread, readSeen, type Seen } from "./seen";
 import { allSwappingSnapshots, clearSwitch, swappingSnapshot, switchView, type SwitchView } from "./switcher";
@@ -89,7 +90,8 @@ export type Session = ZmxSession & {
   state: State;
   stateSince?: number; // ms
   prompt?: Prompt & { at: number }; // what a waiting Claude asks (prompt.ts), and when the wait started
-  unread: boolean; // Claude replied since either app last had it on screen (seen.ts)
+  unread: boolean; // Claude, agy, or Codex replied since either app last had it on screen (seen.ts)
+  seenAt?: number; // newest reply timestamp (ms) marked seen across devices (seen.ts)
   note?: ShownNote; // Haiku's note on its last turn (notes.ts)
   // From its transcript (activity.ts), only when there is some: background work Claude started, how
   // full its context window is (tokens), the model of its latest reply, and the folder and branch it's working in.
@@ -342,6 +344,25 @@ export function transcriptPath(dir: string, sessionId: string): string | undefin
   return found;
 }
 
+/** Timestamp (ms) of the latest reply in a Claude, Antigravity, or Codex conversation. */
+export function repliedAtForSession(
+  sessionId: string,
+  cDir = claudeDir(),
+  aDir = antigravityDir(),
+  cxDir = codexDir(),
+): number | undefined {
+  if (!isSafeName(sessionId)) return undefined;
+  const file = transcriptPath(cDir, sessionId);
+  const cAt = file ? transcriptTitles(file)?.replied : undefined;
+  if (cAt) return cAt;
+  const aAt = agyLastReplied(sessionId, aDir);
+  if (aAt) return aAt;
+  const cxFile = codexTranscriptPath(sessionId, cxDir);
+  const cxAt = cxFile ? codexLastReplied(cxFile) : undefined;
+  if (cxAt) return cxAt;
+  return undefined;
+}
+
 function findTranscript(dir: string, sessionId: string): string | undefined {
   const projects = join(dir, "projects");
   if (!existsSync(projects)) return;
@@ -386,34 +407,71 @@ function readScreenSync(name: string, tailLines: number): string {
   return raw.split("\n").slice(-tailLines).join("\n");
 }
 
-// A permission prompt's options come from the screen, read once per wait (keyed by the hook's `at`).
-// The hook can fire before Claude has drawn the dialog, so for 2 s a screen without it is read again.
+const SCREEN_RETRY_FAST_MS = 2000;
+const SCREEN_RETRY_THROTTLE_MS = 1000;
+const SCREEN_WARM_THROTTLE_MS = 900;
+
+function shouldWarmScreen(entry: { checkedAt?: number; done?: boolean } | undefined, sinceAt: number, now: number): boolean {
+  if (!entry) return true;
+  if (entry.done) return false;
+  if (now <= sinceAt + SCREEN_RETRY_FAST_MS) return true;
+  return entry.checkedAt === undefined || now - entry.checkedAt >= SCREEN_WARM_THROTTLE_MS;
+}
+
+function shouldCheckScreen(
+  name: string,
+  entry: { checkedAt?: number; done?: boolean } | undefined,
+  sinceAt: number,
+  now: number,
+  useWarmCache = true,
+): boolean {
+  if (!entry) return true;
+  if (entry.done) return false;
+  if (now <= sinceAt + SCREEN_RETRY_FAST_MS) return true;
+  if (entry.checkedAt === undefined || now - entry.checkedAt >= SCREEN_RETRY_THROTTLE_MS) return true;
+  if (!useWarmCache) return false;
+  const hit = screenCache.get(screenCacheKey(name));
+  return !!hit && now - hit.at < SCREEN_TTL_MS && hit.at > entry.checkedAt;
+}
+
+// A permission prompt's options come from the screen, read per wait (keyed by the hook's `at`).
+// The hook can fire before Claude has drawn the dialog, so for 2 s a screen without it is retried immediately,
+// then throttled to once every 1 s until the dialog renders or the wait ends.
 // When a bare Notification(permission_prompt) sets waiting without hook.prompt, recover it from the screen.
-const screenPrompts = new Map<string, Prompt | undefined>();
+const screenPrompts = new Map<string, { checkedAt: number; prompt?: Prompt; done: boolean }>();
 function promptFor(name: string, hook: any, recoverBare = false): Prompt | undefined {
   const p = hook.prompt as Prompt | undefined;
   if (p && p.kind !== "permission") return p;
   if (!p && !recoverBare) return;
+  const now = Date.now();
+  const sinceAt = typeof hook.at === "number" ? hook.at : now;
   const key = `${zmxCacheKey()}\0${name}\0${hook.at}`;
-  if (screenPrompts.has(key)) return screenPrompts.get(key);
-  const screen = readScreenSync(name, 40);
-  const done = p ? withScreenOptions(p, screen) : screenPermissionPrompt(screen);
+  const hit = screenPrompts.get(key);
+  if (!shouldCheckScreen(name, hit, sinceAt, now)) return hit!.prompt;
+  const screen = readScreenSync(name, 120);
+  const next = p ? withScreenOptions(p, screen) : screenPermissionPrompt(screen);
+  const done = p ? next !== p : !!next && next.answerable;
   if (screenPrompts.size > 200) screenPrompts.clear();
-  if ((p ? done !== p : !!done) || Date.now() > hook.at + 2000) screenPrompts.set(key, done);
-  return done;
+  screenPrompts.set(key, { checkedAt: now, prompt: next, done });
+  return next;
 }
 
-// Codex permission prompts read options from the screen (2 s window), or recover from screen when hook.prompt is absent.
+// Codex permission prompts read options from the screen (immediate retries for 2 s, then every 1 s until drawn),
+// or recover from screen when hook.prompt is absent.
 function codexPromptFor(name: string, hook: any): Prompt | undefined {
   const p = hook.prompt as Prompt | undefined;
   if (p && p.kind !== "permission") return p;
+  const now = Date.now();
+  const sinceAt = typeof hook.at === "number" ? hook.at : now;
   const key = `${zmxCacheKey()}\0${name}\0${hook.at}`;
-  if (screenPrompts.has(key)) return screenPrompts.get(key);
-  const screen = readScreenSync(name, 60);
-  const done = p ? withCodexScreenOptions(p, screen) : screenCodexApprovalPrompt(screen);
+  const hit = screenPrompts.get(key);
+  if (!shouldCheckScreen(name, hit, sinceAt, now)) return hit!.prompt;
+  const screen = readScreenSync(name, 120);
+  const next = p ? withCodexScreenOptions(p, screen) : screenCodexApprovalPrompt(screen);
+  const done = p ? next !== p : !!next && next.answerable;
   if (screenPrompts.size > 200) screenPrompts.clear();
-  if ((p ? done !== p : !!done) || Date.now() > hook.at + 2000) screenPrompts.set(key, done);
-  return done;
+  screenPrompts.set(key, { checkedAt: now, prompt: next, done });
+  return next;
 }
 
 // Codex's startup "Hooks need review" dialog appears before any hook fires; read screen briefly cached (~900 ms).
@@ -477,11 +535,10 @@ function codexAutoApproved(cx: CodexSummary | undefined, codexTranscript: string
 
 // What a waiting Antigravity session asks (agyprompt.ts): its call from the conversation log and its choices from the
 // screen. at is when this wait (this session at this step) was first seen: the same for the whole wait, another for
-// the next. The screen is read until a prompt comes of it, for at most 2 s (agy can log the wait before it draws it);
-// then the wait keeps what it got, and none means the terminal card. A question is read again until it is one the
-// chat can answer (agy may not have drawn it yet), for at most those 2 s too.
-const agyAsks = new Map<string, { at: number; prompt?: Prompt; done?: boolean }>();
-const agyScreen = (name: string) => readScreenSync(name, 60);
+// the next. The screen is retried immediately for 2 s (agy can log the wait before it draws it), then throttled to once
+// every 1 s until an answerable prompt is parsed or the wait ends.
+const agyAsks = new Map<string, { at: number; checkedAt?: number; prompt?: Prompt; done?: boolean }>();
+const agyScreen = (name: string) => readScreenSync(name, 120);
 export function agyPromptFor(
   name: string,
   pending: AntigravityPending,
@@ -496,10 +553,11 @@ export function agyPromptFor(
     if (agyAsks.size > 200) agyAsks.clear();
     agyAsks.set(key, (a = { at: now }));
   }
-  if (!a.done) {
+  if (shouldCheckScreen(name, a, a.at, now, screen === agyScreen)) {
     const file = agyTranscriptPath(sessionId, agyDir);
+    a.checkedAt = now;
     a.prompt = agyPrompt(pending, file ? agyPendingCall(file, pending.step) : undefined, screen(name));
-    a.done = (!!a.prompt && (a.prompt.kind !== "question" || a.prompt.answerable)) || now > a.at + 2000;
+    a.done = !!a.prompt && a.prompt.answerable;
   }
   return { at: a.at, ...(a.prompt && { prompt: { ...a.prompt, at: a.at } }) };
 }
@@ -518,23 +576,20 @@ function trustFor(name: string): Prompt | undefined {
 }
 
 // Antigravity's folder trust question (agyprompt.ts) comes before any hook or conversation, so while
-// antigravityTrusts(dir) is false and agy hasn't moved past it, read its screen briefly cached (~900 ms).
-const agyTrustScreens = new Map<string, { read: number; prompt?: Prompt }>();
-function agyTrustFor(name: string, dir: string): Prompt | undefined {
-  const key = `${zmxCacheKey()}\0${name}\0${dir}`;
+// antigravityTrusts(dir) is false and agy hasn't moved past it, retry immediately for 2 s, then every 1 s until parsed.
+const agyTrustScreens = new Map<string, { at: number; checkedAt: number; prompt?: Prompt; done: boolean }>();
+function agyTrustFor(name: string, dir: string, created: number): Prompt | undefined {
+  const key = `${zmxCacheKey()}\0${name}\0${dir}\0${created}`;
   const t = agyTrustScreens.get(key);
-  const hit = screenCache.get(screenCacheKey(name));
-  const freshWarm = !!hit && Date.now() - hit.at < SCREEN_TTL_MS && (!t || hit.at > t.read);
-  if (!t || Date.now() - t.read >= 900 || freshWarm) {
-    const parsed = parseAgyTrust(readScreenSync(name, 60));
-    const prompt: Prompt | undefined = parsed
-      ? { kind: "trust", folder: parsed.folder || dir, options: [...parsed.options], answerable: true }
-      : undefined;
-    if (agyTrustScreens.size > 200) agyTrustScreens.clear();
-    agyTrustScreens.set(key, { read: Date.now(), prompt });
-    return prompt;
-  }
-  return t.prompt;
+  const now = Date.now();
+  if (!shouldCheckScreen(name, t, t?.at ?? now, now)) return t!.prompt;
+  const parsed = parseAgyTrust(readScreenSync(name, 120));
+  const prompt: Prompt | undefined = parsed
+    ? { kind: "trust", folder: parsed.folder || dir, options: [...parsed.options], answerable: true }
+    : undefined;
+  if (agyTrustScreens.size > 200) agyTrustScreens.clear();
+  agyTrustScreens.set(key, { at: t?.at ?? now, checkedAt: now, prompt, done: !!prompt && prompt.answerable });
+  return prompt;
 }
 
 // Pre-fetches screens concurrently via async zmxOutput("history", name) for sessions whose next
@@ -595,7 +650,8 @@ export async function warmSessionScreens(
 
     if (!isCodex && hookFresh && hook.state === "waiting" && (hook.prompt?.kind === "permission" || (isClaude && !hook.prompt))) {
       const st = deriveState(info, hook, z.created);
-      if (st.state === "waiting" && !screenPrompts.has(`${zmxCacheKey()}\0${z.name}\0${hook.at}`)) {
+      const entry = screenPrompts.get(`${zmxCacheKey()}\0${z.name}\0${hook.at}`);
+      if (st.state === "waiting" && shouldWarmScreen(entry, hook.at as number, now)) {
         need.push(z.name);
         continue;
       }
@@ -617,7 +673,8 @@ export async function warmSessionScreens(
         !(hook.event === "PermissionRequest" && codexAutoApproved(cx, codexTranscript, codexDataDir)) &&
         !(hook.event === "PermissionRequest" && codexTranscript && codexTurnEndedAfter(codexTranscript, hook.at as number))
       ) {
-        if (!screenPrompts.has(`${zmxCacheKey()}\0${z.name}\0${hook.at}`)) {
+        const entry = screenPrompts.get(`${zmxCacheKey()}\0${z.name}\0${hook.at}`);
+        if (shouldWarmScreen(entry, hook.at as number, now)) {
           need.push(z.name);
           continue;
         }
@@ -640,14 +697,15 @@ export async function warmSessionScreens(
       const agyPast = effectiveHookFresh || (agy?.updatedAt ?? 0) > z.created * 1000;
       const agyTrust = !agyPast && !!z.dir && antigravityTrusts(z.dir, agyDir) === false;
       if (agyTrust) {
-        const t = agyTrustScreens.get(`${zmxCacheKey()}\0${z.name}\0${z.dir}`);
-        if (!t || now - t.read >= 900) {
+        const t = agyTrustScreens.get(`${zmxCacheKey()}\0${z.name}\0${z.dir}\0${z.created}`);
+        if (shouldWarmScreen(t, t?.at ?? now, now)) {
           need.push(z.name);
           continue;
         }
       } else if (sessionId) {
         const agyWait = agy?.status === "CASCADE_RUN_STATUS_RUNNING" ? antigravityPending(z.pid, z.created, agyDir) : undefined;
-        if (agyWait && !agyAsks.get(`${z.name}\0${agyWait.kind}\0${agyWait.step}`)?.done) {
+        const agyAsk = agyWait ? agyAsks.get(`${z.name}\0${agyWait.kind}\0${agyWait.step}`) : undefined;
+        if (agyWait && shouldWarmScreen(agyAsk, agyAsk?.at ?? now, now)) {
           need.push(z.name);
         }
       }
@@ -820,7 +878,7 @@ export function listSessions(
           ? codexPromptFor(z.name, effectiveHook)
           : promptFor(z.name, effectiveHook, isClaude)
         : undefined;
-    const agyTrustPrompt = agyTrust ? agyTrustFor(z.name, z.dir) : undefined;
+    const agyTrustPrompt = agyTrust ? agyTrustFor(z.name, z.dir, z.created) : undefined;
     const agyAsk = agyWait && !agyTrust && sessionId ? agyPromptFor(z.name, agyWait, sessionId, agyDir) : undefined;
     const codexPendingQ = isCodex && !codexHooks && st.state !== "waiting" && codexTranscript ? codexPendingQuestion(codexTranscript) : undefined;
     const codexAsk = codexPendingQ ? codexQuestionFor(z.name, codexPendingQ) : undefined;
@@ -905,6 +963,12 @@ export function listSessions(
           }
         : undefined;
 
+    const replied = isAgy
+      ? (sessionId ? agyLastReplied(sessionId, agyDir) : undefined)
+      : isCodex
+        ? (codexTranscript ? codexLastReplied(codexTranscript) : undefined)
+        : scan?.replied;
+
     return {
       ...z,
       kind,
@@ -925,7 +989,8 @@ export function listSessions(
       updatedAt,
       ...st,
       ...(prompt && { prompt }),
-      unread: isUnread(seen, !isAgy && !isCodex ? sessionId : undefined, scan?.replied),
+      unread: isUnread(seen, sessionId, replied),
+      ...(sessionId && Object.hasOwn(seen.seen, sessionId) && typeof seen.seen[sessionId] === "number" && { seenAt: seen.seen[sessionId] }),
       ...(sessionId && !isAgy && !isCodex && notes[sessionId] && { note: shownNote(notes[sessionId]) }),
       ...(agyWait && { note: { status: "question" as const, text: antigravityPendingText(agyWait), at: st.stateSince ?? Date.now() } }),
       ...(agyTrust && !agyTrustPrompt && { note: { status: "question" as const, text: ANTIGRAVITY_TRUST_NOTE, at: z.created * 1000 } }),

@@ -5994,37 +5994,6 @@ body.dragging-session * {
   font-size: 12px;
 }
 
-/* "Port 3000 is open": bottom right of the terminal. */
-.port-notice {
-  position: absolute;
-  right: 14px;
-  bottom: 14px;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 6px 7px 14px;
-  background: var(--bg-raised);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  box-shadow: var(--shadow);
-}
-
-.port-notice .port-by {
-  color: var(--fg-faint);
-}
-
-.port-notice button:not(.tab-close) {
-  padding: 3px 11px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--hover);
-}
-
-.port-notice .tab-close {
-  visibility: visible;
-}
-
 /* ---- updates ---- */
 
 /* Under the tabs: a newer blimp is ready, or a server's blimpd is older than the app. */

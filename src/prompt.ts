@@ -72,19 +72,62 @@ export function promptFromHook(ev: any): Prompt | undefined {
   if (e === "Elicitation") return { kind: "other", answerable: false };
 }
 
-// The numbered lines after "Do you want to proceed?" (a permission) or "Would you like to proceed?" (plan
-// approval): "❯ 1. Yes", "  2. …".
-export function parseScreenOptions(screen: string): string[] {
+function extractSequentialOptions(lines: string[], from: number): { options: string[]; hasCursor: boolean; end: number } {
+  const out: string[] = [];
+  let hasCursor = false;
+  let end = from;
+  for (let i = from; i < lines.length; i++) {
+    const l = lines[i];
+    const m = l.match(/^\s*(❯\s*)?(\d)\.\s+(.*\S)\s*$/);
+    if (m && Number(m[2]) === out.length + 1) {
+      out.push(m[3]);
+      if (m[1]) hasCursor = true;
+      end = i;
+    } else if (out.length && l.trim()) {
+      break;
+    }
+  }
+  return { options: out, hasCursor, end };
+}
+
+function hasClaudeComposerBelow(tail: string[]): boolean {
+  return tail.some((l) => /\?\s*for shortcuts\b/i.test(l) || /^\s*[❯>](?:\s|$)/.test(l));
+}
+
+const ASK_USER_BAR = /^\s*(?:←\s+)?[☐☒]\s+\S|^\s*Ask(?: · | {2})\S/;
+
+function findScreenPermission(screen: string): { q: number; options: string[]; literal: boolean } | undefined {
   const lines = screen.split("\n");
   const start = lines.findLastIndex((l) => l.includes("Do you want to proceed?") || l.includes("Would you like to proceed?"));
-  if (start < 0) return [];
-  const out: string[] = [];
-  for (const l of lines.slice(start + 1)) {
-    const m = l.match(/^\s*(?:❯\s*)?(\d)\.\s+(.*\S)\s*$/);
-    if (m && Number(m[1]) === out.length + 1) out.push(m[2]);
-    else if (out.length && l.trim()) break;
+  if (start >= 0) {
+    const { options, end } = extractSequentialOptions(lines, start + 1);
+    if (options.length && !hasClaudeComposerBelow(lines.slice(end + 1))) return { q: start, options, literal: true };
   }
-  return out;
+  // Safe fallback: bottom-up scan for active sequential 1./2. options with a ❯ cursor, immediately below a ?-ending question line.
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].match(/^\s*(❯\s*)?1\.\s+(.*\S)\s*$/);
+    if (!m) continue;
+    const { options, hasCursor, end } = extractSequentialOptions(lines, i);
+    if (options.length < 2 || !hasCursor) continue;
+    if (hasClaudeComposerBelow(lines.slice(end + 1))) return;
+    if (options.some((o) => /^\[[✔xX✓ ]\]\s/.test(o) || /^Type something(\.| else)?$/i.test(o))) return;
+    let q = i - 1;
+    while (q >= 0 && !lines[q].trim()) q--;
+    if (q < 0) continue;
+    for (let k = q; k >= Math.max(0, q - 30); k--) {
+      if (/^\s*[─━═]{3,}\s*$/.test(lines[k])) break;
+      if (ASK_USER_BAR.test(lines[k])) return;
+    }
+    const qt = lines[q].trim();
+    if (qt.length <= 1 || !qt.endsWith("?") || /^[❯>]/.test(qt)) continue;
+    return { q, options, literal: false };
+  }
+}
+
+// The numbered lines after "Do you want to proceed?" (a permission) or "Would you like to proceed?" (plan
+// approval), or an active fallback question prompt: "❯ 1. Yes", "  2. …".
+export function parseScreenOptions(screen: string): string[] {
+  return findScreenPermission(screen)?.options ?? [];
 }
 
 // Plan approval's last row opens a text field the phone can't type into while Claude waits. Esc
@@ -105,10 +148,10 @@ export function withScreenOptions(p: Prompt, screen: string): Prompt {
 // Recovers a permission Prompt from the terminal screen when a session enters waiting via a bare
 // Notification(permission_prompt) without a prior PermissionRequest hook.
 export function screenPermissionPrompt(screen: string): Prompt | undefined {
-  const options = parseScreenOptions(screen);
-  if (!options.length) return;
+  const hit = findScreenPermission(screen);
+  if (!hit) return;
+  const { q, options, literal } = hit;
   const lines = screen.split("\n");
-  const q = lines.findLastIndex((l) => l.includes("Do you want to proceed?") || l.includes("Would you like to proceed?"));
   const above: string[] = [];
   for (let i = q - 1; i >= 0 && above.length < 6; i--) {
     const t = lines[i].trim();
@@ -121,7 +164,7 @@ export function screenPermissionPrompt(screen: string): Prompt | undefined {
     above.push(t);
   }
   above.reverse();
-  const summary = above[0] ? redact(above[0]) : "Permission requested";
+  const summary = above[0] ? redact(above[0]) : literal ? "Permission requested" : redact(lines[q].trim());
   const input = above.length ? shown(above.join("\n"), 2000) : "";
   return {
     kind: "permission",

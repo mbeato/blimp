@@ -423,3 +423,57 @@ test("recentActivity merges conversations across workspaces newest first, respec
   expect(res.folders.map((f) => f.dir)).not.toContain(wsHidden);
   expect(res.folders.map((f) => f.dir)).not.toContain(wsCoord);
 });
+
+test("conversations sets unread for archived Antigravity and Codex conversations when reply is newer than seen", () => {
+  const projDir = join(root, "work", "archived-unread");
+  mkdirSync(projDir, { recursive: true });
+  const cDir = join(root, "claude-arch-unread");
+  const agyDir = join(root, "agy-arch-unread");
+  const cxDir = join(root, "codex-arch-unread");
+  mkdirSync(cxDir, { recursive: true });
+
+  const agyId = "aaaa0000-0000-4000-8000-000000000001";
+  const codexId = "bbbb0000-0000-4000-8000-000000000002";
+  const tSince = Date.parse("2026-12-12T09:00:00.000Z");
+  const tAgy = Date.parse("2026-12-12T10:00:00.000Z");
+  const tCodex = Date.parse("2026-12-12T10:05:00.000Z");
+
+  makeAgyDb(agyDir, [{ id: agyId, title: "Archived Agy", dirs: [projDir], updatedAt: new Date(tAgy).toISOString() }]);
+  const agyLogs = join(agyDir, "brain", agyId, ".system_generated", "logs");
+  mkdirSync(agyLogs, { recursive: true });
+  writeFileSync(
+    join(agyLogs, "transcript.jsonl"),
+    JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", created_at: new Date(tAgy).toISOString(), content: "agy done" }) + "\n",
+  );
+
+  const rolloutDir = join(cxDir, "sessions", "2026", "12", "12");
+  mkdirSync(rolloutDir, { recursive: true });
+  const rollout = join(rolloutDir, `rollout-2026-12-12-${codexId}.jsonl`);
+  writeFileSync(
+    rollout,
+    JSON.stringify({
+      timestamp: new Date(tCodex).toISOString(),
+      type: "response_item",
+      payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "codex done" }] },
+    }) + "\n",
+  );
+  const cxDb = new Database(join(cxDir, "state_5.sqlite"));
+  cxDb.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT, model TEXT, updated_at_ms INTEGER)");
+  cxDb.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?)").run(codexId, rollout, projDir, "Archived Codex", "gpt-6.2-astra", tCodex);
+  cxDb.close();
+
+  // Before seen.json exists (since: Infinity) -> both unread: false
+  const absent = conversations(projDir, cDir, {}, { since: Infinity, seen: {} }, {}, agyDir, {}, undefined, cxDir, noChannels);
+  expect(absent.find((c) => c.sessionId === agyId)?.unread).toBe(false);
+  expect(absent.find((c) => c.sessionId === codexId)?.unread).toBe(false);
+
+  // seen.since before replies -> both unread: true
+  const unreadRows = conversations(projDir, cDir, {}, { since: tSince, seen: {} }, {}, agyDir, {}, undefined, cxDir, noChannels);
+  expect(unreadRows.find((c) => c.sessionId === agyId)?.unread).toBe(true);
+  expect(unreadRows.find((c) => c.sessionId === codexId)?.unread).toBe(true);
+
+  // Marked seen up to reply times -> both unread: false
+  const seenRows = conversations(projDir, cDir, {}, { since: tSince, seen: { [agyId]: tAgy, [codexId]: tCodex } }, {}, agyDir, {}, undefined, cxDir, noChannels);
+  expect(seenRows.find((c) => c.sessionId === agyId)?.unread).toBe(false);
+  expect(seenRows.find((c) => c.sessionId === codexId)?.unread).toBe(false);
+});

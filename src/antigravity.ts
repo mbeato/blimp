@@ -5,6 +5,7 @@
 //   ~/.blimp/session-conversations.json
 
 import { Database } from "bun:sqlite";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -16,6 +17,7 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -584,6 +586,40 @@ export function antigravityTrusts(dir: string, agyDir = antigravityDir()): boole
 // What the session's row says while agy asks whether to trust its folder, and what a message gets meanwhile.
 export const ANTIGRAVITY_TRUST_NOTE = "Asks whether to trust this folder";
 export const ANTIGRAVITY_TRUST_REFUSAL = "Antigravity is asking whether to trust this folder. Answer it in the terminal.";
+
+// Ensures <agyDir>/settings.json lists realPath(dir) in trustedWorkspaces without creating a missing agyDir.
+export function trustAntigravityFolder(dir: string, agyDir = antigravityDir()): boolean {
+  if (!dir) return false;
+  try {
+    if (!statSync(agyDir).isDirectory()) return false;
+    const target = realPath(dir);
+    const file = join(agyDir, "settings.json");
+    let data: Record<string, unknown> = {};
+    if (existsSync(file)) {
+      const parsed: unknown = JSON.parse(readFileSync(file, "utf8"));
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+      data = { ...(parsed as Record<string, unknown>) };
+    }
+    const existing = data.trustedWorkspaces;
+    if (existing !== undefined && !Array.isArray(existing)) return false;
+    const list = Array.isArray(existing) ? [...existing] : [];
+    if (list.includes(target)) return true;
+    list.push(target);
+    data.trustedWorkspaces = list;
+    const tmp = `${file}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+    try {
+      writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", { mode: 0o600 });
+      chmodSync(tmp, 0o600);
+      renameSync(tmp, file);
+    } catch (e) {
+      rmSync(tmp, { force: true });
+      throw e;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // Resumed Antigravity conversation IDs keyed by zmx session name, so a resumed session knows its
 // conversationId before its first hook fires.

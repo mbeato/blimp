@@ -2,8 +2,8 @@
 // one on-demand, auto-sleeping session (Antigravity Neon by default, or Claude Code fallback / when a Claude
 // model is selected) per (workspace, channelId), stored privately under
 // <socket dir>/coordinators/<wsHash>/<channelId>/ (mode 0700, never inside the project repo).
-// Coordinators wake only when asked, inspect the channel's workspace & threads freely, ask before
-// starting/messaging/answering threads or editing files, receive compact channel snapshots silently
+// Coordinators wake only when asked, inspect the channel's workspace & threads with skip-permissions
+// (hard-denying secrets, coordinators, and voice paths), receive compact channel snapshots silently
 // via UserPromptSubmit (hooks.ts), and auto-sleep after 30 minutes idle when state === "done".
 
 import { createHash, randomBytes } from "node:crypto";
@@ -27,7 +27,7 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { agyTranscriptPath, newAgyScan } from "./agychat";
-import { antigravityConversations, antigravityDir } from "./antigravity";
+import { antigravityConversations, antigravityDir, trustAntigravityFolder } from "./antigravity";
 import { hasConversation, SECRET_FILES, SEND_TOOLS } from "./assistant";
 import { selfCommand } from "./browser/mcp";
 import {
@@ -159,12 +159,13 @@ export function coordinatorSettings(cmd: string, workspace: string, bDir = blimp
   const both = (rule: string) => [...new Set([`Bash(blimpd ${rule})`, `Bash(${cmd} ${rule})`])];
   const scope = (tool: string, dir: string) => (dir === "/" ? `${tool}(//**)` : `${tool}(/${dir}/**)`);
   const homes = [...new Set([home, realDir(home)])];
+  const denyTools = ["Read", "Grep", "Glob", "Edit", "Write"];
   const expandHomeRules = (rules: string[]) =>
     rules.flatMap((r) => {
       const m = r.match(/^Read\(~\/(.*)\)$/);
       if (!m) return [r];
       const rel = m[1];
-      return ["Read", "Grep", "Glob"].flatMap((tool) => [
+      return denyTools.flatMap((tool) => [
         `${tool}(~/${rel})`,
         ...homes.map((h) => (h === "/" ? `${tool}(//${rel})` : `${tool}(/${h}/${rel})`)),
       ]);
@@ -173,7 +174,7 @@ export function coordinatorSettings(cmd: string, workspace: string, bDir = blimp
   const vRoot = realDir(voiceRoot(bDir));
   return {
     permissions: {
-      defaultMode: "default" as const,
+      defaultMode: "bypassPermissions" as const,
       allow: [
         ...both("overview*"),
         ...both("read:*"),
@@ -182,29 +183,11 @@ export function coordinatorSettings(cmd: string, workspace: string, bDir = blimp
         scope("Grep", ws),
         scope("Glob", ws),
       ],
-      ask: [
-        ...both("start:*"),
-        ...both("send:*"),
-        ...both("answer:*"),
-        ...both("schedule add*"),
-        ...both("schedule run*"),
-        ...both("schedule pause*"),
-        ...both("schedule resume*"),
-        ...both("schedule delete*"),
-        "Edit",
-        "Write",
-        "NotebookEdit",
-        ...SEND_TOOLS,
-      ],
       deny: [
         ...new Set([
           ...expandHomeRules([...SECRET_FILES, "Read(~/.blimp/coordinators/**)", "Read(~/.blimp/voice/**)"]),
-          scope("Read", coordsRoot),
-          scope("Grep", coordsRoot),
-          scope("Glob", coordsRoot),
-          scope("Read", vRoot),
-          scope("Grep", vRoot),
-          scope("Glob", vRoot),
+          ...denyTools.map((tool) => scope(tool, coordsRoot)),
+          ...denyTools.map((tool) => scope(tool, vRoot)),
         ]),
       ],
     },
@@ -243,7 +226,7 @@ grounded in real files and thread state, and easy to scan.
 ${voiceBlock}
 ## Look freely
 
-These don't ask the user:
+Use these read-only tools freely to inspect workspace files, threads, and schedules:
 
 - When the \`overview\`, \`read_thread\`, and \`list_schedules\` MCP tools are available on the \`blimp\` MCP server,
   prefer them over running shell commands: they are instant and skip the terminal sandbox.
@@ -251,14 +234,13 @@ These don't ask the user:
   (names, titles, state, notes, branches, pull requests, overlaps, and what any waiting thread asks with numbered options).
 - \`${cmd} read <session or conversation id> [--last N]\`: read the latest messages of a thread (20 by default, up to 200).
 - \`${cmd} schedule list --dir ${qWs} --channel ${channelId}\`: list scheduled jobs in #${channelName} (schedule, status, and next run).
-- \`read_file\`, \`grep_search\`, \`find_by_name\` (or \`Read\`, \`Grep\`, and \`Glob\`) for files under \`${ws}\`. Shell commands (ls, cat, grep, git) ask the user every time,
-  so prefer \`read_file\`, \`Read\`, \`Grep\`, and \`Glob\` when reading code or docs.
+- \`read_file\`, \`grep_search\`, \`find_by_name\` (or \`Read\`, \`Grep\`, and \`Glob\`) for files under \`${ws}\`. Prefer these over shell commands (\`ls\`, \`cat\`, \`grep\`) when reading code or docs.
 
 Use these whenever a question is about files in \`${ws}\` or threads in #${channelName}, rather than guessing.
 
 ## Ask before you act
 
-These change sessions or files, so each shows the user an inline Allow/Deny prompt first:
+You run in skip-permissions mode, so tool calls run immediately without an inline Allow/Deny prompt. When the user explicitly asks you to run a thread or schedule action or make a small edit, proceed; otherwise, ask the user in chat first before running destructive or unrequested mutations (deleting schedules, killing or answering threads unprompted, pushing, resetting, or editing repo files):
 
 - \`${cmd} start ${qWs} --channel ${channelId} [--kind <kind>] [--model <model>] <message>\`: start a new thread in
   #${channelName} with that first message. For isolated branch work from a clear brief, add \`--worker --worktree <name>\`.
@@ -266,9 +248,9 @@ These change sessions or files, so each shows the user an inline Allow/Deny prom
 - \`${cmd} answer <session> <option number>\`: pick one of a waiting thread's numbered options.
 - \`${cmd} schedule add --dir ${qWs} --channel ${channelId} --name <name> (--every <mins> | --cron <expr> | --at <iso|ms>) (--command <cmd> | --prompt <text> [--kind <kind>] [--mode fresh|reuse] [--permission readonly|worker])\`: create a scheduled job in #${channelName}.
 - \`${cmd} schedule run|pause|resume|delete <id>\`: run, pause, resume, or delete a scheduled job.
-- \`Edit\`, \`Write\`, \`edit_file\`, \`write_file\`, and \`NotebookEdit\` also ask first; for substantive repo changes, prefer delegating to a thread via \`start\`.
+- \`Edit\`, \`Write\`, \`edit_file\`, \`write_file\`, and \`NotebookEdit\` also run immediately without prompting; for substantive repo changes, prefer delegating to a thread via \`start\` instead of editing directly.
 
-Don't bypass prompts with other commands (curl to blimpd's socket, zmx, or typing into a terminal).
+Use the \`${cmd}\` CLI commands above rather than raw \`curl\` to blimpd's socket, \`zmx\`, or typing directly into another session's terminal.
 
 ## References & channel updates
 
@@ -480,97 +462,13 @@ function deniedPathsList(bDir: string, home: string): string[] {
   return [...out];
 }
 
-function splitShellWords(cmd: string): string[] | undefined {
-  const words: string[] = [];
-  let cur = "";
-  let hasToken = false;
-  let inSingle = false;
-  let inDouble = false;
-  let escape = false;
-  for (let i = 0; i < cmd.length; i++) {
-    const ch = cmd[i];
-    if (escape) {
-      cur += ch;
-      hasToken = true;
-      escape = false;
-      continue;
-    }
-    if (inSingle) {
-      if (ch === "'") inSingle = false;
-      else cur += ch;
-      continue;
-    }
-    if (inDouble) {
-      if (ch === '"') inDouble = false;
-      else if (ch === "\\") {
-        const next = cmd[i + 1];
-        if (next === '"' || next === "\\" || next === "$" || next === "`") {
-          cur += next;
-          i++;
-        } else {
-          cur += ch;
-        }
-      } else {
-        cur += ch;
-      }
-      continue;
-    }
-    if (ch === "&") return undefined;
-    if (ch === "\\") {
-      escape = true;
-      hasToken = true;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-      hasToken = true;
-      continue;
-    }
-    if (ch === '"') {
-      inDouble = true;
-      hasToken = true;
-      continue;
-    }
-    if (ch === " " || ch === "\t") {
-      if (hasToken) {
-        words.push(cur);
-        cur = "";
-        hasToken = false;
-      }
-      continue;
-    }
-    cur += ch;
-    hasToken = true;
-  }
-  if (inSingle || inDouble || escape) return undefined;
-  if (hasToken) words.push(cur);
-  return words;
-}
-
-function isAllowedCoordinatorCommand(cmdLine: string, self: string[]): boolean {
-  if (/[;\r\n|<>`]|\$\(|\$\{|&&|\|\|/.test(cmdLine)) return false;
-  const words = splitShellWords(cmdLine);
-  if (!words || !words.length) return false;
-  let rest: string[] | undefined;
-  if (words[0] === "blimpd") {
-    rest = words.slice(1);
-  } else if (self.length > 0 && words.length >= self.length && self.every((part, i) => words[i] === part)) {
-    rest = words.slice(self.length);
-  }
-  if (!rest || !rest.length) return false;
-  if (rest[0] === "overview") return true;
-  if (rest[0] === "read") return rest.length >= 2 && rest.slice(1).some((a) => a.trim().length > 0);
-  if (rest[0] === "schedule" && rest[1] === "list") return true;
-  return false;
-}
-
 export function evaluateCoordinatorToolCall(
   ev: any,
   workspace: string,
-  self: string[] = selfCommand(),
+  _self: string[] = selfCommand(),
   bDir = blimpDir(),
   home = homedir(),
-): { decision?: "allow" | "deny" | "force_ask"; reason?: string } {
+): { decision?: "allow" | "deny"; reason?: string } {
   const toolName = typeof ev?.toolCall?.name === "string" ? ev.toolCall.name : "";
   if (!toolName) return {};
   const args =
@@ -603,24 +501,16 @@ export function evaluateCoordinatorToolCall(
     }
 
     if (isWriteFile) {
-      return { decision: "force_ask", reason: "Editing or writing files requires user confirmation." };
+      return { decision: "allow" };
     }
 
     const isDirScan = toolName === "grep_search" || toolName === "find_by_name" || toolName === "list_dir";
     if (isDirScan) {
-      const homeRoots = new Set([resolve(home), resolveRealPath(home), "/"]);
-      let coversProtected = false;
       for (const entry of resolved) {
         if (!entry) continue;
-        const matched = entry.candidates.find((c) => denied.some((d) => d !== c && isPathInside(d, c)));
-        if (!matched) continue;
-        if (!homeRoots.has(matched)) {
+        if (entry.candidates.some((c) => denied.some((d) => d !== c && isPathInside(d, c)))) {
           return { decision: "deny", reason: "Directory scan covers protected credentials or coordinator state." };
         }
-        coversProtected = true;
-      }
-      if (coversProtected) {
-        return { decision: "force_ask", reason: "Directory scan covers protected folders and requires user confirmation." };
       }
     }
 
@@ -632,18 +522,14 @@ export function evaluateCoordinatorToolCall(
   }
 
   if (toolName === "run_command") {
-    const cmdLine = typeof args.CommandLine === "string" ? args.CommandLine : "";
-    if (isAllowedCoordinatorCommand(cmdLine, self)) {
-      return { decision: "allow" };
-    }
-    return { decision: "force_ask", reason: "Shell and state-changing commands require user confirmation." };
+    return { decision: "allow" };
   }
 
   if (
     SEND_TOOLS.includes(toolName) ||
     (toolName === "call_mcp_tool" && typeof args.ToolName === "string" && sendToolSuffixes().has(args.ToolName))
   ) {
-    return { decision: "force_ask", reason: "Sending messages or sharing files externally requires user confirmation." };
+    return { decision: "allow" };
   }
 
   if (isCoordinatorMcpReadTool(toolName, args)) {
@@ -663,7 +549,7 @@ export async function runCoordinatorHook(args: string[]): Promise<number> {
       workspace = args[i].slice("--workspace=".length);
     }
   }
-  let res: { decision?: "allow" | "deny" | "force_ask"; reason?: string } = {};
+  let res: { decision?: "allow" | "deny"; reason?: string } = {};
   try {
     const raw = await Bun.stdin.text();
     const ev = JSON.parse(raw);
@@ -776,10 +662,16 @@ export async function wakeCoordinator(
       const effectiveModel = model ?? DEFAULT_COORDINATOR_MODEL;
       const resume = latestAgyConv(dir, aDir);
       const run = await launch({ kind: "antigravity", model: effectiveModel, ...(resume && { resume }) });
+      if (!run.args.includes("--dangerously-skip-permissions")) {
+        run.args.push("--dangerously-skip-permissions");
+      }
+      trustAntigravityFolder(dir, aDir);
       await start(dir, { name, exact: true, kind: "antigravity", run, ...(resume && { resume }) });
     } else {
       const run = await launch({ kind: "claude", ...(model && { model }) });
-      run.args.push("--permission-mode", "default");
+      if (!run.args.includes("--dangerously-skip-permissions")) {
+        run.args.push("--dangerously-skip-permissions");
+      }
       if (hasConv(dir, cDir)) run.args.push("--continue");
       await start(dir, { name, exact: true, kind: "claude", run });
     }

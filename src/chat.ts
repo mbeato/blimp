@@ -385,3 +385,63 @@ export function mergeById(list: ChatMessage[], add: ChatMessage[]): ChatMessage[
   }
   return out;
 }
+
+const TAIL_CHUNK = 64 * 1024;
+const TAIL_MAX_BYTES = 8 * 1024 * 1024;
+
+function matchTailBlock<T>(text: string, matchLine: (line: string) => T | undefined): T | undefined {
+  if (!text) return undefined;
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    if (!line) continue;
+    const matched = matchLine(line);
+    if (matched !== undefined) return matched;
+  }
+  return undefined;
+}
+
+/** Scans a JSONL file backwards from EOF in 64 KB chunks (up to 8 MB) and returns the newest matching line value. */
+export function scanJsonlTail<T>(
+  file: string,
+  size: number,
+  matchLine: (line: string) => T | undefined,
+  maxBytes = TAIL_MAX_BYTES,
+  chunkSize = TAIL_CHUNK,
+): T | undefined {
+  if (size <= 0) return undefined;
+  const fd = openSync(file, "r");
+  try {
+    let end = size;
+    const minOffset = Math.max(0, size - maxBytes);
+    let tail: Buffer = Buffer.alloc(0);
+    while (end > minOffset) {
+      const start = Math.max(minOffset, end - chunkSize);
+      const len = end - start;
+      const buf = Buffer.allocUnsafe(len);
+      const n = readSync(fd, buf, 0, len, start);
+      if (n <= 0) break;
+      const slice = n === len ? buf : buf.subarray(0, n);
+      const chunk = tail.length > 0 ? Buffer.concat([slice, tail]) : slice;
+      if (start > 0) {
+        const firstNl = chunk.indexOf(10);
+        if (firstNl < 0) {
+          tail = Buffer.from(chunk);
+          end = start;
+          continue;
+        }
+        tail = Buffer.from(chunk.subarray(0, firstNl));
+        const res = matchTailBlock(chunk.subarray(firstNl + 1).toString("utf8"), matchLine);
+        if (res !== undefined) return res;
+      } else {
+        tail = Buffer.alloc(0);
+        const res = matchTailBlock(chunk.toString("utf8"), matchLine);
+        if (res !== undefined) return res;
+      }
+      end = start;
+    }
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}

@@ -256,12 +256,16 @@ export function TerminalView(props: {
       // zmx sends the current screen first, so start from a clean terminal: before connecting,
       // never after data has arrived (that would wipe the screen zmx just drew).
       t.reset();
-      const sock = new WebSocket(api.attachUrl(props.name, t.cols, t.rows));
+      const attached = { cols: t.cols, rows: t.rows };
+      const sock = new WebSocket(api.attachUrl(props.name, attached.cols, attached.rows));
       sock.binaryType = "arraybuffer";
       ws = sock;
       sock.onopen = () => {
         attempt = 0;
         everOpened = true;
+        if (t.cols !== attached.cols || t.rows !== attached.rows) {
+          sock.send(JSON.stringify({ type: "resize", cols: t.cols, rows: t.rows }));
+        }
         for (const d of early) sock.send(d);
         early = [];
         setPhase("live");
@@ -286,7 +290,12 @@ export function TerminalView(props: {
       setPhase(everOpened ? "reconnecting" : "connecting");
       retryTimer = setTimeout(connect, backoff(attempt++));
     };
-    connect();
+    // Defer initial connect by one animation frame so xterm's viewport finishes layout and FitAddon
+    // measures the true column width before sending ?cols=&rows= on /attach (avoids 1-col redraw mismatch).
+    let initFrame = requestAnimationFrame(() => {
+      initFrame = 0;
+      if (!disposed) connect();
+    });
     // Called when the server link comes back, so the tab doesn't wait out its own backoff.
     reconnectNow.current = () => {
       if (disposed || ws || !retryTimer) return;
@@ -296,6 +305,8 @@ export function TerminalView(props: {
     };
     reattach.current = () => {
       if (disposed || ws || retryTimer) return;
+      cancelAnimationFrame(initFrame);
+      initFrame = 0;
       attempt = 0;
       connect();
     };
@@ -320,6 +331,7 @@ export function TerminalView(props: {
     return () => {
       props.pastes.delete(props.name);
       disposed = true;
+      cancelAnimationFrame(initFrame);
       clearTimeout(retryTimer);
       cancelAnimationFrame(fitFrame);
       ws?.close();

@@ -645,10 +645,10 @@ private func mkSchedule(
     let waitTieB = mkSession(name: "w-b", created: 1, title: "Wait B", updatedAt: 20_000, state: .waiting, channelId: "general")
     let waitTieA = mkSession(name: "w-a", created: 1, title: "Wait A", updatedAt: 20_000, state: .waiting, channelId: "ch_bugs")
 
-    let workOld = mkSession(name: "wk-old", created: 1, title: "Work old", updatedAt: 30_000, state: .working, channelId: "ch_bugs")
-    let workNew = mkSession(name: "wk-new", created: 1, title: "Work new", updatedAt: 50_000, state: .working, channelId: "general")
-    let workTieA = mkSession(name: "wk-a", created: 1, title: "Work A", updatedAt: 40_000, state: .working, channelId: "ch_bugs")
-    let workTieB = mkSession(name: "wk-b", created: 1, title: "Work B", updatedAt: 40_000, state: .working, channelId: "ch_bugs")
+    let workOld = mkSession(name: "wk-old", created: 1, title: "Work old", updatedAt: 90_000, state: .working, channelId: "ch_bugs")
+    let workNew = mkSession(name: "wk-new", created: 3, title: "Work new", updatedAt: 10_000, state: .working, channelId: "general")
+    let workTieA = mkSession(name: "wk-a", created: 2, title: "Work A", updatedAt: 40_000, state: .working, channelId: "ch_bugs")
+    let workTieB = mkSession(name: "wk-b", created: 2, title: "Work B", updatedAt: 50_000, state: .working, channelId: "ch_bugs")
 
     let readyUnreadOld = mkSession(name: "r-unread-old", created: 1, title: "Unread old", updatedAt: 10_000, state: .done, unread: true, channelId: "general")
     let readyUnreadNew = mkSession(name: "r-unread-new", created: 1, title: "Unread new", updatedAt: 60_000, state: .unknown, unread: true, channelId: "ch_bugs")

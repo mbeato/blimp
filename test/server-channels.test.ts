@@ -1038,6 +1038,65 @@ describe("antigravity", () => {
     expect((await post({ dir: projDir, kind: "claude-custom", effort: "high" })).status).toBe(400);
     expect((await post({ dir: projDir, kind: "claude-custom", model: "opus" })).status).toBe(400);
   }, 30000);
+
+  test("POST /seen clears unread for Antigravity, sets seenAt, and broadcasts sessions on /events immediately", async () => {
+    const agySeenId = "eeee5555-5555-4555-8555-555555555555";
+    const replyMs = Date.now() + 5000;
+    const replyIso = new Date(replyMs).toISOString();
+
+    const db = new Database(join(aAgyDir, "conversation_summaries.db"));
+    db.prepare(
+      `INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, status, last_modified_time) VALUES (?, ?, ?, ?, ?)`,
+    ).run(agySeenId, "Agy seen test", JSON.stringify([`file://${projDir}`]), "CASCADE_RUN_STATUS_IDLE", replyIso);
+    db.close();
+
+    const logs = join(aAgyDir, "brain", agySeenId, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(
+      join(logs, "transcript.jsonl"),
+      [
+        JSON.stringify({ step_index: 1, type: "USER_INPUT", created_at: new Date(replyMs - 1000).toISOString(), content: "hi" }),
+        JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", created_at: replyIso, content: "all done" }),
+      ].join("\n") + "\n",
+    );
+
+    const rStart = await aApi("/sessions", { method: "POST", body: JSON.stringify({ dir: projDir, name: "agy-seen", resume: agySeenId }) });
+    expect(rStart.status).toBe(201);
+    const { name: agySeenName } = (await rStart.json()) as { name: string };
+    made.push(agySeenName);
+
+    const ev = await new Promise<{ ws: WebSocket; messages: any[] }>((res, rej) => {
+      const ws = new WebSocket(`ws+unix://${aSock}:/events?token=${aToken}`);
+      const s = { ws, messages: [] as any[] };
+      ws.onmessage = (e) => {
+        if (typeof e.data === "string") s.messages.push(JSON.parse(e.data));
+      };
+      ws.onopen = () => res(s);
+      ws.onerror = () => rej(new Error("antigravity /events failed"));
+    });
+    try {
+      await until(
+        () => ev.messages.find((m) => m.type === "sessions" && m.sessions?.find((s: any) => s.name === agySeenName)?.unread === true),
+        "antigravity unread session on /events",
+      );
+      ev.messages.length = 0;
+
+      const seenRes = await aApi("/seen", { method: "POST", body: JSON.stringify({ sessionId: agySeenId }) });
+      expect(seenRes.status).toBe(204);
+
+      const broadcast = await until(
+        () => ev.messages.find((m) => m.type === "sessions" && m.sessions?.find((s: any) => s.name === agySeenName)?.unread === false),
+        "antigravity seen broadcast on /events",
+      );
+      expect(broadcast.sessions.find((s: any) => s.name === agySeenName)).toMatchObject({
+        sessionId: agySeenId,
+        unread: false,
+        seenAt: replyMs,
+      });
+    } finally {
+      ev.ws.close();
+    }
+  }, 15000);
 });
 
 describe("channels", () => {
@@ -1321,6 +1380,70 @@ describe("channels", () => {
     await until(() => flat(cxAttach2.text).includes(`resume ${codexId2}`), "explicit codex resume args");
     cxAttach2.ws.close();
   }, 30000);
+
+  test("POST /seen clears unread for Codex, sets seenAt, and broadcasts sessions on /events", async () => {
+    mkdirSync(projectDir, { recursive: true });
+    const cxSeenId = "abab0001-abab-4bab-8bab-abababababab";
+    const replyMs = Date.now() + 5000;
+    const replyIso = new Date(replyMs).toISOString();
+
+    const cxRolloutDir = join(codexHome, "sessions", "2026", "12", "14");
+    mkdirSync(cxRolloutDir, { recursive: true });
+    const cxRollout = join(cxRolloutDir, `rollout-2026-12-14-${cxSeenId}.jsonl`);
+    writeFileSync(
+      cxRollout,
+      [
+        JSON.stringify({
+          timestamp: new Date(replyMs - 1000).toISOString(),
+          type: "event_msg",
+          payload: { type: "item_completed", item: { type: "UserMessage", id: "cxu1", content: [{ type: "input_text", text: "hi" }] } },
+        }),
+        JSON.stringify({
+          timestamp: replyIso,
+          type: "response_item",
+          payload: { type: "message", id: "cxa1", role: "assistant", content: [{ type: "output_text", text: "codex seen reply" }] },
+        }),
+      ].join("\n") + "\n",
+    );
+    mkdirSync(codexHome, { recursive: true });
+    const cxDb = new Database(join(codexHome, "state_5.sqlite"));
+    cxDb.run("CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, cwd TEXT, title TEXT, model TEXT, rollout_path TEXT, updated_at_ms INTEGER)");
+    cxDb.run("INSERT OR REPLACE INTO threads VALUES (?, ?, ?, ?, ?, ?)", [cxSeenId, projectDir, "Codex seen test", "gpt-6.2-astra", cxRollout, replyMs]);
+    cxDb.close();
+
+    const rStart = await req("POST", "/sessions", { dir: projectDir, name: "cx-seen", kind: "codex", resume: cxSeenId });
+    expect(rStart.status).toBe(201);
+    const { name: cxSeenName } = (await rStart.json()) as { name: string };
+    made.push(cxSeenName);
+
+    const ev = await socket("/events");
+    try {
+      await until(
+        () => ev.messages.find((m) => m.type === "sessions" && m.sessions?.find((s: any) => s.name === cxSeenName)?.unread === true),
+        "codex unread session on /events",
+      );
+      ev.messages.length = 0;
+
+      const seenRes = await api("/seen", { method: "POST", body: JSON.stringify({ sessionId: cxSeenId }) });
+      expect(seenRes.status).toBe(204);
+
+      const broadcast = await until(
+        () => ev.messages.find((m) => m.type === "sessions" && m.sessions?.find((s: any) => s.name === cxSeenName)?.unread === false),
+        "codex seen broadcast on /events",
+      );
+      expect(broadcast.sessions.find((s: any) => s.name === cxSeenName)).toMatchObject({
+        sessionId: cxSeenId,
+        unread: false,
+        seenAt: replyMs,
+      });
+    } finally {
+      ev.ws.close();
+      const cleanupDb = new Database(join(codexHome, "state_5.sqlite"));
+      cleanupDb.run("DELETE FROM threads WHERE id = ?", [cxSeenId]);
+      cleanupDb.close();
+      rmSync(cxRollout, { force: true });
+    }
+  }, 15000);
 
   test("coordinator HTTP API (messages, wake, model), /events broadcasts, DELETE cleanup, and CLI --dir/--channel flags", async () => {
     const coordProj = join(homeDir, "coord-proj");

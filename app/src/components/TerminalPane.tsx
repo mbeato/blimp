@@ -191,7 +191,9 @@ export function TerminalPane(props: {
   const api = link.status === "connected" ? link.api : null;
   const now = useNow(30_000);
   const loaded = link.sessions !== null;
-  const running = folderSessions(link.sessions ?? [], dir);
+  const folderRunning = folderSessions(link.sessions ?? [], dir);
+  const assistantRunning = dir === link.home ? (link.sessions ?? []).filter((s) => s.assistant === true && s.dir !== dir) : [];
+  const running = assistantRunning.length ? [...folderRunning, ...assistantRunning] : folderRunning;
   // Sessions shown at least once stay mounted, so switching back keeps their scrollback.
   const [mounted, setMounted] = useState<string[]>([]);
   // Just started: not in the server's list until its next update (about a second).
@@ -536,27 +538,8 @@ export function TerminalPane(props: {
       return !o;
     });
 
-  // Ports the folder's sessions listen on. One that opens while the pane is up is announced
-  // (not the ones already open when it first loads), until opened, closed or 20 s pass.
+  // Ports the folder's sessions listen on.
   const ports = link.ports.filter((x) => running.some((s) => s.name === x.session));
-  const seenPorts = useRef<Set<number> | null>(null);
-  const [fresh, setFresh] = useState<Port | null>(null);
-  const portsKey = ports.map((x) => x.port).join(",");
-  // The link can receive its first ports between render and this effect. Read both from the same render.
-  const portsKnown = link.portsKnown;
-  useEffect(() => {
-    if (!loaded || !portsKnown) return;
-    if (!seenPorts.current) return void (seenPorts.current = new Set(ports.map((x) => x.port)));
-    const added = ports.find((x) => !seenPorts.current!.has(x.port));
-    for (const x of ports) seenPorts.current.add(x.port);
-    if (added) setFresh(added);
-    else if (fresh && !ports.some((x) => x.port === fresh.port)) setFresh(null);
-  }, [portsKey, loaded, portsKnown]);
-  useEffect(() => {
-    if (!fresh) return;
-    const t = setTimeout(() => setFresh(null), 20_000);
-    return () => clearTimeout(t);
-  }, [fresh]);
 
   const focusOn = (name: string) =>
     onPanes((q) => {
@@ -996,24 +979,6 @@ export function TerminalPane(props: {
           </div>
         ))}
         {overlay && <div className="drop-zone" style={{ left: `${overlay.left}%`, width: `${overlay.width}%` }} />}
-        {fresh && props.front && (
-          <div className="port-notice" role="status">
-            <span>
-              Port {fresh.port} is open <span className="port-by">({fresh.command} in {titleOf(fresh.session)})</span>
-            </span>
-            <button
-              onClick={() => {
-                props.onOpenPort(fresh);
-                setFresh(null);
-              }}
-            >
-              Open
-            </button>
-            <button className="tab-close" aria-label="Dismiss" onClick={() => setFresh(null)}>
-              ×
-            </button>
-          </div>
-        )}
         {loaded && !p.panes.length && (
           <div className="empty-center">
             <p>{listed.some((s) => !ended.has(s.name)) ? "Pick a session on the right, or start one." : "No session in this folder."}</p>
@@ -1140,10 +1105,7 @@ export function TerminalPane(props: {
               key={x.port}
               className="srow-main port-row"
               title={`Open localhost:${x.port} in a tab\n${x.command} in ${titleOf(x.session)}`}
-              onClick={() => {
-                props.onOpenPort(x);
-                if (fresh?.port === x.port) setFresh(null);
-              }}
+              onClick={() => props.onOpenPort(x)}
             >
               <span className="srow-mark port-mark" aria-hidden>
                 ⇄

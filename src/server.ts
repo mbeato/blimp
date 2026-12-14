@@ -84,11 +84,10 @@ import {
   listSessionsLite,
   parseZmxList,
   realDir,
+  repliedAtForSession,
   sessionExists,
   socketPath,
   startSession,
-  transcriptPath,
-  transcriptTitles,
   zmxListAsync,
 } from "./sessions";
 import { cleanUploads, saveUpload } from "./uploads";
@@ -1061,10 +1060,9 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   // The conversation was on screen in an app: its replies so far are seen, in both apps.
   if (path === "/seen" && req.method === "POST") {
     const { sessionId } = ((await req.json()) ?? {}) as Record<string, unknown>;
-    if (typeof sessionId !== "string" || !/^[0-9a-f-]{36}$/.test(sessionId)) throw new HttpError(400, "sessionId must be a conversation id");
-    const file = transcriptPath(claudeDir(), sessionId);
-    const replied = file ? transcriptTitles(file)?.replied : undefined;
-    if (replied) markSeen(sessionId, replied);
+    if (typeof sessionId !== "string" || !/^[0-9a-f-]{36}$/i.test(sessionId)) throw new HttpError(400, "sessionId must be a conversation id");
+    const replied = repliedAtForSession(sessionId);
+    if (replied && markSeen(sessionId, replied)) publishSessionsNow(server);
     return new Response(null, { status: 204 });
   }
 

@@ -1,8 +1,9 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agyMessagesFromLine, agyTranscriptPath, newAgyScan } from "../src/agychat";
+import { agyLastReplied, agyMessagesFromLine, agyTranscriptPath, newAgyScan } from "../src/agychat";
 import { mergeById, readAppended, readLast } from "../src/chat";
 
 const tmp = mkdtempSync(join(tmpdir(), "blimp-agychat-"));
@@ -399,5 +400,106 @@ describe("agy chat polish: diffs, doneAt, model, effort, cost, invoke_subagent",
       s2,
     ) as any[];
     expect(res2.doneAt).toBe(Date.parse("2026-12-01T10:00:09Z"));
+  });
+});
+
+describe("agyLastReplied", () => {
+  function writeLog(dir: string, id: string, lines: object[], name = "transcript.jsonl") {
+    const logs = join(dir, "brain", id, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    const file = join(logs, name);
+    writeFileSync(file, lines.map((o) => JSON.stringify(o)).join("\n") + "\n");
+    return file;
+  }
+
+  test("returns latest non-empty PLANNER_RESPONSE created_at, skipping tool-only and empty replies", () => {
+    const dir = join(tmp, "replied-basic");
+    const t1 = "2026-12-01T10:00:01.000Z";
+    const t2 = "2026-12-01T10:00:05.500Z";
+    const t3 = "2026-12-01T10:00:09.000Z";
+    writeLog(dir, "c1", [
+      { step_index: 1, type: "USER_INPUT", created_at: t1, content: "hi" },
+      { step_index: 2, type: "PLANNER_RESPONSE", created_at: t1, content: "first reply" },
+      { step_index: 3, type: "PLANNER_RESPONSE", created_at: t2, content: "second reply" },
+      { step_index: 4, type: "PLANNER_RESPONSE", created_at: t3, content: "   " },
+      { step_index: 5, type: "PLANNER_RESPONSE", created_at: t3, tool_calls: [{ name: "run_command", args: {} }] },
+      { step_index: 6, type: "GENERIC", created_at: t3, content: "tool output" },
+      { step_index: 7, type: "ERROR_MESSAGE", created_at: t3, error: "boom" },
+    ]);
+    expect(agyLastReplied("c1", dir)).toBe(Date.parse(t2));
+
+    // Only USER_INPUT / tool-only -> undefined
+    writeLog(dir, "c-none", [
+      { step_index: 1, type: "USER_INPUT", created_at: t1, content: "hi" },
+      { step_index: 2, type: "PLANNER_RESPONSE", created_at: t2, tool_calls: [{ name: "read_file" }] },
+    ]);
+    expect(agyLastReplied("c-none", dir)).toBeUndefined();
+
+    // Unsafe or missing conversation ids rejected
+    expect(agyLastReplied("", dir)).toBeUndefined();
+    expect(agyLastReplied(".", dir)).toBeUndefined();
+    expect(agyLastReplied("..", dir)).toBeUndefined();
+    expect(agyLastReplied("../etc", dir)).toBeUndefined();
+    expect(agyLastReplied("missing-id", dir)).toBeUndefined();
+  });
+
+  test("falls back to transcript_full.jsonl when transcript.jsonl is absent", () => {
+    const dir = join(tmp, "replied-fallback");
+    const t = "2026-12-02T12:00:00.000Z";
+    writeLog(dir, "c-full", [{ step_index: 1, type: "PLANNER_RESPONSE", created_at: t, content: "from full" }], "transcript_full.jsonl");
+    expect(agyLastReplied("c-full", dir)).toBe(Date.parse(t));
+  });
+
+  test("caches by (file, mtimeMs, size) and invalidates when appended", () => {
+    const dir = join(tmp, "replied-cache");
+    const t1 = "2026-12-03T08:00:00.000Z";
+    const t2 = "2026-12-03T08:05:00.000Z";
+    const file = writeLog(dir, "c-cache", [{ step_index: 1, type: "USER_INPUT", created_at: t1, content: "hi" }]);
+
+    // Negative cache hit when stat is unchanged
+    expect(agyLastReplied("c-cache", dir)).toBeUndefined();
+    const spy = spyOn(fs, "openSync");
+    try {
+      expect(agyLastReplied("c-cache", dir)).toBeUndefined();
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Append reply -> cache invalidated
+    appendFileSync(file, JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", created_at: t1, content: "hello" }) + "\n");
+    expect(agyLastReplied("c-cache", dir)).toBe(Date.parse(t1));
+
+    const spy2 = spyOn(fs, "openSync");
+    try {
+      expect(agyLastReplied("c-cache", dir)).toBe(Date.parse(t1));
+      expect(spy2).not.toHaveBeenCalled();
+    } finally {
+      spy2.mockRestore();
+    }
+
+    // Rewrite with newer timestamp and bump mtime
+    writeFileSync(file, JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", created_at: t2, content: "newer" }) + "\n");
+    utimesSync(file, 3000, 3000);
+    expect(agyLastReplied("c-cache", dir)).toBe(Date.parse(t2));
+  });
+
+  test("scans across >64 KB chunk boundaries including multi-byte UTF-8 and huge lines", () => {
+    const dir = join(tmp, "replied-chunks");
+    const t1 = "2026-12-04T09:00:00.000Z";
+    const t2 = "2026-12-04T09:10:00.000Z";
+    // Earlier PLANNER_RESPONSE before a >64 KB GENERIC output
+    writeLog(dir, "c-far", [
+      { step_index: 1, type: "PLANNER_RESPONSE", created_at: t1, content: "before big output" },
+      { step_index: 2, type: "GENERIC", created_at: t2, content: "é".repeat(70 * 1024) },
+    ]);
+    expect(agyLastReplied("c-far", dir)).toBe(Date.parse(t1));
+
+    // A >64 KB PLANNER_RESPONSE itself spanning chunk boundary with multi-byte UTF-8
+    writeLog(dir, "c-huge-reply", [
+      { step_index: 1, type: "USER_INPUT", created_at: t1, content: "ask" },
+      { step_index: 2, type: "PLANNER_RESPONSE", created_at: t2, content: "🚀".repeat(25 * 1024) },
+    ]);
+    expect(agyLastReplied("c-huge-reply", dir)).toBe(Date.parse(t2));
   });
 });
