@@ -112,7 +112,7 @@ export type IntegrationInput =
       removeEnv?: string[];
     };
 
-export const integrationsFile = () => join(blimpDir(), "integrations.json");
+export const integrationsFile = (dir = blimpDir()) => join(dir, "integrations.json");
 
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const RESERVED_IDS = new Set(["blimp", "blimp-browser"]);

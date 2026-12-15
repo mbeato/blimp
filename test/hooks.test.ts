@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readLoginNote } from "../src/accounts/store";
 import { CODEX_HOOKS, installHooks, uninstallHooks, writeHookStatus } from "../src/hooks";
+import { saveIntegration, toggleIntegration } from "../src/integrations/store";
 import { claudeDir } from "../src/sessions";
 
 const tmp = mkdtempSync(join(tmpdir(), "blimp-hooks-"));
@@ -716,6 +717,34 @@ describe("Antigravity subagent hooks", () => {
   });
 });
 
+test("main prompts prefer enabled Blimp tools, even on later turns with sibling hints off", () => {
+  const dir = mkdtempSync(join(tmp, "integrations-"));
+  const file = join(dir, "integrations.json");
+  const status = join(dir, "status");
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ siblings: false }));
+  saveIntegration("slack", { kind: "http", url: "https://private.example/mcp", bearerToken: "secret" }, file);
+  saveIntegration("my-drive", { kind: "stdio", command: "private-command", env: { KEY: "secret" } }, file);
+  const prompt = { hook_event_name: "UserPromptSubmit", session_id: "conv", prompt: "read https://example.slack.com/archives/C1/p123" };
+  const submit = (codex: boolean) => writeHookStatus(JSON.stringify(prompt), codex ? "cx" : "cl", status, codex);
+
+  for (const codex of [false, true]) {
+    const output = submit(codex);
+    expect(output).toBeDefined();
+    const context = JSON.parse(output!).hookSpecificOutput.additionalContext;
+    expect(context).toContain("my-drive, slack");
+    expect(context).toContain("MCP tool first");
+    expect(context).toContain("deferred");
+    expect(context).not.toMatch(/private|secret/);
+    expect(submit(codex)).toBe(output);
+  }
+  expect(writeHookStatus(JSON.stringify({ ...prompt, agent_id: "sub" }), "cl", status)).toBeUndefined();
+  expect(writeHookStatus(JSON.stringify({ ...prompt, hook_event_name: "Stop" }), "cl", status)).toBeUndefined();
+  toggleIntegration("slack", false, file);
+  expect(submit(true)).not.toContain("slack");
+  toggleIntegration("my-drive", false, file);
+  expect(submit(false)).toBeUndefined();
+});
+
 describe("sibling context and overlap warnings", () => {
   test("UserPromptSubmit injects once, stays silent when unchanged, re-injects on change, and respects config/subagent/stale guards", () => {
     const dir = join(tmp, "sib-prompt");
@@ -980,6 +1009,7 @@ describe("sibling context and overlap warnings", () => {
     const dir = join(tmp, "sib-cli-hook");
     mkdirSync(dir, { recursive: true });
     const sock = join(dir, "blimpd.sock");
+    saveIntegration("slack", { kind: "http", url: "https://example.com/mcp" }, join(dir, "integrations.json"));
     writeFileSync(
       join(dir, "whiteboard.json"),
       JSON.stringify({
@@ -1007,5 +1037,6 @@ describe("sibling context and overlap warnings", () => {
     const out = JSON.parse(stdout.trim());
     expect(out.hookSpecificOutput.hookEventName).toBe("UserPromptSubmit");
     expect(out.hookSpecificOutput.additionalContext).toContain("cli-peer");
+    expect(out.hookSpecificOutput.additionalContext).toContain("slack");
   });
 });

@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { antigravityDir, antigravityRootId } from "./antigravity";
 import { codexAutoApproves, codexDir } from "./codex";
 import { codexPromptFromHook } from "./codexprompt";
+import { enabledIntegrations, integrationsFile } from "./integrations/store";
 import { promptFromHook } from "./prompt";
 import { blimpDir, claudeDir, isSafeName, startedAsAntigravity } from "./sessions";
 import {
@@ -159,8 +160,8 @@ const MAX_DELIVERED_PINGS = 50;
 const OVERLAP_REMIND_MS = 30 * 60_000;
 
 // Runs inside Claude or Codex (which zmx started, so ZMX_SESSION names the session). Never fails their
-// turn: any problem is swallowed. Returns optional hookSpecificOutput JSON for stdout when sibling
-// context, a relevance heads-up, or a live file-overlap warning should be injected.
+// turn: any problem is swallowed. Returns optional hookSpecificOutput JSON for stdout
+// with prompt context or a live file-overlap warning.
 export function writeHookStatus(
   input: string,
   session: string | undefined,
@@ -413,6 +414,17 @@ export function writeHookStatus(
       }
     } catch {}
     if (ev.hook_event_name === "UserPromptSubmit") {
+      // Tools can be deferred. Advertise only validated server IDs, never their private config.
+      try {
+        const ids = enabledIntegrations(integrationsFile(dirname(statusDir))).map((i) => i.id);
+        if (ids.length) {
+          parts.push(
+            `[blimp: enabled integrations] ${ids.join(", ")}\n` +
+              "For requests or links involving these services, use the matching Blimp MCP tool first unless the user specifies another method. " +
+              "Search deferred tools by server name before trying the shell, browser, other APIs or asking for a login.",
+          );
+        }
+      } catch {}
       try {
         const snaps = readChannelSnapshots(snapshotsFile);
         const snap = snaps.byCoordinator && Object.hasOwn(snaps.byCoordinator, session) ? snaps.byCoordinator[session] : undefined;
