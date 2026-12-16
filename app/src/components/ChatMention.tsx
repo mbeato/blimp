@@ -1,11 +1,12 @@
 import { useEffect, useRef } from "react";
-import type { Session } from "../lib/api";
+import type { Harness, Session } from "../lib/api";
 import type { MentionTrigger } from "../lib/chatrules";
 import { baseName } from "../lib/files";
 import { fuzzyFilter } from "../lib/fuzzy";
 import { sessionTitle } from "../lib/sessions";
 import { Icon } from "./ChatIcons";
 import type { Mark } from "./ChatMessageView";
+import { HarnessLogo } from "./HarnessLogo";
 
 export type MentionItem = {
   kind: "session" | "file";
@@ -14,6 +15,7 @@ export type MentionItem = {
   sub?: string;
   insert: string;
   mark?: Mark;
+  harness?: Harness;
 };
 
 export function buildMentionItems(
@@ -29,6 +31,7 @@ export function buildMentionItems(
     const matchedSessions = fuzzyFilter(otherSessions, query, (s) => `${sessionTitle(s)} ${s.name}`, 8);
     return matchedSessions.map((s) => {
       const title = sessionTitle(s);
+      const harness = s.harness ?? s.pill?.harness;
       return {
         kind: "session",
         key: `session:${s.name}`,
@@ -36,6 +39,7 @@ export function buildMentionItems(
         sub: title !== s.name ? s.name : undefined,
         insert: `^${s.name}`,
         mark: markOf(s),
+        ...(harness ? { harness } : {}),
       };
     });
   }
@@ -103,7 +107,17 @@ export function ChatMention(props: {
         onClick={() => props.onPick(item)}
       >
         <span className="chat-mention-mk">
-          {item.kind === "session" ? <SessionMark mark={item.mark} /> : <Icon name="read" />}
+          {item.kind === "session" ? (
+            item.harness && item.harness !== "custom" ? (
+              <span className={`chat-mention-logo harness-${item.harness}`} aria-hidden>
+                <HarnessLogo harness={item.harness} size={13} />
+              </span>
+            ) : (
+              <SessionMark mark={item.mark} />
+            )
+          ) : (
+            <Icon name="read" />
+          )}
         </span>
         <span className="chat-mention-label">{item.label}</span>
         {item.sub && <span className="sub">{item.sub}</span>}

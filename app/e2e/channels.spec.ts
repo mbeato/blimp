@@ -82,7 +82,7 @@ test("Back and Forward retrace sessions and channels without undoing panel chang
     await expect(files).toHaveAttribute("aria-pressed", "false");
     await page.goBack();
     await expect(title).toHaveText("First task");
-    await expect(draft).toHaveValue("unfinished");
+    await expect(draft).toHaveAttribute("data-value", "unfinished");
     await page.goBack();
     await expect(channel).toHaveText("general");
     await page.goForward();
@@ -402,7 +402,7 @@ test("ChannelComposer starts @claude thread and archived thread card views and r
     await expect(mentionPop).toBeVisible();
     await expect(mentionPop.getByRole("option", { name: /@claude/ })).toBeVisible();
     await box.press("Enter");
-    await expect(box).toHaveValue("@claude ");
+    await expect(box).toHaveAttribute("data-value", "@claude ");
     await box.type("Inspect auth flow");
     await box.press("Enter");
 

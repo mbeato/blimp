@@ -118,4 +118,24 @@ describe("LinkedText and ChatMessageView session reference chips", () => {
     expect(peerHtml).toContain('data-session="blimp-235356"');
     expect(peerHtml).toContain('title="Open Fix auth"');
   });
+
+  test("SessionChip renders colored harness logo alongside title when links.harness is provided", () => {
+    const withHarness: ChatLinks = {
+      ...links,
+      harness: (n) => (n === "blimp-235356" ? "codex" : n === "blimp-plain" ? "claude" : undefined),
+    };
+    const html = renderToStaticMarkup(
+      createElement(
+        LinksContext.Provider,
+        { value: withHarness },
+        createElement(LinkedText, { text: "Check ^blimp-235356 and ^blimp-plain" }),
+      ),
+    );
+    expect(html).toContain('class="chat-sess-logo harness-codex"');
+    expect(html).toContain('class="chat-sess-logo harness-claude"');
+    expect(html).toContain("harness-logo");
+    // Idle session with a logo drops the redundant gray state-dot; working session keeps its live dot.
+    expect(html).toContain('<span class="state-working"><span class="state-dot"></span></span><span class="chat-sess-label">Fix auth</span>');
+    expect(html).not.toContain('<span class="state-dot"></span><span class="chat-sess-label">blimp-plain</span>');
+  });
 });

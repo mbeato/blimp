@@ -344,7 +344,7 @@ test("typing @ opens file mentions and ^ opens session mentions, filters, and En
 
   await box.press("Enter");
   await expect(menu).toHaveCount(0);
-  await expect(box).toHaveValue("check @src/beta-widget.ts ");
+  await expect(box).toHaveAttribute("data-value", "check @src/beta-widget.ts ");
   await expect(box).toBeFocused();
   await expect(chat.locator(".chat-msg.user.pending")).toHaveCount(0);
 
@@ -355,7 +355,11 @@ test("typing @ opens file mentions and ^ opens session mentions, filters, and En
 
   await box.press("Enter");
   await expect(menu).toHaveCount(0);
-  await expect(box).toHaveValue(`check @src/beta-widget.ts ^${mentionPeer} `);
+  await expect(box).toHaveAttribute("data-value", `check @src/beta-widget.ts ^${mentionPeer} `);
+  const pill = box.locator(".composer-sess");
+  await expect(pill).toBeVisible();
+  await expect(pill.locator(".composer-sess-label")).toHaveText("Fix billing");
+  await expect(pill.locator(".harness-logo")).toBeVisible();
   await expect(box).toBeFocused();
   await expect(chat.locator(".chat-msg.user.pending")).toHaveCount(0);
 

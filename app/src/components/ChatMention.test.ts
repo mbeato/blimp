@@ -43,6 +43,7 @@ describe("buildMentionItems", () => {
         sub: "blimp-peer",
         insert: "^blimp-peer",
         mark: "waiting",
+        harness: "claude",
       },
     ]);
   });

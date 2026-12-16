@@ -29,7 +29,8 @@ import { sessionKey as liveDraftKey } from "../lib/sessionLocal";
 import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCards";
 import { ChatMention, buildMentionItems, type MentionItem } from "./ChatMention";
 import { ChatSlashMenu } from "./ChatSlashMenu";
-import { ChatMessageView, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
+import { ChatMessageView, LinkedText, LinksContext, StepsRow, type ChatLinks, type Mark } from "./ChatMessageView";
+import { ComposerInput, type ComposerInputHandle, type ComposerSessionRef } from "./ComposerInput";
 import { Icon } from "./ChatIcons";
 import { EffortPicker } from "./EffortPicker";
 import { ModelPicker } from "./ModelPicker";
@@ -306,23 +307,44 @@ export function ChatView(props: {
     active: props.visible,
   });
 
-  // The session chips: the list's names, marks and titles, re-made only when one of them changes.
+  // The session chips: the list's names, marks, titles and harnesses, re-made only when one of them changes.
   const openSession = useRef(props.onOpenSession);
   openSession.current = props.onOpenSession;
   const markOf = (s: Session): Mark => (s.state === "waiting" ? "waiting" : s.unread ? "unread" : s.state === "working" ? "working" : "idle");
-  const linkKey = props.sessions.map((s) => `${s.name}:${markOf(s)}:${sessionTitle(s)}`).join("\n");
+  const harnessOf = (s: Session) => s.harness ?? s.pill?.harness;
+  const linkKey = props.sessions.map((s) => `${s.name}:${markOf(s)}:${sessionTitle(s)}:${harnessOf(s) ?? ""}`).join("\n");
   const links = useMemo<ChatLinks>(() => {
     const marks = new Map(props.sessions.map((s) => [s.name, markOf(s)]));
     const titles = new Map(props.sessions.map((s) => [s.name, sessionTitle(s)]));
+    const harnesses = new Map(props.sessions.map((s) => [s.name, harnessOf(s)]));
     return {
       images: { api: props.link.api, dir: session.git?.cwd ?? session.dir },
       names: [...marks.keys()],
       mark: (n) => marks.get(n) ?? "idle",
       title: (n) => titles.get(n) ?? n,
+      harness: (n) => harnesses.get(n),
       open: (n) => openSession.current(n),
       ...(!session.assistant && workspaceDir && { startWith: startWith.openFor }),
     };
   }, [linkKey, props.link.api, session.git?.cwd, session.dir, session.assistant, workspaceDir, startWith.openFor]);
+  const composerSessionRefs = useMemo(() => {
+    const map = new Map<string, ComposerSessionRef>();
+    for (const s of props.sessions) {
+      if (!s.name || s.coordinator) continue;
+      const harness = harnessOf(s);
+      const entry: ComposerSessionRef = {
+        name: s.name,
+        title: sessionTitle(s),
+        ...(harness ? { harness } : {}),
+      };
+      map.set(s.name, entry);
+      for (const rawId of [s.sessionId, ...(s.segmentIds ?? [])]) {
+        const id = rawId?.trim();
+        if (id && !map.has(id)) map.set(id, { ...entry, name: id });
+      }
+    }
+    return map;
+  }, [props.sessions]);
 
   const onOpenVisual = useRef(props.onOpenVisual);
   onOpenVisual.current = props.onOpenVisual;
@@ -436,7 +458,7 @@ export function ChatView(props: {
   }, [props.visible, sinceId, visitSeq]);
 
   // The message box. What's typed and attached stays while the socket reconnects, and while the terminal shows.
-  const box = useRef<HTMLTextAreaElement>(null);
+  const box = useRef<ComposerInputHandle>(null);
   const draftId = liveDraftKey(props.link.key, session);
   const [text, setText] = useState(() => draftText(draftId));
   const [caretPos, setCaretPos] = useState(0);
@@ -603,9 +625,9 @@ export function ChatView(props: {
     const name = session.name;
     const paste = (s: string) => {
       const el = box.current!;
-      const a = el.selectionStart;
+      const { start: a, end: b } = el.getSelectionRange();
       caret.current = a + s.length;
-      setText(el.value.slice(0, a) + s + el.value.slice(el.selectionEnd));
+      setText(el.value.slice(0, a) + s + el.value.slice(b));
       setCaretPos(a + s.length);
       el.focus();
     };
@@ -758,12 +780,6 @@ export function ChatView(props: {
     setFiles((f) => f.filter((x) => x !== path));
   };
 
-  // It grows with its text, up to its max-height (about 8 lines), then scrolls. Measured again when shown: hidden, it has no height.
-  useLayoutEffect(() => {
-    const el = box.current!;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
-  }, [text, props.visible, terminalFontSize, shellMode]);
   // The keyboard goes to the box when this split has it, so nothing typed reaches the terminal under the chat.
   useEffect(() => {
     if (props.visible && props.focused) box.current?.focus();
@@ -846,7 +862,7 @@ export function ChatView(props: {
                         <code>{o.text.slice(1)}</code>
                       </>
                     ) : (
-                      o.text
+                      <LinkedText text={o.text} />
                     )}
                     {o.state === "failed" && (
                       <div className="chat-error">
@@ -1059,17 +1075,15 @@ export function ChatView(props: {
                     !
                   </span>
                 )}
-                <textarea
+                <ComposerInput
                   ref={box}
-                  aria-label="Message"
+                  ariaLabel="Message"
                   placeholder={switching ? "Switching models…" : asked ? "Answer the question above first" : shellMode ? "Run a shell command…" : `Message ${agentName(session)}…`}
                   title={shellMode ? "Enter to run" : "Enter to send · Shift+Enter for a new line"}
-                  rows={1}
                   disabled={switching}
                   value={text}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    const pos = e.target.selectionStart ?? val.length;
+                  sessionRefs={composerSessionRefs}
+                  onChange={(val, pos) => {
                     if (!shellMode && supportsBang && text === "" && val.startsWith("!")) {
                       const trimmed = val.slice(1);
                       const strip = trimmed.startsWith(" ") ? 2 : 1;
@@ -1084,9 +1098,7 @@ export function ChatView(props: {
                     setText(val);
                     setCaretPos(pos);
                   }}
-                  onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
-                  onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
-                  onSelect={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
+                  onCaretChange={setCaretPos}
                   onKeyDown={(e) => {
                     if (slash && !e.nativeEvent.isComposing) {
                       if (e.key === "Escape") {
@@ -1142,7 +1154,8 @@ export function ChatView(props: {
                         setShellMode(false);
                         return;
                       }
-                      if (e.key === "Backspace" && e.currentTarget.selectionStart === 0 && e.currentTarget.selectionEnd === 0) {
+                      const sel = box.current?.getSelectionRange();
+                      if (e.key === "Backspace" && sel?.start === 0 && sel?.end === 0) {
                         e.preventDefault();
                         setShellMode(false);
                         return;

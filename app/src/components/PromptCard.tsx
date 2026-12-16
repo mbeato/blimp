@@ -96,11 +96,14 @@ export function PromptCard(props: {
 
     const el = document.activeElement;
     const tag = el?.tagName;
+    const isComposerInput = el instanceof HTMLElement && el.classList.contains("composer-input");
     const isTextInput =
       (tag === "INPUT" && (el as HTMLInputElement).type !== "checkbox" && (el as HTMLInputElement).type !== "radio") ||
       tag === "SELECT" ||
-      (el instanceof HTMLElement && (el.isContentEditable || el.getAttribute("contenteditable") === "true"));
-    const isNonEmptyTextarea = tag === "TEXTAREA" && (el as HTMLTextAreaElement).value.length > 0;
+      (!isComposerInput && el instanceof HTMLElement && (el.isContentEditable || el.getAttribute("contenteditable") === "true"));
+    const isNonEmptyTextarea =
+      (tag === "TEXTAREA" && (el as HTMLTextAreaElement).value.length > 0) ||
+      (isComposerInput && (el.dataset.value ?? el.textContent ?? "").length > 0);
     if (isTextInput || isNonEmptyTextarea) return;
 
     if (e.key >= "1" && e.key <= "9") {

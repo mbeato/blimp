@@ -1648,11 +1648,13 @@
   -webkit-user-select: text;
 }
 
-.ch-composer-textarea:read-only {
+.ch-composer-textarea:read-only,
+.ch-composer-textarea[aria-readonly="true"] {
   opacity: 0.7;
 }
 
-.ch-composer-textarea::placeholder {
+.ch-composer-textarea::placeholder,
+.ch-composer-textarea[data-empty="true"]::before {
   color: var(--fg-dim);
 }
 

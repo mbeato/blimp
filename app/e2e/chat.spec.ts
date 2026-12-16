@@ -127,7 +127,7 @@ test("a message is typed into the session, and shows as yours", async ({ page })
   await box.press("Shift+Enter");
   await box.type("line two");
   await box.press("Enter");
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveAttribute("data-value", "");
   await expect(chat.locator(".chat-msg.user.pending")).toContainText("line one");
   await frontTab(page).locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
   await expect(frontTerm(page)).toContainText("line two");
@@ -222,7 +222,7 @@ test("Send Path to Session puts the path in the chat's message box, not in the t
   await frontTab(page).locator('.tree .tree-row[data-path$="/send-me.txt"]').click({ button: "right" });
   await page.getByRole("menuitem", { name: "Send Path to Session" }).click();
   // At the cursor, unsent, with the box focused for what comes next.
-  await expect(box).toHaveValue(`look at ${join(dir, "send-me.txt")} `);
+  await expect(box).toHaveAttribute("data-value", `look at ${join(dir, "send-me.txt")} `);
   await expect(box).toBeFocused();
   await frontTab(page).locator(".view-switch").getByRole("button", { name: "Terminal" }).click();
   await expect(frontTerm(page).locator(".xterm")).toBeVisible();
