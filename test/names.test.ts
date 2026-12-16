@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { conversations, projectFolderName } from "../src/folders";
-import { addMessage, checkName, follow, newSummary, NAMING_ARGS, namesOn, namingPrompt, readNames, saveName, type Summary, wantsName } from "../src/names";
+import { addMessage, checkName, cleanPromptForNaming, follow, nameTick, newSummary, NAMING_ARGS, namesOn, namingPrompt, readNames, saveName, type Summary, wantsName } from "../src/names";
+import { newCodexScan } from "../src/codexchat";
+import { newAgyScan } from "../src/agychat";
+import { Database } from "bun:sqlite";
 import { listSessions, titleFromTranscript } from "../src/sessions";
 
 const MIN = 60_000;
@@ -12,17 +15,21 @@ const claude = { kind: "claude", state: "done" as const };
 
 describe("wantsName", () => {
   const sum = { prompts: 1, replies: 1 };
-  test("a Claude session with a prompt and a reply and no name yet, once its turn is over", () => {
+  test("chatable Claude, Codex, and Antigravity sessions with a prompt and reply (or finished turn), never shells or coordinators", () => {
     expect(wantsName(claude, sum, undefined, now)).toBe(true);
     expect(wantsName({ kind: "claude-glm", state: "waiting" }, sum, undefined, now)).toBe(true);
     expect(wantsName({ kind: "claude-custom", state: "done" }, sum, undefined, now, { kinds: [{ id: "claude-custom", label: "Custom", command: ["my-claude"], env: {}, kind: "claude" }] })).toBe(true);
-    expect(wantsName({ kind: "antigravity", state: "done" }, sum, undefined, now)).toBe(false);
-    expect(wantsName({ kind: "gemini-neon", state: "done" }, sum, undefined, now, { kinds: [{ id: "gemini-neon", label: "Neon", command: ["agy"], env: {} }] })).toBe(false);
-    expect(wantsName({ kind: "claude", state: "working" }, sum, undefined, now)).toBe(false);
+    expect(wantsName({ kind: "antigravity", state: "done" }, sum, undefined, now)).toBe(true);
+    expect(wantsName({ kind: "gemini-neon", state: "done" }, sum, undefined, now, { kinds: [{ id: "gemini-neon", label: "Neon", command: ["agy"], env: {} }] })).toBe(true);
+    expect(wantsName({ kind: "codex", state: "done" }, sum, undefined, now)).toBe(true);
+    expect(wantsName({ kind: "codex", state: "working" }, sum, undefined, now)).toBe(true);
+    expect(wantsName({ kind: "claude", state: "working" }, { prompts: 1, replies: 0 }, undefined, now)).toBe(false);
+    expect(wantsName({ kind: "claude", state: "done" }, { prompts: 1, replies: 0 }, undefined, now)).toBe(true);
+    expect(wantsName({ kind: "claude", state: "waiting" }, { prompts: 1, replies: 0 }, undefined, now)).toBe(false);
     expect(wantsName({ kind: "claude", state: "unknown" }, sum, undefined, now)).toBe(false);
-    expect(wantsName({ kind: "codex", state: "done" }, sum, undefined, now)).toBe(false);
+    expect(wantsName({ kind: "codex-login", state: "done" }, sum, undefined, now)).toBe(false);
     expect(wantsName({ kind: "shell", state: "done" }, sum, undefined, now)).toBe(false);
-    expect(wantsName(claude, { prompts: 1, replies: 0 }, undefined, now)).toBe(false);
+    expect(wantsName({ kind: "antigravity", state: "done", coordinator: { workspace: "/w", channelId: "general" } }, sum, undefined, now)).toBe(false);
     expect(wantsName(claude, { prompts: 0, replies: 1 }, undefined, now)).toBe(false);
   });
 
@@ -58,7 +65,7 @@ describe("namingPrompt", () => {
     expect([s.prompts, s.replies]).toEqual([4, 2]);
     const p = namingPrompt({ title: "Repo setup", ...s });
     expect(p).toContain("2 to 3 words, in Title Case");
-    expect(p).toContain("Its title so far: Repo setup\nFirst request: set up the repo\nLatest requests, oldest first:\n- two\n- three\n- four\nClaude's latest reply: the latest reply\n");
+    expect(p).toContain("Its title so far: Repo setup\nFirst request: set up the repo\nLatest requests, oldest first:\n- two\n- three\n- four\nLatest reply: the latest reply\n");
     expect(p).not.toContain("SECRET");
   });
 
@@ -97,7 +104,8 @@ describe("checkName", () => {
     expect(checkName("  \n")).toBeUndefined();
     expect(checkName("Here is a name:\nMobile App Fixes")).toBeUndefined();
     expect(checkName("Here is a name: Fixing The Mobile App Login Flow")).toBeUndefined(); // over 40
-    expect(checkName("One Two Three Four")).toBeUndefined(); // 4 words
+    expect(checkName("Phase 10 Dev Envs")).toBe("Phase 10 Dev Envs"); // 4 short words allowed
+    expect(checkName("One Two Three Four Five")).toBeUndefined(); // 5 words rejected
     expect(checkName("Bell\x07 Name")).toBeUndefined();
     expect(checkName('"..."')).toBeUndefined();
   });
@@ -136,6 +144,228 @@ describe("title order", () => {
     const titles = Object.fromEntries(conversations(cwd, home, names).map((c) => [c.sessionId, c.title]));
     expect(titles).toEqual({ s1: "Login Bug Fix", s2: "fix the login bug" });
     rmSync(home, { recursive: true, force: true });
+  });
+
+  test("Codex and Antigravity sessions use stored names in live sessions and archived conversations", () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-names-multi-")));
+    try {
+      const cwd = join(home, "work");
+      mkdirSync(cwd);
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const cxDir = join(home, "codex");
+      const agyDir = join(home, "agy");
+      mkdirSync(join(cxDir, "sessions", "2026", "12", "16"), { recursive: true });
+      mkdirSync(join(agyDir, "brain", "agy-1", ".system_generated", "logs"), { recursive: true });
+
+      const cxId = "019c0000-0000-7000-8000-000000000901";
+      const agyId = "agy-1";
+      const rollout = join(cxDir, "sessions", "2026", "12", "16", `rollout-${cxId}.jsonl`);
+      writeFileSync(rollout, "{}\n");
+      const db = new Database(join(cxDir, "state_5.sqlite"));
+      db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT, updated_at_ms INTEGER);");
+      db.prepare("INSERT INTO threads (id, rollout_path, cwd, title, updated_at_ms) VALUES (?, ?, ?, ?, ?)").run(
+        cxId,
+        rollout,
+        cwd,
+        "do you agree with what ^characterquilt-202635 is saying",
+        Date.now(),
+      );
+      db.close();
+
+      const agyDb = new Database(join(agyDir, "conversation_summaries.db"));
+      agyDb.exec(`
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          title TEXT NOT NULL DEFAULT '',
+          preview TEXT NOT NULL DEFAULT '',
+          workspace_uris TEXT NOT NULL DEFAULT '[]',
+          status TEXT NOT NULL DEFAULT '',
+          last_modified_time TEXT NOT NULL DEFAULT '',
+          parent_conversation_id TEXT NOT NULL DEFAULT '',
+          nesting_depth INTEGER NOT NULL DEFAULT 0,
+          killed INTEGER NOT NULL DEFAULT 0
+        );
+      `);
+      agyDb
+        .prepare(
+          "INSERT INTO conversation_summaries (conversation_id, title, workspace_uris, status, last_modified_time) VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(agyId, "Original Antigravity Title", JSON.stringify([`file://${cwd}`]), "CASCADE_RUN_STATUS_IDLE", new Date().toISOString());
+      agyDb.close();
+
+      writeFileSync(
+        join(home, "status", "cx-1.json"),
+        JSON.stringify({ state: "done", at: Date.now(), since: Date.now(), sessionId: cxId, event: "Stop" }),
+      );
+      writeFileSync(
+        join(home, "status", "agy-s1.json"),
+        JSON.stringify({ state: "done", at: Date.now(), since: Date.now(), sessionId: agyId, event: "Stop" }),
+      );
+      const createdSec = Math.floor((Date.now() - 10_000) / 1000);
+      const zmxOut = [
+        `  name=cx-1\tpid=77\tclients=0\tcreated=${createdSec}\tcwd=${cwd}\tcmd=codex`,
+        `  name=agy-s1\tpid=78\tclients=0\tcreated=${createdSec}\tcwd=${cwd}\tcmd=agy`,
+      ].join("\n");
+      const names = {
+        [cxId]: { name: "Parity Builder Review", at: 1, prompts: 1 },
+        [agyId]: { name: "E2B Image Rebuild", at: 2, prompts: 1 },
+      };
+
+      const live = Object.fromEntries(
+        listSessions(
+          home,
+          zmxOut,
+          join(home, "status"),
+          join(home, "memo.json"),
+          names,
+          { since: 0, seen: {} },
+          {},
+          false,
+          false,
+          {},
+          {},
+          agyDir,
+          join(home, "conv.json"),
+          join(home, "markers.json"),
+          join(home, "kinds.json"),
+          {},
+          join(home, "threads.json"),
+          cxDir,
+        ).map((s) => [s.name, s]),
+      );
+      expect(live["cx-1"].title).toBe("Parity Builder Review");
+      expect(live["agy-s1"].title).toBe("E2B Image Rebuild");
+
+      const archived = conversations(
+        cwd,
+        home,
+        names,
+        { since: 0, seen: {} },
+        {},
+        agyDir,
+        {},
+        { kinds: [], glm: { model: "glm-5.4" } },
+        cxDir,
+      );
+      expect(archived.find((c) => c.sessionId === cxId)?.title).toBe("Parity Builder Review");
+      expect(archived.find((c) => c.sessionId === agyId)?.title).toBe("E2B Image Rebuild");
+
+      // Without stored names, falls back to provider titles
+      const archivedFallback = conversations(
+        cwd,
+        home,
+        {},
+        { since: 0, seen: {} },
+        {},
+        agyDir,
+        {},
+        { kinds: [], glm: { model: "glm-5.4" } },
+        cxDir,
+      );
+      expect(archivedFallback.find((c) => c.sessionId === agyId)?.title).toBe("Original Antigravity Title");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("cleanPromptForNaming and multi-harness nameTick", () => {
+  test("strips upload paths and expands ^session references to live titles", () => {
+    const refs = new Map([
+      ["characterquilt-202635", "Project Scope And Integration"],
+      ["codex-img", "@/Users/mbeato/.blimp/uploads/shot.png Check parser"],
+    ]);
+    expect(
+      cleanPromptForNaming("@/Users/mbeato/.blimp/uploads/Photo-1.jpg do you agree with what ^characterquilt-202635 is saying", refs),
+    ).toBe("do you agree with what Project Scope And Integration is saying");
+    expect(cleanPromptForNaming("check ^characterquilt-202635. also ^codex-img.", refs)).toBe(
+      "check Project Scope And Integration. also Check parser.",
+    );
+  });
+
+  test("nameTick reads Codex and Antigravity transcripts, expands ^session refs, and saves AI names", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "blimp-nametick-")));
+    try {
+      const cxRollout = join(dir, "codex.jsonl");
+      writeFileSync(
+        cxRollout,
+        [
+          JSON.stringify({
+            timestamp: "2026-12-16T11:59:04.000Z",
+            type: "event_msg",
+            payload: { type: "item_completed", item: { type: "UserMessage", id: "u1", content: [{ type: "input_text", text: "do you agree with what ^other-1 is saying" }] } },
+          }),
+          JSON.stringify({
+            timestamp: "2026-12-16T11:59:08.000Z",
+            type: "response_item",
+            payload: { type: "message", id: "a1", role: "assistant", content: [{ type: "output_text", text: "Checking the parity builder claims now." }] },
+          }),
+        ].join("\n") + "\n",
+      );
+
+      const agyLog = join(dir, "agy.jsonl");
+      writeFileSync(
+        agyLog,
+        [
+          JSON.stringify({ step_index: 0, created_at: "2026-12-16T12:00:00Z", type: "USER_INPUT", content: "<USER_REQUEST>\nfix e2b image build\n</USER_REQUEST>" }),
+          JSON.stringify({ step_index: 1, created_at: "2026-12-16T12:00:05Z", type: "PLANNER_RESPONSE", content: "Rebuilding the E2B image." }),
+        ].join("\n") + "\n",
+      );
+
+      const namesPath = join(dir, "names.json");
+      const cfgPath = join(dir, "config.json");
+      const seenPrompts: string[] = [];
+      const sessions = [
+        { name: "other-1", pid: 1, clients: 0, created: 1, dir, cmd: "agy", kind: "antigravity", harness: "antigravity", sessionId: "agy-ref", title: "Project Scope And Integration", status: "", state: "done" },
+        { name: "cx-1", pid: 2, clients: 0, created: 2, dir, cmd: "codex", kind: "codex", harness: "codex", sessionId: "cx-id-1", transcript: cxRollout, title: "do you agree with what ^other-1 is saying", status: "", state: "done" },
+      ] as any;
+
+      await nameTick(
+        async (p) => {
+          seenPrompts.push(p);
+          return p.includes("do you agree with what Project Scope And Integration") ? "Parity Claims Review" : "E2B Image Rebuild";
+        },
+        () => 1_797_450_000_000,
+        {
+          sessions,
+          custom: [],
+          dir,
+          file: namesPath,
+          cfgFile: cfgPath,
+          transcriptFor: (s) =>
+            s.sessionId === "agy-ref"
+              ? { file: agyLog, parse: newAgyScan("").parse }
+              : { file: cxRollout, parse: newCodexScan("").parse },
+        },
+      );
+      await nameTick(
+        async (p) => {
+          seenPrompts.push(p);
+          return p.includes("do you agree with what Project Scope And Integration") ? "Parity Claims Review" : "E2B Image Rebuild";
+        },
+        () => 1_797_450_005_000,
+        {
+          sessions,
+          custom: [],
+          dir,
+          file: namesPath,
+          cfgFile: cfgPath,
+          transcriptFor: (s) =>
+            s.sessionId === "agy-ref"
+              ? { file: agyLog, parse: newAgyScan("").parse }
+              : { file: cxRollout, parse: newCodexScan("").parse },
+        },
+      );
+
+      expect(seenPrompts.some((p) => p.includes("Project Scope And Integration"))).toBe(true);
+      expect(readNames(namesPath)).toMatchObject({
+        "agy-ref": { name: "E2B Image Rebuild", prompts: 1 },
+        "cx-id-1": { name: "Parity Claims Review", prompts: 1 },
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

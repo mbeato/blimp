@@ -284,23 +284,19 @@ describe("ChannelSidebar workspace mode", () => {
     expect(html.match(/class="ch-state-dot /g)).toHaveLength(2);
   });
 
-  test("shortens automatic labels only and keeps full titles for session actions", () => {
+  test("renders full single-line session titles without stripping words and preserves full titles for actions", () => {
     const link = mkLink({
       sessions: [
-        mkSession({ name: "codex", kind: "codex", harness: "codex", title: "Can you fix the upload preview in chat?" }),
-        mkSession({ name: "neon", kind: "antigravity", harness: "antigravity", title: "Improve the sidebar keyboard navigation" }),
-        mkSession({ name: "old", title: "Inline Chat Image Rendering" }),
-        mkSession({ name: "short", title: "Fix the sidebar" }),
+        mkSession({ name: "codex", kind: "codex", harness: "codex", title: "Parity Builder Review" }),
+        mkSession({ name: "raw", kind: "codex", harness: "codex", title: "do you agree with what Project Scope is saying" }),
         mkSession({ name: "mine", localTitle: "My private session name" }),
         mkSession({ name: "renamed", title: "My Claude session name", customTitle: true }),
       ],
     });
     const html = renderToStaticMarkup(createElement(ChannelSidebar, wsProps({ link })));
-    expect(html).toContain(">fix upload preview<");
-    expect(html).toContain('aria-label="Archive Can you fix the upload preview in chat?"');
-    expect(html).toContain(">sidebar keyboard navigation<");
-    expect(html).toContain(">Inline Chat Image<");
-    expect(html).toContain(">Fix the sidebar<");
+    expect(html).toContain(">Parity Builder Review<");
+    expect(html).toContain(">do you agree with what Project Scope is saying<");
+    expect(html).toContain('aria-label="Archive Parity Builder Review"');
     expect(html).toContain(">My private session name<");
     expect(html).toContain(">My Claude session name<");
   });
