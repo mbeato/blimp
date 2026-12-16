@@ -479,6 +479,42 @@ function codexPromptFor(name: string, hook: any): Prompt | undefined {
   return next;
 }
 
+// A working Codex session (including auto_review / Guardian escalations or tool approvals that don't emit
+// PermissionRequest) can still render an approval overlay on screen. Wait briefly after non-permission hooks
+// so rapid tool calls don't poll zmx history, then throttle to once per second and keep `at` stable per wait.
+const CODEX_WORKING_SCREEN_SETTLE_MS = 1500;
+const codexWorkingScreens = new Map<string, { checkedAt: number; sig?: string; at?: number; prompt?: Prompt }>();
+function codexWorkingPromptFor(
+  name: string,
+  hookAt: number,
+  isPermHook: boolean,
+  now = Date.now(),
+): { at: number; prompt: Prompt & { at: number } } | undefined {
+  if (!isPermHook && now - hookAt < CODEX_WORKING_SCREEN_SETTLE_MS) return;
+  const key = `${zmxCacheKey()}\0${name}\0${hookAt}`;
+  const hit = codexWorkingScreens.get(key);
+  const warm = screenCache.get(screenCacheKey(name));
+  const freshWarm = !!warm && now - warm.at < SCREEN_TTL_MS && (!hit || warm.at > hit.checkedAt);
+  if (hit && !freshWarm && now - hit.checkedAt < SCREEN_RETRY_THROTTLE_MS) {
+    return hit.prompt && hit.at !== undefined ? { at: hit.at, prompt: { ...hit.prompt, at: hit.at } } : undefined;
+  }
+  const screen = readScreenSync(name, 120);
+  if (!screen.trim() && hit) {
+    codexWorkingScreens.set(key, { ...hit, checkedAt: now });
+    return hit.prompt && hit.at !== undefined ? { at: hit.at, prompt: { ...hit.prompt, at: hit.at } } : undefined;
+  }
+  const prompt = screenCodexApprovalPrompt(screen) ?? codexHooksReviewPrompt(screen);
+  if (codexWorkingScreens.size > 200) codexWorkingScreens.clear();
+  if (!prompt) {
+    codexWorkingScreens.set(key, { checkedAt: now });
+    return;
+  }
+  const sig = `${prompt.tool}\0${prompt.summary}\0${prompt.input ?? ""}`;
+  const at = hit?.sig === sig && hit.at !== undefined ? hit.at : now;
+  codexWorkingScreens.set(key, { checkedAt: now, sig, at, prompt });
+  return { at, prompt: { ...prompt, at } };
+}
+
 // Codex's startup "Hooks need review" dialog appears before any hook fires; read screen briefly cached (~900 ms).
 const codexHooksScreens = new Map<string, { read: number; prompt?: Prompt }>();
 function codexHooksReviewFor(name: string): Prompt | undefined {
@@ -683,23 +719,39 @@ export async function warmSessionScreens(
         }
       }
       const { cx, codexTranscript } = resolveCodex(z, hookSessionId, convMemo, codexDataDir);
+      const codexEnded =
+        hookFresh &&
+        (hook.state === "waiting" || hook.state === "working") &&
+        !!codexTranscript &&
+        !!codexTurnEndedAfter(codexTranscript, hook.at as number);
       if (
         hookFresh &&
+        !codexEnded &&
         hook.state === "waiting" &&
         (hook.prompt?.kind === "permission" || !hook.prompt) &&
-        !(hook.event === "PermissionRequest" && codexAutoApproved(cx, codexTranscript, codexDataDir)) &&
-        !(hook.event === "PermissionRequest" && codexTranscript && codexTurnEndedAfter(codexTranscript, hook.at as number))
+        !(hook.event === "PermissionRequest" && codexAutoApproved(cx, codexTranscript, codexDataDir))
       ) {
         const entry = screenPrompts.get(`${zmxCacheKey()}\0${z.name}\0${hook.at}`);
         if (shouldWarmScreen(entry, hook.at as number, now)) {
           need.push(z.name);
           continue;
         }
-      } else if (codexTranscript) {
-        const q = codexPendingQuestion(codexTranscript);
+      } else if (!codexEnded) {
+        const q = codexTranscript ? codexPendingQuestion(codexTranscript) : undefined;
         if (q && !codexQuestions.get(`${zmxCacheKey()}\0${z.name}\0${q.callId}`)?.done) {
           need.push(z.name);
           continue;
+        }
+        const isWorkingCodex =
+          hookFresh &&
+          (hook.state === "working" ||
+            (hook.state === "waiting" && hook.event === "PermissionRequest" && codexAutoApproved(cx, codexTranscript, codexDataDir)));
+        if (isWorkingCodex && (hook.event === "PermissionRequest" || now - (hook.at as number) >= CODEX_WORKING_SCREEN_SETTLE_MS)) {
+          const entry = codexWorkingScreens.get(`${zmxCacheKey()}\0${z.name}\0${hook.at}`);
+          if (!entry || now - entry.checkedAt >= SCREEN_WARM_THROTTLE_MS) {
+            need.push(z.name);
+            continue;
+          }
         }
       }
     }
@@ -855,7 +907,7 @@ export function listSessions(
     ) {
       st = { state: "working", stateSince: st.stateSince };
     }
-    if (isCodex && st.state === "waiting" && effectiveHookFresh && effectiveHook.event === "PermissionRequest" && codexTranscript) {
+    if (isCodex && (st.state === "waiting" || st.state === "working") && effectiveHookFresh && codexTranscript) {
       const endedAt = codexTurnEndedAfter(codexTranscript, effectiveHook.at as number);
       if (endedAt) st = { state: "done", stateSince: endedAt };
     }
@@ -896,10 +948,15 @@ export function listSessions(
     const agyAsk = agyWait && !agyTrust && sessionId ? agyPromptFor(z.name, agyWait, sessionId, agyDir) : undefined;
     const codexPendingQ = isCodex && !codexHooks && st.state !== "waiting" && codexTranscript ? codexPendingQuestion(codexTranscript) : undefined;
     const codexAsk = codexPendingQ ? codexQuestionFor(z.name, codexPendingQ) : undefined;
+    const codexWorkingAsk =
+      isCodex && !codexHooks && !codexAsk && st.state === "working" && effectiveHookFresh
+        ? codexWorkingPromptFor(z.name, effectiveHook.at as number, effectiveHook.event === "PermissionRequest")
+        : undefined;
     // The wait began when blimpd first saw it, the same moment as its prompt's at: a notification keyed on the wait
     // (push/rule.ts) is the same one before and after the card's choices are read off the screen.
     if (agyAsk) st = { state: "waiting", stateSince: agyAsk.at };
     if (codexAsk) st = { state: "waiting", stateSince: codexAsk.at };
+    if (codexWorkingAsk) st = { state: "waiting", stateSince: codexWorkingAsk.at };
     const prompt = trust
       ? { ...trust, at: z.created * 1000 }
       : codexHooks
@@ -908,7 +965,7 @@ export function listSessions(
           ? { ...agyTrustPrompt, at: z.created * 1000 }
           : asked
             ? { ...asked, at: effectiveHook.at as number }
-            : agyAsk?.prompt ?? codexAsk?.prompt;
+            : agyAsk?.prompt ?? codexAsk?.prompt ?? codexWorkingAsk?.prompt;
     // A run is listed with its Claude session's folder (it may run in a worktree of it), titled by its command.
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
     const act = file && activity ? sessionActivity(file, effectiveKind(kind, custom), Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;

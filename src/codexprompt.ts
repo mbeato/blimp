@@ -187,7 +187,8 @@ function parseCodexRows(
   return { rows, ...(cursor !== undefined && { cursor }), start: first, end: i };
 }
 
-const APPROVAL_HEADER = /^(?:Would you like to .+\?|Do you want to approve .+\?|Approval needed in .+|(?:Allow|Approve|Confirm|Run) .+\?)$/;
+const APPROVAL_HEADER = /^(?:Would you like to .+\?|Do you want to .+\?|Approval needed\b.*|(?:Allow|Approve|Confirm|Run) .+\?)$/;
+const APPROVAL_FOOTER = /^(?:(?:Press )?enter (?:to )?confirm\b.*\bcancel\b|esc (?:to )?cancel\b)/i;
 const SHORTCUT_HINT = /\s+\((y|p|a|n|esc)\)$/i;
 const ESC_ROW_TEXT = "No, and tell Codex what to do differently";
 
@@ -196,55 +197,86 @@ export function parseCodexApproval(
   screen: string,
 ): { header: string; body: string; rows: { n: number; label: string; esc?: boolean }[]; cursor?: number } | undefined {
   const lines = screenLines(screen);
-  let headerIdx = -1;
-  let headerEnd = -1;
-  let header = "";
 
   for (let i = lines.length - 1; i >= 0; i--) {
-    const t = lines[i].trim();
-    if (!t) continue;
-    if (APPROVAL_HEADER.test(t)) {
-      headerIdx = i;
-      headerEnd = i;
-      header = t;
-      break;
-    }
-    if (/^(?:Would you like to |Do you want to approve |(?:Allow|Approve|Confirm|Run) )/.test(t) && !t.endsWith("?")) {
-      const next = lines[i + 1]?.trim() ?? "";
-      if (next.endsWith("?") && !/^(?:Environment|Reason):|^\$\s/.test(next) && !CODEX_ROW.test(lines[i + 1] ?? "")) {
-        headerIdx = i;
-        headerEnd = i + 1;
-        header = squash(`${t} ${next}`);
+    const m = CODEX_ROW.exec(lines[i]);
+    if (!m || Number(m[2]) !== 1) continue;
+    const parsed = parseCodexRows(lines, i);
+    if (!parsed || parsed.rows.length < 2 || parsed.cursor === undefined) continue;
+    if (hasComposerBelow(lines, parsed.end - 1) || hasStaleTailAfterRows(lines, parsed.end)) return;
+    const tail = lines.slice(parsed.end);
+    if (tail.some((l) => /^\s*(?:tab (?:to add notes|or esc to clear notes)\b|enter to submit answer\b)/i.test(l))) return;
+
+    let boundary = 0;
+    for (let k = parsed.start - 1; k >= 0; k--) {
+      const t = lines[k].trim();
+      if (QUESTION_HEAD.test(lines[k]) || t === "Hooks need review" || /\bhooks? (?:is|are) new or changed\b/i.test(t)) return;
+      if (/^(?:─|[•■✗]\s)/.test(lines[k])) {
+        boundary = k + 1;
         break;
       }
     }
-  }
-  if (headerIdx < 0 || hasComposerBelow(lines, headerIdx)) return;
-  if (lines.slice(Math.max(0, headerIdx - 4), headerIdx).some((l) => QUESTION_HEAD.test(l))) return;
 
-  const parsed = parseCodexRows(lines, headerEnd + 1);
-  if (!parsed || parsed.rows.length < 2 || hasStaleTailAfterRows(lines, parsed.end)) return;
-  if (lines.slice(parsed.end).some((l) => /^\s*(?:tab (?:to add notes|or esc to clear notes)\b|enter to submit answer\b)/i.test(l))) return;
-
-  const body = lines
-    .slice(headerEnd + 1, parsed.start)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .join("\n");
-
-  const rows = parsed.rows.map((r) => {
-    let label = r.label;
-    let esc = false;
-    const hint = SHORTCUT_HINT.exec(label);
-    if (hint) {
-      if (hint[1].toLowerCase() === "esc") esc = true;
-      label = label.slice(0, hint.index).trimEnd();
+    let headerIdx = -1;
+    let headerEnd = -1;
+    let header = "";
+    for (let k = boundary; k < parsed.start; k++) {
+      const t = lines[k].trim();
+      if (!t) continue;
+      if (APPROVAL_HEADER.test(t)) {
+        headerIdx = k;
+        headerEnd = k;
+        header = t;
+        break;
+      }
+      if (/^(?:Would you like to |Do you want to |(?:Allow|Approve|Confirm|Run) )/.test(t) && !t.endsWith("?")) {
+        const next = k + 1 < parsed.start ? lines[k + 1].trim() : "";
+        if (next.endsWith("?") && !/^(?:Environment|Reason):|^\$\s/.test(next) && !CODEX_ROW.test(lines[k + 1] ?? "")) {
+          headerIdx = k;
+          headerEnd = k + 1;
+          header = squash(`${t} ${next}`);
+          break;
+        }
+      }
     }
-    if (label === ESC_ROW_TEXT) esc = true;
-    return { n: r.n, label, ...(esc && { esc: true }) };
-  });
 
-  return { header, body, rows, ...(parsed.cursor !== undefined && { cursor: parsed.cursor }) };
+    if (headerIdx < 0) {
+      const hasFooter = tail.some((l) => APPROVAL_FOOTER.test(l.trim()));
+      const hasApprovalRow = parsed.rows.some((r) => SHORTCUT_HINT.test(r.label) || r.label === ESC_ROW_TEXT);
+      if (!hasFooter && !hasApprovalRow) return;
+      const fallbackStart = Math.max(boundary, parsed.start - 25);
+      for (let k = fallbackStart; k < parsed.start; k++) {
+        const t = lines[k].trim();
+        if (t) {
+          headerIdx = k;
+          headerEnd = k;
+          header = t;
+          break;
+        }
+      }
+      if (headerIdx < 0) return;
+    }
+
+    const body = lines
+      .slice(headerEnd + 1, parsed.start)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join("\n");
+
+    const rows = parsed.rows.map((r) => {
+      let label = r.label;
+      let esc = false;
+      const hint = SHORTCUT_HINT.exec(label);
+      if (hint) {
+        if (hint[1].toLowerCase() === "esc") esc = true;
+        label = label.slice(0, hint.index).trimEnd();
+      }
+      if (label === ESC_ROW_TEXT) esc = true;
+      return { n: r.n, label, ...(esc && { esc: true }) };
+    });
+
+    return { header, body, rows, ...(parsed.cursor !== undefined && { cursor: parsed.cursor }) };
+  }
 }
 
 const approvalChoices = (rows: { n: number; label: string; esc?: boolean }[]) => ({
@@ -432,8 +464,9 @@ export function codexPendingQuestion(rolloutPath: string): CodexPendingQuestion 
   return found;
 }
 
-// Returns the timestamp (ms) if a turn_aborted or task_complete occurred after `afterMs` without a newer prompt/call.
-export function codexTurnEndedAfter(rolloutPath: string, afterMs: number): number | undefined {
+const turnEndCache = new Map<string, number | undefined>();
+
+function codexLastTurnEnd(rolloutPath: string): number | undefined {
   let tail;
   try {
     tail = readTail(rolloutPath, 64 * 1024);
@@ -441,9 +474,21 @@ export function codexTurnEndedAfter(rolloutPath: string, afterMs: number): numbe
     return;
   }
   if (!tail) return;
+  if (tail.cacheable && tail.stamp && turnEndCache.has(tail.stamp)) {
+    return turnEndCache.get(tail.stamp);
+  }
   let endedAt: number | undefined;
   for (const line of tail.text.split("\n")) {
-    if (!line.includes("turn_aborted") && !line.includes("task_complete") && !line.includes("UserMessage") && !line.includes("_call")) continue;
+    if (
+      !line.includes("turn_aborted") &&
+      !line.includes("task_complete") &&
+      !line.includes("task_started") &&
+      !line.includes("turn_started") &&
+      !line.includes("UserMessage") &&
+      !line.includes("_call")
+    ) {
+      continue;
+    }
     let r: any;
     try {
       r = JSON.parse(line);
@@ -451,18 +496,28 @@ export function codexTurnEndedAfter(rolloutPath: string, afterMs: number): numbe
       continue;
     }
     const ts = typeof r?.timestamp === "string" ? Date.parse(r.timestamp) || 0 : 0;
-    if (ts <= afterMs) continue;
     const p = r.payload;
     if (r.type === "turn_aborted" || r.type === "task_complete" || (r.type === "event_msg" && (p?.type === "turn_aborted" || p?.type === "task_complete"))) {
-      endedAt = ts;
+      if (typeof p?.root_turn_id === "string" && typeof p?.turn_id === "string" && p.root_turn_id !== p.turn_id) continue;
+      if (ts > 0) endedAt = ts;
     } else if (
-      (r.type === "event_msg" && p?.type === "item_completed" && p.item?.type === "UserMessage") ||
+      (r.type === "event_msg" && (p?.type === "task_started" || p?.type === "turn_started" || (p?.type === "item_completed" && p.item?.type === "UserMessage"))) ||
       (r.type === "response_item" && (p?.type === "function_call" || p?.type === "custom_tool_call"))
     ) {
       endedAt = undefined;
     }
   }
+  if (tail.cacheable && tail.stamp) {
+    if (turnEndCache.size >= ROLLOUT_CACHE_MAX) turnEndCache.clear();
+    turnEndCache.set(tail.stamp, endedAt);
+  }
   return endedAt;
+}
+
+// Returns the timestamp (ms) if a root turn_aborted or task_complete occurred after `afterMs` without a newer prompt/call/turn start.
+export function codexTurnEndedAfter(rolloutPath: string, afterMs: number): number | undefined {
+  const endedAt = codexLastTurnEnd(rolloutPath);
+  return endedAt && endedAt > afterMs ? endedAt : undefined;
 }
 
 const QUESTION_HEAD = /^\s*Question (\d+)\/(\d+)\b/;

@@ -88,6 +88,120 @@ describe("codexMessagesFromLine", () => {
     expect(codexMessagesFromLine(line("event_msg", { type: "task_complete", duration_ms: 5000 }, t2), s)).toEqual([]);
   });
 
+  test("emits error notice on task_complete error (including cyber_policy) and standalone error events without duplicates", () => {
+    const s = newCodexScan(DIR);
+    codexMessagesFromLine(
+      line("response_item", {
+        type: "message",
+        id: "msg-commentary",
+        role: "assistant",
+        content: [{ type: "output_text", text: "I'll check that session." }],
+      }),
+      s,
+    );
+    expect(s.lastAssistant?.id).toBe("msg-commentary");
+
+    const tErr = "2026-12-16T11:59:48.558Z";
+    const errAt = Date.parse(tErr);
+    const out = codexMessagesFromLine(
+      line(
+        "event_msg",
+        {
+          type: "task_complete",
+          root_turn_id: "turn-1",
+          turn_id: "turn-1",
+          last_agent_message: null,
+          duration_ms: 44414,
+          error: {
+            message:
+              "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. Apply for Daybreak via https://platform.openai.com/settings",
+            codex_error_info: "cyber_policy",
+          },
+        },
+        tErr,
+      ),
+      s,
+    );
+    expect(out).toEqual([
+      {
+        id: "err-turn-1",
+        at: errAt,
+        role: "notice",
+        kind: "error",
+        text: "Codex blocked this reply (cybersecurity policy)",
+      },
+    ]);
+    expect(s.lastAssistant).toBeUndefined();
+
+    // Generic task_complete error strips URLs and formats cleanly
+    const tErr2 = "2026-12-16T12:01:00.000Z";
+    const out2 = codexMessagesFromLine(
+      line(
+        "event_msg",
+        {
+          type: "task_complete",
+          turn_id: "turn-2",
+          last_agent_message: null,
+          error: { message: "Request failed at https://api.openai.com/v1/responses\ndetails", codex_error_info: "other" },
+        },
+        tErr2,
+      ),
+      s,
+    );
+    expect(out2).toEqual([
+      {
+        id: "err-turn-2",
+        at: Date.parse(tErr2),
+        role: "notice",
+        kind: "error",
+        text: "Codex error: Request failed at",
+      },
+    ]);
+
+    // Standalone event_msg error with same text is deduped, new message resets notice
+    expect(
+      codexMessagesFromLine(
+        line("event_msg", { type: "error", message: "Request failed at https://api.openai.com/v1/responses" }, tErr2),
+        s,
+      ),
+    ).toEqual([]);
+
+    codexMessagesFromLine(
+      line("event_msg", { type: "item_completed", item: { type: "UserMessage", id: "u-next", content: "retry" } }, tErr2),
+      s,
+    );
+    expect(
+      codexMessagesFromLine(
+        line("event_msg", { type: "error", message: "Backend unavailable" }, tErr2),
+        s,
+      ),
+    ).toEqual([
+      {
+        id: `err-${Date.parse(tErr2)}`,
+        at: Date.parse(tErr2),
+        role: "notice",
+        kind: "error",
+        text: "Codex error: Backend unavailable",
+      },
+    ]);
+
+    // Standalone event_msg error preserves codex_error_info even when message is empty or custom
+    expect(
+      codexMessagesFromLine(
+        line("event_msg", { type: "error", message: "", codex_error_info: "cyber_policy" }, tErr2),
+        s,
+      ),
+    ).toEqual([
+      {
+        id: `err-${Date.parse(tErr2)}`,
+        at: Date.parse(tErr2),
+        role: "notice",
+        kind: "error",
+        text: "Codex blocked this reply (cybersecurity policy)",
+      },
+    ]);
+  });
+
   test("pairs function_call / custom_tool_call with outputs and marks errors", () => {
     const s = newCodexScan(DIR);
     const tDone = "2026-12-11T10:00:03.000Z";

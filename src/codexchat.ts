@@ -340,6 +340,30 @@ export function codexLastReplied(file: string): number | undefined {
   return found;
 }
 
+export function codexErrorWords(err: unknown): string | undefined {
+  const code = err && typeof err === "object" ? str((err as any).codex_error_info).trim() : "";
+  const raw = typeof err === "string" ? err : err && typeof err === "object" ? str((err as any).message) : "";
+  if (code === "cyber_policy" || /flagged for possible cybersecurity risk/i.test(raw)) {
+    return "Codex blocked this reply (cybersecurity policy)";
+  }
+  const first = (raw.split("\n").find((l) => l.trim()) ?? "")
+    .replace(/https?:\/\/[^\s"']+/g, "")
+    .replace(/\[[0-9a-fA-F:.]+\](?::\d+)?/g, "")
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (first) return "Codex error: " + Array.from(first).slice(0, 200).join("");
+  if (code) return `Codex error: ${code}`;
+  return undefined;
+}
+
+function codexErrorNotice(id: string, at: number, err: unknown, s: ChatScan): ChatMessage[] {
+  const text = codexErrorWords(err);
+  if (!text || s.notice === text) return [];
+  s.notice = text;
+  return [{ id, at, role: "notice", kind: "error", text }];
+}
+
 export function codexMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
   let r: any;
   try {
@@ -378,6 +402,7 @@ export function codexMessagesFromLine(line: string, s: ChatScan): ChatMessage[] 
         const text = userMessageText(item.content);
         if (!text) return [];
         s.lastAssistant = undefined;
+        s.notice = undefined;
         const shell = parseUserShellCommand(text);
         if (shell) {
           const id = (typeof item.id === "string" && item.id.trim()) || `sh-${at}`;
@@ -415,12 +440,21 @@ export function codexMessagesFromLine(line: string, s: ChatScan): ChatMessage[] 
         return [];
       }
       case "task_complete": {
+        if (p.error) {
+          s.lastAssistant = undefined;
+          const id = `err-${str(p.turn_id) || at}`;
+          return codexErrorNotice(id, at, p.error, s);
+        }
         if (typeof p.duration_ms === "number" && p.duration_ms >= 0 && s.lastAssistant) {
           const updated = { ...s.lastAssistant, durationMs: p.duration_ms };
           s.lastAssistant = undefined;
           return [updated];
         }
         return [];
+      }
+      case "error": {
+        s.lastAssistant = undefined;
+        return codexErrorNotice(`err-${at}`, at, p.error ?? p, s);
       }
       case "context_compacted":
       case "compacted": {
@@ -445,6 +479,7 @@ export function codexMessagesFromLine(line: string, s: ChatScan): ChatMessage[] 
         if (p.role !== "assistant") return [];
         const text = assistantMessageText(p.content);
         if (!text.trim()) return [];
+        s.notice = undefined;
         const model = (typeof p.model === "string" && p.model.trim()) || s.codexModel;
         const id = (typeof p.id === "string" && p.id.trim()) || `a-${at}`;
         const m: Extract<ChatMessage, { role: "assistant" }> = {

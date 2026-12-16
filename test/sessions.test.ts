@@ -2899,6 +2899,260 @@ describe("zmxListAsync coalescing, caching, and warmSessionScreens", () => {
     }
   });
 
+  test("Codex working sessions end on rollout task_complete error/abort and surface live screen approvals even under auto_review", async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-codex-working-")));
+    const zDir = mkdtempSync(join(tmpdir(), "blimp-codex-working-zmx-"));
+    chmodSync(zDir, 0o700);
+    const prevZmxDir = process.env.ZMX_DIR;
+    process.env.ZMX_DIR = zDir;
+
+    const base = Date.now();
+    setSystemTime(base);
+    mkdirSync(join(home, "sessions"));
+    mkdirSync(join(home, "status"));
+    const codexDataDir = join(home, "codex");
+    const rolloutDir = join(codexDataDir, "sessions", "2026", "12", "16");
+    mkdirSync(rolloutDir, { recursive: true });
+    writeFileSync(join(codexDataDir, "config.toml"), 'approvals_reviewer = "auto_review"\napproval_policy = "on-request"\n');
+
+    const createdSec = Math.floor((base - 60_000) / 1000);
+    const hookAt = base - 5_000;
+    const endedAt = base - 2_000;
+
+    const idErr = "019c0000-0000-7000-8000-000000000501";
+    const idSub = "019c0000-0000-7000-8000-000000000502";
+    const idAutoEsc = "019c0000-0000-7000-8000-000000000503";
+    const idAutoRun = "019c0000-0000-7000-8000-000000000504";
+    const idPostPerm = "019c0000-0000-7000-8000-000000000505";
+
+    const rErr = join(rolloutDir, `rollout-${idErr}.jsonl`);
+    writeFileSync(
+      rErr,
+      JSON.stringify({
+        timestamp: new Date(endedAt).toISOString(),
+        type: "event_msg",
+        payload: {
+          type: "task_complete",
+          root_turn_id: "t-root",
+          turn_id: "t-root",
+          last_agent_message: null,
+          error: { message: "This content was flagged for possible cybersecurity risk.", codex_error_info: "cyber_policy" },
+        },
+      }) + "\n",
+    );
+
+    const rSub = join(rolloutDir, `rollout-${idSub}.jsonl`);
+    writeFileSync(
+      rSub,
+      JSON.stringify({
+        timestamp: new Date(endedAt).toISOString(),
+        type: "event_msg",
+        payload: { type: "task_complete", root_turn_id: "t-root", turn_id: "t-nested", last_agent_message: null },
+      }) + "\n",
+    );
+
+    const rAutoEsc = join(rolloutDir, `rollout-${idAutoEsc}.jsonl`);
+    writeFileSync(
+      rAutoEsc,
+      JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "auto_review", approval_policy: "on-request" } }) + "\n",
+    );
+    const rAutoRun = join(rolloutDir, `rollout-${idAutoRun}.jsonl`);
+    writeFileSync(
+      rAutoRun,
+      JSON.stringify({ type: "turn_context", payload: { approvals_reviewer: "auto_review", approval_policy: "on-request" } }) + "\n",
+    );
+    const rPostPerm = join(rolloutDir, `rollout-${idPostPerm}.jsonl`);
+    writeFileSync(rPostPerm, "{}\n");
+
+    const db = new Database(join(codexDataDir, "state_5.sqlite"));
+    db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, updated_at_ms INTEGER);");
+    const ins = db.prepare("INSERT INTO threads (id, rollout_path, cwd, updated_at_ms) VALUES (?, ?, ?, ?)");
+    for (const [id, rp] of [
+      [idErr, rErr],
+      [idSub, rSub],
+      [idAutoEsc, rAutoEsc],
+      [idAutoRun, rAutoRun],
+      [idPostPerm, rPostPerm],
+    ]) {
+      ins.run(id, rp, home, base);
+    }
+    db.close();
+
+    writeFileSync(
+      join(home, "status", "cx-err.json"),
+      JSON.stringify({ state: "working", at: hookAt, since: hookAt, sessionId: idErr, event: "PostToolUse" }),
+    );
+    writeFileSync(
+      join(home, "status", "cx-sub.json"),
+      JSON.stringify({ state: "working", at: hookAt, since: hookAt, sessionId: idSub, event: "PostToolUse" }),
+    );
+    writeFileSync(
+      join(home, "status", "cx-auto-esc.json"),
+      JSON.stringify({ state: "working", at: hookAt, since: hookAt, sessionId: idAutoEsc, event: "PermissionRequest" }),
+    );
+    writeFileSync(
+      join(home, "status", "cx-auto-run.json"),
+      JSON.stringify({ state: "working", at: hookAt, since: hookAt, sessionId: idAutoRun, event: "PermissionRequest" }),
+    );
+    writeFileSync(
+      join(home, "status", "cx-post-perm.json"),
+      JSON.stringify({ state: "working", at: hookAt, since: hookAt, sessionId: idPostPerm, event: "PostToolUse" }),
+    );
+
+    const zmxOut = [
+      `  name=cx-err\tpid=601\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+      `  name=cx-sub\tpid=602\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+      `  name=cx-auto-esc\tpid=603\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+      `  name=cx-auto-run\tpid=604\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+      `  name=cx-post-perm\tpid=605\tclients=0\tcreated=${createdSec}\tcwd=${home}\tcmd=codex`,
+    ].join("\n");
+
+    const composerScreen = [
+      "• Working (12s • esc to interrupt)",
+      "────────────────────────────────────────",
+      "› Ask Codex to do anything",
+      "────────────────────────────────────────",
+      "  ← for agents · ? for shortcuts",
+    ].join("\n");
+    const escalatedScreen = [
+      "  Would you like to grant these permissions?",
+      "    Network access to api.example.com",
+      "",
+      "› 1. Yes, proceed (y)",
+      "  2. Yes, and allow these permissions for this session (p)",
+      "  3. No, and tell Codex what to do differently (esc)",
+      "",
+      "  Press enter to confirm or esc to cancel",
+    ].join("\n");
+
+    let postPermActive = true;
+    let transientBlankEsc = false;
+    const spawnSpy = spyOn(Bun, "spawn").mockImplementation((cmd: any) => {
+      const args = cmd as string[];
+      const name = args[2];
+      const screen =
+        name === "cx-auto-esc"
+          ? transientBlankEsc
+            ? ""
+            : escalatedScreen
+          : name === "cx-post-perm"
+            ? postPermActive
+              ? escalatedScreen
+              : composerScreen
+            : composerScreen;
+      return fakeProc(screen);
+    });
+    const syncSpy = spyOn(Bun, "spawnSync");
+    try {
+      const warm = () =>
+        warmSessionScreens(
+          zmxOut,
+          home,
+          join(home, "status"),
+          join(home, "no-agy"),
+          join(home, "no-memo.json"),
+          join(home, "no-conv.json"),
+          join(home, "no-kinds.json"),
+          codexDataDir,
+        );
+      await warm();
+
+      const { listSessions } = await import("../src/sessions");
+      const list = () =>
+        Object.fromEntries(
+          listSessions(
+            home,
+            zmxOut,
+            join(home, "status"),
+            join(home, "no-memo.json"),
+            {},
+            { since: 0, seen: {} },
+            {},
+            false,
+            false,
+            {},
+            {},
+            join(home, "no-agy"),
+            join(home, "no-conv.json"),
+            join(home, "no-markers.json"),
+            join(home, "no-kinds.json"),
+            {},
+            join(home, "no-threads.json"),
+            codexDataDir,
+          ).map((r) => [r.name, r]),
+        );
+
+      const first = list();
+      expect(syncSpy).not.toHaveBeenCalled();
+
+      // Working session whose rollout hit cyber_policy task_complete ends cleanly as done
+      expect(first["cx-err"]).toMatchObject({ state: "done", stateSince: endedAt });
+      expect(first["cx-err"].prompt).toBeUndefined();
+
+      // Nested sub-turn task_complete does not mark the working session done
+      expect(first["cx-sub"]).toMatchObject({ state: "working", stateSince: hookAt });
+
+      // Guardian auto_review still working (composer on screen) stays working with no prompt
+      expect(first["cx-auto-run"]).toMatchObject({ state: "working", stateSince: hookAt });
+      expect(first["cx-auto-run"].prompt).toBeUndefined();
+
+      // Guardian auto_review that actually rendered an approval overlay surfaces an answerable prompt
+      expect(first["cx-auto-esc"]).toMatchObject({
+        state: "waiting",
+        prompt: {
+          kind: "permission",
+          tool: "Codex",
+          summary: "Would you like to grant these permissions?",
+          input: "Network access to api.example.com",
+          options: ["Yes, proceed", "Yes, and allow these permissions for this session", "No, cancel"],
+          keys: ["1", "2", "\x1b"],
+          answerable: true,
+        },
+      });
+      const escAt = first["cx-auto-esc"].prompt?.at;
+      expect(typeof escAt).toBe("number");
+
+      // PostToolUse working session showing a live approval overlay surfaces it too
+      expect(first["cx-post-perm"]).toMatchObject({
+        state: "waiting",
+        prompt: {
+          kind: "permission",
+          tool: "Codex",
+          summary: "Would you like to grant these permissions?",
+          answerable: true,
+        },
+      });
+
+      // Re-reading keeps the same stable prompt.at while the overlay remains (even across a transient empty zmx read)
+      transientBlankEsc = true;
+      setSystemTime(base + 1_100);
+      await warm();
+      const blankRead = list();
+      expect(blankRead["cx-auto-esc"].prompt?.at).toBe(escAt);
+      transientBlankEsc = false;
+      setSystemTime(base + 2_200);
+      await warm();
+      const second = list();
+      expect(second["cx-auto-esc"].prompt?.at).toBe(escAt);
+
+      // Once the overlay disappears from screen, the session returns to working with no prompt
+      postPermActive = false;
+      setSystemTime(base + 3_300);
+      await warm();
+      const third = list();
+      expect(third["cx-post-perm"]).toMatchObject({ state: "working", stateSince: hookAt });
+      expect(third["cx-post-perm"].prompt).toBeUndefined();
+    } finally {
+      setSystemTime();
+      spawnSpy.mockRestore();
+      syncSpy.mockRestore();
+      if (prevZmxDir === undefined) delete process.env.ZMX_DIR;
+      else process.env.ZMX_DIR = prevZmxDir;
+      rmSync(home, { recursive: true, force: true });
+      rmSync(zDir, { recursive: true, force: true });
+    }
+  });
+
   test("stale antigravityPending already DONE in transcript clears agyWait so session reports working and skips warming", async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-agy-stale-")));
     const zDir = mkdtempSync(join(tmpdir(), "blimp-agy-stale-zmx-"));
