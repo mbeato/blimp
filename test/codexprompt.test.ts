@@ -494,4 +494,127 @@ describe("request_user_input question parsing, rollout scan, and answer steps", 
     expect(parseCodexQuestion(notesTyped)).toMatchObject({ q: 1, of: 1, cursor: 3, writing: true, answer: "solarized light" });
     expect(codexScreenMeets(notesTyped, { q: 1, cursor: 3, writing: true, answer: "solarized light" }, 1)).toBe(true);
   });
+
+  test("parseCodexApproval handles Do you want to proceed and generic approval overlays with confirm/cancel footer", () => {
+    const proceed = [
+      "  Do you want to proceed?",
+      "    Action: delete 3 stale records",
+      "",
+      "› 1. Yes, proceed (y)",
+      "  2. No, and tell Codex what to do differently (esc)",
+      "",
+      "  Press enter to confirm or esc to cancel",
+    ].join("\n");
+    expect(parseCodexApproval(proceed)).toEqual({
+      header: "Do you want to proceed?",
+      body: "Action: delete 3 stale records",
+      rows: [
+        { n: 1, label: "Yes, proceed" },
+        { n: 2, label: "No, and tell Codex what to do differently", esc: true },
+      ],
+      cursor: 1,
+    });
+
+    const mcpElicit = [
+      "• Calling slack.post_message",
+      "",
+      "  MCP server \"slack\" requests approval",
+      "    Tool: post_message",
+      "    Channel: #engineering",
+      "",
+      "› 1. Approve once",
+      "  2. Approve for this session",
+      "  3. Decline",
+      "",
+      "  Press enter to confirm or esc to cancel",
+    ].join("\n");
+    expect(parseCodexApproval(mcpElicit)).toEqual({
+      header: 'MCP server "slack" requests approval',
+      body: "Tool: post_message\nChannel: #engineering",
+      rows: [
+        { n: 1, label: "Approve once" },
+        { n: 2, label: "Approve for this session" },
+        { n: 3, label: "Decline" },
+      ],
+      cursor: 1,
+    });
+
+    // Does NOT misread a plain numbered list without an approval footer or shortcut hints
+    const plainList = [
+      "  Options to consider:",
+      "› 1. First choice",
+      "  2. Second choice",
+    ].join("\n");
+    expect(parseCodexApproval(plainList)).toBeUndefined();
+
+    // Does NOT false-positive on indented numbered prose under a matching question without a cursor
+    const proseList = [
+      "  Do you want to compare the options?",
+      "  1. Keep the old flow",
+      "  2. Switch to the new flow",
+    ].join("\n");
+    expect(parseCodexApproval(proseList)).toBeUndefined();
+
+    // Scrollback with an older approval or prose header does NOT hide a live generic/MCP approval below
+    const withOlderScrollback = [
+      LIVE_APPROVAL_SCREEN,
+      "• Ran curl",
+      "",
+      mcpElicit,
+    ].join("\n");
+    expect(parseCodexApproval(withOlderScrollback)).toEqual({
+      header: 'MCP server "slack" requests approval',
+      body: "Tool: post_message\nChannel: #engineering",
+      rows: [
+        { n: 1, label: "Approve once" },
+        { n: 2, label: "Approve for this session" },
+        { n: 3, label: "Decline" },
+      ],
+      cursor: 1,
+    });
+
+    // Does NOT misread Hooks need review as a generic approval
+    expect(parseCodexApproval(LIVE_HOOKS_SCREEN)).toBeUndefined();
+  });
+
+  test("codexTurnEndedAfter detects task_complete with error, ignores nested sub-turn completions, and resets on task_started", () => {
+    const file = join(tmp, "rollout-error-end.jsonl");
+    const t0 = "2026-12-16T11:59:44.705Z";
+    const t1 = "2026-12-16T11:59:48.558Z";
+    const t2 = "2026-12-16T12:00:10.000Z";
+
+    // Cyber policy task_complete after PostToolUse
+    writeFileSync(
+      file,
+      line("response_item", { type: "custom_tool_call", call_id: "c1", name: "exec", input: "ls" }, t0) +
+        line(
+          "event_msg",
+          {
+            type: "task_complete",
+            root_turn_id: "turn-1",
+            turn_id: "turn-1",
+            last_agent_message: null,
+            error: { message: "This content was flagged for possible cybersecurity risk.", codex_error_info: "cyber_policy" },
+          },
+          t1,
+        ),
+    );
+    expect(codexTurnEndedAfter(file, Date.parse(t0))).toBe(Date.parse(t1));
+
+    // Nested sub-turn task_complete (turn_id !== root_turn_id) does not end the root turn
+    writeFileSync(
+      file,
+      line("event_msg", { type: "task_started", turn_id: "turn-root" }, t0) +
+        line("event_msg", { type: "task_complete", root_turn_id: "turn-root", turn_id: "turn-sub", last_agent_message: null }, t1),
+    );
+    expect(codexTurnEndedAfter(file, Date.parse(t0))).toBeUndefined();
+
+    // Newer task_started clears an earlier task_complete
+    writeFileSync(
+      file,
+      line("event_msg", { type: "task_complete", root_turn_id: "turn-1", turn_id: "turn-1", last_agent_message: "ok" }, t1) +
+        line("event_msg", { type: "task_started", turn_id: "turn-2" }, t2),
+    );
+    expect(codexTurnEndedAfter(file, Date.parse(t0))).toBeUndefined();
+  });
 });
