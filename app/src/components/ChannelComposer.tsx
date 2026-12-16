@@ -11,7 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { channelKey } from "../lib/sessionLocal";
-import { draftText, useDraft } from "./DraftMark";
+import { clearDraft, draftText, useDraft } from "./DraftMark";
 import { ApiError, type Api, type Harness, type Kind, type Session, type SwitchModelGroup } from "../lib/api";
 import { buildModelMentions, parseChannelMention, type ChannelThreadItem, type ModelMention } from "../lib/channels";
 import { chatModelName } from "../lib/chatdoc";
@@ -949,16 +949,25 @@ export function ChannelComposer(props: {
         setError({ message: !targets ? "Choose a person or model from @." : "Channel posts are text only.", showModels: false });
         return;
       }
+      const reqId = ++submitReqRef.current;
+      const current = () => mountedRef.current && contextKeyRef.current === contextKey && submitReqRef.current === reqId;
       submittingRef.current = true;
       setSubmitting(true);
       try {
         await multi.post(props.channelId, rawText.trim(), targets);
-        if (contextKeyRef.current === contextKey) clearDraftAfterSubmit(contextKey);
+        if (current()) {
+          clearDraftAfterSubmit(contextKey);
+        } else if (contextKeyRef.current !== contextKey && draftText(contextKey) === rawText) {
+          draftsRef.current.delete(contextKey);
+          clearDraft(contextKey);
+        }
       } catch (e) {
-        setError({ message: errorText(e), showModels: false });
+        if (current()) setError({ message: errorText(e), showModels: false });
       } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
+        if (current()) {
+          submittingRef.current = false;
+          setSubmitting(false);
+        }
       }
       return;
     }

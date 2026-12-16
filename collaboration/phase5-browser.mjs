@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
-const { chromium } = createRequire(new URL("../app/package.json", import.meta.url))("@playwright/test");
+const { chromium, expect } = createRequire(new URL("../app/package.json", import.meta.url))("@playwright/test");
 const { url, browserGuest, workspace, max, a, b, rejoin, switchInvite, codes } = JSON.parse(process.env.FIXTURE);
 const output = process.env.SCREENSHOTS || "/tmp/blimp-phase5-shots";
 mkdirSync(output, { recursive: true });
@@ -242,8 +242,25 @@ try {
   await owner.getByLabel("New channel name").fill("design");
   await owner.getByLabel("New channel name").press("Enter");
   await design(owner).click();
+  const held = Promise.withResolvers();
+  const posted = owner.waitForRequest(r => r.url().endsWith("/messages") && r.method() === "POST");
+  await owner.route("**/channels/*/messages", async route => {
+    const response = await route.fetch();
+    await held.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
   await channel(owner).fill("The new layout is ready for review.");
   await channel(owner).press("Enter");
+  await posted;
+  await owner.locator(".ch-row-main[data-channel-id=general]").click();
+  await channel(owner).fill("Separate draft");
+  const received = owner.waitForResponse(r => r.url().endsWith("/messages") && r.request().method() === "POST");
+  held.resolve();
+  await received;
+  await expect(channel(owner)).toHaveText("Separate draft");
+  await channel(owner).fill("");
+  await design(owner).click();
+  await expect(channel(owner)).toHaveText("");
   await button(owner, "New session").click();
   await chat(owner).fill("Typography review");
   await chat(owner).press("Enter");
