@@ -12,6 +12,10 @@ import { EventsSocket } from "./events";
 // name: what the app calls it (Manage servers); never part of the key.
 export type Server = { host: string; user?: string; port?: number; name?: string };
 
+export type Execution = Conn & { owner: string; workspace: string };
+export const managed = import.meta.env?.MODE === "multiplayer";
+export const addServerLabel = managed ? "Open Shared Workspace…" : "Add server…";
+
 export const inTauri = () => isTauri();
 
 // user@host:port, leaving out what the user left blank. The same as the id the Rust shell gives
@@ -35,11 +39,15 @@ function browserTarget(): { base: string; token: string } | null {
   return base ? { base, token: q.get("token") ?? "" } : null;
 }
 
-export async function loadServers(): Promise<Server[]> {
+export async function loadServers(execution?: Execution): Promise<Server[]> {
   if (inTauri()) {
     const { load } = await import("@tauri-apps/plugin-store");
     const store = await load("servers.json");
-    return (await store.get<Server[]>("servers")) ?? [];
+    const saved = (await store.get<Server[]>("servers")) ?? [];
+    if (!execution) return saved;
+    // Only a display name is configurable. Never restore a host or credentials from the store.
+    const name = saved.find(s => serverKey(s) === execution.id)?.name;
+    return [{ host: execution.id, name: name || "Urby" }];
   }
   try {
     const saved = JSON.parse(localStorage.getItem(LS_KEY) ?? "null");
@@ -186,11 +194,9 @@ export class ServerLink {
   constructor(
     public server: Server,
     private onChange: (link: ServerLink) => void,
+    private execution?: Execution,
   ) {
     this.name = serverName(server, [server]);
-    links.add(this);
-    listenForTunnels();
-    watchForWake();
   }
 
   get key() {
@@ -217,6 +223,9 @@ export class ServerLink {
   };
 
   start() {
+    links.add(this);
+    if (!this.execution) listenForTunnels();
+    watchForWake();
     if (typeof window !== "undefined") window.addEventListener("storage", this.localChanged);
     void this.open();
   }
@@ -226,7 +235,13 @@ export class ServerLink {
     this.browserTabsKnown = false;
     this.set("connecting");
     try {
-      const conn = await connectServer(this.server);
+      const conn = this.execution ?? await connectServer(this.server);
+      if (this.execution) {
+        const identity = await new Api(conn).health();
+        if (identity.owner !== this.execution.owner || identity.workspace !== this.execution.workspace || identity.home !== conn.home)
+          throw new Error("Private connection does not match this workspace and account.");
+        conn.version = identity.version;
+      }
       // stop() may have run before the Rust side knew about this connect; close what it opened.
       if (this.stopped) return this.disconnect();
       this.conn = conn;
@@ -323,7 +338,7 @@ export class ServerLink {
       }
       // Stop the dead ssh first, or connect would hand back the same tunnel. Only the one this
       // link used: another window may already have replaced it, and that one stays.
-      if (inTauri()) await invoke("drop_tunnel", { id: conn.id, port: Number(new URL(conn.base).port) }).catch(() => {});
+      if (!this.execution && inTauri()) await invoke("drop_tunnel", { id: conn.id, port: Number(new URL(conn.base).port) }).catch(() => {});
       if (moved()) return;
       this.retryNow();
     } finally {
@@ -350,7 +365,7 @@ export class ServerLink {
   }
 
   private disconnect() {
-    if (inTauri()) invoke("disconnect", { id: this.key }).catch(() => {});
+    if (!this.execution && inTauri()) invoke("disconnect", { id: this.key }).catch(() => {});
   }
 
   // Each workbench's watch set (expanded folders + open files), by workbench; blimpd watches them

@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { MultiplayerContext } from "../lib/multiplayer";
 import {
   Fragment,
   useCallback,
@@ -543,6 +545,10 @@ export function ChannelView(props: {
   onNotice: (msg: string) => void;
   workbenchControls?: ReactNode;
 }) {
+  const multi = useContext(MultiplayerContext);
+  const room = multi?.rooms.find(r => r.local === props.channel.id);
+  const intro = multi ? "Everyone in this channel can read its posts and sessions. Use @ to mention someone." :
+    "Chat with the coordinator or use @model to start a thread. Active sessions appear under each channel in the sidebar.";
   const front = props.front ?? true;
   const frontRef = useRef(front);
   frontRef.current = front;
@@ -623,7 +629,7 @@ export function ChannelView(props: {
   }, [hasCoordinatorCatalog, unsupportedLinkId, props.link.id]);
 
   const coordinatorUnsupported = unsupportedLinkId === props.link.id && !hasCoordinatorCatalog;
-  const coordinatorEnabled = props.link.channels !== null && !coordinatorUnsupported;
+  const coordinatorEnabled = !multi && props.link.channels !== null && !coordinatorUnsupported;
   const waking = wakingKey === fetchKey;
   const asleepLoading = asleepLoadingKey === fetchKey;
 
@@ -787,7 +793,7 @@ export function ChannelView(props: {
   // Asleep read-only history fetch (never wakes coordinator on channel open).
   useEffect(() => {
     const api = props.link.api;
-    if (activeCoordName || !connected || !api || props.link.channels === null || coordinatorUnsupported) {
+    if (multi || activeCoordName || !connected || !api || props.link.channels === null || coordinatorUnsupported) {
       setAsleepLoadingKey((prev) => (prev === fetchKey ? null : prev));
       return;
     }
@@ -953,9 +959,9 @@ export function ChannelView(props: {
         const target = linkTargetsRef.current.get(n);
         if (target) openThreadRef.current(target.ref);
       },
-      ...(props.dir && { startWith: startWith.openFor }),
+      ...(!multi && props.dir && { startWith: startWith.openFor }),
     }),
-    [linkKey, props.link.api, props.dir, startWith.openFor],
+    [linkKey, multi, props.link.api, props.dir, startWith.openFor],
   );
 
   const hasOpenPath = !!props.onOpenPath;
@@ -1559,6 +1565,8 @@ export function ChannelView(props: {
             }}
           />
 
+          {multi && room && <button className="ch-topbar-btn" title={"Everyone in #" + room.name + " can join this session"}
+            onClick={() => multi.start(room.local)}>New session</button>}
           {props.workbenchControls}
         </div>
       </header>
@@ -1609,13 +1617,13 @@ export function ChannelView(props: {
                 <div className="ch-intro">
                   <h3># {props.channel.name}</h3>
                   <p>
-                    Chat with the coordinator or use @model to start a thread. Active sessions appear under each channel in the sidebar.
+                    {intro}
                   </p>
                 </div>
               )}
-              <div className="ch-feed-empty">
+              {!multi && <div className="ch-feed-empty">
                 No threads in #{props.channel.name} yet. Type a message or @model below to start one.
-              </div>
+              </div>}
             </>
           ) : filteredEntries.length === 0 && query.trim() ? (
             <div className="ch-feed-empty">No threads or messages match &ldquo;{query.trim()}&rdquo;.</div>
@@ -1625,7 +1633,7 @@ export function ChannelView(props: {
                 <div className="ch-intro">
                   <h3># {props.channel.name}</h3>
                   <p>
-                    Chat with the coordinator or use @model to start a thread. Active sessions appear under each channel in the sidebar.
+                    {intro}
                   </p>
                 </div>
               )}
@@ -1784,7 +1792,7 @@ export function ChannelView(props: {
                 if (stamp > 0) lastDayAt = stamp;
 
                 const isLive = item.kind === "live";
-                const state = isLive ? liveThreadState(item.session) : "archived";
+                const state = isLive && !multi?.archived.has(item.session.name) ? liveThreadState(item.session) : "archived";
                 const extraUnread = state !== "unread" && (isLive ? item.session.unread : item.conversation.unread);
                 const pill = threadPillOf(item);
                 const logo = threadLogoOf(isLive ? item.session : item.conversation);
@@ -1814,7 +1822,7 @@ export function ChannelView(props: {
                       className={`ch-msg ch-msg-thread clickable${extraUnread ? " unread" : ""} ${state}`}
                       onClick={openCard}
                       onAuxClick={(e) => {
-                        if (e.button !== 1 || !isLive || (e.target as Element).closest("button")) return;
+                        if (multi || e.button !== 1 || !isLive || (e.target as Element).closest("button")) return;
                         e.preventDefault();
                         popOutSession(props.link, props.dir, item.channelId, item.session, props.onNotice);
                       }}
@@ -1824,7 +1832,7 @@ export function ChannelView(props: {
                           openCard();
                           return;
                         }
-                        if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+                        if (!multi && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
                           e.preventDefault();
                           e.stopPropagation();
                           const r = e.currentTarget.getBoundingClientRect();
@@ -1836,7 +1844,7 @@ export function ChannelView(props: {
                         e.preventDefault();
                         e.stopPropagation();
                         returnFocusRef.current = e.currentTarget;
-                        setCtx({ item, x: e.clientX, y: e.clientY });
+                        if (!multi) setCtx({ item, x: e.clientX, y: e.clientY });
                       }}
                     >
                       <div className={`ch-msg-av harness-${logo}`} aria-hidden>
@@ -1889,7 +1897,7 @@ export function ChannelView(props: {
                         </div>
                       </div>
 
-                      <div className="ch-msg-hover-bar">
+                      <div className="ch-msg-hover-bar" hidden={!!multi}>
                         <button
                           type="button"
                           className="ch-msg-act"
@@ -2056,6 +2064,11 @@ export function ChannelView(props: {
               )}
             </>
           )}
+          {room?.messages.filter(m => m.text.toLowerCase().includes(query.trim().toLowerCase())).map(m =>
+            <div key={m.seq} className="mp-message">
+              <strong>{m.authorName}</strong> <time>{new Date(m.createdAt).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}</time>
+              <div>{m.text}</div>
+            </div>)}
           </div>
         </div>
       </LinksContext.Provider>

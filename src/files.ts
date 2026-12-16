@@ -137,6 +137,8 @@ function resolveSecretCache(home: string, dir: string): SecretCache {
   const raw = [
     join(dir, "token"),
     join(dir, "phone-token"),
+    join(dir, "channel-projects.json"),
+    join(dir, "channel-projects.json.tmp"),
     join(dir, "browser", "key"),
     join(dir, "apns.p8"),
     join(dir, "apns.p8.tmp"),

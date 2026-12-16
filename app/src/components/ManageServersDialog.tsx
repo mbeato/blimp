@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { errorText, type ServerLink } from "../lib/connection";
+import { managed, addServerLabel, errorText, type ServerLink } from "../lib/connection";
 import { connectHint, isNotSetUp } from "../lib/hints";
 import { blimpdBehind, canUpdate, installServer, updateLink } from "../lib/updates";
 import { Dialog } from "./Dialog";
@@ -27,7 +27,7 @@ export function ManageServersDialog(props: {
         ))}
       </div>
       <div className="dialog-actions srv-foot">
-        <button onClick={props.onAdd}>Add server…</button>
+        <button onClick={props.onAdd}>{addServerLabel}</button>
       </div>
     </Dialog>
   );
@@ -123,7 +123,7 @@ function ServerBlock(props: { link: ServerLink; onRename: (name: string) => void
           {l.status !== "connected" && !busy && <button onClick={() => l.retryNow()}>Try again</button>}
           {canUpdate() && l.status === "offline" && isNotSetUp(l.error) && !busy && <button onClick={() => void install()}>Install blimpd</button>}
           {canUpdate() && blimpdBehind(l) && !busy && <button onClick={() => void update()}>Update server</button>}
-          <button onClick={() => setAsking(true)}>Remove…</button>
+          {!managed && <button onClick={() => setAsking(true)}>Remove…</button>}
         </div>
       )}
     </section>

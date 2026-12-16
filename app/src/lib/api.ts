@@ -85,6 +85,7 @@ export type SessionCommands = {
 };
 
 export type Session = {
+  project?: string;
   name: string;
   kind: string; // a Kind's id ("codex-login" for Settings' Codex sign-in)
   harness?: Harness; // older blimpd: absent
@@ -312,7 +313,7 @@ export type Visual = { id: string; title: string; session: string; dir: string; 
 
 // What the app needs to reach one blimpd: the local end of the tunnel and the token.
 // version: blimpd's, from /health.
-export type Conn = { id: string; base: string; token: string; home: string; version?: string };
+export type Conn = { privateSocket?: boolean; id: string; base: string; token: string; home: string; version?: string };
 
 export class ApiError extends Error {
   constructor(
@@ -362,7 +363,8 @@ export class Api {
   }
 
   health() {
-    return this.json<{ version: string; home: string }>("/health");
+    return this.json<{ version: string; home: string; owner?: string; workspace?: string }>("/health",
+      this.conn.privateSocket ? { redirect: "error", signal: AbortSignal.timeout(5000) } : {});
   }
 
   sessions() {
@@ -374,7 +376,13 @@ export class Api {
     await this.req("/seen", { method: "POST", body: JSON.stringify({ sessionId }), headers: { "Content-Type": "application/json" } });
   }
 
+  projectInput(session: Session, ticket: string, prompt: string, files: string[]) {
+    const { name, created, pid } = session;
+    return this.post("/projects/input", { name, created, pid, ticket, prompt, files });
+  }
+
   createSession(body: {
+    ticket?: string;
     dir: string;
     name?: string;
     resume?: string;
@@ -384,7 +392,7 @@ export class Api {
     prompt?: string;
     channelId?: string;
   }) {
-    return this.post<{ name: string }>("/sessions", body);
+    return this.post<{ name: string }>(body.ticket ? "/projects" : "/sessions", body);
   }
 
   // Agent writes a handoff, then a new session in the folder reads it (same kind by default, or any
@@ -652,9 +660,14 @@ export class Api {
     await this.req(`/markers/${encodeURIComponent(key)}`, { method: "DELETE" });
   }
 
-  // WebSockets can't carry an Authorization header, so the token rides in the query.
+  // Dev sends the bearer only in the upgrade headers. Select the public
+  // protocol so the response never reflects the credential.
+  get protocols() {
+    return this.conn.privateSocket ? ["blimp", "dev." + this.conn.token] : undefined;
+  }
+
   wsUrl(path: string, query: Record<string, string | number> = {}) {
-    const u = new URL(this.url(path, { ...query, token: this.conn.token }));
+    const u = new URL(this.url(path, this.conn.privateSocket ? query : { ...query, token: this.conn.token }));
     u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
     return u.toString();
   }

@@ -12,6 +12,7 @@ import { readChannels } from "./channels";
 import { shownDigests } from "./digests";
 import { feedMessage } from "./feed/store";
 import { guard } from "./files";
+import { linkedSessions } from "./projects";
 import { sessionPorts } from "./ports";
 import { markActive } from "./push/watch";
 import { getScheduler } from "./scheduler";
@@ -39,7 +40,7 @@ let pending = false;
 
 // With each running folder's paragraph (digests.ts), so a new one reaches the phone as the list does.
 const sessionsMessage = (zmx: string) => {
-  const sessions = listSessions(claudeDir(), zmx);
+  const sessions = linkedSessions(listSessions(claudeDir(), zmx));
   return JSON.stringify({ type: "sessions", sessions, digests: shownDigests([...new Set(sessions.map((s) => s.dir))]) });
 };
 export const browserMessage = () => JSON.stringify({ type: "browser", tabs: browserTabs() });

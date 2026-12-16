@@ -53,6 +53,7 @@ import { listSaved, readRecord, readState } from "./accounts/store";
 import { recap } from "./recaps";
 import { startReports } from "./reports";
 import { sessionPorts } from "./ports";
+import { bindProject, claimProject, linkedSessions, projectIdentity, projectInput, resumeProjects } from "./projects";
 import { cleanText } from "./prompt";
 import { checkCommand, sendResult, startRun } from "./runs";
 import {
@@ -230,9 +231,9 @@ const same = (given: Buffer, token: string) => {
 // Which token the request carries: the Mac's, the phone's (its value), the widget key (it reads only GET /widget,
 // widget.ts), the relay's (only /messages/, see serve), or none (undefined).
 function authorized(req: Request, url: URL, token: string, dir: string): "mac" | "widget" | "relay" | { phone: string } | undefined {
-  // HTTP sends a Bearer header; WebSockets can't, so they send ?token=.
+  const dev = req.headers.get("sec-websocket-protocol")?.match(/^blimp,\s*dev\.([a-f0-9]{64})$/);
   const h = req.headers.get("authorization");
-  const given = Buffer.from(h?.startsWith("Bearer ") ? h.slice(7) : (url.searchParams.get("token") ?? ""));
+  const given = Buffer.from(h?.startsWith("Bearer ") ? h.slice(7) : (dev?.[1] ?? url.searchParams.get("token") ?? ""));
   const phone = readPhoneAuth(dir);
   // All compared every time, so the answer takes as long whichever matched.
   const [mac, ph, widget, relay] = [same(given, token), same(given, phone.token), same(given, phone.widget), same(given, readRelayKeyCached(dir))];
@@ -292,13 +293,24 @@ const recent = () => recentFolders(claudeDir(), tempRoots(), new Set([...readHid
 async function route(req: Request, url: URL, server: Server, phone?: string): Promise<Response | undefined> {
   const { pathname: path, searchParams: q } = url;
   const get = req.method === "GET";
-  const upgrade = (data: WsData) => server.upgrade(req, { data: Object.assign(data, { phone }) });
+  const upgrade = (data: WsData) => server.upgrade(req, {
+    data: Object.assign(data, { phone }),
+    ...(req.headers.get("sec-websocket-protocol")?.startsWith("blimp,") &&
+      { headers: { "Sec-WebSocket-Protocol": "blimp" } }),
+  });
 
-  if (path === "/health" && get) return Response.json({ version: pkg.version, home: realHome() });
+  if (path === "/health" && get) return Response.json({ version: pkg.version, home: realHome(), ...projectIdentity() });
 
-  if (path === "/sessions" && get) return Response.json(listSessions(claudeDir(), await zmxListAsync()));
-  if (path === "/sessions" && req.method === "POST") {
-    const { dir, name, resume, shell, kind, prompt, model, effort, worktree, worker, channelId } = await jsonObject(req);
+  if (path === "/sessions" && get) return Response.json(linkedSessions(listSessions(claudeDir(), await zmxListAsync())));
+  if (!phone && path === "/projects/input" && req.method === "POST" && projectIdentity()) {
+    await projectInput(await jsonObject(req));
+    return Response.json({ ok: true });
+  }
+  const project = !phone && path === "/projects" && !!projectIdentity();
+  if ((path === "/sessions" || project) && req.method === "POST") {
+    const { dir, name, resume, shell, kind, prompt, model, effort, worktree, worker, channelId, ticket } = await jsonObject(req);
+    if (project && (kind !== "codex" || !prompt || resume || worker || worktree))
+      throw new HttpError(400, "Choose a new Codex session");
     if (typeof dir !== "string") throw new HttpError(400, "dir is required");
     if (name !== undefined && typeof name !== "string") throw new HttpError(400, "name must be a string");
     if (resume !== undefined && (typeof resume !== "string" || !/^[0-9a-f-]{36}$/.test(resume)))
@@ -353,8 +365,14 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     await checkWorker(real, k, resume, prompt, worktree, worker);
     if (worker) writeWorkerSettings(); // put back if it was changed or deleted since blimpd started
     const run = await launchFor(k, resume, undefined, undefined, undefined, { model, effort, worktree, worker });
-    if (typeof prompt === "string") appendPrompt(run, h, prompt);
+    const claim = project ? await claimProject(ticket) : undefined;
+    if (claim && !claim.first) throw new HttpError(409, "Already started");
+    if (typeof prompt === "string") appendPrompt(run, h, claim ? prompt + " " + claim.run.marker : prompt);
     const started = await startSession(real, { name: name || undefined, kind: k, run, ...(resume && { resume }), ...(worker && { worker: true as const }) });
+    if (claim) {
+      const session = listSessionsLite(claudeDir(), await zmxListAsync()).find(s => s.name === started);
+      if (session) bindProject(session, claim.thread, claim.run);
+    }
     if (typeof worktree === "string") await awaitWorktree(join(real, ".claude", "worktrees", worktree), started);
     // A session started in a hidden project shows it again: you went back to it. The session runs either way,
     // so a failed write mustn't answer 500 and get the start retried.
@@ -1162,6 +1180,7 @@ export function serve(): Server {
   const dir = dirname(sock);
   const token = loadToken(dir);
   const macVisualKey = visualKey(token);
+  resumeProjects();
   startSeen();
   // Visuals' copies over 30 days old, and the oldest of what's over 2 GB: now, then once a day.
   cleanVisuals();

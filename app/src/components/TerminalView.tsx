@@ -265,7 +265,7 @@ export function TerminalView(props: {
       // never after data has arrived (that would wipe the screen zmx just drew).
       t.reset();
       const attached = { cols: t.cols, rows: t.rows };
-      const sock = new WebSocket(api.attachUrl(props.name, attached.cols, attached.rows));
+      const sock = new WebSocket(api.attachUrl(props.name, attached.cols, attached.rows), api.protocols);
       sock.binaryType = "arraybuffer";
       ws = sock;
       sock.onopen = () => {

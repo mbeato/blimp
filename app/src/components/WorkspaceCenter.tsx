@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { MultiplayerContext } from "../lib/multiplayer";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, type Channel, type ChannelsState, type Conversation, type Harness, type Pill, type Port, type Session } from "../lib/api";
 import {
@@ -180,6 +182,7 @@ export function WorkspaceCenter(props: {
   actions: { current: PaneActions };
   workbenchControls?: ReactNode;
 }) {
+  const multi = useContext(MultiplayerContext);
   const { link, dir, activeThread } = props;
   const api = link.status === "connected" ? link.api : null;
   const settings = useSettings();
@@ -481,7 +484,7 @@ export function WorkspaceCenter(props: {
     const reqDir = dirRef.current;
     try {
       await curApi.pinThread(reqDir, target.key, pinned, {
-        channelId: target.channelId,
+        channelId: multi ? await multi.executionChannel(target.channelId) : target.channelId,
         ...(target.sessionName ? { sessionName: target.sessionName } : {}),
       });
     } catch (e) {
@@ -505,7 +508,7 @@ export function WorkspaceCenter(props: {
     const reqWs = workspaceKeyRef.current;
     const reqDir = dirRef.current;
     try {
-      await curApi.moveThread(reqDir, target.key, targetChannelId, target.sessionName);
+      await curApi.moveThread(reqDir, target.key, multi ? await multi.executionChannel(targetChannelId) : targetChannelId, target.sessionName);
       if (!mountedRef.current || workspaceKeyRef.current !== reqWs) return;
       const curActive = activeThreadRef.current;
       const isViewingMoved =
@@ -525,7 +528,8 @@ export function WorkspaceCenter(props: {
 
   const performArchive = async (s: Session, fromDialog: boolean) => {
     const curApi = apiRef.current;
-    if (!curApi) {
+    const shared = multi && s.kind === "shared";
+    if (!curApi && !shared) {
       if (fromDialog) setArchiveError("Not connected.");
       else props.onNotice("Not connected.");
       return;
@@ -540,10 +544,11 @@ export function WorkspaceCenter(props: {
     const reqWs = workspaceKeyRef.current;
 
     try {
-      await curApi.endSession(s.name);
+      if (!shared) await curApi!.endSession(s.name);
       if (!mountedRef.current || workspaceKeyRef.current !== reqWs) return;
 
-      endedRef.current.add(s.name);
+      multi?.archive(s.name);
+      if (!shared) endedRef.current.add(s.name);
       setConfirmArchive((cur) => (cur?.name === s.name ? null : cur));
       setArchiveError(null);
       props.onRefreshConvs();
@@ -754,7 +759,7 @@ export function WorkspaceCenter(props: {
   };
 
   const showChannel = !activeThread;
-  const renderChannel = showChannel || channelMounted;
+  const renderChannel = (showChannel || channelMounted) && (!multi || multi.rooms.some(r => r.local === channel.id));
 
   const liveByName = new Map<string, Session>();
   for (const s of wsSessions) {
@@ -953,11 +958,12 @@ export function WorkspaceCenter(props: {
 
           {mountedLiveSessions.map((s) => {
             const isActive = activeLiveSession?.name === s.name;
-            const view = viewOf(s);
+            const guest = multi && s.kind === "shared";
+            const view = guest ? "chat" : viewOf(s);
             const chatShown = view === "chat";
             if (chatShown) chattedRef.current.add(s.name);
             const bar = runBar(s, link.sessions ?? wsSessions, hiddenRuns);
-            const switcher = hasSwitch(s) ? (
+            const switcher = !guest && hasSwitch(s) ? (
               <ViewSwitch view={view} off={whyNoChat(s)} onPick={(v) => v !== view && setView(s.name, v)} />
             ) : null;
             const pinned = sessionPinned(s, link.channels, dir);
@@ -978,10 +984,12 @@ export function WorkspaceCenter(props: {
               >
                 <ThreadHeader
                   channel={liveChannel}
-                  channels={channels}
+                  channels={multi ? [] : channels}
+                  hideChannel={!!multi && !multi.rooms.some(r => r.local === liveChannel.id)}
                   title={sessionTitle(s)}
-                  live={{ link, session: s }}
-                  pill={sessionPillOf(s)}
+                  readOnly={!!guest}
+                  live={guest ? undefined : { link, session: s }}
+                  pill={guest ? null : sessionPillOf(s)}
                   pinned={pinned}
                   onBack={() => (liveChannel.id !== props.channelId ? props.onSelectChannel(liveChannel.id) : props.onBackToChannel())}
                   onPin={(nextPinned) => void handlePinTarget(target, nextPinned)}
@@ -1033,7 +1041,7 @@ export function WorkspaceCenter(props: {
                     />
                   )}
 
-                  <TerminalView
+                  {!guest && <TerminalView
                     key={`term:${s.name}`}
                     link={link}
                     name={s.name}
@@ -1044,7 +1052,7 @@ export function WorkspaceCenter(props: {
                     onOpenUrl={props.onOpenUrl}
                     pastes={termPastes}
                     onClose={() => handleTerminalClose(s)}
-                  />
+                  />}
 
                   {chattedRef.current.has(s.name) && (
                     <ChatView

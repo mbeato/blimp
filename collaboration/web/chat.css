@@ -1,0 +1,140 @@
+:root {
+  color-scheme: dark;
+  font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: #1e1f22;
+  color: #e4e4e7;
+  --muted: #a0a1ac;
+  --line: #ffffff18;
+  --sky: #90c5ff;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body, h1, h2, p { margin: 0 }
+body { height: 100dvh; display: grid; grid-template: 100% / 100%; place-items: center }
+button, textarea, input, select { font: inherit; color: inherit; border: none; background: none; min-width: 0 }
+button, select { cursor: pointer }
+button, input, select { border-radius: 7px; padding: 7px 10px }
+button:hover, select:hover { background: #ffffff0e }
+button:disabled { opacity: .45; cursor: default }
+:focus-visible { outline: 2px solid var(--sky) }
+input, #invite, #open { border: 1px solid #ffffff24; background: #292b30 }
+input { width: 100%; background: #18191c; padding: 10px 12px; margin-top: 5px }
+label { color: var(--muted); font-size: 14px }
+input { color: #e4e4e7 }
+.primary, .primary:hover { background: var(--sky); color: #17263a; font-weight: 600 }
+.primary:hover { filter: brightness(1.08) }
+#login, #join, #content { display: grid; gap: 14px }
+#login { width: min(360px, 90vw); padding: 30px 8px }
+h1 { font-size: 32px; letter-spacing: -1px; line-height: 1.1 }
+#intro, #content p { color: var(--muted); margin-bottom: 8px }
+main { width: 100%; height: 100%; min-height: 0; display: grid; grid-template-columns: clamp(200px, 23vw, 270px) minmax(0,1fr) }
+aside, .chat { display: grid; grid-template-rows: 62px minmax(0,1fr) auto; min-height: 0; min-width: 0 }
+aside { background: #18191c; border-right: 1px solid var(--line) }
+header, footer, .heading, #channels button, .person, .tools { display: flex; align-items: center; gap: 8px }
+header { padding: 0 20px; border-bottom: 1px solid var(--line) }
+aside header { padding: 0 15px }
+select { font-weight: 600; width: 100%; padding: 6px 0; text-overflow: ellipsis }
+option { background: #18191c }
+.lists { overflow: auto; padding: 0 10px }
+.heading, footer, #status, .tools, time { color: var(--muted); font-size: 13px }
+.heading { padding: 0 9px; height: 36px; margin-top: 17px; font-weight: 600 }
+.heading button { margin-left: auto; font-size: 21px; padding: 0 6px }
+#count { margin-left: auto; font-size: 12px; font-weight: 400 }
+#channels button, .person button:first-child { flex: 1; width: 100%; text-align: left }
+#channels .active { background: #303136; color: white; font-weight: 550 }
+#channels span, strong, .person button, h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+#channels b { background: #3b8cff; border-radius: 12px; margin-left: auto; font-size: 12px; padding: 0 7px; color: white }
+.person .online::before, .person .offline::before {
+  display: inline-block; content: ""; width: 8px; height: 8px; border-radius: 100%;
+  background: #65d5a5; margin: 0 10px 1px 0;
+}
+.person .offline { color: var(--muted) }
+.person .offline::before { background: #707179 }
+.person button + button, #close { color: var(--muted); font-size: 18px; padding: 4px 9px }
+footer { padding: 12px 10px 12px 20px; border-top: 1px solid var(--line); justify-content: space-between }
+footer button { flex-shrink: 0 }
+footer strong { color: #e4e4e7; font-size: 14px }
+h2 { font-size: 17px; letter-spacing: -.25px }
+#status { margin-left: auto }
+#invite { padding: 5px 14px; font-size: 14px }
+#feed { overflow: auto; padding: 20px clamp(16px, 3vw, 44px); overflow-wrap: anywhere }
+.empty { color: var(--muted); margin: 6vh 0; text-align: center }
+article { display: flex; gap: 12px; padding: 11px 0; max-width: 80ch }
+article div { min-width: 0 }
+.avatar {
+  display: grid; place-items: center; flex: 0 0 34px; height: 34px; border-radius: 12px;
+  background: #423950; color: #debcff; font-weight: 600; margin-top: 2px;
+}
+.mine { background: #293d54; color: var(--sky) }
+time { font-size: 12px; margin-left: 10px }
+article p { white-space: pre-wrap; margin-top: 3px }
+mark, #targets button { color: var(--sky); background: #90c5ff15; border-radius: 5px; padding: 1px 5px }
+.direct { color: #ffce79; background: #f2b84b21 }
+.divider { color: var(--sky); font-size: 12px; display: flex; align-items: center; gap: 10px; padding: 8px 0 }
+.divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: #3b8cff66 }
+#composer { margin: 10px clamp(12px, 2vw, 32px) 20px; background: #2b2c30; border: 1px solid #ffffff22; border-radius: 16px; padding: 12px }
+#composer:focus-within { border-color: #ffffff50 }
+#targets { display: flex; flex-wrap: wrap; gap: 5px; max-height: 70px; overflow: auto }
+textarea { width: 100%; resize: none; outline: none !important; padding: 3px; display: block }
+textarea::placeholder { color: var(--muted) }
+.tools { margin-top: 6px; font-size: 12px }
+.tools button { font-size: 19px; width: 32px; height: 32px; padding: 0 }
+#send { margin-left: auto; border-radius: 50%; font-size: 22px; line-height: 1 }
+dialog { padding: 24px; width: min(380px, 90vw); border-radius: 16px; background: #292b30; border: 1px solid var(--line); color: inherit }
+dialog::backdrop { background: #0008 }
+dialog h2 { margin: 0 28px 16px 0 }
+#close { position: absolute; top: 12px; right: 12px }
+#content button { overflow-wrap: anywhere }
+.danger { background: #f07878; color: #220c0c }
+#notice { position: fixed; bottom: 16px; background: #41444a; border-radius: 9px; padding: 10px 16px; max-width: 90% }
+#menu { display: none }
+@media (max-width: 620px) {
+  main { grid-template-columns: minmax(0,1fr) }
+  aside { display: none }
+  .expanded aside { display: grid; position: fixed; inset: 0 60px 0 0; z-index: 1; box-shadow: 12px 0 30px #0005 }
+  #menu { display: block }
+  .expanded #menu { position: fixed; right: 10px; background: #292b30; z-index: 2 }
+  header { padding: 0 10px }
+}
+
+.chat { grid-template-rows: 62px auto minmax(0,1fr) auto }
+#share, .card button { font-size: 14px; flex-shrink: 0 }
+#share { color: var(--sky) }
+#cards { max-height: 24dvh; overflow: auto }
+.card { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 12px 20px; background: #232b35; border-bottom: 1px solid var(--line) }
+.card div { min-width: 0; margin-right: auto }
+.card strong, .card p { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap }
+.card strong::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #65d5a5; margin: 0 8px 2px 0 }
+.card p, #detail p { color: var(--muted); font-size: 13px }
+.stop, .failed { color: #ff9898 }
+#watch { grid-template-columns: minmax(0,1fr); min-height: 0; display: grid; grid-template-rows: 62px auto minmax(0,1fr); border-left: 1px solid var(--line); background: #18191c }
+#watch header { justify-content: space-between }
+#dismiss { font-size: 20px; color: var(--muted) }
+#detail { padding: 18px 20px; overflow-wrap: anywhere }
+#results { overflow: auto; margin: 0 16px 16px; padding: 12px 12px 12px 48px; font: 13px/2 ui-monospace, monospace; background: #111318; border-radius: 8px }
+#results li::marker { color: var(--muted) }
+#results.conversation { padding: 14px; list-style: none; font: inherit; font-size: 14px; overflow-wrap: anywhere }
+.conversation li + li { margin-top: 16px }
+.conversation strong { color: var(--sky); font-size: 13px }
+.conversation .reply strong { color: #8edcbd }
+.conversation p { margin-top: 4px; white-space: pre-wrap }
+.passed { color: #65d5a5 }
+@media (min-width: 901px) {
+  main:has(#watch:not([hidden])) { grid-template-columns: clamp(200px, 23vw, 270px) minmax(0,1fr) clamp(280px, 28vw, 420px) }
+}
+@media (max-width: 900px) {
+  main:has(#watch:not([hidden])) { grid-template-rows: minmax(0,1fr) 32dvh }
+  aside { grid-row: 1 / -1 }
+  #watch { grid-column: -2; grid-template-rows: 38px minmax(0,1fr); border-top: 1px solid var(--line) }
+  #detail { min-width: 0; grid-row: 1; grid-column: 1; display: flex; gap: 8px; align-items: center; padding: 0 48px 0 16px; font-size: 13px; pointer-events: none }
+  #watch header { grid-row: 1; grid-column: 1; justify-content: flex-end }
+  #watch h2 { display: none }
+  #detail p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .card { padding: 8px 12px }
+}
+.card > div:first-child { flex: 1 }
+.card .control { display: flex; flex: 0 0 100%; align-items: center; gap: 5px; font-size: 13px; overflow-wrap: anywhere }
+.card .control:empty { display: none }
+.control span { margin-right: auto }
+.control button { background: #90c5ff15; color: var(--sky); padding: 5px 8px }
+dialog code { overflow-wrap: anywhere; color: var(--sky) }

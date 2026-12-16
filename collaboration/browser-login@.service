@@ -1,0 +1,24 @@
+[Unit]
+Description=Blimp Dev browser Codex sign-in
+
+[Service]
+User=LINUX_USER
+Environment=PATH=CODEX_BIN:/usr/bin:/bin
+Environment=CODEX_HOME=LOGIN_DIR
+Environment=HOME=DEV_HOME
+WorkingDirectory=DEV_HOME
+ExecStart=/usr/bin/python3 -IB /opt/blimp-dev/browser/browser-login.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+RuntimeMaxSec=930
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=LOGIN_DIR
+InaccessiblePaths=DEV_HOME/work DEV_HOME/daemon DEV_HOME/zmx
+ProtectProc=invisible
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

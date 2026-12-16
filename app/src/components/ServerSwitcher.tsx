@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { LinkStatus, ServerLink } from "../lib/connection";
+import { addServerLabel, type LinkStatus, type ServerLink } from "../lib/connection";
 
 const STATE: Record<LinkStatus, string> = { connected: "connected", connecting: "connecting…", offline: "offline" };
 
@@ -120,7 +120,7 @@ export function ServerSwitcher(props: {
               </div>
               <div className="menu-sep" role="separator" />
               <button role="menuitem" onClick={choose(props.onAdd)}>
-                Add server…
+                {addServerLabel}
               </button>
               <button role="menuitem" onClick={choose(props.onManage)}>
                 Manage servers…

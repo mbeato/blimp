@@ -150,6 +150,8 @@ export function ThreadHeader(props: {
   channel: Channel;
   channels: Channel[];
   title: string;
+  readOnly?: boolean;
+  hideChannel?: boolean;
   live?: { link: ServerLink; session: Session };
   pill: Pill | null;
   archived?: boolean;
@@ -200,7 +202,7 @@ export function ThreadHeader(props: {
   return (
     <header className="thread-head">
       <div className="thread-crumb">
-        <ThreadBackButton channelName={props.channel.name} onClick={props.onBack} />
+        {!props.hideChannel && <ThreadBackButton channelName={props.channel.name} onClick={props.onBack} />}
         {renaming && props.live && <RenameSession {...props.live} close={() => setRenaming(false)} />}
         <span className="thread-crumb-title" title={props.title} onDoubleClick={props.live ? () => setRenaming(true) : undefined}>
           {props.title}
@@ -210,6 +212,7 @@ export function ThreadHeader(props: {
       </div>
 
       <div className="thread-actions">
+        {!props.readOnly && <>
         <button
           type="button"
           className={"ch-topbar-btn" + (props.pinned ? " active" : "")}
@@ -275,6 +278,7 @@ export function ThreadHeader(props: {
           </button>
         )}
 
+        </>}
         {props.viewSwitch}
         {props.workbenchControls}
       </div>

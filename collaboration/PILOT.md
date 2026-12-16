@@ -1,0 +1,39 @@
+# Blimp Dev · Private pilot
+
+## Try it
+
+Run `bun collaboration/pilot.ts start` from this checkout in a private terminal. It binds only to `http://127.0.0.1:17428`. Stop it with Ctrl-C and use the same command to return. The database stays in `~/.local/share/blimp-dev/pilot`. Keep the service address stable. Use separate browser profiles for separate people.
+
+1. On first start, choose **Use a device code** and enter the printed code within ten minutes. Save the account ID for recovery. The initial administrator is Alex in Flight club.
+2. Choose **Invite**. Riley opens the same private service, enters a display name and redeems the single-use invite. Chat and Watch require no AI account, SSH login or profile file. For separate machines use an existing private HTTPS endpoint with WebSocket forwarding to the loopback service. The launcher does not create a network route. Never expose it publicly. Keep authentication headers, bodies and WebSocket ticket queries out of proxy logs.
+3. In a provisioned developer environment, follow the steps below. Choose **Share session**, pair the selected session and review the channel and audience. All current and future members can watch. Only a state and its sequence are published. Stop from the original channel. Closing a viewer leaves the share running. Closing the selector or restarting the service ends it.
+4. Quit and reopen the clients. A stopped share stays gone. **Devices** lists your other devices for revocation. **Sign out** revokes this device and clears its saved login. To add or recover a device, an administrator verifies the person and runs `bun collaboration/pilot.ts device ~/.local/share/blimp-dev/pilot ACCOUNT-ID` in a private terminal. Exchange the code privately.
+
+
+### Separate Mac app
+
+With Bun, Rust and Xcode command line tools, run `(cd app && bun install --frozen-lockfile) && cd collaboration/desktop && ../../app/node_modules/.bin/tauri build --debug --bundles app && open "src-tauri/target/debug/bundle/macos/Blimp Dev.app"` from the checkout on the Mac. Enter the private service origin when joining. The bundle remains in its build directory.
+
+The shell loads bundled assets, blocks remote navigation and grants two commands only to its local pilot window. The app identifier and Keychain service are `dev.blimp.pilot`. It keeps a single origin and device token together in Keychain. It has its own window, no restored personal layout, updater, personal storage plugins or SSH commands. The browser uses an encrypted IndexedDB record with a non-exportable Web Crypto key scoped to the service origin. Trust the service and protect the browser profile. Same-origin code can use that key. The disposable demos continue to use session storage.
+
+### Private Linux developer setup
+
+Use one dedicated Linux identity per developer, a separate service account and a separate forwarder. Keep shared project execution outside those identities. The service account owns the database. Use trusted read-only tools and an empty private directory for the demonstration. The person administering chat does not need a provider subscription.
+
+* For a custom state directory, initialize once as the service user with `bun collaboration/pilot.ts init STATE Alex "Flight club"`. Start with `bun collaboration/pilot.ts serve STATE 17428`. Stop with Ctrl-C. Supply absolute paths for STATE and the tools. Never use the earlier phase directories.
+* Verify the person, their full Blimp Dev ID under **Devices** and their Linux account together. As the service administrator run `bun collaboration/pilot.ts bind STATE ACCOUNT-ID NEW-FILE`. Deliver that file privately to the corresponding dedicated Linux account as `$HOME/binding`, mode 600. Remove the staging copy. Reissuing replaces the old pairing key for future claims. A display name alone cannot authorize pairing. The key cannot read chat or sign into Codex.
+* As the forwarder, create an empty private runtime directory with traversal for the verified developers only. Run `systemd-socket-activate --listen=/run/blimp-dev-forward/input --inetd --accept /usr/bin/env -i "$(command -v bun)" "$PWD/collaboration/forward.ts" http://127.0.0.1:17428`. Grant the developers connect access to the socket. Keep everyone else out. Use a separate mount namespace or restrict access to homes and processes. Stop with Ctrl-C after the selectors exit.
+* In the dedicated developer account, put the trusted Bun, zmx and Codex executables on PATH. Run `python3 -I -B collaboration/codex-dev.py "$HOME/blimp-dev" setup` once. The wrapper creates private directories, first-party credential storage configuration and five status hooks. The daemon uses an empty Codex directory. The hooks retain only state and time.
+* The developer runs `python3 -I -B collaboration/codex-dev.py "$HOME/blimp-dev" login` personally and follows the [Codex device sign-in instructions](https://developers.openai.com/codex/auth/). Never enter a provider password, token or device code in chat or Blimp. Check with `python3 -I -B collaboration/codex-dev.py "$HOME/blimp-dev" status`. Never reuse a personal home.
+* Start the private daemon with `python3 -I -B collaboration/codex-dev.py "$HOME/blimp-dev" daemon`. In another terminal the developer starts their own interactive session with `python3 -I -B collaboration/codex-dev.py "$HOME/blimp-dev" session flight`. Review the status hooks in [Codex /hooks](https://developers.openai.com/codex/hooks/). Only the developer decides whether to trust them or run work. No prompt or approval is sent by the pilot.
+* List private choices with `python3 -I -B collaboration/codex-dev.py "$HOME/blimp-dev" list`. Select one by name, for example `python3 -I -B collaboration/pair.py "$HOME/blimp-dev" "$HOME/binding" 17428 flight /run/blimp-dev-forward/input`. Match the full account ID to **Share session**, then enter the two-minute Blimp pairing code in that terminal. Leave it running and choose **Review audience** in Dev. To change sessions, stop sharing, exit the selector with Ctrl-C, then pair again.
+
+The selector checks ownership of the private directories, token and sockets, then pins the two sockets and task identity. Sharing uses the same short-lived single-publication grants and authenticated observations as Phase 3C. A developer controls the data in their own environment. The service verifies the developer binding and device, but cannot attest provider identity or the truth of reported activity. Polling can miss short transitions. There is no delegated control or transcript sharing.
+
+## Verify
+
+Run `(cd app && bun install --frozen-lockfile) && python3 collaboration/check-pilot.py` on Linux x64 with Bubblewrap, systemd-socket-activate, Node, Playwright Chromium, Bun, zmx and the npm Codex CLI. The local test creates separate user, PID and filesystem namespaces, starts the real CLI only for signed-out status, then uses disposable markers and scripted hook input. It exercises both roles through real development daemons and real zmx sockets. The browser checks a third device's revocation, both full profile restarts, service restart, both publication directions, removal and sign-out. The test prints a screenshot directory and tears down the disposable homes. No sign-in or paid run is part of it.
+
+On a private host, follow [the rehearsal rules](AGENTS.md). Keep the signed-in browser under a separate identity and use a private systemd credential for the single-use setup code. Never copy profiles back through the tunnel. Use a loopback-only forward for unsigned checks, retrieve the screenshots separately, then stop all temporary resources. Preserve all earlier state.
+
+Still to verify on real hardware and accounts: Mac launch, Keychain and window isolation, and a consenting developer's naturally occurring Codex transitions. Compare their terminal to Watch, stop sharing and confirm their session continues. Scripted transitions always carry the **Simulated agent** label.

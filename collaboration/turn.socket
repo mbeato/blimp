@@ -1,0 +1,12 @@
+[Unit]
+Description=Private Blimp Dev Codex input
+
+[Socket]
+ListenStream=/run/blimp-turns/WORKSPACE-ACCOUNT
+SocketUser=blimp-dev
+SocketMode=0600
+Accept=yes
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

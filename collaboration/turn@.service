@@ -1,0 +1,22 @@
+[Unit]
+Description=One shared Blimp Dev Codex question
+
+[Service]
+User=LINUX_USER
+Environment=PATH=CODEX_BIN:/usr/bin:/bin
+Environment=CODEX_HOME=LOGIN_DIR
+ExecStart=/usr/bin/python3 -IB /opt/blimp-dev/phase6/turn.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=null
+RuntimeMaxSec=180
+UMask=0077
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=LOGIN_DIR
+InaccessiblePaths=DEV_HOME/work DEV_HOME/daemon DEV_HOME/zmx
+ProtectProc=invisible
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

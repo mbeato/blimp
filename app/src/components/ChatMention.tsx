@@ -9,7 +9,7 @@ import type { Mark } from "./ChatMessageView";
 import { HarnessLogo } from "./HarnessLogo";
 
 export type MentionItem = {
-  kind: "session" | "file";
+  kind: "session" | "file" | "person";
   key: string;
   label: string;
   sub?: string;
@@ -89,6 +89,7 @@ export function ChatMention(props: {
     activeRef.current?.scrollIntoView?.({ block: "nearest" });
   }, [props.active, props.items.length]);
 
+  const people = props.items.filter(i => i.kind === "person");
   const sessions = props.items.filter((i) => i.kind === "session");
   const files = props.items.filter((i) => i.kind === "file");
 
@@ -107,7 +108,7 @@ export function ChatMention(props: {
         onClick={() => props.onPick(item)}
       >
         <span className="chat-mention-mk">
-          {item.kind === "session" ? (
+          {item.kind === "person" ? "@" : item.kind === "session" ? (
             item.harness && item.harness !== "custom" ? (
               <span className={`chat-mention-logo harness-${item.harness}`} aria-hidden>
                 <HarnessLogo harness={item.harness} size={13} />
@@ -144,6 +145,7 @@ export function ChatMention(props: {
         </div>
       ) : (
         <>
+          {people.length > 0 && <><h4>People</h4>{people.map(renderItem)}</>}
           {sessions.length > 0 && (
             <>
               <h4>Sessions</h4>
@@ -153,7 +155,7 @@ export function ChatMention(props: {
           {files.length > 0 && (
             <>
               <h4>Files</h4>
-              {files.map((item, i) => renderItem(item, sessions.length + i))}
+              {files.map((item, i) => renderItem(item, people.length + sessions.length + i))}
             </>
           )}
         </>

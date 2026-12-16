@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { MultiplayerContext, peopleItems, recipients } from "../lib/multiplayer";
 import {
   useEffect,
   useLayoutEffect,
@@ -9,7 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { channelKey } from "../lib/sessionLocal";
-import { draftText, useDraft } from "./DraftMark";
+import { clearDraft, draftText, useDraft } from "./DraftMark";
 import { ApiError, type Api, type Harness, type Kind, type Session, type SwitchModelGroup } from "../lib/api";
 import { buildModelMentions, parseChannelMention, type ChannelThreadItem, type ModelMention } from "../lib/channels";
 import { chatModelName } from "../lib/chatdoc";
@@ -511,6 +513,8 @@ export function ChannelComposer(props: {
   onOpenModels: () => void;
   onNotice: (msg: string) => void;
 }) {
+  const multi = useContext(MultiplayerContext);
+  const [modelRef, setModelRef] = useState<string>();
   const contextKey = channelKey(props.link.key, props.dir, props.channelId);
   const [text, setText] = useState(() => draftText(contextKey));
   const [caretPos, setCaretPos] = useState(0);
@@ -579,6 +583,7 @@ export function ChannelComposer(props: {
       setSubmitting(false);
       setError(null);
       setModelMenuOpen(false);
+      setModelRef(undefined);
       setDismissedToken(null);
       setDismissedSessionAt(null);
       setMentionIndex(0);
@@ -641,12 +646,19 @@ export function ChannelComposer(props: {
 
   useEffect(() => {
     return startCatalogLoad(true).cancel;
-  }, [connected, props.link.id, props.link.api]);
+  }, [connected, props.link.id, props.link.api, multi?.blocked]);
 
   const activeGroups = catalog?.linkId === props.link.id ? catalog.groups : [];
   const activeKinds = catalog?.linkId === props.link.id ? catalog.kinds : [];
 
-  const mentions = useMemo(() => buildModelMentions(activeGroups, activeKinds), [activeGroups, activeKinds]);
+  const mentions = useMemo(() => {
+    const items = buildModelMentions(activeGroups, activeKinds);
+    if (!multi) return items;
+    const codex = items.filter(m => m.kind === "codex");
+    const astra = codex.find(m => m.model?.endsWith("-astra"));
+    if (astra && !codex.some(m => m.alias === "astra")) codex.push({ ...astra, alias: "astra" });
+    return codex;
+  }, [activeGroups, activeKinds, !!multi]);
   const defaultOptions = useMemo(() => buildDefaultModelOptions(activeGroups, activeKinds), [activeGroups, activeKinds]);
   const selectedDefault = useMemo(() => resolveDefaultModel(storedDefault, defaultOptions), [storedDefault, defaultOptions]);
   const selectedCoord = useMemo(() => resolveCoordinatorModel(props.coordinatorModel), [props.coordinatorModel]);
@@ -732,7 +744,14 @@ export function ChannelComposer(props: {
   }, [modelMenuOpen]);
 
   // Leading @ (models/kinds) and anywhere ^ (workspace threads) autocomplete popups (mutually exclusive).
-  const rawToken = leadingMentionToken(text, caretPos);
+  const leading = leadingMentionToken(text, caretPos);
+  const at = multi && mentionAt(text, caretPos);
+  const rawToken = leading ?? (at?.trigger === "@" ? { query: at.query, tokenEnd: at.end } : null);
+  const people = multi?.people.filter(p => p.id !== multi.me) ?? [];
+  const targets = multi ? recipients(text, people, modelRef) : [];
+  const room = multi?.rooms.find(r => r.local === props.channelId);
+  const channelMessage = multi && (targets === null || targets.length > 0 ||
+    (!parseChannelMention(text, mentions).matched && !text.trimStart().startsWith("@")));
   const tokenText = rawToken ? `@${rawToken.query}` : null;
   useEffect(() => {
     if (dismissedToken !== null && tokenText !== dismissedToken) {
@@ -749,10 +768,10 @@ export function ChannelComposer(props: {
     }
   }, [rawSessionMention?.start, dismissedSessionAt]);
 
-  const mentionItems = useMemo(
-    () => (rawToken ? filterLeadingMentions(mentions, rawToken.query) : []),
-    [rawToken?.query, mentions],
-  );
+  const mentionItems = [
+    ...(rawToken ? peopleItems(people, rawToken.query) : []),
+    ...(leading && (!multi || props.link.api) ? filterLeadingMentions(mentions, leading.query) : []),
+  ];
   const mentionOpen =
     !modelMenuOpen &&
     rawToken !== null &&
@@ -778,8 +797,19 @@ export function ChannelComposer(props: {
     }
   }, [mentionOpen, sessionOpen, activeMentionIndex, activeSessionIndex, mentionItems.length, sessionItems.length]);
 
-  const pickMention = (m: ModelMention) => {
+  const pickMention = (m: typeof mentionItems[number]) => {
     if (!rawToken) return;
+    if ("insert" in m) {
+      if (!at) return;
+      const next = insertMention(text, at, m.insert);
+      pendingCaretRef.current = next.caret;
+      setText(next.text);
+      setCaretPos(next.caret);
+      setError(null);
+      textareaRef.current?.focus();
+      return;
+    }
+    if (multi) setModelRef("@" + m.alias);
     const next = applyLeadingMention(text, rawToken.tokenEnd, m.alias);
     pendingCaretRef.current = next.caret;
     setText(next.text);
@@ -895,6 +925,7 @@ export function ChannelComposer(props: {
   };
 
   const clearDraftAfterSubmit = (reqContext: string) => {
+    setModelRef(undefined);
     draftsRef.current.delete(reqContext);
     textRef.current = "";
     attachmentsRef.current = [];
@@ -909,6 +940,46 @@ export function ChannelComposer(props: {
     const rawText = textRef.current;
     const currentAttachments = attachmentsRef.current;
     if (!rawText.trim() && currentAttachments.length === 0) return;
+    if (multi && !targets?.length && rawText.trimStart().startsWith("@") && !props.link.api) {
+      setError({ message: multi.blocked || "Open a shared thread and choose Ask my Codex.", showModels: false });
+      return;
+    }
+    if (multi && channelMessage) {
+      if (!targets || currentAttachments.length) {
+        setError({ message: !targets ? "Choose a person or model from @." : "Channel posts are text only.", showModels: false });
+        return;
+      }
+      const reqId = ++submitReqRef.current;
+      const current = () => mountedRef.current && contextKeyRef.current === contextKey && submitReqRef.current === reqId;
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        await multi.post(props.channelId, rawText.trim(), targets);
+        if (mountedRef.current && contextKeyRef.current === contextKey) {
+          if (textRef.current === rawText && attachmentsRef.current.length === 0) clearDraftAfterSubmit(contextKey);
+        } else if (draftText(contextKey) === rawText) {
+          draftsRef.current.delete(contextKey);
+          clearDraft(contextKey);
+        }
+      } catch (e) {
+        if (current()) setError({ message: errorText(e), showModels: false });
+        else multi.notice(`Could not confirm delivery in #${props.channelName}. Check the channel before resending.`);
+      } finally {
+        if (current()) {
+          submittingRef.current = false;
+          setSubmitting(false);
+        }
+      }
+      return;
+    }
+    if (multi?.blocked) {
+      setError({ message: multi.blocked, showModels: false });
+      return;
+    }
+    if (multi && !parseChannelMention(rawText, mentions).matched) {
+      setError({ message: "Choose a person or model from @.", showModels: false });
+      return;
+    }
 
     const api = props.link.api;
     if (!api || props.link.status !== "connected") {
@@ -967,6 +1038,10 @@ export function ChannelComposer(props: {
         return;
       }
 
+      if (multi && route.action === "thread" && route.kind !== "codex") {
+        setError({ message: "Choose a Codex model for this channel.", showModels: false });
+        return;
+      }
       const uploadedById = new Map<string, string>();
       for (const att of currentAttachments) {
         if (att.uploadedPath) uploadedById.set(att.id, att.uploadedPath);
@@ -1006,12 +1081,21 @@ export function ChannelComposer(props: {
         return;
       }
 
+      if (multi) {
+        const kind = (await api.kinds()).find(k => k.id === "codex");
+        if (!kind?.available || kind.note === "not signed in") {
+          setError({ message: "Sign in to Codex below.", showModels: false });
+          return;
+        }
+        if (isStale()) return;
+      }
       const res = await api.createSession({
         dir: reqDir,
         kind: route.kind,
         ...(route.model ? { model: route.model } : {}),
         ...(finalPrompt ? { prompt: finalPrompt } : {}),
-        channelId: reqChannelId,
+        channelId: multi ? await multi.executionChannel(reqChannelId) : reqChannelId,
+        ...(multi && room && { ticket: await multi.projectTicket(room.id, route.model ?? "codex", route.prompt || "Attachment") }),
       });
       if (isStale()) return;
 
@@ -1120,6 +1204,15 @@ export function ChannelComposer(props: {
               <div className="ch-mention-empty">Loading models…</div>
             ) : (
               mentionItems.map((m, i) => {
+                if ("insert" in m) return <div key={m.key}>
+                  {i === 0 && <div className="mp-group">People</div>}
+                  <button type="button" role="option" aria-selected={i === activeMentionIndex}
+                    ref={i === activeMentionIndex ? activePopOptionRef : undefined}
+                    className={"ch-mention-item" + (i === activeMentionIndex ? " on" : "")}
+                    onMouseDown={e => e.preventDefault()} onMouseEnter={() => setMentionIndex(i)} onClick={() => pickMention(m)}>
+                    <span className="ch-mention-alias">@{m.label}</span><span className="ch-mention-label">{m.sub}</span>
+                  </button>
+                </div>;
                 const on = i === activeMentionIndex;
                 return (
                   <button
@@ -1220,7 +1313,7 @@ export function ChannelComposer(props: {
           className="ch-composer-textarea"
           ariaLabel={`Message #${props.channelName}`}
           placeholder={
-            coordEnabled
+            multi ? "Message the channel · @ people" + (props.link.api ? " or @model to start a session" : "") : coordEnabled
               ? `Message #${props.channelName} or @model to start a thread · ^ to reference…`
               : `Message #${props.channelName} or type @model to pick…`
           }
@@ -1229,6 +1322,7 @@ export function ChannelComposer(props: {
           sessionRefs={composerSessionRefs}
           onChange={(val, pos) => {
             if (submittingRef.current) return;
+            if (modelRef && val.trimStart().split(/\s+/)[0] !== modelRef) setModelRef(undefined);
             setText(val);
             setCaretPos(pos);
             if (error) setError(null);
@@ -1251,6 +1345,7 @@ export function ChannelComposer(props: {
         <div className="ch-composer-foot">
           <button
             type="button"
+            hidden={!!multi && !props.link.api}
             className="ch-composer-attach"
             aria-label="Attach files"
             title="Attach files"
@@ -1260,7 +1355,7 @@ export function ChannelComposer(props: {
             <Icon name="clip" />
           </button>
 
-          <div ref={modelAnchorRef} className="ch-model-anchor">
+          <div hidden={!!multi} ref={modelAnchorRef} className="ch-model-anchor">
             {coordEnabled ? (
               <>
                 <button
@@ -1358,7 +1453,9 @@ export function ChannelComposer(props: {
           </div>
 
           <span className="ch-composer-hint" aria-live={coordEnabled && props.coordinatorWaking ? "polite" : undefined}>
-            {coordEnabled
+            {multi ? !targets ? "Choose from @" : targets.some(id => !room?.people.includes(id)) ?
+              "Add participants before sending" : channelMessage ?
+              (room?.visibility === "public" ? "Everyone in this workspace" : "Everyone in #" + props.channelName) + " · No AI" : multi.blocked || (props.link.api ? multi.account + " · Your Codex · Prompts and replies in #" + props.channelName : "Codex is available in shared threads") : coordEnabled
               ? props.coordinatorWaking
                 ? "Waking coordinator…"
                 : "@model for thread · ^ session · Enter to send"
@@ -1382,7 +1479,7 @@ export function ChannelComposer(props: {
             type="button"
             className="ch-composer-send"
             aria-label="Send"
-            title={coordEnabled ? "Send (Enter)" : "Start thread (Enter)"}
+            title={channelMessage || coordEnabled ? "Send (Enter)" : "Start thread (Enter)"}
             disabled={!canSubmit}
             onClick={() => void submit()}
           >
