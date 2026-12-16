@@ -19,6 +19,7 @@ import { joinPath } from "../lib/files";
 import { fuzzyFilter } from "../lib/fuzzy";
 import { freePlainUploadName, pastedImages, pickFiles, upload, type Item } from "../lib/transfers";
 import { Icon } from "./ChatIcons";
+import { ComposerInput, type ComposerInputHandle, type ComposerSessionRef } from "./ComposerInput";
 import { HarnessLogo } from "./HarnessLogo";
 import { PickerChevron } from "./ModelPicker";
 import { StateMark } from "./StateMark";
@@ -52,6 +53,7 @@ export type SessionRefItem = {
   title: string;
   sub?: string;
   insert: string;
+  harness?: Harness;
   session?: Session;
 };
 
@@ -417,12 +419,14 @@ export function buildSessionRefItems(query: string, threads: ChannelThreadItem[]
     ...liveMatched.map((item): SessionRefItem => {
       const s = item.session;
       const title = item.title || s.name;
+      const harness = s.harness ?? s.pill?.harness;
       return {
         kind: "live",
         key: item.key,
         title,
         sub: title !== s.name ? s.name : undefined,
         insert: `^${s.name}`,
+        ...(harness ? { harness } : {}),
         session: s,
       };
     }),
@@ -436,6 +440,7 @@ export function buildSessionRefItems(query: string, threads: ChannelThreadItem[]
         title,
         sub: title !== shortId ? shortId : undefined,
         insert: `^${id}`,
+        harness: item.conversation.harness ?? "claude",
       };
     }),
   ];
@@ -522,7 +527,7 @@ export function ChannelComposer(props: {
   const [dismissedSessionAt, setDismissedSessionAt] = useState<number | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
 
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const textareaRef = useRef<ComposerInputHandle>(null);
   const composerBoxRef = useRef<HTMLDivElement>(null);
   const modelAnchorRef = useRef<HTMLDivElement>(null);
   const modelBtnRef = useRef<HTMLButtonElement>(null);
@@ -663,6 +668,36 @@ export function ChannelComposer(props: {
     }
   }, [props.focusTick]);
 
+  const composerSessionRefs = useMemo(() => {
+    const map = new Map<string, ComposerSessionRef>();
+    for (const item of props.workspaceThreads ?? []) {
+      if (item.kind === "live") {
+        const s = item.session;
+        if (!s.name || s.coordinator || s.assistant) continue;
+        const harness = s.harness ?? s.pill?.harness;
+        const entry: ComposerSessionRef = {
+          name: s.name,
+          title: item.title || s.name,
+          ...(harness ? { harness } : {}),
+        };
+        if (!map.has(s.name)) map.set(s.name, entry);
+        for (const rawId of [s.sessionId, ...(s.segmentIds ?? [])]) {
+          const id = rawId?.trim();
+          if (id && !map.has(id)) map.set(id, { ...entry, name: id });
+        }
+      } else {
+        const id = item.conversation.sessionId?.trim();
+        if (!id || map.has(id)) continue;
+        map.set(id, {
+          name: id,
+          title: item.title || item.conversation.title || id,
+          harness: item.conversation.harness ?? "claude",
+        });
+      }
+    }
+    return map;
+  }, [props.workspaceThreads]);
+
   // Apply queued caret restoration after @mention or ^session replacement.
   useLayoutEffect(() => {
     if (pendingCaretRef.current === null) return;
@@ -672,14 +707,6 @@ export function ChannelComposer(props: {
     }
     pendingCaretRef.current = null;
   }, [text, caretPos]);
-
-  // Auto-size textarea to fit content up to CSS max-height.
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
-  }, [text]);
 
   // Close default model dropdown on outside click or Escape.
   useEffect(() => {
@@ -1005,7 +1032,7 @@ export function ChannelComposer(props: {
     }
   };
 
-  const handleTextareaKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+  const handleTextareaKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (mentionOpen && !e.nativeEvent.isComposing) {
       if (e.key === "Escape") {
         e.preventDefault();
@@ -1137,10 +1164,23 @@ export function ChannelComposer(props: {
                     onClick={() => pickSessionRef(item)}
                   >
                     <span
-                      className={"ch-mention-mark" + (item.session ? ` state-${item.session.state}` : "")}
+                      className={
+                        "ch-mention-mark" +
+                        (item.harness && item.harness !== "custom"
+                          ? ` harness-${item.harness}`
+                          : item.session
+                            ? ` state-${item.session.state}`
+                            : "")
+                      }
                       aria-hidden
                     >
-                      {item.session ? <StateMark s={item.session} /> : <span className="ch-card-archived-mark" />}
+                      {item.harness && item.harness !== "custom" ? (
+                        <HarnessLogo harness={item.harness} size={13} />
+                      ) : item.session ? (
+                        <StateMark s={item.session} />
+                      ) : (
+                        <span className="ch-card-archived-mark" />
+                      )}
                     </span>
                     <span className="ch-mention-title">{item.title}</span>
                     {item.sub && <span className="ch-mention-sub">{item.sub}</span>}
@@ -1175,28 +1215,25 @@ export function ChannelComposer(props: {
           </div>
         )}
 
-        <textarea
+        <ComposerInput
           ref={textareaRef}
           className="ch-composer-textarea"
-          aria-label={`Message #${props.channelName}`}
+          ariaLabel={`Message #${props.channelName}`}
           placeholder={
             coordEnabled
               ? `Message #${props.channelName} or @model to start a thread · ^ to reference…`
               : `Message #${props.channelName} or type @model to pick…`
           }
-          rows={1}
           readOnly={submitting}
           value={text}
-          onChange={(e) => {
+          sessionRefs={composerSessionRefs}
+          onChange={(val, pos) => {
             if (submittingRef.current) return;
-            const val = e.target.value;
             setText(val);
-            setCaretPos(e.target.selectionStart ?? val.length);
+            setCaretPos(pos);
             if (error) setError(null);
           }}
-          onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
-          onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
-          onSelect={(e) => setCaretPos(e.currentTarget.selectionStart ?? 0)}
+          onCaretChange={setCaretPos}
           onFocus={() => {
             setDismissedToken(null);
             setDismissedSessionAt(null);

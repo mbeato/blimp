@@ -758,6 +758,7 @@ describe("collectChannelLinkTargets", () => {
       id: "repo-wait",
       title: "Migrate schema",
       mark: "waiting",
+      harness: "claude",
       ref: { kind: "live", name: "repo-wait" },
     });
     // Live sessionId and segmentIds alias to the same live ThreadRef
@@ -765,12 +766,14 @@ describe("collectChannelLinkTargets", () => {
       id: liveSid,
       title: "Migrate schema",
       mark: "waiting",
+      harness: "claude",
       ref: { kind: "live", name: "repo-wait" },
     });
     expect(targets.get(segSid)).toEqual({
       id: segSid,
       title: "Migrate schema",
       mark: "waiting",
+      harness: "claude",
       ref: { kind: "live", name: "repo-wait" },
     });
     // Blank live title falls back to s.name
@@ -778,6 +781,7 @@ describe("collectChannelLinkTargets", () => {
       id: "repo-blank",
       title: "repo-blank",
       mark: "working",
+      harness: "claude",
       ref: { kind: "live", name: "repo-blank" },
     });
     // Archived item maps sessionId -> archived ThreadRef
@@ -785,6 +789,7 @@ describe("collectChannelLinkTargets", () => {
       id: archivedSid,
       title: "Fix flaky CI",
       mark: "unread",
+      harness: "codex",
       ref: { kind: "archived", sessionId: archivedSid, harness: "codex" },
     });
     // Blank archived title falls back to sessionId, harness falls back to claude
@@ -792,6 +797,7 @@ describe("collectChannelLinkTargets", () => {
       id: blankArchivedSid,
       title: blankArchivedSid,
       mark: "idle",
+      harness: "claude",
       ref: { kind: "archived", sessionId: blankArchivedSid, harness: "claude" },
     });
     // Excludes coordinators, assistants, and other workspaces

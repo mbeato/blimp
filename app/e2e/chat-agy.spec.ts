@@ -106,7 +106,7 @@ test("a message to an Antigravity session lands in its terminal", async ({ page 
   await box.press("Shift+Enter");
   await box.type("second line");
   await box.press("Enter");
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveAttribute("data-value", "");
   await expect(chat.locator(".chat-msg.user.pending")).toContainText("first line");
   await expect(chat.locator(".chat-msg.user.failed")).toHaveCount(0);
   await frontTab(page).locator(".view-switch").getByRole("button", { name: "Terminal" }).click();

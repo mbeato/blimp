@@ -71,7 +71,7 @@ test("drafts, session order and conversation search survive real navigation", as
   await box.fill("unsent reply");
   await expect(row.getByLabel("Draft")).toBeVisible();
   await page.reload();
-  await expect(box).toHaveValue("unsent reply");
+  await expect(box).toHaveAttribute("data-value", "unsent reply");
   await expect(rows.first()).toHaveAttribute("data-channel-session", last!);
   await box.focus();
   await page.keyboard.press("Meta+f");
@@ -82,9 +82,9 @@ test("drafts, session order and conversation search survive real navigation", as
   await expect(page.getByRole("status").filter({ hasText: "2 of 2" })).toBeVisible();
   await find.press("Escape");
   await expect(find).toBeHidden();
-  await expect(box).toHaveValue("unsent reply");
+  await expect(box).toHaveAttribute("data-value", "unsent reply");
   await general.click();
-  await expect(wb.getByLabel("Message #general")).toHaveValue("channel draft");
+  await expect(wb.getByLabel("Message #general")).toHaveAttribute("data-value", "channel draft");
   await wb.getByLabel("Message #general").fill("");
   await expect(general.getByLabel("Draft")).toHaveCount(0);
 });

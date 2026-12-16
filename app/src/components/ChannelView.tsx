@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { ApiError, type BotPost, type Channel, type Job, type Prompt, type ScheduledJob, type Session } from "../lib/api";
+import { ApiError, type BotPost, type Channel, type Harness, type Job, type Prompt, type ScheduledJob, type Session } from "../lib/api";
 import {
   botPostsForChannel,
   buildChannelTimeline,
@@ -84,6 +84,7 @@ export type ChannelLinkTarget = {
   id: string;
   title: string;
   mark: Mark;
+  harness?: Harness;
   ref: ThreadRef;
 };
 
@@ -112,10 +113,12 @@ export function collectChannelLinkTargets(opts: {
 
   const liveEntries: ChannelLinkTarget[] = [];
   for (const s of liveByName.values()) {
+    const harness = s.harness ?? s.pill?.harness;
     const entry: ChannelLinkTarget = {
       id: s.name,
       title: sessionTitle(s).trim() || s.name,
       mark: markOf(s),
+      ...(harness ? { harness } : {}),
       ref: { kind: "live", name: s.name },
     };
     targets.set(s.name, entry);
@@ -142,6 +145,7 @@ export function collectChannelLinkTargets(opts: {
         id,
         title: item.title?.trim() || c.title?.trim() || id,
         mark: c.unread ? "unread" : "idle",
+        harness: c.harness ?? "claude",
         ref: { kind: "archived", sessionId: id, harness: c.harness ?? "claude" },
       });
     }
@@ -936,7 +940,7 @@ export function ChannelView(props: {
   const linkTargetsRef = useRef(linkTargets);
   linkTargetsRef.current = linkTargets;
   const linkKey = [...linkTargets.values()]
-    .map((t) => `${t.id}\0${t.mark}\0${t.title}\0${t.ref.kind}\0${t.ref.kind === "live" ? t.ref.name : t.ref.sessionId}`)
+    .map((t) => `${t.id}\0${t.mark}\0${t.title}\0${t.harness ?? ""}\0${t.ref.kind}\0${t.ref.kind === "live" ? t.ref.name : t.ref.sessionId}`)
     .join("\n");
   const links = useMemo<ChatLinks>(
     () => ({
@@ -944,6 +948,7 @@ export function ChannelView(props: {
       names: [...linkTargets.keys()],
       mark: (n) => linkTargetsRef.current.get(n)?.mark ?? "idle",
       title: (n) => linkTargetsRef.current.get(n)?.title ?? n,
+      harness: (n) => linkTargetsRef.current.get(n)?.harness,
       open: (n) => {
         const target = linkTargetsRef.current.get(n);
         if (target) openThreadRef.current(target.ref);

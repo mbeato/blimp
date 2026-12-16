@@ -1249,7 +1249,7 @@ test("typing / opens the slash command menu with commands and project skills, fi
   await expect(menu.getByRole("option").first()).toContainText("/compact");
   await box.press("Tab");
   await expect(menu).toHaveCount(0);
-  await expect(box).toHaveValue("/compact ");
+  await expect(box).toHaveAttribute("data-value", "/compact ");
   await expect(box).toBeFocused();
   expect(inputs).toHaveLength(0);
   await expect(chat.locator(".chat-hints .chat-hint-cmd")).toContainText("/compact");
@@ -1261,12 +1261,12 @@ test("typing / opens the slash command menu with commands and project skills, fi
   await expect(menu.getByRole("option").first()).toContainText("/release-check");
   await box.press("Enter");
   await expect(menu).toHaveCount(0);
-  await expect(box).toHaveValue("/release-check ");
+  await expect(box).toHaveAttribute("data-value", "/release-check ");
   expect(inputs).toHaveLength(0);
   await expect(chat.locator(".chat-hints .chat-hint-cmd")).toContainText("Verify release readiness before tagging");
 
   await box.press("Enter");
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveAttribute("data-value", "");
   await expect.poll(() => inputs).toEqual(["/release-check"]);
 });
 
@@ -1312,7 +1312,7 @@ test("typing ! in an empty box enters shell mode, ignores / menu, exits on Esc/B
   const runBtn = chat.getByRole("button", { name: "Run command" });
   await expect(runBtn).toBeVisible();
   await expect(runBtn).toHaveText("Run");
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveAttribute("data-value", "");
   await expect(box).toHaveAttribute("placeholder", "Run a shell command…");
 
   // Typing a path with "/" in shell mode never opens the slash command menu.
@@ -1336,7 +1336,7 @@ test("typing ! in an empty box enters shell mode, ignores / menu, exits on Esc/B
   await expect(boxRow).toHaveClass(/\bshell-mode\b/);
   await box.type("echo hi");
   await box.press("Enter");
-  await expect(box).toHaveValue("");
+  await expect(box).toHaveAttribute("data-value", "");
   await expect(boxRow).not.toHaveClass(/\bshell-mode\b/);
   await expect.poll(() => inputs).toEqual(["!echo hi"]);
 });

@@ -1,6 +1,6 @@
 import { createContext, memo, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import DOMPurify from "dompurify";
-import type { Api } from "../lib/api";
+import type { Api, Harness } from "../lib/api";
 import type { ChatMessage } from "../lib/chat";
 import { clockTime, codeLabel, exactSessionName, findSessionNames, formatDuration, hasTrailingStandaloneCaret, stepsWords } from "../lib/chatdoc";
 import { didWords, peerMessage } from "../lib/chatrows";
@@ -11,6 +11,7 @@ import { parseMarkdown } from "../lib/markdown";
 import { PURIFY } from "./FileViews";
 import { DiffBlock } from "./ChatCards";
 import { CHEVRON_DOWN_SVG, COPY_SVG, Icon, toolIcon } from "./ChatIcons";
+import { HarnessLogo, harnessLogoSvg } from "./HarnessLogo";
 
 // Each Markdown parse is a worker of its own (lib/markdown.ts); a history of 200 messages would start 100 at once.
 const parsing = limiter(4);
@@ -46,6 +47,7 @@ export type ChatLinks = {
   names: string[];
   mark: (name: string) => Mark;
   title: (name: string) => string;
+  harness?: (name: string) => Harness | undefined;
   open: (name: string) => void;
   images?: { api: Api | null; dir: string };
   startWith?: (code: string, anchor: HTMLButtonElement) => void;
@@ -347,12 +349,28 @@ function chipTitle(label: string): string {
 
 function buildSessionChip(name: string, links: ChatLinks): HTMLButtonElement {
   const label = links.title(name);
+  const mark = links.mark(name);
+  const harness = links.harness?.(name);
+  const logoSvg = harnessLogoSvg(harness, 12);
   const chip = document.createElement("button");
   chip.type = "button";
   chip.className = "chat-sess";
   chip.dataset.session = name;
   chip.title = chipTitle(label);
-  chip.innerHTML = markHtml(links.mark(name));
+  if (logoSvg && harness) {
+    const logo = document.createElement("span");
+    logo.className = `chat-sess-logo harness-${harness}`;
+    logo.setAttribute("aria-hidden", "true");
+    logo.innerHTML = logoSvg;
+    chip.append(logo);
+    if (mark !== "idle") {
+      const m = document.createElement("span");
+      m.innerHTML = markHtml(mark);
+      if (m.firstElementChild) chip.append(m.firstElementChild);
+    }
+  } else {
+    chip.innerHTML = markHtml(mark);
+  }
   const text = document.createElement("span");
   text.className = "chat-sess-label";
   text.textContent = label;
@@ -451,7 +469,7 @@ export function MarkdownText(props: {
   }, [framedHtml, props.chat, links.names]);
   const relevantLinksKey =
     framedHtml !== null && props.chat && matchedNames.length > 0
-      ? matchedNames.map((n) => `${n}\0${links.mark(n)}\0${links.title(n)}`).join("\n")
+      ? matchedNames.map((n) => `${n}\0${links.mark(n)}\0${links.title(n)}\0${links.harness?.(n) ?? ""}`).join("\n")
       : "";
   const shown = useMemo(
     () => (framedHtml !== null && props.chat && relevantLinksKey ? decorateLinks(framedHtml, matchedNames, links) : framedHtml),
@@ -517,6 +535,8 @@ function SessionChip(props: { name: string; links: ChatLinks }) {
   const { name, links } = props;
   const mark = links.mark(name);
   const label = links.title(name);
+  const harness = links.harness?.(name);
+  const hasLogo = !!harness && harness !== "custom";
   return (
     <button
       type="button"
@@ -528,6 +548,11 @@ function SessionChip(props: { name: string; links: ChatLinks }) {
         links.open(name);
       }}
     >
+      {hasLogo && (
+        <span className={`chat-sess-logo harness-${harness}`} aria-hidden>
+          <HarnessLogo harness={harness} size={12} />
+        </span>
+      )}
       {mark === "waiting" ? (
         <span className="ask" aria-hidden>
           ?
@@ -538,9 +563,9 @@ function SessionChip(props: { name: string; links: ChatLinks }) {
         <span className="state-working">
           <span className="state-dot" />
         </span>
-      ) : (
+      ) : !hasLogo ? (
         <span className="state-dot" />
-      )}
+      ) : null}
       <span className="chat-sess-label">{label}</span>
     </button>
   );
