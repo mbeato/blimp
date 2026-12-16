@@ -188,7 +188,7 @@ function parseCodexRows(
 }
 
 const APPROVAL_HEADER = /^(?:Would you like to .+\?|Do you want to .+\?|Approval needed\b.*|(?:Allow|Approve|Confirm|Run) .+\?)$/;
-const APPROVAL_FOOTER = /^(?:Press enter\b.*confirm\b|enter (?:to )?confirm\b.*\bcancel\b|esc (?:to )?cancel\b)/i;
+const APPROVAL_FOOTER = /^(?:(?:Press )?enter (?:to )?confirm\b.*\bcancel\b|esc (?:to )?cancel\b)/i;
 const SHORTCUT_HINT = /\s+\((y|p|a|n|esc)\)$/i;
 const ESC_ROW_TEXT = "No, and tell Codex what to do differently";
 
@@ -207,11 +207,11 @@ export function parseCodexApproval(
     const tail = lines.slice(parsed.end);
     if (tail.some((l) => /^\s*(?:tab (?:to add notes|or esc to clear notes)\b|enter to submit answer\b)/i.test(l))) return;
 
-    let boundary = Math.max(0, parsed.start - 25);
-    for (let k = parsed.start - 1; k >= boundary; k--) {
+    let boundary = 0;
+    for (let k = parsed.start - 1; k >= 0; k--) {
       const t = lines[k].trim();
       if (QUESTION_HEAD.test(lines[k]) || t === "Hooks need review" || /\bhooks? (?:is|are) new or changed\b/i.test(t)) return;
-      if (lines[k].trimStart().startsWith("─") || /^[•■✗]\s/.test(lines[k])) {
+      if (/^(?:─|[•■✗]\s)/.test(lines[k])) {
         boundary = k + 1;
         break;
       }
@@ -220,7 +220,7 @@ export function parseCodexApproval(
     let headerIdx = -1;
     let headerEnd = -1;
     let header = "";
-    for (let k = parsed.start - 1; k >= boundary; k--) {
+    for (let k = boundary; k < parsed.start; k++) {
       const t = lines[k].trim();
       if (!t) continue;
       if (APPROVAL_HEADER.test(t)) {
@@ -244,7 +244,8 @@ export function parseCodexApproval(
       const hasFooter = tail.some((l) => APPROVAL_FOOTER.test(l.trim()));
       const hasApprovalRow = parsed.rows.some((r) => SHORTCUT_HINT.test(r.label) || r.label === ESC_ROW_TEXT);
       if (!hasFooter && !hasApprovalRow) return;
-      for (let k = boundary; k < parsed.start; k++) {
+      const fallbackStart = Math.max(boundary, parsed.start - 25);
+      for (let k = fallbackStart; k < parsed.start; k++) {
         const t = lines[k].trim();
         if (t) {
           headerIdx = k;

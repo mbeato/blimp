@@ -575,6 +575,33 @@ describe("request_user_input question parsing, rollout scan, and answer steps", 
 
     // Does NOT misread Hooks need review as a generic approval
     expect(parseCodexApproval(LIVE_HOOKS_SCREEN)).toBeUndefined();
+
+    // Does NOT misread Codex picker menus ("esc to go back") as an approval
+    const modelMenu = [
+      "  Select model",
+      "› 1. GPT-6.3-Astra",
+      "  2. GPT-6.2-Sol",
+      "",
+      "  Press enter to confirm or esc to go back",
+    ].join("\n");
+    expect(parseCodexApproval(modelMenu)).toBeUndefined();
+
+    // Long (>25-line) edit/command approval with indented divider and body question preserves real top header and full body
+    const longPatch = [
+      "  Would you like to make the following edits?",
+      "    --- a/src/app.ts",
+      "    ─── section ───",
+      ...Array.from({ length: 30 }, (_, idx) => `    + line ${idx + 1}`),
+      "    Do you want to keep this comment?",
+      "› 1. Yes, proceed (y)",
+      "  2. No, and tell Codex what to do differently (esc)",
+      "",
+      "  Press enter to confirm or esc to cancel",
+    ].join("\n");
+    const parsedLong = parseCodexApproval(longPatch);
+    expect(parsedLong?.header).toBe("Would you like to make the following edits?");
+    expect(parsedLong?.body).toContain("--- a/src/app.ts");
+    expect(parsedLong?.body).toContain("+ line 30");
   });
 
   test("codexTurnEndedAfter detects task_complete with error, ignores nested sub-turn completions, and resets on task_started", () => {
