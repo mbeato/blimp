@@ -31,6 +31,7 @@ export function workspaceMonogram(dir: string, homeDir?: string): string {
 type RailMenu = { index: number; name: string; x: number; y: number };
 
 export function WorkspaceRail(props: {
+  shared?: boolean;
   links: Map<string, ServerLink>;
   linkList: ServerLink[];
   tabs: Tab[];
@@ -147,8 +148,8 @@ export function WorkspaceRail(props: {
           const tabIndex = i + 1;
           const l = props.links.get(t.server);
           const isHomeDir = !!l?.home && sameDir(dir, l.home);
-          const name = isHomeDir ? "~" : baseName(dir) || dir;
-          const monogram = workspaceMonogram(dir, l?.home);
+          const name = props.shared && l ? l.name : isHomeDir ? "~" : baseName(dir) || dir;
+          const monogram = workspaceMonogram(props.shared ? name : dir, l?.home);
           const live = l?.status === "connected" && l.sessions ? l.sessions : [];
           const liveBotPosts = l?.status === "connected" && l.botPosts ? l.botPosts : [];
           const sessions = workspaceSessions(live, dir);
@@ -173,7 +174,7 @@ export function WorkspaceRail(props: {
               : offline
                 ? " · Offline"
                 : "";
-          const title = `${name}${shortcut}\n${where}${serverLabel}${stateSuffix}`;
+          const title = props.shared ? name : `${name}${shortcut}\n${where}${serverLabel}${stateSuffix}`;
           const isActive = props.active === tabIndex;
 
           return (
@@ -183,11 +184,11 @@ export function WorkspaceRail(props: {
               data-ws-tile=""
               className={"ws-tile" + (isActive ? " active" : "") + (offline ? " offline" : "")}
               title={title}
-              aria-label={`${name}${multiServer ? ` on ${l?.name ?? t.server}` : ""}${waiting ? ", waiting for you" : unread ? (hasUnreadBotAlert ? ", scheduled job alert" : ", unread") : ""}`}
+              aria-label={`${name}${multiServer && !props.shared ? ` on ${l?.name ?? t.server}` : ""}${waiting ? ", waiting for you" : unread ? (hasUnreadBotAlert ? ", scheduled job alert" : ", unread") : ""}`}
               aria-current={isActive ? "page" : undefined}
               onClick={() => props.onSelect(tabIndex)}
               onPointerDown={(e) => {
-                if (workspaces.length < 2 || !tilesRef.current) return;
+                if (props.shared || workspaces.length < 2 || !tilesRef.current) return;
                 const container = tilesRef.current;
                 startReorder(
                   e,
@@ -204,6 +205,7 @@ export function WorkspaceRail(props: {
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                if (props.shared) return;
                 returnFocus.current = e.currentTarget;
                 setCtx({ index: tabIndex, name, x: e.clientX, y: e.clientY });
               }}
@@ -221,8 +223,8 @@ export function WorkspaceRail(props: {
         <button
           type="button"
           className="ws-add"
-          title="Open Folder… (⌘O)"
-          aria-label="Open Folder"
+          title={props.shared ? "Join workspace" : "Open Folder… (⌘O)"}
+          aria-label={props.shared ? "Join workspace" : "Open Folder"}
           disabled={props.connectedCount === 0}
           onClick={props.onAddFolder}
         >
@@ -231,6 +233,7 @@ export function WorkspaceRail(props: {
       </div>
 
       <div className="ws-util">
+        {!props.shared && <>
         <button
           type="button"
           className="ws-util-btn"
@@ -256,6 +259,7 @@ export function WorkspaceRail(props: {
           </svg>
           <ServerDot status={serversStatus} />
         </button>
+        </>}
         <button
           type="button"
           className="ws-util-btn"

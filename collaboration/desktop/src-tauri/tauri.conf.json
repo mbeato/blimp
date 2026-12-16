@@ -1,0 +1,34 @@
+{
+  "productName": "Blimp Dev",
+  "version": "0.1.0",
+  "identifier": "dev.blimp.pilot",
+  "build": {
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "bun assets.ts"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Blimp Dev",
+        "width": 1400,
+        "height": 900,
+        "minWidth": 900,
+        "minHeight": 600
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:* ws://127.0.0.1:*; frame-src http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "../../../app/src-tauri/icons/128x128.png",
+      "../../../app/src-tauri/icons/icon.icns"
+    ],
+    "createUpdaterArtifacts": false
+  }
+}

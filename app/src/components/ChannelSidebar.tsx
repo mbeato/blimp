@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { MultiplayerContext } from "../lib/multiplayer";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { Channel, Conversation, Session } from "../lib/api";
@@ -226,6 +228,7 @@ type RenameState = { channel: Channel; value: string; error: string; busy: boole
 type DeleteState = { channel: Channel; error: string; busy: boolean };
 
 function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace" }>) {
+  const [visibility, setVisibility] = useState<"private" | "public">("private");
   const [creating, setCreating] = useState(false);
   const [createValue, setCreateValue] = useState("");
   const [createError, setCreateError] = useState("");
@@ -342,7 +345,9 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
   const effectiveActiveId = orderedChannels.some((c) => c.id === props.activeChannelId)
     ? props.activeChannelId
     : GENERAL_CHANNEL_ID;
-  const liveSessions = props.link.status === "connected" && props.link.sessions ? props.link.sessions : [];
+  const multi = useContext(MultiplayerContext);
+  const sessions = props.link.status === "connected" && props.link.sessions ? props.link.sessions : [];
+  const liveSessions = multi ? sessions.filter(s => !multi.archived.has(s.name)) : sessions;
   const liveBotPosts = props.link.status === "connected" ? props.link.botPosts : null;
   const liveByChannel = liveSessionsByChannel(liveSessions, props.link.channels, props.dir);
   const activeLiveName = props.activeThread?.kind === "live" ? props.activeThread.name : null;
@@ -395,9 +400,9 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
   };
   const report = (e: unknown) => props.onNotice(errorText(e));
   const previewSession = preview && liveSessions.find((s) => s.name === preview.name);
-  const workspaceName = workspaceDisplayName(props.dir, props.link.home);
-  const canCreate = props.link.channels !== null && !!props.link.api;
-  const newChannelTitle =
+  const workspaceName = multi?.workspace ?? workspaceDisplayName(props.dir, props.link.home);
+  const canCreate = multi?.canCreate ?? (props.link.channels !== null && !!props.link.api);
+  const newChannelTitle = multi ? "New channel" :
     props.link.channels === null
       ? "Update blimpd to create channels"
       : !props.link.api
@@ -414,6 +419,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
     setCreatingBusy(false);
     setCreateValue("");
     setCreateError("");
+    setVisibility("private");
     setCreating(true);
   };
 
@@ -424,7 +430,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
       setCreateError("Enter a channel name.");
       return;
     }
-    if (!props.link.api) {
+    if (!multi && !props.link.api) {
       setCreateError("Not connected.");
       return;
     }
@@ -433,7 +439,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
     setCreatingBusy(true);
     setCreateError("");
     try {
-      const ch = await props.link.api.createChannel(props.dir, val);
+      const ch = await (multi ? multi.create(val, visibility) : props.link.api!.createChannel(props.dir, val));
       if (!mountedRef.current || workspaceKeyRef.current !== reqWorkspace || createReq.current !== reqId) return;
       setCreating(false);
       setCreateValue("");
@@ -548,7 +554,10 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
     const channelIsActive = hasActiveLive ? collapsed : !activeLiveName && ch.id === effectiveActiveId;
 
     const shownWaiting = expandedWithSessions ? badges.channelWaiting : badges.waiting;
-    const shownUnread = expandedWithSessions ? badges.channelUnread : badges.unread;
+    const room = multi?.rooms.find(r => r.local === ch.id);
+    const group = multi && !room;
+    const mentioned = room?.messages.some(m => m.seq > room.readSeq && m.mentions.some(p => p.id === multi?.me));
+    const shownUnread = !!room?.unread || mentioned || (expandedWithSessions ? badges.channelUnread : badges.unread);
     const shownActiveCount = collapsed ? badges.activeCount : 0;
 
     const badgeNotes = [
@@ -618,7 +627,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
         <div
           className={"ch-row ch-ws-row" + (channelIsActive ? " active" : "") + (shownUnread ? " unread" : "")}
           onPointerDown={
-            isGeneral || customChannels.length < 2 || !canCreate
+            multi || isGeneral || customChannels.length < 2 || !canCreate
               ? undefined
               : (e) => {
                   if ((e.target as Element).closest(".ch-chevron, .ch-add-btn")) return;
@@ -694,10 +703,11 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
               }
             }}
           >
-            <span className="ch-hash" aria-hidden>
-              #
-            </span>
+            {room?.visibility === "private" ?
+              <span className="ch-hash" role="img" aria-label="Private channel"><Icon name="lock" /></span> :
+              <span className="ch-hash" aria-hidden>#</span>}
             <span className="ch-name">{ch.name}</span>
+            {mentioned && <span className="mp-tag" aria-label="Unread mention">@</span>}
             <DraftMark id={channelKey(props.link.key, props.dir, ch.id)} />
             {(shownWaiting || shownUnread || shownActiveCount > 0) && (
               <span className="ch-badges">
@@ -724,7 +734,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
             className="ch-add-btn"
             title={`New session in #${ch.name}`}
             aria-label={`New session in #${ch.name}`}
-            disabled={!props.link.api}
+            disabled={!multi && !props.link.api}
             onClick={() => props.onNewSessionInChannel(ch.id)}
           >
             <Icon name="plus" />
@@ -734,11 +744,12 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
 
     return (
       <div key={ch.id} className="ch-group" data-custom-channel={isGeneral ? undefined : "true"}>
-        {header}
+        {group ? <div className="ch-section-head"><span className="ch-section-label">{ch.name}</span></div> : header}
         {expandedWithSessions && (
           <div className="ch-threads">
             {chSessions.map((item) => {
               const s = item.session;
+              const remote = !!multi && s.kind === "shared";
               const isThreadActive = activeLiveName === s.name;
               const isWaiting = s.state === "waiting";
               const isUnread = !!s.unread;
@@ -748,7 +759,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                   key={s.name}
                   data-channel-session={s.name}
                   onMouseEnter={(e) => {
-                    if (e.buttons || menu) return;
+                    if (remote || e.buttons || menu) return;
                     const row = e.currentTarget;
                     hidePreview();
                     hoverTimer.current = setTimeout(() => {
@@ -780,9 +791,9 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                     aria-selected={isThreadActive}
                     className="ch-thread-main"
                     aria-description={waitText || undefined}
-                    onDoubleClick={() => setRenameSession(s)}
+                    onDoubleClick={() => (!multi || (!remote && props.link.api)) && setRenameSession(s)}
                     onAuxClick={(e) => {
-                      if (e.button !== 1) return;
+                      if (remote || e.button !== 1) return;
                       e.preventDefault();
                       popOutSession(props.link, props.dir, ch.id, s, props.onNotice);
                     }}
@@ -791,9 +802,11 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                       e.preventDefault();
                       e.stopPropagation();
                       returnFocus.current = e.currentTarget;
+                      if (remote || (multi && !props.link.api)) return;
                       setMenu({ kind: "session", item, x: e.clientX, y: e.clientY });
                     }}
                     onKeyDown={(e) => {
+                      if (remote || (multi && !props.link.api)) return;
                       if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
                       e.preventDefault();
                       e.stopPropagation();
@@ -804,14 +817,17 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                   >
                     <LiveThreadMark session={s} showLogo />
                     <span className="ch-thread-title">{item.title}</span>
+                    {multi?.threads.get(s.name)?.messages.some(m => m.seq > multi.threads.get(s.name)!.seen &&
+                      m.mentions.includes(multi.me)) && <span className="mp-tag" aria-label="Unread session mention">@</span>}
                     <DraftMark id={sessionKey(props.link.key, s)} />
                   </button>
                   <button
                     type="button"
+                    hidden={remote ? !room : !!multi && !props.link.api}
                     className="ch-thread-x"
-                    title="Archive"
+                    title={remote ? "Archive on this device" : "Archive"}
                     aria-label={`Archive ${item.title}`}
-                    disabled={!props.link.api}
+                    disabled={!remote && !props.link.api}
                     onClick={() => props.onArchiveSession(s)}
                   >
                     <Icon name="close" />
@@ -828,7 +844,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
   return (
     <>
       <div className="ch-head">
-        <span className="ch-head-title" title={tildify(props.dir, props.link.home)}>
+        <span className="ch-head-title" title={multi?.workspace ?? tildify(props.dir, props.link.home)}>
           {workspaceName}
         </span>
         {props.multiServer && (
@@ -841,11 +857,12 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
       {renameSession && <RenameSession link={props.link} session={renameSession} close={() => setRenameSession(null)} />}
       {preview && previewSession && <SessionPreview key={preview.name} link={props.link} session={previewSession} rect={preview.rect} />}
       <div ref={listRef} className="ch-list" onScroll={hidePreview}>
-        <div className="ch-section-head">
+        <div className="ch-section-head" hidden={!!multi && !multi.rooms.length && !canCreate}>
           <span className="ch-section-label">Channels</span>
           <button
             type="button"
             className="icon-button small ch-section-add"
+            hidden={!!multi && !canCreate}
             aria-label="New channel"
             disabled={!canCreate}
             title={newChannelTitle}
@@ -855,7 +872,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
           </button>
         </div>
         <div className="ch-list-items" role="listbox" aria-label="Channels" onKeyDown={onListKeyDown}>
-          {renderChannelRow(general)}
+          {(!multi || multi.rooms.some(r => r.local === general.id)) && renderChannelRow(general)}
           {customChannels.map((ch) => renderChannelRow(ch))}
         </div>
         {creating ? (
@@ -901,12 +918,22 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                     createEsc.current = false;
                     return;
                   }
-                  if (!creatingBusy && !createError && !createValue.trim()) {
+                  if (!multi && !creatingBusy && !createError && !createValue.trim()) {
                     setCreating(false);
                   }
                 }}
               />
             </div>
+            {multi && <div className="mp-visibility">
+              <label><input type="radio" name="visibility" checked={visibility === "public"}
+                onChange={() => setVisibility("public")}/> Public</label>
+              <label><input type="radio" name="visibility" checked={visibility === "private"}
+                onChange={() => setVisibility("private")}/> Private</label>
+              <p>{visibility === "public" ? "Everyone in this workspace, including future members, can read all posts and channel sessions." :
+                "Only you and people you add can read the channel and its sessions."}</p>
+              <button className="ch-topbar-btn" disabled={creatingBusy}>Create channel</button>
+              <button className="ch-topbar-btn" type="button" disabled={creatingBusy} onClick={() => setCreating(false)}>Cancel</button>
+            </div>}
             {createError && (
               <div className="ch-inline-error" role="alert">
                 {createError}
@@ -916,6 +943,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
         ) : (
           <button
             type="button"
+            hidden={!!multi && !canCreate}
             className="ch-add-row"
             disabled={!canCreate}
             title={newChannelTitle}
@@ -951,11 +979,18 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                   el.style.top = `${Math.max(4, Math.min(menu.y, innerHeight - el.offsetHeight - 4))}px`;
                 }}
               >
-                <button type="button" role="menuitem" autoFocus disabled={!props.link.api} onClick={() => {
-                  closeMenu(false);
-                  void markChannelRead(menu.channel.id).catch(report);
-                }}>Mark all as read</button>
-                {menu.channel.id !== GENERAL_CHANNEL_ID && (
+                {multi ? (
+                  <button type="button" role="menuitem" autoFocus onClick={() => {
+                    closeMenu(false);
+                    multi.channelSettings(menu.channel.id);
+                  }}>Channel settings</button>
+                ) : (
+                  <button type="button" role="menuitem" autoFocus disabled={!props.link.api} onClick={() => {
+                    closeMenu(false);
+                    void markChannelRead(menu.channel.id).catch(report);
+                  }}>Mark all as read</button>
+                )}
+                {!multi && menu.channel.id !== GENERAL_CHANNEL_ID && (
                   <>
                     <button
                       type="button"
@@ -1025,7 +1060,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                     </button>
                     <SessionMenuItems link={props.link} session={session} close={() => closeMenu(false)}
                       rename={setRenameSession} notice={props.onNotice} />
-                    {orderedChannels.length > 1 && moveTargets.length > 0 && (
+                    {!multi && orderedChannels.length > 1 && moveTargets.length > 0 && (
                       <>
                         <div className="menu-sep" role="separator" />
                         {moveTargets.map((dest) => (

@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { AddServerDialog } from "./components/AddServerDialog";
 import { BrowserWorkspace, type PageOpener } from "./components/BrowserWorkspace";
@@ -27,7 +28,7 @@ import {
 } from "./lib/channels";
 import { commandForKey, inChord, REPO, runner, type Action } from "./lib/commands";
 import { menuSpec, onMenu, setMenu } from "./lib/menu";
-import { errorText, inTauri, loadServers, onServersChanged, saveServers, serverKey, ServerLink, serverName, type Server } from "./lib/connection";
+import { errorText, inTauri, loadServers, onServersChanged, saveServers, serverKey, ServerLink, serverName, type Execution, type Server } from "./lib/connection";
 import { baseName, parentDir } from "./lib/files";
 import { buildHomeWorkspaces, fetchServerActivity, workspaceDisplayName, type HomeWorkspaceSummary, type ServerActivity } from "./lib/home";
 import { dropPoint, type Item } from "./lib/transfers";
@@ -179,7 +180,7 @@ export function resolveSelectSessionAction(
 // One window: project tabs along the top (Home, the server's home folder, first), each laid out
 // by its own Workbench. Every tab stays mounted while open, so its files and terminals survive
 // switching. Several windows each run their own App; Rust shares the SSH tunnels between them.
-export function App() {
+export function App({ execution }: { execution?: Execution }) {
   const [servers, setServers] = useState<Server[] | null>(null);
   // The list as it is now, for a change that lands late (an Add server try that took a while, a
   // name field's blur): its closure's servers may be from before another window changed them.
@@ -292,7 +293,7 @@ export function App() {
   useEffect(() => void startSettings(), []);
 
   useEffect(() => {
-    loadServers().then(
+    loadServers(execution).then(
       async (list) => {
         const keys = list.map(serverKey);
         if (!layout && keys.length) {
@@ -313,7 +314,7 @@ export function App() {
   useEffect(() => {
     let off = () => {};
     void onServersChanged(() =>
-      loadServers().then(
+      loadServers(execution).then(
         (list) => {
           if (JSON.stringify(serversNow.current) === JSON.stringify(list)) return;
           // serversNow first: a change made here before the next render builds on this list.
@@ -334,7 +335,7 @@ export function App() {
     for (const s of servers) {
       const had = links.get(serverKey(s));
       // A rename keeps the link (and its tunnel): only the name changes.
-      const l = had ?? new ServerLink(s, onLinkChange);
+      const l = had ?? new ServerLink(s, onLinkChange, execution);
       l.server = s;
       l.name = serverName(s, servers);
       if (had) continue;
@@ -929,6 +930,10 @@ export function App() {
     void saveServers(next);
   };
 
+  const openServer = () => {
+    if (execution) void invoke("open_collaboration").catch(e => setNotice(errorText(e)));
+    else setDialog("add");
+  };
   const addServer = (s: Server) => {
     setDialog(null);
     const cur = serversNow.current;
@@ -1192,7 +1197,7 @@ export function App() {
       "text-smaller": { run: () => void changeSettings(textSize(getSettings(), -1)) },
       "text-reset": { run: () => void changeSettings(textSize(getSettings(), 0)) },
       // No server saved yet: the window is the Add server form already.
-      "add-server": { run: () => (servers?.length ? setDialog("add") : document.querySelector<HTMLInputElement>(".welcome .addserver input")?.focus()) },
+      "add-server": { run: () => (servers?.length ? openServer() : document.querySelector<HTMLInputElement>(".welcome .addserver input")?.focus()) },
       "manage-servers": { run: () => setDialog("manage"), enabled: !!servers?.length },
       reconnect: link ? { run: () => link.retryNow() } : undefined,
       "update-server": canUpdate() && link ? { run: () => void updateLink(link, setNotice), enabled: blimpdBehind(link) } : undefined,
@@ -1436,7 +1441,7 @@ export function App() {
                     activeView={activeAssistant ? "assistant" : "activity"}
                     workspaces={homeWorkspaces}
                     onSelectServer={(srv) => open(srv.key, null)}
-                    onAddServer={() => setDialog("add")}
+                    onAddServer={openServer}
                     onManageServers={() => setDialog("manage")}
                     onSelectActivity={() => setLayout((cur) => (cur ? backToChannel(cur, 0) : cur))}
                     onSelectWorkspace={selectHomeWorkspace}
@@ -1684,7 +1689,7 @@ export function App() {
       )}
       {dialog === "add" && <AddServerDialog known={servers.map(serverKey)} onAdd={addServer} onClose={() => setDialog(null)} />}
       {dialog === "manage" && (
-        <ManageServersDialog links={linkList} onRename={renameServer} onRemove={removeServer} onAdd={() => setDialog("add")} onNotice={setNotice} onClose={() => setDialog(null)} />
+        <ManageServersDialog links={linkList} onRename={renameServer} onRemove={removeServer} onAdd={openServer} onNotice={setNotice} onClose={() => setDialog(null)} />
       )}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
       {dialog === "usage" && (

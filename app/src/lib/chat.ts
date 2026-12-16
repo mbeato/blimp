@@ -199,6 +199,7 @@ export class ChatClient {
   private active = true;
   private Socket: typeof WebSocket;
   private newId: () => string;
+  private protocols?: () => string[] | undefined;
   private onUnqueued: (text: string) => void;
 
   constructor(
@@ -207,12 +208,14 @@ export class ChatClient {
     // onUnqueued: the text of the queued messages unqueue took back, for the message box.
     deps: {
       WebSocket?: typeof WebSocket;
+      protocols?: () => string[] | undefined;
       id?: () => string;
       onUnqueued?: (text: string) => void;
       active?: boolean;
       seed?: Partial<Pick<ChatState, "messages" | "effort" | "cost">>;
     } = {},
   ) {
+    this.protocols = deps.protocols;
     this.Socket = deps.WebSocket ?? WebSocket;
     this.newId = deps.id ?? (() => crypto.randomUUID());
     this.onUnqueued = deps.onUnqueued ?? (() => {});
@@ -245,7 +248,7 @@ export class ChatClient {
     // No server link yet: wait and try again, as after a drop.
     if (!url) return this.reconnectLater();
     this.set(noRetry(this.s));
-    const ws = new this.Socket(url);
+    const ws = new this.Socket(url, this.protocols?.());
     this.ws = ws;
     ws.onopen = () => {
       if (ws !== this.ws) return;

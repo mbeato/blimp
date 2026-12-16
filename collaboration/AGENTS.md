@@ -1,0 +1,41 @@
+# Private rehearsals
+
+Keep owner profiles out of the task environment. For a private host rehearsal, run signed-in browsers under a separate host identity with the disposable profile supplied by systemd. This avoids copying a bearer credential into the local workspace. Use the SSH forward for unsigned access checks and retrieve the screenshots separately.
+
+Resolve executable paths before launching a child with an empty environment. Handle spawn errors inside the supervisor's cleanup scope so a missing executable cannot orphan the disposable zmx tasks.
+
+For separate Linux task and selector identities, the daemon must own its real zmx directory and be able to create its own logs there. Check both sessions through the disposable daemon before pairing. Keep the daemon alive independently when the selector exits so the post-stop check can verify the original socket.
+
+For the rootless Dev check, start zmx and its daemon in the same long-lived PID namespace. A one-shot Bubblewrap invocation tears down the detached task when it exits. Mount the root package manifest alongside the daemon source. Verify both rows through the daemon before pairing.
+
+# Multiplayer product boundary
+
+Build the multiplayer experience in the existing Blimp app. Start with its workspace rail, channel sidebar, session thread and composer. The standalone pilot is a test harness for accounts, permissions and transport. A second chat interface or separate Watch panel does not demonstrate the intended experience.
+
+Verify the flow in the actual app with two identities. Preserve existing model, file and session references. A person mention must resolve to a workspace member and must never silently grant access to a private session or send a human message to a model. Keep personal mode unchanged.
+
+Test a typed model mention from a public channel against a real project session in the app. Verify one entry in the channel feed and sidebar after reload, plus a follow-up reply from a second profile. The machine running the model stays private even when the conversation belongs to a channel.
+
+For React profile tests that fulfill app assets through Playwright routing, grant local-network-access only in the disposable test contexts. Chromium can otherwise reject even a loopback collaboration WebSocket. Drain outstanding routes before closing each profile. Check the rendered guest header and sidebar for internal identifiers, as well as checking the network for private data.
+
+On the pilot host, keep disposable provider executables on an executable filesystem under the private rehearsal release. The runtime mount can hold Unix sockets but can refuse to execute a stand-in there. Verify a complete request and reply across each systemd socket before switching the live service. Check the target Mac's actual process and both established connections after launch. A successful return from `open` alone does not prove the app started.
+
+Browser enrollment returns HTTP 201 and consumes the one-time code. Put disposable device revocation in the cleanup path as soon as the response arrives, even when a later assertion fails. Keep rollback copies root-only. Pass the verified account and workspace identifiers to the service user separately so it never needs backup access.
+
+The personal home sidebar and workspace sidebar reuse the same button classes. Scope multiplayer changes to the workspace component and run both sidebar modes plus the production type check before bundling Dev. Vite alone can emit a working multiplayer bundle even when personal mode would crash.
+
+For single-Mac deployments, build on the target Mac with a temporary toolchain if needed. Keep source and assets on the requested targets. Do not assume another Mac is authorized as a build host.
+
+For the target Mac build, return to the absolute staging directory after Cargo finishes before copying the Dev bundle. Check the staged app identifier and signature, then compare its web assets with the files served through the target Mac’s forward before replacing the running app.
+
+Keep the rehearsal setup script separate from any scripts it generates. Run the setup from a different filename or standard input so writing the migration check cannot overwrite the running script. Validate generated scripts with `bash -n` before running them.
+
+For project delivery, close the desktop renderer before releasing the simulated provider. Drop an acknowledgement after the service commits, restart the disposable daemon while zmx stays up, and check both the teammate’s history and the provider invocation count.
+
+When testing two developers, let each owner reach their private session before checking the shared rows. A channel card can arrive before zmx reports the new process. Scope controls and status checks to the visible thread because the app keeps other threads mounted.
+
+On the pilot host, check that the disposable Linux user can traverse the fixture bin directory under the rehearsal umask. Put the simulated transcript index in that daemon’s configured Codex home. Verify both project histories before adding shared questions to either thread.
+
+For private desktop comparisons, wait for the connected channel controls and the usage total before capturing either window. A mounted composer alone can still show the connecting state. In live shell rehearsals, save the session name returned by POST /sessions before making assertions. A custom name is a suffix. Confirm the disposable folder and session identity before cleanup.
+
+For integration checks, use a disposable home with no configured integrations. Preserve the browser cache path before changing home. Match the message composer by its textbox role and check its rendered text so the test covers inline session pills.

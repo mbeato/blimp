@@ -3,7 +3,7 @@
 // blimpd on a server catching up with the app (update_server in src-tauri/src/tunnel.rs).
 
 import { invoke } from "@tauri-apps/api/core";
-import { errorText, inTauri, type Server, type ServerLink } from "./connection";
+import { errorText, inTauri, managed, type Server, type ServerLink } from "./connection";
 import { appVersion, compareVersions } from "./version";
 
 export type AppUpdate = { version: string; install: (progress: (done: number, total: number) => void) => Promise<void> };
@@ -41,7 +41,7 @@ export const installServer = (s: Server): Promise<boolean> =>
     (e) => (errorText(e) === "Cancelled." ? false : Promise.reject(e)),
   );
 
-export const canUpdate = inTauri;
+export const canUpdate = () => !managed && inTauri();
 
 // A connected server whose blimpd is older than this app.
 export const blimpdBehind = (l: ServerLink) => l.status === "connected" && !!l.version && compareVersions(l.version, appVersion) < 0;

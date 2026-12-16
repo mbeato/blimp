@@ -1,7 +1,12 @@
 import { createRoot } from "react-dom/client";
-import { App } from "./App";
+
 import "./styles/theme.css";
 import "./styles/app.css";
 import "./styles/channels.css";
 
-createRoot(document.getElementById("root")!).render(<App />);
+const root = createRoot(document.getElementById("root")!);
+if (import.meta.env.MODE === "multiplayer") {
+  void import("./MultiplayerApp").then(({ MultiplayerApp }) => root.render(<MultiplayerApp />));
+} else {
+  void import("./App").then(({ App }) => root.render(<App />));
+}

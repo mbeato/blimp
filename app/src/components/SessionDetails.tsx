@@ -82,7 +82,7 @@ export function SessionPreview({ link, session, rect }: { link: ServerLink; sess
   const chat = isChatable(session);
   useEffect(() => {
     if (!api || !chat) return;
-    const ws = new WebSocket(api.wsUrl(`/sessions/${encodeURIComponent(session.name)}/chat`));
+    const ws = new WebSocket(api.wsUrl(`/sessions/${encodeURIComponent(session.name)}/chat`), api.protocols);
     const timeout = setTimeout(() => ws.close(), 5000);
     ws.onmessage = (e) => {
       const frame = readFrame(e.data);

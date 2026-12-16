@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api, Kind, Secret } from "../lib/api";
-import { errorText, type ServerLink } from "../lib/connection";
+import { errorText, managed, type ServerLink } from "../lib/connection";
 import { changeSettings, DEFAULTS, useSettings, type Settings } from "../lib/settings";
 import { relTime } from "../lib/time";
 import { appVersion } from "../lib/version";
@@ -149,7 +149,7 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models"; link
           </section>
           <section aria-label="Updates">
             <h3>Updates</h3>
-            {check("autoUpdate", "Check for updates automatically", "To check now, choose blimp → Check for Updates…")}
+            {managed ? <p className="settings-note">Blimp Dev is updated separately.</p> : check("autoUpdate", "Check for updates automatically", "To check now, choose blimp → Check for Updates…")}
           </section>
         </div>
       </div>

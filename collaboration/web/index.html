@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blimp · Shared channels</title>
+  <link rel="icon" href="/blimp.svg">
+  <link rel="stylesheet" href="/chat.css">
+  <script type="module" src="/chat.js"></script>
+</head>
+<body>
+  <section id="login">
+    <img src="/blimp.svg" alt="" width="86">
+    <h1>Blimp</h1>
+    <p id="intro">Join a workspace to chat with friends.</p>
+    <form id="join">
+      <label id="serverLabel" hidden>Private service address<input id="server" placeholder="https://…" autocomplete="off"></label>
+      <label id="nameLabel">Display name<input id="name" maxlength="80" required autocomplete="off"></label>
+      <label><span id="codeLabel">Single-use invite</span><input id="code" type="password" required autocomplete="off"></label>
+      <button class="primary">Join workspace</button>
+    </form>
+    <button id="enroll" hidden>Use a device code</button>
+    <button id="open">Open a profile file</button>
+    <input type="file" id="profile" accept=".json" hidden>
+    <button id="forget" hidden>Sign out</button>
+  </section>
+  <main hidden>
+    <aside>
+      <header><img src="/blimp.svg" alt="Blimp" width="43"><select id="spaces" aria-label="Workspace"></select></header>
+      <div class="lists">
+        <div class="heading">Channels<button id="create" aria-label="Create channel">+</button></div>
+        <nav id="channels"></nav>
+        <div class="heading">People <span id="count"></span></div>
+        <div id="people"></div>
+      </div>
+      <footer><strong id="self"></strong><button id="devices" hidden>Devices</button><button id="exit">Sign out</button></footer>
+    </aside>
+    <section class="chat">
+      <header><button id="menu" aria-label="Toggle sidebar">☰</button><h2 id="title"></h2><span id="status"></span><button id="share" disabled>Share session</button><button id="invite">Invite</button></header>
+      <div id="cards"></div>
+      <div id="feed" role="log" aria-label="Conversation"></div>
+      <form id="composer">
+        <div id="targets"></div>
+        <textarea id="draft" rows="2" maxlength="4000" aria-label="Message" required></textarea>
+        <div class="tools">
+          <button type="button" id="mention" aria-label="Mention someone">@</button>
+          <span>Shift + Enter for a new line</span>
+          <button class="primary" id="send" aria-label="Send message">↑</button>
+        </div>
+      </form>
+    </section>
+    <section id="watch" aria-label="Live session" hidden>
+      <header><h2>Live session</h2><button id="dismiss" aria-label="Close session">×</button></header>
+      <div id="detail"></div>
+      <ol id="results" aria-label="Session activity"></ol>
+    </section>
+  </main>
+  <dialog><button id="close" aria-label="Close">×</button><h2 id="heading"></h2><div id="content"></div></dialog>
+  <div id="notice" role="alert" hidden></div>
+</body>
+</html>

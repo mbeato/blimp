@@ -160,7 +160,7 @@ export function PageView(props: {
         const wait = Math.min(10_000, 1000 * 2 ** failures.current++);
         timer = setTimeout(() => setRetry((n) => n + 1), wait);
       },
-    });
+    }, api.protocols);
     const ic = new InputCoalescer((m) => v.send(m));
     view.current = v;
     coalescer.current = ic;
@@ -212,6 +212,7 @@ export function PageView(props: {
   const openOutside = () => {
     const to = serverTabTarget(url);
     if (!("port" in to)) return openWebLink(url);
+    if (link.conn?.privateSocket) return props.onNotice("Local ports open inside Blimp Dev. The private connection cannot forward them to another browser.");
     const u = new URL(url);
     openPort(link, { port: to.port, host: "127.0.0.1" }).then(
       (base) => {

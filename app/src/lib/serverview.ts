@@ -183,8 +183,8 @@ export class ServerView {
   private decoding = false;
   private pending: { data: ArrayBuffer; size: { width: number; height: number } | null } | null = null;
 
-  constructor(url: string, private h: ViewHandlers) {
-    this.ws = new WebSocket(url);
+  constructor(url: string, private h: ViewHandlers, protocols?: string[]) {
+    this.ws = new WebSocket(url, protocols);
     this.ws.binaryType = "arraybuffer";
     this.ws.onmessage = (e) => {
       if (typeof e.data !== "string") {

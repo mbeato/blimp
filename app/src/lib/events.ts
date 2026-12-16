@@ -24,7 +24,7 @@ export class EventsSocket {
   private closed = false;
 
   constructor(api: Api, private h: EventHandlers) {
-    this.ws = new WebSocket(api.eventsUrl());
+    this.ws = new WebSocket(api.eventsUrl(), api.protocols);
     // The watch set belongs to the socket on the server, so send it again on every new socket.
     this.ws.onopen = () => this.sendWatch();
     this.ws.onmessage = (e) => {

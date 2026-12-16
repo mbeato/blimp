@@ -44,7 +44,7 @@ export const COMMANDS: Command[] = [
   { id: "text-smaller", title: "Smaller Text", menu: "View", key: { key: "-", code: "Minus", chars: ["-"] } },
   { id: "text-reset", title: "Default Text Size", menu: "View", key: { key: "0", code: "Digit0", chars: ["0"], codeToo: true } },
 
-  { id: "add-server", title: "Add Server…", menu: "Server" },
+  { id: "add-server", title: import.meta.env?.MODE === "multiplayer" ? "Open Shared Workspace…" : "Add Server…", menu: "Server" },
   { id: "manage-servers", title: "Manage Servers…", menu: "Server" },
   { id: "reconnect", title: "Reconnect", menu: "Server" },
   { id: "update-server", title: "Update Server…", menu: "Server" },

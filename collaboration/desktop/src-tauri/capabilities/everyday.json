@@ -1,0 +1,60 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "everyday",
+  "description": "Private Dev windows use the provisioned connection. No personal SSH, installer or updater.",
+  "webviews": [
+    "main",
+    "w-*"
+  ],
+  "permissions": [
+    "allow-open-collaboration",
+    "allow-open-window",
+    "allow-focus-project",
+    "allow-drop-session",
+    "allow-drag-hover",
+    "allow-set-ownership",
+    "allow-focus-session",
+    "allow-take-session",
+    "allow-take-session-link",
+    "allow-save-window-layout",
+    "allow-restore-windows",
+    "allow-download",
+    "allow-upload",
+    "allow-pick-upload",
+    "allow-cancel-transfer",
+    "opener:allow-reveal-item-in-dir",
+    "allow-set-window-projects",
+    "allow-set-viewing",
+    "allow-claim-notice",
+    "allow-set-menu",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:event:allow-emit",
+    "core:window:allow-set-theme",
+    "core:window:allow-set-badge-count",
+    "core:window:allow-set-title",
+    "core:window:allow-set-focus",
+    "core:window:allow-unminimize",
+    "core:webview:allow-webview-size",
+    "notification:allow-is-permission-granted",
+    "notification:allow-request-permission",
+    "notification:allow-notify",
+    "notification:allow-register-listener",
+    "notification:allow-remove-listener",
+    "store:allow-load",
+    "store:allow-get",
+    "store:allow-set",
+    "store:allow-save",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        {
+          "url": "http://*"
+        },
+        {
+          "url": "https://*"
+        }
+      ]
+    }
+  ]
+}

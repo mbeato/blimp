@@ -1,0 +1,14 @@
+{
+  "identifier": "dev",
+  "description": "Only bundled Blimp Dev windows can use the Dev Keychain.",
+  "webviews": [
+    "main",
+    "w-*",
+    "pilot"
+  ],
+  "permissions": [
+    "allow-read-device",
+    "allow-save-device",
+    "allow-read-execution"
+  ]
+}
