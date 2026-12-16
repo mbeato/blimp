@@ -75,7 +75,7 @@ export function inlineMessages(thread: Thread, people: Person[]): ChatMessage[] 
       return { id, at: m.at, role: "assistant", text: label + "\n\n" + m.text };
     }
     const kind = m.role === "comment" ? " · Comment" : model + " · Prompt #" + m.seq;
-    const failure = m.failed ? " · No answer. Check your Codex login." : "";
+    const failure = m.failed ? " · No answer. Check the audience and your Codex login." : "";
     return { id, at: m.at, role: "user", text: who + kind + failure + "\n" + m.text };
   });
 }

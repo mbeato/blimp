@@ -56,14 +56,12 @@ export function startTurn(store: Store, db: Database, who: Identity, workspace: 
   refresh();
   const current = () => store.active(who) && audience().some(p => p.person === user && p.version === version);
   void run(input).then(answer => {
-    if (!current()) return;
-    if (!answer.trim()) throw new Error();
+    if (!current() || !answer.trim()) throw new Error();
     db.transaction(() => {
       db.run("update turns set answer=? where thread=? and prompt=?", [append("assistant", answer), thread, seq]);
     }).immediate();
     refresh();
   }).catch(() => {
-    if (!current()) return;
     db.run("update turns set failed=1 where thread=? and prompt=?", [thread, seq]);
     refresh();
   });

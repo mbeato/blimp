@@ -63,6 +63,7 @@ test("namesakes use their own Codex, only with common history and an unchanged a
     await send(owner, path, { version: 2, role: "comment", text: "full history" });
     calls[2].finish("late after addition");
     await send(other, turn, prompt("unprovisioned", 2), 403);
+    expect((await list(owner))[0].messages.find((m: any) => m.text === "follow").failed).toBe(1);
     await send(guest, turn, prompt("now", 2));
     expect(calls[3].input).toContain("full history");
     expect(calls[3].input).toContain("reply one");
