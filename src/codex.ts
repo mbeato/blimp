@@ -512,12 +512,18 @@ export function codexSummary(id: string, dir = codexDir()): CodexSummary | undef
   return row ? toSummary(row) : undefined;
 }
 
-// Automatic approval reviews share the parent chat’s folder and can be newer than
-// the chat. Keep them out of both the channel list and live session matching.
+// Only keep top-level interactive user sessions in channel history and live session
+// matching: hide archived threads, spawned subagents, automatic Guardian reviews, and
+// headless `codex exec` runs. Direct ID lookups (`codexSummary`, `codexTranscriptPath`)
+// still read any thread so scheduled job links and explicit references keep working.
 function visibleThreads(cols: Set<string>): string[] {
   const where: string[] = [];
   if (cols.has("archived")) where.push("COALESCE(archived, 0) = 0");
-  if (cols.has("thread_source")) where.push("thread_source IS NOT 'guardian_review'");
+  if (cols.has("thread_source")) where.push("(thread_source IS NULL OR thread_source = '' OR thread_source = 'user')");
+  if (cols.has("source")) where.push("(source IS NULL OR source = '' OR (LOWER(TRIM(source)) != 'exec' AND TRIM(source) NOT LIKE '{\"subagent\":%'))");
+  if (cols.has("parent_thread_id")) where.push("(parent_thread_id IS NULL OR parent_thread_id = '')");
+  if (cols.has("attached_thread_parent_id")) where.push("(attached_thread_parent_id IS NULL OR attached_thread_parent_id = '')");
+  if (cols.has("agent_path")) where.push("(agent_path IS NULL OR agent_path = '')");
   return where;
 }
 
@@ -576,7 +582,6 @@ export function codexConversations(cwd: string, dir = codexDir(), limit = 50): C
     if (!cols.has("id") || !cols.has("cwd")) return [];
     const updatedExpr = updatedAtSql(cols);
     const where = visibleThreads(cols);
-    if (cols.has("parent_thread_id")) where.push("(parent_thread_id IS NULL OR parent_thread_id = '')");
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const orderSql = updatedExpr ? `ORDER BY ${updatedExpr} DESC` : "";
     const rows = db.query(`SELECT ${selectColumns(cols)} FROM threads ${whereSql} ${orderSql}`).all() as ThreadQueryRow[];

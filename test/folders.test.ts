@@ -477,3 +477,36 @@ test("conversations sets unread for archived Antigravity and Codex conversations
   expect(seenRows.find((c) => c.sessionId === agyId)?.unread).toBe(false);
   expect(seenRows.find((c) => c.sessionId === codexId)?.unread).toBe(false);
 });
+
+test("conversations excludes scripted Claude (sdk-cli) helper transcripts while keeping real sessions", () => {
+  const projDir = join(root, "work", "no-scripted-claude");
+  mkdirSync(projDir, { recursive: true });
+  const cDir = join(root, "claude-no-scripted");
+  const projFolder = join(cDir, "projects", projectFolderName(projDir));
+  mkdirSync(projFolder, { recursive: true });
+
+  const writeTr = (id: string, mtimeSec: number, content: string) => {
+    const p = join(projFolder, `${id}.jsonl`);
+    writeFileSync(p, content);
+    utimesSync(p, mtimeSec, mtimeSec);
+  };
+
+  const realCli = "11110000-0000-4000-8000-000000000001";
+  const legacyNoEp = "11110000-0000-4000-8000-000000000002";
+  const scripted = "11110000-0000-4000-8000-000000000003";
+  const scriptedLateLine = "11110000-0000-4000-8000-000000000004";
+
+  writeTr(realCli, 1000, line({ type: "user", entrypoint: "cli", cwd: projDir, message: { role: "user", content: "real interactive session" } }));
+  writeTr(legacyNoEp, 2000, line({ type: "user", cwd: projDir, message: { role: "user", content: "older transcript without entrypoint" } }));
+  writeTr(scripted, 3000, line({ type: "user", entrypoint: "sdk-cli", cwd: projDir, message: { role: "user", content: "headless helper prompt" } }));
+  writeTr(
+    scriptedLateLine,
+    4000,
+    line({ type: "session-owner", sessionId: scriptedLateLine }) +
+      line({ type: "attachment", entrypoint: "sdk-cli", cwd: projDir }) +
+      line({ type: "user", message: { role: "user", content: "helper with leading metadata" } }),
+  );
+
+  const rows = conversations(projDir, cDir, {}, { since: 0, seen: {} }, {}, noAgy, {}, undefined, noCodex, noChannels);
+  expect(rows.map((r) => r.sessionId)).toEqual([legacyNoEp, realCli]);
+});

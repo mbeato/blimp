@@ -47,7 +47,7 @@ export type Conversation = {
   pinned?: true;
 };
 
-function transcripts(folder: string): { file: string; mtime: number }[] {
+function transcripts(folder: string): { file: string; mtime: number; size: number }[] {
   let names: string[];
   try {
     names = readdirSync(folder).filter((n) => n.endsWith(".jsonl"));
@@ -57,7 +57,9 @@ function transcripts(folder: string): { file: string; mtime: number }[] {
   const out = [];
   for (const n of names) {
     try {
-      out.push({ file: join(folder, n), mtime: Math.floor(statSync(join(folder, n)).mtimeMs) });
+      const file = join(folder, n);
+      const st = statSync(file);
+      out.push({ file, mtime: Math.floor(st.mtimeMs), size: st.size });
     } catch {}
   }
   return out.sort((a, b) => b.mtime - a.mtime);
@@ -105,6 +107,39 @@ function firstStart(file: string, maxLines = 50): { cwd: string; scripted: boole
 }
 
 export const firstCwd = (file: string, maxLines = 50): string | undefined => firstStart(file, maxLines)?.cwd;
+
+const SCRIPTED_CACHE_MAX = 500;
+const claudeScriptedCache = new Map<string, boolean>();
+
+// Whether a Claude transcript was started headlessly by a script or helper (`claude -p` / Agent SDK:
+// `entrypoint` starts with "sdk-"). Cached by (file, mtime, size) so channel history stays fast.
+function isScriptedClaude(file: string, mtime: number, size: number, maxLines = 50): boolean {
+  const key = `${file}\0${mtime}\0${size}`;
+  const hit = claudeScriptedCache.get(key);
+  if (hit !== undefined) return hit;
+  let lines = 0;
+  let scripted = false;
+  try {
+    scanLines(file, (line) => {
+      if (++lines > maxLines) return "stop";
+      if (!line.includes('"entrypoint"')) return;
+      try {
+        const o = JSON.parse(line);
+        if (typeof o.entrypoint === "string" && o.entrypoint) {
+          scripted = o.entrypoint.startsWith("sdk-");
+          return "stop";
+        }
+      } catch {}
+    });
+  } catch {
+    return false;
+  }
+  if (claudeScriptedCache.size >= SCRIPTED_CACHE_MAX) {
+    claudeScriptedCache.delete(claudeScriptedCache.keys().next().value!);
+  }
+  claudeScriptedCache.set(key, scripted);
+  return scripted;
+}
 
 // The system's temporary folders: a folder in one is scratch (a test's, a helper agent's), not a project.
 export function tempRoots(): string[] {
@@ -195,34 +230,35 @@ export function conversations(
   chFile = channelsFile(),
   chStore = readChannels(chFile),
 ): Conversation[] {
-  const claudeRows: Conversation[] = transcripts(join(dir, "projects", projectFolderName(realDir(cwd))))
-    .slice(0, 50)
-    .map(({ file, mtime }) => {
-      const sessionId = basename(file, ".jsonl");
-      const scan = transcriptTitles(file);
-      const model = firstModel(file);
-      const kind = claudeKindForModel(model, kinds.glm);
-      const note = shownNote(notes[sessionId]);
-      const marker = Object.hasOwn(markers, sessionId) ? shownMarker(markers[sessionId]) : undefined;
-      const preview = claudePreview(file);
-      const binding = resolveBinding(chStore, cwd, [sessionId]);
-      return {
-        sessionId,
-        title: pickTitle(scan, names[sessionId]?.name),
-        updatedAt: mtime,
-        ...(preview.createdAt !== undefined && { createdAt: preview.createdAt }),
-        replyCount: preview.replyCount,
-        ...(preview.openingPrompt && { openingPrompt: preview.openingPrompt }),
-        unread: isUnread(seen, sessionId, scan?.replied),
-        ...(note && { note }),
-        harness: harnessOf(kind, kinds.kinds),
-        ...(model && { model }),
-        pill: pillFor(kind, model, kinds.kinds, kinds.glm.model),
-        ...(marker && { marker }),
-        channelId: binding.channelId,
-        ...(binding.pinned && { pinned: true as const }),
-      };
+  const claudeRows: Conversation[] = [];
+  for (const { file, mtime, size } of transcripts(join(dir, "projects", projectFolderName(realDir(cwd))))) {
+    if (isScriptedClaude(file, mtime, size)) continue;
+    const sessionId = basename(file, ".jsonl");
+    const scan = transcriptTitles(file);
+    const model = firstModel(file);
+    const kind = claudeKindForModel(model, kinds.glm);
+    const note = shownNote(notes[sessionId]);
+    const marker = Object.hasOwn(markers, sessionId) ? shownMarker(markers[sessionId]) : undefined;
+    const preview = claudePreview(file);
+    const binding = resolveBinding(chStore, cwd, [sessionId]);
+    claudeRows.push({
+      sessionId,
+      title: pickTitle(scan, names[sessionId]?.name),
+      updatedAt: mtime,
+      ...(preview.createdAt !== undefined && { createdAt: preview.createdAt }),
+      replyCount: preview.replyCount,
+      ...(preview.openingPrompt && { openingPrompt: preview.openingPrompt }),
+      unread: isUnread(seen, sessionId, scan?.replied),
+      ...(note && { note }),
+      harness: harnessOf(kind, kinds.kinds),
+      ...(model && { model }),
+      pill: pillFor(kind, model, kinds.kinds, kinds.glm.model),
+      ...(marker && { marker }),
+      channelId: binding.channelId,
+      ...(binding.pinned && { pinned: true as const }),
     });
+    if (claudeRows.length >= 50) break;
+  }
   const agyRows: Conversation[] = antigravityConversations(cwd, agyDir).map((c) => {
     const marker = Object.hasOwn(markers, c.sessionId) ? shownMarker(markers[c.sessionId]) : undefined;
     const binding = resolveBinding(chStore, cwd, [c.sessionId]);

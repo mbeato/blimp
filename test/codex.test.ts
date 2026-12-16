@@ -299,6 +299,40 @@ describe("SQLite thread queries and transcript path", () => {
     expect(codexSummary("review", dir)?.id).toBe("review");
   });
 
+  test("spawned subagents, attached children, and headless codex exec runs stay out of channel history and session matching", () => {
+    const dir = join(root, "codex-helpers");
+    makeStateDb(dir, [
+      { id: "real-cli", cwd: root, title: "Real interactive chat", created_at_ms: 10000, updated_at_ms: 10000 },
+      { id: "real-vscode", cwd: root, title: "VSCode chat", created_at_ms: 10500, updated_at_ms: 10500 },
+      { id: "subagent-spawn", cwd: root, title: "", created_at_ms: 11000, updated_at_ms: 11000 },
+      { id: "subagent-source-only", cwd: root, title: "", created_at_ms: 11500, updated_at_ms: 11500 },
+      { id: "exec-run", cwd: root, title: "Reply with only: ok", created_at_ms: 12000, updated_at_ms: 12000 },
+      { id: "attached-child", cwd: root, title: "Child thread", created_at_ms: 12500, updated_at_ms: 12500 },
+      { id: "agent-path-only", cwd: root, title: "", created_at_ms: 13000, updated_at_ms: 13000 },
+    ]);
+    const db = new Database(join(dir, "state_5.sqlite"));
+    db.exec("ALTER TABLE threads ADD COLUMN source TEXT");
+    db.exec("ALTER TABLE threads ADD COLUMN thread_source TEXT");
+    db.exec("ALTER TABLE threads ADD COLUMN attached_thread_parent_id TEXT");
+    db.exec("ALTER TABLE threads ADD COLUMN agent_path TEXT");
+    db.exec("UPDATE threads SET source = 'cli', thread_source = 'user' WHERE id = 'real-cli'");
+    db.exec("UPDATE threads SET source = 'vscode', thread_source = NULL WHERE id = 'real-vscode'");
+    db.exec(
+      `UPDATE threads SET source = '{"subagent":{"thread_spawn":{"parent_thread_id":"real-cli","depth":1}}}', thread_source = 'subagent', agent_path = '/root/reviewer' WHERE id = 'subagent-spawn'`,
+    );
+    db.exec(`UPDATE threads SET source = '{"subagent":{"other":"helper"}}', thread_source = NULL WHERE id = 'subagent-source-only'`);
+    db.exec("UPDATE threads SET source = 'exec', thread_source = 'user' WHERE id = 'exec-run'");
+    db.exec("UPDATE threads SET source = 'cli', thread_source = 'user', attached_thread_parent_id = 'real-cli' WHERE id = 'attached-child'");
+    db.exec("UPDATE threads SET source = 'cli', thread_source = 'user', agent_path = '/root/worker' WHERE id = 'agent-path-only'");
+    db.close();
+
+    expect(codexConversations(root, dir, 10).map((c) => c.id)).toEqual(["real-vscode", "real-cli"]);
+    expect(codexFindSessionForCwd(root, 10000, dir)?.id).toBe("real-vscode");
+    // Direct lookup by ID still works (e.g. scheduled job "View thread" links).
+    expect(codexSummary("exec-run", dir)?.id).toBe("exec-run");
+    expect(codexSummary("subagent-spawn", dir)?.id).toBe("subagent-spawn");
+  });
+
   test("codexFindSessionForCwd matches non-archived threads by resolved cwd and creation window", () => {
     const dir = join(root, "sqlite-find");
     const realProj = join(root, "proj-real");
