@@ -19,6 +19,7 @@ import {
   resolveSinceYouLeft,
   slashAt,
 } from "../lib/chatrules";
+import { channelsForWorkspace, sessionChannelId } from "../lib/channels";
 import { sessionTitle } from "../lib/sessions";
 import { money } from "../lib/usage";
 import { ChatActivity, ChatJobs } from "./ChatActivity";
@@ -33,6 +34,7 @@ import { Icon } from "./ChatIcons";
 import { EffortPicker } from "./EffortPicker";
 import { ModelPicker } from "./ModelPicker";
 import { PromptCard } from "./PromptCard";
+import { StartWithMenu, useStartWithSession } from "./StartWithMenu";
 
 // How near the end (px) still counts as reading the latest: the list then follows new messages.
 const NEAR_END = 24;
@@ -284,6 +286,26 @@ export function ChatView(props: {
     setAway(!stick.current);
   };
 
+  const workspaceDir = session.workspaceDir ?? session.dir;
+  const startChannelId = useMemo(
+    () => (workspaceDir && !session.assistant ? sessionChannelId(session, props.link.channels, workspaceDir) : undefined),
+    [session, props.link.channels, workspaceDir],
+  );
+  const channelName = useMemo(
+    () =>
+      startChannelId && workspaceDir
+        ? channelsForWorkspace(props.link.channels, workspaceDir).find((c) => c.id === startChannelId)?.name
+        : undefined,
+    [props.link.channels, workspaceDir, startChannelId],
+  );
+  const startWith = useStartWithSession({
+    link: props.link,
+    dir: workspaceDir,
+    channelId: startChannelId,
+    channelName,
+    active: props.visible,
+  });
+
   // The session chips: the list's names, marks and titles, re-made only when one of them changes.
   const openSession = useRef(props.onOpenSession);
   openSession.current = props.onOpenSession;
@@ -298,8 +320,9 @@ export function ChatView(props: {
       mark: (n) => marks.get(n) ?? "idle",
       title: (n) => titles.get(n) ?? n,
       open: (n) => openSession.current(n),
+      ...(!session.assistant && workspaceDir && { startWith: startWith.openFor }),
     };
-  }, [linkKey, props.link.api, session.git?.cwd, session.dir]);
+  }, [linkKey, props.link.api, session.git?.cwd, session.dir, session.assistant, workspaceDir, startWith.openFor]);
 
   const onOpenVisual = useRef(props.onOpenVisual);
   onOpenVisual.current = props.onOpenVisual;
@@ -988,6 +1011,7 @@ export function ChatView(props: {
           </div>
         </div>
       )}
+      <StartWithMenu controller={startWith} onOpenSession={(name) => openSession.current(name)} />
       <form
         className="chat-box"
         onSubmit={(e) => {

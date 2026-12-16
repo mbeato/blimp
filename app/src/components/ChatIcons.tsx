@@ -41,9 +41,11 @@ export function Icon(props: { name: IconName; className?: string }) {
   );
 }
 
-// The same icons as markup, for what's built outside React (a code block's Copy button in Claude's text).
+// The same icons as markup, for what's built outside React (a code block's Copy / Start with buttons in Claude's text).
 export const COPY_SVG =
   '<svg class="chat-i" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.5"/><path d="M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5"/></svg>';
+export const CHEVRON_DOWN_SVG =
+  '<svg class="chat-i chat-start-chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>';
 
 // A tool's icon on the rail, by its name.
 export function toolIcon(name: string, error?: boolean): IconName {
