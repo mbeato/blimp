@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { fixtureDir, frontTab, killSession, openSessionTab, startSession } from "./helpers";
+import { fixtureDir, frontTab, killSession, openApp, openSessionTab, startSession } from "./helpers";
 
 const name = `blimpe2e-m4-${process.pid}`;
 const del = `blimpe2e-m4del-${process.pid}`;
@@ -22,6 +22,22 @@ test.afterAll(() => {
 
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: dir, encoding: "utf8" });
+
+test("a long Markdown preview scrolls to the end while the file controls stay visible", async ({ page }) => {
+  const dir = fixtureDir("m4scroll");
+  writeFileSync(join(dir, "long.md"), "Paragraph.\n\n".repeat(100) + "Last line");
+  await openApp(page, { dir });
+  const wb = frontTab(page);
+  await wb.locator(".tree").getByText("long.md").click();
+  const view = wb.locator(".md-view");
+  const end = view.getByText("Last line");
+  await expect(end).toBeAttached();
+  await expect(end).not.toBeInViewport();
+  await view.hover({ position: { x: 50, y: 50 } });
+  await page.mouse.wheel(0, 5000);
+  await expect(end).toBeInViewport();
+  await expect(wb.locator(".ftabs-toggle")).toBeInViewport();
+});
 
 test("edits autosave to git diff; Claude's edit reloads the file; a clash shows the reload bar", async ({ page }) => {
   const dir = fixtureDir("m4");

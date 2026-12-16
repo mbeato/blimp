@@ -829,6 +829,11 @@
   background: var(--bg);
 }
 
+/* Keep long previews from stretching the wrapped flex row past the panel. */
+.wb-right-panel > .wb-right {
+  height: 100%;
+}
+
 .wb-right-panel > .wb-tree {
   max-width: 100%;
 }
