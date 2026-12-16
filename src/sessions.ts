@@ -1004,11 +1004,12 @@ export function listSessions(
     const listed = sessionDir(isCodex ? undefined : info.cwd, z.dir || agy?.dirs[0] || cx?.cwd || "");
     const cwd = !isCodex && info.cwd ? realDir(info.cwd) : undefined;
 
+    const blimpName = sessionId ? names[sessionId]?.name : undefined;
     const rawTitle = isAgy
-      ? agy?.title || z.name
+      ? blimpName || agy?.title || z.name
       : isCodex
-        ? cx?.title || z.name
-        : pickTitle(scan, sessionId ? names[sessionId]?.name : undefined);
+        ? blimpName || cx?.title || z.name
+        : pickTitle(scan, blimpName);
     const sw = switchView(z.name);
     const savedTitle = threads[z.name]?.title ?? (sw?.state === "swapping" ? swappingSnapshot(z.name)?.title : undefined);
     const savedEffort = threads[z.name]?.effort?.level ?? (sw?.state === "swapping" ? swappingSnapshot(z.name)?.effort : undefined);

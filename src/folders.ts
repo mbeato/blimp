@@ -264,7 +264,7 @@ export function conversations(
     const binding = resolveBinding(chStore, cwd, [c.sessionId]);
     return {
       sessionId: c.sessionId,
-      title: c.title,
+      title: names[c.sessionId]?.name || c.title,
       updatedAt: c.updatedAt,
       unread: isUnread(seen, c.sessionId, agyLastReplied(c.sessionId, agyDir)),
       harness: "antigravity",
@@ -281,7 +281,7 @@ export function conversations(
     const openingPrompt = c.title ? cut(c.title.replace(/\s+/g, " ").trim(), 160) : undefined;
     return {
       sessionId: c.id,
-      title: c.title || "(new session)",
+      title: names[c.id]?.name || c.title || "(new session)",
       updatedAt: c.updatedAt ?? c.createdAt ?? 0,
       ...(c.createdAt !== undefined && { createdAt: c.createdAt }),
       ...(openingPrompt && { openingPrompt }),

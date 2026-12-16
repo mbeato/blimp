@@ -50,7 +50,7 @@ test("the chat names the selected session and keeps its controls inside a narrow
   await expect(hints).toBeVisible();
   const row = channelSessionRow(page, frame);
   const label = row.locator(".ch-thread-title");
-  await expect(label).toHaveText("Keep drafts");
+  await expect(label).toHaveText(title);
   await label.hover();
   await expect(page.getByRole("tooltip").locator("strong")).toHaveText(title);
   const customTitle = "Check draft persistence across two separate projects";

@@ -15,7 +15,7 @@ import {
 import { errorText, type ServerLink } from "../lib/connection";
 import { home, workspaceDisplayName, type HomeWorkspaceSummary } from "../lib/home";
 import { byOrder, moved, startReorder } from "../lib/reorder";
-import { isChatable, tildify } from "../lib/sessions";
+import { tildify } from "../lib/sessions";
 import type { ThreadRef } from "../lib/tabs";
 import { AssistantGroup } from "./AssistantGroup";
 import { Icon } from "./ChatIcons";
@@ -25,18 +25,6 @@ import { popOutSession, RenameSession, SessionMenuItems, SessionPreview } from "
 import { Dialog } from "./Dialog";
 import { ServerDot, ServerSwitcher } from "./ServerSwitcher";
 import { LiveThreadMark } from "./ThreadPopovers";
-
-// Provider titles can be the entire opening request. Only compact the sidebar label.
-function sidebarTitle({ session, title }: ChannelLiveSession): string {
-  if (session.localTitle || session.customTitle || session.run || !isChatable(session)) return title;
-  const words = title.trim().split(/\s+/);
-  if (words.length <= 3) return title;
-  const topic = words.filter((word) => !/^(?:please|can|could|would|you|a|an|the)$/i.test(word));
-  if (topic.length < 2) return words.slice(0, 3).join(" ");
-  if (topic.length > 3 && /^(?:add|update|improve|implement)$/i.test(topic[0])) topic.shift();
-  const end = topic.length > 2 && /^(?:in|on|for|to|of|when|with|and|while|from)$/i.test(topic[2]) ? 2 : 3;
-  return topic.slice(0, end).join(" ");
-}
 
 export const COLLAPSED_CHANNELS_KEY = "blimp.collapsedChannels";
 
@@ -815,7 +803,7 @@ function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace
                     }}
                   >
                     <LiveThreadMark session={s} showLogo />
-                    <span className="ch-thread-title">{sidebarTitle(item)}</span>
+                    <span className="ch-thread-title">{item.title}</span>
                     <DraftMark id={sessionKey(props.link.key, s)} />
                   </button>
                   <button

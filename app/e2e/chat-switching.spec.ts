@@ -1144,7 +1144,7 @@ test("Codex chat opens in Chat view with per-model Ultra effort and Open termina
   const db = new DatabaseSync(join(e2e().fixtures, ".codex", "state_5.sqlite"));
   db.prepare("UPDATE threads SET title = ? WHERE id = ?").run("@/home/u/.blimp/uploads/screenshot.png\nCheck the rollout parser", sid);
   db.close();
-  await expect(title).toHaveText("Check rollout parser");
+  await expect(title).toHaveText("Check the rollout parser");
 
   const chat = frontChat(page);
   await expect(frontTab(page).locator(".view-switch").getByRole("button", { name: "Chat" })).toBeEnabled();
