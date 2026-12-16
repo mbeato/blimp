@@ -955,14 +955,15 @@ export function ChannelComposer(props: {
       setSubmitting(true);
       try {
         await multi.post(props.channelId, rawText.trim(), targets);
-        if (current()) {
-          clearDraftAfterSubmit(contextKey);
-        } else if (contextKeyRef.current !== contextKey && draftText(contextKey) === rawText) {
+        if (mountedRef.current && contextKeyRef.current === contextKey) {
+          if (textRef.current === rawText && attachmentsRef.current.length === 0) clearDraftAfterSubmit(contextKey);
+        } else if (draftText(contextKey) === rawText) {
           draftsRef.current.delete(contextKey);
           clearDraft(contextKey);
         }
       } catch (e) {
         if (current()) setError({ message: errorText(e), showModels: false });
+        else multi.notice(`Could not confirm delivery in #${props.channelName}. Check the channel before resending.`);
       } finally {
         if (current()) {
           submittingRef.current = false;
