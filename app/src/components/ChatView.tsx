@@ -167,10 +167,11 @@ export function ChatView(props: {
     return p ? personTag(p, people) : "Former member";
   }).join(", ");
   const [selected, setSelected] = useState<string>();
-  const audienceKey = thread && thread.id + ":" + thread.version;
   const remote = !!multi && session.kind === "shared";
   const project = !!thread?.project && !remote;
-  const askCodex = !!thread && (project ? selected !== audienceKey : selected === audienceKey);
+  // Keep comments as comments when the audience changes. Asking a remote model requires a fresh opt-in.
+  const modeKey = thread && (project ? thread.id : thread.id + ":" + thread.version);
+  const askCodex = !!thread && (project ? selected !== modeKey : selected === modeKey);
   const [reference, setReference] = useState<string>();
   const [posting, setPosting] = useState(false);
   // The chat's text follows the terminal's size, one step bigger: at the same size its letters look smaller than the terminal's.
@@ -807,20 +808,24 @@ export function ChatView(props: {
     setSinceId(undefined);
     markLastShown(sessionKey);
     const payload = shellMode ? `!${text.trim()}` : text.trim();
-    if (multi) setReference(undefined);
-    if (project && thread && multi && !shellMode && !payload.startsWith("!")) {
+    if (project && thread && multi) {
+      if (payload.startsWith("!")) return setLocal("Shell commands are unavailable in a shared project.");
       const api = props.link.api;
       if (!api) return setLocal("Project machine unavailable.");
       setPosting(true);
-      void multi.continueProject(thread, payload || "Attachment").then(ticket =>
-        api.projectInput(session, ticket, payload, files).catch(() => {
+      void multi.continueProject(thread, payload || "Attachment").then(async ticket => {
+        try {
+          await api.projectInput(session, ticket, payload, files);
+        } catch {
           multi.notice("Project delivery is uncertain. Check history before sending again.");
-        })
-      ).then(() => {
+          return;
+        }
+        setReference(undefined);
         setText(""); setCaretPos(0); setFiles([]); held.current = 0; stick.current = true;
       }).catch(e => setLocal(errorText(e))).finally(() => setPosting(false));
       return;
     }
+    if (multi) setReference(undefined);
     c.send(payload, shellMode ? [] : files);
     setText("");
     setCaretPos(0);
@@ -1097,7 +1102,7 @@ export function ChatView(props: {
         {multi && <div className="mp-audience">
           {thread && <button type="button" className="ch-topbar-btn" onClick={() => {
             setLocal(null);
-            setSelected(selected === audienceKey ? undefined : audienceKey);
+            setSelected(selected === modeKey ? undefined : modeKey);
           }}>{askCodex ? "Comment" : project ? "Ask project model" : "Ask my Codex"}</button>}
           {thread?.activity && <span role="status">{{
             starting: "Starting project…", running: "Project running", done: "Project finished",

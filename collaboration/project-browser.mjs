@@ -136,10 +136,17 @@ try {
   const direct = "/threads/" + secret.id + "/participants/" + guest.user.id;
   assert.equal((await threads(guest)).length, 1);
   assert.doesNotMatch(frames.join(" "), /confidential plan/);
+  const toggle = reopened.locator(".thread-shell:visible .mp-audience button").first();
+  await toggle.click();
+  await chat(reopened).fill("Only a comment");
   await api(max, direct, {});
   await privateRow(alex).click();
   assert.equal((await threads(guest)).at(-1).channel, undefined);
   await alex.getByText(/Audience changed/).waitFor();
+  await reopened.getByText(/Audience changed/).first().waitFor();
+  await expect(toggle).toHaveText("Ask project model");
+  await expect(chat(reopened)).toHaveText("Only a comment");
+  await toggle.click();
   release(4);
   await reopened.getByText(/Result 4/).first().waitFor();
   await send(chat(reopened), "next private turn");
@@ -156,5 +163,12 @@ try {
   assert.deepEqual((await threads(max)).at(-1).messages.map(m => m.text), ["confidential plan","next private turn"]);
   assert.equal(calls(), 5);
   console.log("Private project, direct access and removal during delayed output passed.");
+  await send(chat(reopened), "!private command");
+  await reopened.getByText("Shell commands are unavailable in a shared project.").first().waitFor();
+  await reopened.route("**/projects/input", route => route.abort());
+  await send(chat(reopened), "keep this draft");
+  await reopened.getByText(/Project delivery is uncertain/).first().waitFor();
+  await expect(chat(reopened)).toHaveText("keep this draft");
+  assert.equal(calls(), 5);
   await reopened.unrouteAll({behavior:"wait"});
 } finally { await browser.close(); }
