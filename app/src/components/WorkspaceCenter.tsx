@@ -458,6 +458,9 @@ export function WorkspaceCenter(props: {
 
   const openLiveSession = (name: string, initialView?: View) => {
     const target = wsSessionsRef.current.find((x) => x.name === name);
+    if (!target && !endedRef.current.has(name)) {
+      pendingStartsRef.current.set(name, Date.now());
+    }
     const targetCh = target ? sessionChannelId(target, linkRef.current.channels, dirRef.current) : undefined;
     if (initialView === "terminal") {
       setView(name, "terminal");

@@ -10,7 +10,7 @@ import { chatFilePath, openWebLink } from "../lib/links";
 import { parseMarkdown } from "../lib/markdown";
 import { PURIFY } from "./FileViews";
 import { DiffBlock } from "./ChatCards";
-import { COPY_SVG, Icon, toolIcon } from "./ChatIcons";
+import { CHEVRON_DOWN_SVG, COPY_SVG, Icon, toolIcon } from "./ChatIcons";
 
 // Each Markdown parse is a worker of its own (lib/markdown.ts); a history of 200 messages would start 100 at once.
 const parsing = limiter(4);
@@ -48,6 +48,7 @@ export type ChatLinks = {
   title: (name: string) => string;
   open: (name: string) => void;
   images?: { api: Api | null; dir: string };
+  startWith?: (code: string, anchor: HTMLButtonElement) => void;
 };
 export const LinksContext = createContext<ChatLinks>({ names: [], mark: () => "idle", title: (n) => n, open: () => {} });
 
@@ -269,9 +270,15 @@ function markHtml(mark: Mark): string {
   return '<span class="state-dot"></span>';
 }
 
-// Stage 1 of chat decoration: wrap each code block in a frame with its language and Copy (the label and the button's
-// word are drawn by CSS, so they're never part of the text a selection or Copy takes). Independent of session links.
-function decorateCode(html: string): string {
+const STARTABLE_LANGS = new Set(["", "text", "txt", "plain", "plaintext", "md", "markdown"]);
+
+export function isStartableCodeLang(lang: string): boolean {
+  return STARTABLE_LANGS.has(lang.trim().toLowerCase());
+}
+
+// Stage 1 of chat decoration: wrap each code block in a frame with its language and Copy (plus Start with on
+// plain/text/Markdown blocks). Labels and button words are drawn by CSS, so they're never part of selected text.
+export function decorateCode(html: string): string {
   if (!html.includes("<pre") && !html.includes("<code")) return html;
   const t = document.createElement("template");
   t.innerHTML = html;
@@ -292,13 +299,26 @@ function decorateCode(html: string): string {
     fig.className = "chat-code";
     const head = document.createElement("div");
     head.className = "chat-code-head";
-    head.dataset.lang = codeLabel(pre.querySelector("code")?.className ?? "");
+    const lang = codeLabel(pre.querySelector("code")?.className ?? "");
+    head.dataset.lang = lang;
+    const actions = document.createElement("span");
+    actions.className = "chat-code-actions";
+    if (isStartableCodeLang(lang)) {
+      const start = document.createElement("button");
+      start.type = "button";
+      start.className = "chat-start";
+      start.setAttribute("aria-label", "Start new session with model");
+      start.setAttribute("aria-haspopup", "menu");
+      start.innerHTML = CHEVRON_DOWN_SVG;
+      actions.append(start);
+    }
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "chat-copy";
     copy.setAttribute("aria-label", "Copy code");
     copy.innerHTML = COPY_SVG;
-    head.append(copy);
+    actions.append(copy);
+    head.append(actions);
     pre.replaceWith(fig);
     fig.append(head, pre);
   }
@@ -448,12 +468,19 @@ export function MarkdownText(props: {
     );
   return (
     <div
-      className={props.className}
+      className={props.className + (links.startWith ? " can-start" : "")}
       data-id={props.id}
       ref={box}
       dangerouslySetInnerHTML={{ __html: shown }}
       onClick={(e) => {
         const el = e.target as Element | null;
+        const start = el?.closest<HTMLButtonElement>(".chat-start");
+        if (start) {
+          e.stopPropagation();
+          const code = start.closest(".chat-code")?.querySelector("pre")?.textContent ?? "";
+          links.startWith?.(code, start);
+          return;
+        }
         const copy = el?.closest<HTMLButtonElement>(".chat-copy");
         if (copy) {
           const code = copy.closest(".chat-code")?.querySelector("pre")?.textContent ?? "";

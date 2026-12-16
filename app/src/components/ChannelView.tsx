@@ -41,6 +41,7 @@ import { DraftMark } from "./DraftMark";
 import { sessionKey } from "../lib/sessionLocal";
 import { popOutSession, RenameSession, SessionMenuItems } from "./SessionDetails";
 import { PromptCard } from "./PromptCard";
+import { StartWithMenu, useStartWithSession } from "./StartWithMenu";
 import {
   liveThreadState,
   PinnedThreadsPopover,
@@ -912,6 +913,15 @@ export function ChannelView(props: {
   }, [fastTick]);
   const retrySecs = reconnecting && chatState.retryAt ? Math.max(0, Math.ceil((chatState.retryAt - now) / 1000)) : 0;
 
+  const startWith = useStartWithSession({
+    link: props.link,
+    dir: props.dir,
+    channelId: props.channel.id,
+    channelName: props.channel.name,
+    active: !props.hidden,
+    onError: (msg) => onNoticeRef.current(msg),
+  });
+
   // Map every live session name/ID and archived thread UUID in this workspace for clickable ^thread chips.
   const linkTargets = useMemo(
     () =>
@@ -938,8 +948,9 @@ export function ChannelView(props: {
         const target = linkTargetsRef.current.get(n);
         if (target) openThreadRef.current(target.ref);
       },
+      ...(props.dir && { startWith: startWith.openFor }),
     }),
-    [linkKey, props.link.api, props.dir],
+    [linkKey, props.link.api, props.dir, startWith.openFor],
   );
 
   const hasOpenPath = !!props.onOpenPath;
@@ -2059,6 +2070,11 @@ export function ChannelView(props: {
           </div>
         </div>
       )}
+
+      <StartWithMenu
+        controller={startWith}
+        onOpenSession={(name) => props.onStarted(name, "chat")}
+      />
 
       {doing.back.length > 0 && (
         <div className="ch-coord-jobs">

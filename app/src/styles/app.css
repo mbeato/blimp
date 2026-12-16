@@ -1549,6 +1549,112 @@ h2 {
   content: attr(data-lang);
 }
 
+.chat-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.chat-start {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  color: var(--fg-dim);
+}
+
+.can-start .chat-start {
+  display: inline-flex;
+}
+
+.chat-start::before {
+  content: "Start with";
+}
+
+.chat-start[data-starting]::before {
+  content: "Starting…";
+}
+
+.chat-start[data-started]::before {
+  content: "Started";
+}
+
+.chat-start[data-started] {
+  color: var(--add-fg);
+}
+
+.chat-start:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.chat-start .chat-i {
+  width: 11px;
+  height: 11px;
+  opacity: 0.85;
+}
+
+.ch-model-menu.chat-start-menu {
+  position: fixed;
+  left: auto;
+  top: auto;
+  bottom: auto;
+  min-width: 196px;
+  z-index: 400;
+}
+
+.chat-start-toast-wrap {
+  flex: none;
+  padding: 4px var(--pad-r) 4px var(--pad-l);
+}
+
+.chat-start-toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-side);
+  font-size: 12.5px;
+  color: var(--fg-dim);
+}
+
+.chat-start-toast.error {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.chat-start-toast span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-start-open {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.chat-start-open:hover {
+  background: var(--hover);
+}
+
+.chat-start-toast .tab-close {
+  visibility: visible;
+}
+
 .chat-copy {
   display: inline-flex;
   align-items: center;
