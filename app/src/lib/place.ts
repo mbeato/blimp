@@ -7,7 +7,7 @@ import { channelsForWorkspace, GENERAL_CHANNEL_ID, sessionChannelId, workspaceSe
 import { inTauri, type ServerLink } from "./connection";
 import {
   backToChannel, decodeLayout, encodeLayout, newLayout, openTab, openThread, selectChannel,
-  selectWorkspaceAt, tabKey, type Layout, type Tab,
+  selectWorkspaceAt, setBrowserMode, tabKey, type Layout, type Tab,
 } from "./tabs";
 
 // A place to open: a folder on a server (dir missing: Home), with a session or channel to show there.
@@ -73,6 +73,10 @@ export function layoutQuery(l: Layout, base = ""): string {
 // Moving a thread between channels or changing a panel doesn't visit another place.
 export function sameVisit(a: Tab, b: Tab): boolean {
   if (tabKey(a) !== tabKey(b)) return false;
+  if (a.dir !== null) {
+    if (!!a.browserMode !== !!b.browserMode) return false;
+    if (a.browserMode) return true;
+  }
   const x = a.activeThread;
   const y = b.activeThread;
   if (x?.kind === "live") return y?.kind === "live" && x.name === y.name;
@@ -80,12 +84,20 @@ export function sameVisit(a: Tab, b: Tab): boolean {
   return !y && (a.dir === null || (a.channelId ?? GENERAL_CHANNEL_ID) === (b.channelId ?? GENERAL_CHANNEL_ID));
 }
 
+export type VisitLink = Pick<ServerLink, "status" | "sessions" | "channels"> &
+  Partial<Pick<ServerLink, "browserTabs" | "browserTabsKnown">>;
+
 // History supplies only the destination. Keep today's tabs, panel choices and session groups.
-export function restoreVisit(l: Layout, to: Tab, link?: Pick<ServerLink, "status" | "sessions" | "channels">): Layout {
+export function restoreVisit(l: Layout, to: Tab, link?: VisitLink): Layout {
   const i = l.tabs.findIndex((t) => tabKey(t) === tabKey(to));
   if (i < 0) return l;
   const next = selectWorkspaceAt(l, i);
   const connected = link?.status === "connected";
+  const wantBrowser =
+    !!to.dir &&
+    !!to.browserMode &&
+    !(connected && link.browserTabsKnown !== false && link.browserTabs && !link.browserTabs.some((b) => b.folder === to.dir));
+  if (wantBrowser) return setBrowserMode(next, i, true);
   let channelId = to.channelId ?? GENERAL_CHANNEL_ID;
   if (to.dir && connected && link.channels && !channelsForWorkspace(link.channels, to.dir).some((c) => c.id === channelId)) {
     channelId = GENERAL_CHANNEL_ID;
@@ -102,10 +114,152 @@ export function restoreVisit(l: Layout, to: Tab, link?: Pick<ServerLink, "status
   return to.dir ? selectChannel(next, i, channelId) : backToChannel(next, i);
 }
 
-export function writeLayout(l: Layout, push = false) {
+export const SIDE_BUTTON_DEDUPE_MS = 400;
+
+export type HistoryStepState = { blimpStep: number };
+
+export function readHistoryStep(state: unknown): number | null {
+  if (!state || typeof state !== "object") return null;
+  const step = (state as Record<string, unknown>).blimpStep;
+  return typeof step === "number" && Number.isInteger(step) ? step : null;
+}
+
+export type SideNav = {
+  fromStep: number;
+  targetStep: number;
+  delta: -1 | 1;
+  applied: boolean;
+  at: number;
+};
+
+export type VisitHistory = {
+  step: number;
+  minStep: number;
+  maxStep: number;
+  sideNav: SideNav | null;
+  bouncingTo: number | null;
+};
+
+export function createVisitHistory(initialStep = 0): VisitHistory {
+  return { step: initialStep, minStep: Math.min(0, initialStep), maxStep: initialStep, sideNav: null, bouncingTo: null };
+}
+
+export function recordHistoryCommit(h: VisitHistory, push: boolean): { next: VisitHistory; step: number } {
+  if (!push) return { next: h, step: h.step };
+  const step = h.step + 1;
+  return {
+    next: { step, minStep: h.minStep, maxStep: step, sideNav: null, bouncingTo: null },
+    step,
+  };
+}
+
+export function beginSideButton(h: VisitHistory, delta: -1 | 1, now: number): { next: VisitHistory; go: -1 | 1 } {
+  const base =
+    h.sideNav && !h.sideNav.applied && h.sideNav.delta === delta && now - h.sideNav.at < SIDE_BUTTON_DEDUPE_MS
+      ? h.sideNav.targetStep
+      : (h.bouncingTo ?? h.step);
+  return {
+    next: {
+      ...h,
+      sideNav: { fromStep: base, targetStep: base + delta, delta, applied: false, at: now },
+      bouncingTo: h.bouncingTo,
+    },
+    go: delta,
+  };
+}
+
+export function releaseSideButton(h: VisitHistory, delta: -1 | 1, now: number): VisitHistory {
+  if (!h.sideNav || h.sideNav.delta !== delta) return h;
+  return { ...h, sideNav: { ...h.sideNav, at: now } };
+}
+
+export type PopDecision =
+  | { kind: "ignore"; next: VisitHistory }
+  | { kind: "bounce"; next: VisitHistory; go: -1 | 1 }
+  | { kind: "apply"; next: VisitHistory; dir: -1 | 1 | 0 };
+
+export function onHistoryPop(h: VisitHistory, poppedStep: number | null, now: number): PopDecision {
+  if (h.bouncingTo !== null && poppedStep === h.bouncingTo) {
+    return {
+      kind: "ignore",
+      next: {
+        ...h,
+        step: poppedStep,
+        minStep: Math.min(h.minStep, poppedStep),
+        maxStep: Math.max(h.maxStep, poppedStep),
+        bouncingTo: null,
+      },
+    };
+  }
+
+  const side = h.sideNav && now - h.sideNav.at < SIDE_BUTTON_DEDUPE_MS ? h.sideNav : null;
+  if (poppedStep !== null && side) {
+    const minStep = Math.min(h.minStep, poppedStep);
+    const maxStep = Math.max(h.maxStep, poppedStep);
+    if (side.applied && poppedStep === side.targetStep + side.delta) {
+      return {
+        kind: "bounce",
+        next: { step: poppedStep, minStep, maxStep, sideNav: null, bouncingTo: side.targetStep },
+        go: (-side.delta) as -1 | 1,
+      };
+    }
+    if (!side.applied && poppedStep === side.targetStep) {
+      return {
+        kind: "apply",
+        next: { step: poppedStep, minStep, maxStep, sideNav: { ...side, applied: true }, bouncingTo: null },
+        dir: side.delta,
+      };
+    }
+    if (!side.applied && poppedStep === side.fromStep + 2 * side.delta) {
+      return {
+        kind: "bounce",
+        next: { step: poppedStep, minStep, maxStep, sideNav: { ...side, at: now }, bouncingTo: null },
+        go: (-side.delta) as -1 | 1,
+      };
+    }
+    const between =
+      !side.applied &&
+      ((side.delta < 0 && poppedStep < h.step && poppedStep > side.targetStep) ||
+        (side.delta > 0 && poppedStep > h.step && poppedStep < side.targetStep));
+    if (between) {
+      return {
+        kind: "apply",
+        next: { step: poppedStep, minStep, maxStep, sideNav: side, bouncingTo: null },
+        dir: side.delta,
+      };
+    }
+  }
+
+  const dir: -1 | 1 | 0 = poppedStep !== null && poppedStep !== h.step ? (poppedStep < h.step ? -1 : 1) : 0;
+  const step = poppedStep ?? h.step;
+  return {
+    kind: "apply",
+    next: {
+      step,
+      minStep: Math.min(h.minStep, step),
+      maxStep: Math.max(h.maxStep, step),
+      sideNav: null,
+      bouncingTo: null,
+    },
+    dir,
+  };
+}
+
+export function skipNoopPop(h: VisitHistory, dir: -1 | 1 | 0): { next: VisitHistory; go: -1 | 1 | 0 } {
+  const canStep = (dir === -1 && h.step > h.minStep) || (dir === 1 && h.step < h.maxStep);
+  if (!canStep) return { next: h, go: 0 };
+  const sideNav =
+    h.sideNav && h.sideNav.delta === dir
+      ? { ...h.sideNav, fromStep: h.step, targetStep: h.step + dir, applied: false }
+      : h.sideNav;
+  return { next: { ...h, sideNav }, go: dir };
+}
+
+export function writeLayout(l: Layout, push = false, step?: number) {
   const url = `?${layoutQuery(l, location.search)}`;
-  if (push) history.pushState(null, "", url);
-  else history.replaceState(null, "", url);
+  const state: HistoryStepState | null = step === undefined ? null : { blimpStep: step };
+  if (push) history.pushState(state, "", url);
+  else history.replaceState(state, "", url);
 }
 
 // The key Rust matches windows by: (server, folder). A window has one per tab.
