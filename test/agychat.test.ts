@@ -360,12 +360,13 @@ describe("agy chat polish: diffs, doneAt, model, effort, cost, invoke_subagent",
       result(5, '{"conversationId": "conv-sub-123", "status": "ok"}'),
       s,
     ) as any[];
-    expect(res.agent).toEqual({ role: "implementer", id: "conv-sub-123" });
+    expect(res.agent).toEqual({ role: "implementer", id: "conv-sub-123", async: true });
 
-    // Falls back to TypeName when Role is omitted.
+    // Compact transcript.jsonl quotes string args; unquote cleanly and fall back to TypeName when Role is omitted.
     const s2 = newAgyScan(DIR);
-    const [ag2] = agyMessagesFromLine(call("invoke_subagent", { TypeName: "code-reviewer" }), s2) as any[];
+    const [ag2] = agyMessagesFromLine(call("invoke_subagent", { TypeName: '"code-reviewer"' }), s2) as any[];
     expect(ag2.agent).toEqual({ role: "code-reviewer" });
+    expect(ag2.summary).toBe("Agent: code-reviewer");
 
     // A non-agent tool whose output happens to contain "conversationId" does not get agent metadata.
     const s3 = newAgyScan(DIR);

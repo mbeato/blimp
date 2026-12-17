@@ -161,25 +161,39 @@ const NAMES: Record<string, string> = {
 
 const TASK: Record<string, string> = { status: "Checked a task", kill: "Stopped a task", list: "Listed tasks" };
 
+// Compact transcript.jsonl wraps string tool args in JSON quotes ("\"...\""); transcript_full.jsonl does not.
+export function unquoteAgy(v: unknown): string {
+  const s = str(v);
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(s);
+      if (typeof parsed === "string") return parsed;
+    } catch {}
+  }
+  return s;
+}
+
 // What a call did, in the words chat.ts's toolSummary uses for the same kind of tool.
 export function agyToolSummary(name: string, args: any, dir: string): string {
   switch (name) {
     case "run_command":
-      return `Ran \`${cut(str(args?.CommandLine).split("\n")[0], 80)}\``;
+      return `Ran \`${cut(unquoteAgy(args?.CommandLine).split("\n")[0], 80)}\``;
     case "read_file":
-      return `Read ${rel(str(args?.Path), dir)}`;
+      return `Read ${rel(unquoteAgy(args?.Path), dir)}`;
     case "edit_file":
-      return `Edited ${rel(str(args?.Path), dir)}`;
+      return `Edited ${rel(unquoteAgy(args?.Path), dir)}`;
     case "write_file":
-      return `Wrote ${rel(str(args?.Path), dir)}`;
+      return `Wrote ${rel(unquoteAgy(args?.Path), dir)}`;
     case "search_web":
-      return `Searched for ${cut(str(args?.query), 80)}`;
-    case "invoke_subagent":
-      return `Agent: ${cut(str(args?.Role), 80)}`;
+      return `Searched for ${cut(unquoteAgy(args?.query), 80)}`;
+    case "invoke_subagent": {
+      const role = unquoteAgy(args?.Role).trim() || unquoteAgy(args?.TypeName).trim();
+      return role ? `Agent: ${cut(role, 80)}` : "Agent";
+    }
     case "manage_task":
-      return TASK[str(args?.Action)] ?? `Task: ${str(args?.Action)}`;
+      return TASK[unquoteAgy(args?.Action)] ?? `Task: ${unquoteAgy(args?.Action)}`;
     case "manage_subagents":
-      return str(args?.Action) === "list" ? "Listed agents" : `Agents: ${str(args?.Action)}`;
+      return unquoteAgy(args?.Action) === "list" ? "Listed agents" : `Agents: ${unquoteAgy(args?.Action)}`;
     case "update_steps":
       return "Updated the steps";
     case "send_message":
@@ -190,7 +204,7 @@ export function agyToolSummary(name: string, args: any, dir: string): string {
       return n > 1 ? `Asked ${n} questions` : "Asked a question";
     }
     case "call_mcp_tool":
-      return `Called ${cut(str(args?.ServerName), 40)}: ${cut(str(args?.ToolName), 40)}`;
+      return `Called ${cut(unquoteAgy(args?.ServerName), 40)}: ${cut(unquoteAgy(args?.ToolName), 40)}`;
     default:
       return name;
   }
@@ -309,9 +323,9 @@ export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
       if (!Array.isArray(r.tool_calls)) return out;
       r.tool_calls.forEach((c: any, i: number) => {
         const name = str(c?.name);
-        const title = name === "run_command" ? cut(str(c?.args?.toolSummary).trim(), 80) : "";
+        const title = name === "run_command" ? cut(unquoteAgy(c?.args?.toolSummary).trim(), 80) : "";
         const diff = diffFromAgyToolInput(name, c?.args, s.dir);
-        const role = str(c?.args?.Role || c?.args?.TypeName).trim();
+        const role = (unquoteAgy(c?.args?.Role).trim() || unquoteAgy(c?.args?.TypeName).trim());
         const agent: AgentInfo | undefined = name === "invoke_subagent" ? { ...(role && { role }) } : undefined;
         const t: ToolMessage = {
           id: `${id}c${i}`,
@@ -320,7 +334,7 @@ export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
           name: NAMES[name] ?? name,
           summary: agyToolSummary(name, c?.args, s.dir),
           ...(title && { title }),
-          input: cap(name === "run_command" ? str(c?.args?.CommandLine) : JSON.stringify(c?.args ?? {}, null, 2)),
+          input: cap(name === "run_command" ? unquoteAgy(c?.args?.CommandLine) : JSON.stringify(c?.args ?? {}, null, 2)),
           ...(diff && { diff }),
           ...(agent && { agent }),
         };
@@ -340,7 +354,7 @@ export function agyMessagesFromLine(line: string, s: ChatScan): ChatMessage[] {
       if (r.status === "ERROR" || r.status === "CANCELED" || str(r.error)) t.error = true;
       if (t.agent || t.name === "Agent") {
         const cid = /"conversationId"\s*:\s*"([^"]+)"/.exec(t.output)?.[1];
-        if (cid) t.agent = { ...t.agent, id: cid };
+        if (cid) t.agent = { ...t.agent, id: cid, ...(!t.error && { async: true }) };
       }
       return [{ ...t }];
     }

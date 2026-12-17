@@ -249,6 +249,8 @@ const RACY_CLEAN_MS = 50;
 type CachedAgySummary = Omit<AntigravitySummary, "model">;
 const summaryCache = new Map<string, CachedAgySummary | undefined>();
 const rootIdCache = new Map<string, string>();
+export type AntigravitySubagentState = { status: string; killed: boolean; updatedAt: number };
+const subagentStateCache = new Map<string, AntigravitySubagentState | undefined>();
 
 function fileStamp(path: string, now: number): { stamp: string; cacheable: boolean } | undefined {
   try {
@@ -311,6 +313,42 @@ export function antigravitySummary(conversationId: string, dir = antigravityDir(
   if (!base) return undefined;
   const model = antigravityModel(base.sessionId, dir);
   return { ...base, dirs: [...base.dirs], ...(model && { model }) };
+}
+
+// Lightweight live status lookup for an Antigravity subagent conversation (status + killed flag + last_modified_time).
+export function antigravitySubagentState(conversationId: string, dir = antigravityDir()): AntigravitySubagentState | undefined {
+  if (!conversationId || conversationId === "." || conversationId === ".." || !SAFE_ID.test(conversationId)) return undefined;
+  const dbPath = join(dir, "conversation_summaries.db");
+  const st = dbStamp(dbPath);
+  if (!st) return undefined;
+  const key = `${dbPath}\0${st.stamp}\0${conversationId}`;
+  if (subagentStateCache.has(key)) return subagentStateCache.get(key);
+  let ok = false;
+  const state = withDb(dir, undefined as AntigravitySubagentState | undefined, (db) => {
+    let row: { status?: unknown; killed?: unknown; last_modified_time?: unknown } | null = null;
+    try {
+      row = db
+        .query("SELECT status, killed, last_modified_time FROM conversation_summaries WHERE conversation_id = ? LIMIT 1")
+        .get(conversationId) as { status?: unknown; killed?: unknown; last_modified_time?: unknown } | null;
+    } catch (err) {
+      if (!/no such column/i.test(String(err))) throw err;
+      row = db
+        .query("SELECT status, last_modified_time FROM conversation_summaries WHERE conversation_id = ? LIMIT 1")
+        .get(conversationId) as { status?: unknown; last_modified_time?: unknown } | null;
+    }
+    ok = true;
+    if (!row) return undefined;
+    return {
+      status: typeof row.status === "string" ? row.status : "",
+      killed: row.killed === 1 || row.killed === true || row.killed === "1" || row.killed === "true",
+      updatedAt: parseAntigravityTime(typeof row.last_modified_time === "string" ? row.last_modified_time : ""),
+    };
+  });
+  if (ok && st.cacheable) {
+    if (subagentStateCache.size >= SUMMARY_CACHE_MAX) subagentStateCache.delete(subagentStateCache.keys().next().value!);
+    subagentStateCache.set(key, state);
+  }
+  return state;
 }
 
 // Walks parent links in conversation_summaries.db to find the root conversation ID for a subagent.

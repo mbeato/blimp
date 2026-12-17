@@ -338,6 +338,55 @@ describe("codexMessagesFromLine", () => {
         s,
       )[0],
     ).toMatchObject({ name: "Agent", summary: "Agent: Check", agent: { role: "explorer" } });
+
+    // Codex 0.170+ spawn_agent: task_name becomes readable title (ignoring Fernet-encrypted message, including =/== padding),
+    // and SubAgentActivity kind="started" links agent_thread_id before function_call_output arrives.
+    const encrypted = "gAAAAABrIuh205-Mf6_IDClr7BMUk7jaDo06GxIbjtPyTEZhCYyBIQd-WZ-S7PVZU01SYcpdUKAu==";
+    const [spawn] = codexMessagesFromLine(
+      line("response_item", {
+        type: "function_call",
+        call_id: "call_sub_1",
+        name: "spawn_agent",
+        arguments: JSON.stringify({ task_name: "independent_review", fork_turns: "none", message: encrypted }),
+      }),
+      s,
+    ) as any[];
+    expect(spawn).toMatchObject({ name: "Agent", summary: "Agent: Independent review" });
+    // Even without task_name, padded Fernet ciphertext never leaks into the card summary.
+    const [spawnNoTask] = codexMessagesFromLine(
+      line("response_item", {
+        type: "function_call",
+        call_id: "call_sub_enc",
+        name: "spawn_agent",
+        arguments: JSON.stringify({ role: "reviewer", message: encrypted.slice(0, -1) }),
+      }),
+      s,
+    ) as any[];
+    expect(spawnNoTask).toMatchObject({ name: "Agent", summary: "Agent: reviewer" });
+    expect(
+      codexMessagesFromLine(
+        line("event_msg", {
+          type: "item_completed",
+          item: {
+            type: "SubAgentActivity",
+            id: "call_sub_1",
+            kind: "started",
+            agent_thread_id: "01a2805c-0f36-7ba3-9570-e41a1dc47340",
+            agent_path: "/root/independent_review",
+          },
+        }),
+        s,
+      ),
+    ).toEqual([]);
+    const [spawnOut] = codexMessagesFromLine(
+      line("response_item", {
+        type: "function_call_output",
+        call_id: "call_sub_1",
+        output: '{"task_name":"/root/independent_review"}',
+      }),
+      s,
+    ) as any[];
+    expect(spawnOut.agent).toEqual({ id: "01a2805c-0f36-7ba3-9570-e41a1dc47340", async: true });
     expect(
       codexMessagesFromLine(
         line("response_item", { type: "function_call", call_id: "c-pl", name: "update_plan", arguments: "{}" }),
