@@ -136,6 +136,75 @@ test("desktop mouse side buttons retrace a session and Home in both directions",
   }
 });
 
+test("desktop mouse Back returns to the channel before the prior session even when native release also navigates", async ({ page }) => {
+  const dir = fixtureDir(`ch-mouse-ch-${pid}`);
+  fakeClaude(sWait, dir, [asked("First mouse task")]);
+  fakeClaude(sWork, dir, [asked("Second mouse task")]);
+  const sidePressWithNativeDup = async (button: 3 | 4, expectedStep: number, canOvershoot = true) => {
+    const delta = button === 3 ? -1 : 1;
+    // Dispatch mousedown + mouseup, wait for the first popstate, then simulate a native extra
+    // navigation on release and wait for the bounce back to settle on expectedStep.
+    await page.evaluate(({ button, delta, canOvershoot }) => new Promise<void>((resolve) => {
+      const w = window as Window & { isTauri?: boolean };
+      w.isTauri = true;
+      let pops = 0;
+      const onPop = () => {
+        pops += 1;
+        if (pops === 1) {
+          document.body.dispatchEvent(new MouseEvent("mouseup", { button, bubbles: true, cancelable: true }));
+          delete w.isTauri;
+          // Simulate a desktop webview / mouse driver firing a second native Back/Forward on release.
+          history.go(delta);
+          if (!canOvershoot) {
+            window.removeEventListener("popstate", onPop);
+            setTimeout(resolve, 50);
+          }
+        } else if (pops === 3) {
+          window.removeEventListener("popstate", onPop);
+          resolve();
+        }
+      };
+      window.addEventListener("popstate", onPop);
+      document.body.dispatchEvent(new MouseEvent("mousedown", { button, bubbles: true, cancelable: true }));
+    }), { button, delta, canOvershoot });
+    await expect.poll(() => page.evaluate(() => history.state?.blimpStep)).toBe(expectedStep);
+  };
+  try {
+    await openApp(page, { dir, view: "chat" });
+    const wb = frontTab(page);
+    const channel = wb.locator(".ch-topbar-name");
+    const title = wb.locator(".thread-shell:not([hidden]) .thread-crumb-title");
+    const first = channelSessionRow(page, sWait).locator(".ch-thread-main");
+    const second = channelSessionRow(page, sWork).locator(".ch-thread-main");
+    const generalBtn = channelGroup(wb, "general").locator(".ch-row-main");
+
+    // Initial #general (0) -> Session A (1) -> #general channel (2) -> click into Session B (3).
+    await first.click();
+    await expect(title).toHaveText("First mouse task");
+    await generalBtn.click();
+    await expect(channel).toHaveText("general");
+    await second.click();
+    await expect(title).toHaveText("Second mouse task");
+
+    // First mouse Back press must return to #general (step 2), not snap back to Session A (step 1).
+    await sidePressWithNativeDup(3, 2, true);
+    await expect(channel).toHaveText("general");
+
+    // Second mouse Back press returns to Session A (step 1), not overshoot to initial #general (step 0).
+    await sidePressWithNativeDup(3, 1, true);
+    await expect(title).toHaveText("First mouse task");
+
+    // Mouse Forward steps back through #general (step 2), then Session B (step 3).
+    await sidePressWithNativeDup(4, 2, true);
+    await expect(channel).toHaveText("general");
+    await sidePressWithNativeDup(4, 3, false);
+    await expect(title).toHaveText("Second mouse task");
+  } finally {
+    killSession(sWait);
+    killSession(sWork);
+  }
+});
+
 test("channel create, pin + move, smart badges, collapse persistence, Pins popover, rename, and delete preserving pin", async ({ page }) => {
   const dir = fixtureDir("ch-crud");
   fakeClaude(sCrud, dir, [asked("Fix checkout race"), said("Looking at locks.")]);

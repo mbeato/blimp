@@ -33,18 +33,24 @@ import { baseName, parentDir } from "./lib/files";
 import { buildHomeWorkspaces, fetchServerActivity, workspaceDisplayName, type HomeWorkspaceSummary, type ServerActivity } from "./lib/home";
 import { dropPoint, type Item } from "./lib/transfers";
 import {
+  beginSideButton,
   claimPopOut,
+  createVisitHistory,
   focusProject,
   focusSession,
   onDragHover,
   onDropSession,
+  onHistoryPop,
   onOwnership,
   onReleaseSession,
   onSelectSession,
   onSessionLink,
   openWindow,
   projectKey,
+  readHistoryStep,
   readLayout,
+  recordHistoryCommit,
+  releaseSideButton,
   restoreVisit,
   restoreWindows,
   sameVisit,
@@ -52,10 +58,12 @@ import {
   setOwnership,
   setViewing,
   setWindowProjects,
+  skipNoopPop,
   takeSession,
   windowLabel,
   type Hover,
   type Ownership,
+  type VisitHistory,
   setWindowTitle,
   writeLayout,
   type Place,
@@ -371,39 +379,93 @@ export function App({ execution }: { execution?: Execution }) {
   const waitingCount = connected.reduce((n, l) => n + (l.sessions?.filter((s) => s.state === "waiting").length ?? 0), 0);
   useEffect(() => void setBadge(settings.dockBadge ? waitingCount : 0), [waitingCount, settings.dockBadge]);
 
-  // Keep the whole layout for reload, but only add history steps for new destinations.
+  // Keep the whole layout for reload, and track every page visit (channels, threads, Home, browser)
+  // with step indices so mouse side buttons always move one step even if the webview also navigates.
+  const layoutRef = useRef<Layout | null>(layout);
+  layoutRef.current = layout;
   const previousVisit = useRef<Tab | null>(null);
+  const visitHistory = useRef<VisitHistory>(createVisitHistory(readHistoryStep(history.state) ?? 0));
   useLayoutEffect(() => {
     const from = previousVisit.current;
     previousVisit.current = front;
     if (!layout || !front) return;
     const push = !!from && !sameVisit(from, front) && layout.tabs.some((t) => tabKey(t) === tabKey(from));
-    writeLayout(layout, push);
-    const pop = () => {
+    if (!push && visitHistory.current.bouncingTo !== null) return;
+    const committed = recordHistoryCommit(visitHistory.current, push);
+    visitHistory.current = committed.next;
+    writeLayout(layout, push, committed.step);
+  }, [layout]);
+
+  useEffect(() => {
+    const pop = (e: PopStateEvent) => {
+      const current = layoutRef.current;
+      const currentFront = current ? current.tabs[current.active] : null;
+      const decision = onHistoryPop(visitHistory.current, readHistoryStep(e.state), Date.now());
+      visitHistory.current = decision.next;
+      if (decision.kind === "ignore") {
+        if (current) writeLayout(current, false, decision.next.step);
+        return;
+      }
+      if (decision.kind === "bounce") {
+        history.go(decision.go);
+        return;
+      }
+      if (!current || !currentFront) return;
       const saved = readLayout();
       if (!saved) return;
       const to = saved.tabs[saved.active];
-      const next = restoreVisit(layout, to, links.get(to.server));
-      if (next === layout) return writeLayout(layout);
+      const next = restoreVisit(current, to, links.get(to.server));
+      const nextFront = next.tabs[next.active];
+      if (next === current || sameVisit(currentFront, nextFront)) {
+        const skipped = skipNoopPop(visitHistory.current, decision.dir);
+        visitHistory.current = skipped.next;
+        if (skipped.go !== 0) {
+          history.go(skipped.go);
+          return;
+        }
+        writeLayout(current, false, visitHistory.current.step);
+        return;
+      }
       previousVisit.current = null; // Replace this entry on render so Forward stays available.
-      const thread = next.tabs[next.active].activeThread;
-      if (thread?.kind === "live") takeSession(`${to.server}/${thread.name}`);
+      const thread = nextFront.activeThread;
+      if (thread?.kind === "live" && !nextFront.browserMode) takeSession(`${to.server}/${thread.name}`);
+      layoutRef.current = next;
       setLayout(next);
     };
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
-  }, [layout]);
+  }, []);
 
-  // A browser handles mouse Back/Forward itself. The desktop webview needs the side buttons wired up.
+  // A browser handles mouse Back/Forward itself. The desktop webview needs the side buttons wired up,
+  // while suppressing mouseup/auxclick and deduplicating any native back/forward from the same press.
   useEffect(() => {
-    const mouse = (e: MouseEvent) => {
+    const onDown = (e: MouseEvent) => {
       if ((e.button !== 3 && e.button !== 4) || !inTauri()) return;
       e.preventDefault();
       e.stopPropagation();
-      history.go(e.button === 3 ? -1 : 1);
+      const { next, go } = beginSideButton(visitHistory.current, e.button === 3 ? -1 : 1, Date.now());
+      visitHistory.current = next;
+      history.go(go);
     };
-    window.addEventListener("mousedown", mouse, true);
-    return () => window.removeEventListener("mousedown", mouse, true);
+    const onUp = (e: MouseEvent) => {
+      if ((e.button !== 3 && e.button !== 4) || !inTauri()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      visitHistory.current = releaseSideButton(visitHistory.current, e.button === 3 ? -1 : 1, Date.now());
+    };
+    const onAux = (e: MouseEvent) => {
+      if ((e.button !== 3 && e.button !== 4) || !inTauri()) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    window.addEventListener("mousedown", onDown, true);
+    window.addEventListener("mouseup", onUp, true);
+    window.addEventListener("auxclick", onAux, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown, true);
+      window.removeEventListener("mouseup", onUp, true);
+      window.removeEventListener("auxclick", onAux, true);
+    };
   }, []);
 
   // For the next launch, the Mac app keeps every window's tabs (and where the window is).
