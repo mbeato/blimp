@@ -313,7 +313,7 @@ describe("conversations enrichment and multi-harness readPastMessages", () => {
 });
 
 describe("listSessions workspaceDir, segmentIds, channel bindings, and promotion", () => {
-  test("resolves linked worktree workspaceDir via work.main, populates segmentIds, and promotes name:/segment bindings", async () => {
+  test("groups by launch workspace across worktree changes and promotes name/segment bindings", async () => {
     const root = makeTemp();
     const repo = join(root, "repo");
     const wt = join(root, "repo-wt");
@@ -339,6 +339,16 @@ describe("listSessions workspaceDir, segmentIds, channel bindings, and promotion
     const sWt = "44444444-4444-4444-8444-444444444444";
     const sPrev = "55555555-5555-4555-8555-555555555555";
     const sCurr = "66666666-6666-4666-8666-666666666666";
+    const sOuter = "77777777-7777-4777-8777-777777777777";
+
+    // Claude starts in the parent workspace, then works inside a linked checkout of the nested repo.
+    const outerStatus = join(claudeHome, "sessions", "104.json");
+    writeFileSync(outerStatus, JSON.stringify({ sessionId: sOuter, cwd: root }));
+    mkdirSync(join(claudeHome, "projects", projectFolderName(root)), { recursive: true });
+    writeFileSync(
+      join(claudeHome, "projects", projectFolderName(root), `${sOuter}.jsonl`),
+      JSON.stringify({ type: "user", cwd: wt, gitBranch: "feat-ch", message: { role: "user", content: "review" } }) + "\n",
+    );
 
     writeFileSync(join(claudeHome, "sessions", "101.json"), JSON.stringify({ sessionId: sWt, cwd: wt, status: "busy" }));
     writeFileSync(
@@ -376,6 +386,8 @@ describe("listSessions workspaceDir, segmentIds, channel bindings, and promotion
     const chFile = join(blimpHome, "channels.json");
     const backend = createChannel(repo, "backend", chFile, 1000);
     const frontend = createChannel(repo, "frontend", chFile, 1100);
+    const review = createChannel(root, "review", chFile, 1100);
+    bindThreadChannel(root, sOuter, review.id, {}, chFile, 1150);
     // Bind wt-sess by name:<zmx> under canonical repo workspace, and pin it
     bindThreadChannel(repo, "name:wt-sess", backend.id, {}, chFile, 1200);
     setThreadPin(repo, "name:wt-sess", true, {}, chFile, 1300);
@@ -386,6 +398,7 @@ describe("listSessions workspaceDir, segmentIds, channel bindings, and promotion
       `  name=wt-sess\tpid=101\tclients=1\tcreated=5\tcwd=${wt}\tcmd=claude`,
       `  name=main-sess\tpid=102\tclients=0\tcreated=6\tcwd=${repo}\tcmd=claude`,
       `  name=plain-sh\tpid=103\tclients=0\tcreated=7\tcwd=${repo}\tcmd=`,
+      `  name=outer\tpid=104\tclients=0\tcreated=8\tstart_dir=${root}\tcmd=claude`,
     ].join("\n");
 
     const run = () =>
@@ -438,6 +451,7 @@ describe("listSessions workspaceDir, segmentIds, channel bindings, and promotion
     expect(liteByName["wt-sess"].workspaceDir).toBe(repo);
     expect(liteByName["wt-sess"].channelId).toBe(backend.id);
     expect(liteByName["wt-sess"].pinned).toBe(true);
+    expect(liteByName.outer.channelId).toBe(review.id);
 
     // First call triggers background rootOf() in work.ts; wait briefly until work.main is populated
     let rows = run();
@@ -452,6 +466,15 @@ describe("listSessions workspaceDir, segmentIds, channel bindings, and promotion
     expect(byName["wt-sess"].workspaceDir).toBe(repo);
     expect(byName["wt-sess"].channelId).toBe(backend.id);
     expect(byName["wt-sess"].pinned).toBe(true);
+    expect(byName.outer.work?.main).toBe(repo);
+    expect(byName.outer.workspaceDir ?? byName.outer.dir).toBe(root);
+    expect(byName.outer.channelId).toBe(review.id);
+
+    // Keep the same workspace even if the process reports the new folder too.
+    writeFileSync(outerStatus, JSON.stringify({ sessionId: sOuter, cwd: wt }));
+    const moved = run().find((s) => s.name === "outer")!;
+    expect(moved.workspaceDir ?? moved.dir).toBe(root);
+    expect(moved.channelId).toBe(review.id);
 
     // Non-worktree session omits workspaceDir, keeps deduplicated prior segmentIds, promotes sPrev -> sCurr
     expect(byName["main-sess"].workspaceDir).toBeUndefined();
