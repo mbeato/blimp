@@ -130,7 +130,7 @@ export type Session = ZmxSession & {
   overlaps?: Overlap[];
   // Targeted cross-session relevance heads-ups (pings.ts).
   pings?: RelevancePing[];
-  // Channel & thread overlay (channels.ts), plus parent workspace for linked worktrees and prior switch segment IDs.
+  // Channel & thread overlay (channels.ts), plus launch workspace when different from dir and prior switch segment IDs.
   workspaceDir?: string;
   channelId?: string;
   pinned?: true;
@@ -1011,6 +1011,10 @@ export function listSessions(
         : info.updatedAt;
     const limit = limitStop(effectiveHook, z.created);
     const listed = sessionDir(isCodex ? undefined : info.cwd, z.dir || agy?.dirs[0] || cx?.cwd || "");
+    // A later cd can change both Claude's cwd and the transcript's Git checkout.
+    // Only a worktree we launched in should group the thread with its main repo.
+    const launch = realDir(run?.dir || z.dir || listed);
+    const workspace = linkedWorktreeMain(launch) ?? launch;
     const cwd = !isCodex && info.cwd ? realDir(info.cwd) : undefined;
 
     const blimpName = sessionId ? names[sessionId]?.name : undefined;
@@ -1061,6 +1065,7 @@ export function listSessions(
       // Claude Code's row shows its model once it has replied (or switched); other kinds keep their kind's label.
       label: kind === "claude" && effectiveModel ? modelLabel(effectiveModel) : kindLabel(kind, custom),
       dir: listed,
+      ...(!coordinator && workspace !== (run?.dir || listed) && { workspaceDir: workspace }),
       // The folder Claude is really in, when that isn't dir: its own worktree (handoff, show tool, chat).
       ...(cwd && cwd !== listed && { cwd }),
       sessionId,
@@ -1102,10 +1107,7 @@ export function listSessions(
   const obs: SessionObservation[] = [];
   for (const s of enriched) {
     if (s.coordinator) continue;
-    const main = s.work?.main ?? linkedWorktreeMain(s.git?.cwd ?? s.dir);
-    const dirReal = realDir(s.dir);
-    const ws = main ? realDir(main) : dirReal;
-    if (main && ws !== dirReal) s.workspaceDir = ws;
+    const ws = s.workspaceDir ?? realDir(s.dir);
     const segIds = [...new Set((threads[s.name]?.segments ?? []).map((seg) => seg.sessionId).filter((id): id is string => !!id && id !== s.sessionId))];
     if (segIds.length) s.segmentIds = segIds;
     if (s.sessionId) obs.push({ workspace: ws, name: s.name, sessionId: s.sessionId, ...(segIds.length && { segmentIds: segIds }) });
