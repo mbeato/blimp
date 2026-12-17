@@ -3365,4 +3365,123 @@ describe("cross-harness unread, seenAt, and repliedAtForSession", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test("populates live subagent jobs with current step for both Antigravity and Codex sessions", async () => {
+    const { listSessions } = await import("../src/sessions");
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "blimp-subagent-jobs-")));
+    try {
+      mkdirSync(join(home, "sessions"));
+      mkdirSync(join(home, "status"));
+      const agyDir = join(home, "agy");
+      const cxDir = join(home, "codex");
+      const proj = join(home, "proj");
+      mkdirSync(proj, { recursive: true });
+
+      const agyId = "agy-parent-jobs";
+      const agySubId = "agy-child-jobs";
+      const cxId = "019c0000-0000-7000-8000-000000000101";
+      const cxSubId = "019c0000-0000-7000-8000-000000000102";
+      const nowMs = Date.now();
+      const createdSec = Math.floor((nowMs - 60_000) / 1000);
+      const tStart = new Date(nowMs - 30_000).toISOString();
+
+      // Antigravity parent + running subagent + summaries DB
+      const agyParentLogs = join(agyDir, "brain", agyId, ".system_generated", "logs");
+      const agySubLogs = join(agyDir, "brain", agySubId, ".system_generated", "logs");
+      mkdirSync(agyParentLogs, { recursive: true });
+      mkdirSync(agySubLogs, { recursive: true });
+      writeFileSync(
+        join(agyParentLogs, "transcript_full.jsonl"),
+        [
+          JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", created_at: tStart, tool_calls: [{ name: "invoke_subagent", args: { Role: "Spec Reviewer", Prompt: "Check spec" } }] }),
+          JSON.stringify({ step_index: 2, type: "GENERIC", status: "DONE", created_at: tStart, content: `Created the following subagent:\n{"conversationId":"${agySubId}"}` }),
+        ].join("\n") + "\n",
+      );
+      writeFileSync(
+        join(agySubLogs, "transcript_full.jsonl"),
+        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", created_at: tStart, tool_calls: [{ name: "run_command", args: { CommandLine: "bun test", toolSummary: "Run spec checks" } }] }) + "\n",
+      );
+      const agyDb = new Database(join(agyDir, "conversation_summaries.db"));
+      agyDb.exec(`CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, workspace_uris TEXT, status TEXT, killed INTEGER DEFAULT 0, last_modified_time TEXT)`);
+      agyDb.prepare("INSERT INTO conversation_summaries VALUES (?, ?, '', ?, ?, 0, ?)").run(agyId, "Neon task", JSON.stringify([`file://${proj}`]), "CASCADE_RUN_STATUS_RUNNING", tStart);
+      agyDb.prepare("INSERT INTO conversation_summaries VALUES (?, '', '', ?, ?, 0, ?)").run(agySubId, JSON.stringify([`file://${proj}`]), "CASCADE_RUN_STATUS_RUNNING", tStart);
+      agyDb.close();
+
+      // Codex parent + running subagent + state_5.sqlite
+      const rolloutDir = join(cxDir, "sessions", "2026", "12", "17");
+      mkdirSync(rolloutDir, { recursive: true });
+      const cxParentRollout = join(rolloutDir, `rollout-2026-12-17T10-00-00-${cxId}.jsonl`);
+      const cxSubRollout = join(rolloutDir, `rollout-2026-12-17T10-00-01-${cxSubId}.jsonl`);
+      writeFileSync(
+        cxParentRollout,
+        [
+          JSON.stringify({ timestamp: tStart, type: "response_item", payload: { type: "function_call", call_id: "call_sp", name: "spawn_agent", arguments: JSON.stringify({ task_name: "evidence_review" }) } }),
+          JSON.stringify({ timestamp: tStart, type: "event_msg", payload: { type: "item_completed", item: { type: "SubAgentActivity", id: "call_sp", kind: "started", agent_thread_id: cxSubId, agent_path: "/root/evidence_review" }, started_at_ms: Date.parse(tStart) } }),
+        ].join("\n") + "\n",
+      );
+      writeFileSync(
+        cxSubRollout,
+        JSON.stringify({ timestamp: tStart, type: "response_item", payload: { type: "function_call", name: "read_file", arguments: JSON.stringify({ path: "/Users/mbeato/blimp/src/activity.ts" }) } }) + "\n",
+      );
+      const cxDb = new Database(join(cxDir, "state_5.sqlite"));
+      cxDb.exec(`CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT, cwd TEXT, title TEXT, created_at INTEGER, updated_at INTEGER, source TEXT)`);
+      cxDb.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, 'cli')").run(cxId, cxParentRollout, proj, "Astra task", createdSec, createdSec + 30);
+      cxDb.prepare("INSERT INTO threads VALUES (?, ?, ?, '', ?, ?, '{\"subagent\":{\"thread_spawn\":{}}}')").run(cxSubId, cxSubRollout, proj, createdSec + 30, createdSec + 35);
+      cxDb.close();
+
+      const memoFile = join(home, "kinds.memo.json");
+      const convMemoFile = join(home, "session-conversations.json");
+      writeFileSync(memoFile, JSON.stringify({ "agy-1": "antigravity", "cx-1": "codex" }));
+      writeFileSync(convMemoFile, JSON.stringify({ "agy-1": agyId, "cx-1": cxId }));
+      const zmxOut = [
+        `name=agy-1\tpid=501\tclients=0\tcreated=${createdSec}\tdir=${proj}\tcmd=agy`,
+        `name=cx-1\tpid=502\tclients=0\tcreated=${createdSec}\tdir=${proj}\tcmd=codex`,
+      ].join("\n");
+
+      const list = listSessions(
+        home,
+        zmxOut,
+        join(home, "status"),
+        memoFile,
+        {},
+        { since: 0, seen: {} },
+        {},
+        true,
+        false,
+        {},
+        {},
+        agyDir,
+        convMemoFile,
+        join(home, "markers.json"),
+        join(home, "kinds.json"),
+        {},
+        join(home, "threads.json"),
+        cxDir,
+        join(home, "no-channels.json"),
+      );
+      const byName = Object.fromEntries(list.map((s) => [s.name, s]));
+      expect(byName["agy-1"].jobs).toEqual([
+        {
+          id: agySubId,
+          kind: "agent",
+          label: "Spec Reviewer",
+          startedAt: Date.parse(tStart),
+          status: "running",
+          lastLine: "Run spec checks",
+        },
+      ]);
+      expect(byName["cx-1"].jobs).toEqual([
+        {
+          id: cxSubId,
+          kind: "agent",
+          label: "Evidence review",
+          startedAt: Date.parse(tStart),
+          status: "running",
+          lastLine: "Reading activity.ts",
+        },
+      ]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });

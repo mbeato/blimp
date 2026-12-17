@@ -23,11 +23,13 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { OUT_ERRORS, resetAt } from "./accounts/rules";
 import { type Git, type Job, sessionActivity } from "./activity";
+import { agySessionActivity } from "./agyactivity";
 import { ANTIGRAVITY_TRUST_NOTE, type AntigravityPending, antigravityDir, antigravityPending, antigravityPendingText, antigravityRootId, antigravityStreamId, antigravitySummary, antigravityTrusts, conversationsMemoFile, forgetConversation, readConversationsMemo, rememberConversation } from "./antigravity";
 import { ASSISTANT } from "./assistant";
 import { channelsFile, promoteBindings, readChannels, resolveBinding, type SessionObservation } from "./channels";
 import { parseCoordinatorName, workspaceHash } from "./coordinator";
 import { type CodexSummary, codexAutoApproves, codexDir, codexFindSessionForCwd, codexSummary, codexTranscriptPath } from "./codex";
+import { codexSessionActivity } from "./codexactivity";
 import {
   type CodexPendingQuestion,
   codexHooksReviewPrompt,
@@ -969,7 +971,14 @@ export function listSessions(
             : agyAsk?.prompt ?? codexAsk?.prompt ?? codexWorkingAsk?.prompt;
     // A run is listed with its Claude session's folder (it may run in a worktree of it), titled by its command.
     const run = kind === "run" && isSafeName(z.name) ? readRun(z.name) : undefined;
-    const act = file && activity ? sessionActivity(file, effectiveKind(kind, custom), Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined) : undefined;
+    const act =
+      file && activity
+        ? sessionActivity(file, effectiveKind(kind, custom), Date.now(), typeof info.startedAt === "number" ? info.startedAt : undefined)
+        : isAgy && sessionId && activity
+          ? agySessionActivity(sessionId, agyDir)
+          : isCodex && codexTranscript && activity
+            ? codexSessionActivity(codexTranscript, codexDataDir, Date.now(), z.created * 1000)
+            : undefined;
     const customEntry = custom.find((c) => c.id === kind);
     const agyModel = isAgy ? (agy?.model ?? (customEntry ? customKindModel(customEntry.command) : undefined)) : undefined;
     const codexModel = isCodex ? cx?.model : undefined;
@@ -979,7 +988,7 @@ export function listSessions(
       : isCodex
         ? cx?.updatedAt || 0
         : scan?.replied || (typeof info.updatedAt === "number" ? info.updatedAt : 0);
-    const transcriptModel = isAgy ? agyModel : isCodex ? codexModel : act?.model;
+    const transcriptModel = isAgy ? agyModel : isCodex ? codexModel : act && "model" in act ? act.model : undefined;
     const effectiveModel = savedModel && savedModel.at >= replyAt ? savedModel.id : transcriptModel;
     const pill = pillFor(kind, effectiveModel, custom, glm.model);
 

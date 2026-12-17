@@ -82,6 +82,31 @@ function parseApplyPatch(patchText: string, dir: string): PatchInfo {
   return { files, ...(diff && { diff }) };
 }
 
+// Codex 0.170+ can store spawn_agent messages as Fernet ciphertext ("gAAAAA..."); never display ciphertext as a title.
+export const isEncryptedCodexText = (s: string): boolean => /^gAAAAA[A-Za-z0-9_-]{30,}={0,2}$/.test(s.trim());
+
+// Turn a Codex task_name / agent_path ("/root/independent_review", "evidence_review") into a short readable label.
+export function humanCodexTaskName(raw: string): string {
+  const leaf = raw.trim().replace(/^\/+/, "").split("/").filter(Boolean).pop() ?? "";
+  const cleaned = leaf.replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  return cleaned[0].toUpperCase() + cleaned.slice(1);
+}
+
+export function codexSpawnLabel(parsed: any): string {
+  const desc = str(parsed?.description).trim();
+  if (desc) return cut(desc.split("\n")[0], 80);
+  const taskName = str(parsed?.task_name ?? parsed?.agent_path).trim();
+  if (taskName) {
+    const label = humanCodexTaskName(taskName);
+    if (label) return cut(label, 80);
+  }
+  const rawMsg = str(parsed?.message ?? parsed?.prompt).trim();
+  if (rawMsg && !isEncryptedCodexText(rawMsg)) return cut(rawMsg.split("\n")[0], 80);
+  const role = str(parsed?.agent_type ?? parsed?.role).trim();
+  return role ? cut(role, 80) : "";
+}
+
 const NAMES: Record<string, string> = {
   exec: "Bash",
   exec_command: "Bash",
@@ -171,8 +196,8 @@ function codexToolMessage(id: string, at: number, name: string, rawInput: unknow
     }
     case "spawn_agent": {
       const role = str(parsed?.agent_type ?? parsed?.role).trim();
-      const msg = str(parsed?.message ?? parsed?.prompt ?? parsed?.description).trim();
-      summary = msg ? `Agent: ${cut(msg.split("\n")[0], 80)}` : role ? `Agent: ${role}` : "Agent";
+      const label = codexSpawnLabel(parsed);
+      summary = label ? `Agent: ${label}` : "Agent";
       agent = { ...(role && { role }) };
       break;
     }
@@ -398,6 +423,19 @@ export function codexMessagesFromLine(line: string, s: ChatScan): ChatMessage[] 
       }
       case "item_completed": {
         const item = p.item;
+        if (item?.type === "SubAgentActivity" && item.kind === "started") {
+          const callId = str(item.id);
+          const agentId = str(item.agent_thread_id).trim();
+          const t = callId ? s.tools.get(callId) : undefined;
+          if (t && agentId) {
+            t.agent = { ...t.agent, id: agentId, async: true };
+            if (t.summary === "Agent" && typeof item.agent_path === "string" && item.agent_path.trim()) {
+              const label = humanCodexTaskName(item.agent_path);
+              if (label) t.summary = `Agent: ${cut(label, 80)}`;
+            }
+          }
+          return [];
+        }
         if (item?.type !== "UserMessage") return [];
         const text = userMessageText(item.content);
         if (!text) return [];
@@ -513,7 +551,10 @@ export function codexMessagesFromLine(line: string, s: ChatScan): ChatMessage[] 
         if (error) t.error = true;
         if (t.agent || t.name === "spawn_agent" || t.name === "Agent") {
           const aid = /"(?:agent_id|id)"\s*:\s*"([^"]+)"/.exec(t.output)?.[1];
-          if (aid) t.agent = { ...t.agent, id: aid };
+          const isAsyncLaunch = !error && (!!t.agent?.id || !!aid || /"task_name"\s*:/.test(t.output));
+          if (aid || isAsyncLaunch) {
+            t.agent = { ...t.agent, ...(aid && { id: aid }), ...(isAsyncLaunch && { async: true }) };
+          }
         }
         return [{ ...t }];
       }

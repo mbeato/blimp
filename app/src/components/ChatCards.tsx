@@ -107,28 +107,56 @@ export const ChangedFilesRow = memo(function ChangedFilesRow(props: { files: Cha
   );
 });
 
-const ASYNC_BOILERPLATE = /^(?:Async agent launched\b|Workflow launched in background\b)/i;
+const ASYNC_BOILERPLATE = /^(?:Async agent launched\b|Workflow launched in background\b|Created the following subagent\b)/i;
+const ENCRYPTED_CODEX = /^gAAAAA[A-Za-z0-9_-]{30,}={0,2}$/;
 
-function firstOutputLine(output: string | undefined, isAsync?: boolean): string | undefined {
+export function isAsyncLaunchOutput(output: string | undefined, isAsync?: boolean): boolean {
+  if (!output) return false;
+  const trimmed = output.trim();
+  if (!trimmed) return false;
+  if (ASYNC_BOILERPLATE.test(trimmed)) return true;
+  if (!isAsync) return false;
+  if (/\bagentId:\s*[A-Za-z0-9_-]+/.test(trimmed)) return true;
+  if (/^\s*\{[\s\S]*?"(?:conversationId|task_name|agent_id)"\s*:/.test(trimmed)) return true;
+  return false;
+}
+
+export function firstOutputLine(output: string | undefined, isAsync?: boolean): string | undefined {
   if (!output) return undefined;
+  if (isAsyncLaunchOutput(output, isAsync)) return undefined;
   const line = output
     .split("\n")
     .map((l) => l.trim())
     .find(Boolean);
   if (!line) return undefined;
-  if (ASYNC_BOILERPLATE.test(line)) return undefined;
-  if (isAsync && /\bagentId:\s*[A-Za-z0-9_-]+/.test(output)) return undefined;
   return line.length > 160 ? line.slice(0, 159) + "…" : line;
 }
 
-function agentPromptText(input: string): string {
+function unquoteJsonString(s: string): string {
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(s);
+      if (typeof parsed === "string") return parsed;
+    } catch {}
+  }
+  return s;
+}
+
+export function agentPromptText(input: string): string {
   try {
     const parsed = JSON.parse(input);
-    if (parsed && typeof parsed === "object" && typeof parsed.prompt === "string" && parsed.prompt.trim()) {
-      return parsed.prompt;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      for (const key of ["prompt", "Prompt", "message"]) {
+        const val = (parsed as Record<string, unknown>)[key];
+        if (typeof val === "string" && val.trim()) {
+          const text = unquoteJsonString(val).trim();
+          if (ENCRYPTED_CODEX.test(text)) return "";
+          if (text) return text;
+        }
+      }
     }
   } catch {}
-  return input;
+  return ENCRYPTED_CODEX.test(input.trim()) || /"(?:message|prompt)"\s*:\s*"gAAAAA[A-Za-z0-9_-]{30,}/.test(input) ? "" : input;
 }
 
 // Quiet Document helper-agent card (a.html:577-580), cross-linked with the session's live Job state when present.
@@ -168,7 +196,8 @@ export const AgentCard = memo(function AgentCard(props: { m: ToolMessage; job?: 
         : [durMs !== undefined ? `Done in ${formatDuration(durMs)}` : "Done", summary].filter(Boolean).join(" · ");
 
   const promptText = agentPromptText(m.input);
-  const outputBody = job?.summary && (!m.output || ASYNC_BOILERPLATE.test(m.output.trim())) ? job.summary : m.output;
+  const launchOnly = isAsyncLaunchOutput(m.output, m.agent?.async);
+  const outputBody = job?.summary && (!m.output || launchOnly) ? job.summary : launchOnly && running ? undefined : m.output;
 
   return (
     <div className="chat-r chat-agent-row" data-id={m.id}>
