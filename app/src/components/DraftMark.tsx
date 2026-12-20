@@ -8,9 +8,17 @@ export const draftText = (id: string) => readLocal(key(id));
 // Only persist text. Local files picked for upload remain in memory until sent.
 const attached = new Set<string>();
 export function clearDraft(id: string) {
+  const text = draftText(id);
   attached.delete(id);
   writeLocal(key(id), "");
   window.dispatchEvent(new Event(change));
+  for (const notify of cleared) notify(id, text);
+}
+
+const cleared = new Set<(id: string, text: string) => void>();
+export function onDraftCleared(clear: (id: string, text: string) => void) {
+  cleared.add(clear);
+  return () => { cleared.delete(clear); };
 }
 
 export function useDraft(id: string, text: string, hasFiles: boolean) {

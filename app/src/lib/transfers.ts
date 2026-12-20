@@ -202,8 +202,8 @@ export async function upload(link: ServerLink, dir: string, item: Item, mode: "n
 }
 
 // Upload…: the Mac's file picker, or a browser's.
-export async function pickFiles(): Promise<Item[]> {
-  if (inTauri()) {
+export async function pickFiles(browserPicker = false): Promise<Item[]> {
+  if (inTauri() && !browserPicker) {
     const paths = await invoke<string[]>("pick_upload").catch(() => []);
     return paths.map((p) => ({ name: baseName(p), local: p }));
   }

@@ -14,7 +14,7 @@ export type Server = { host: string; user?: string; port?: number; name?: string
 
 export type Execution = Conn & { owner: string; workspace: string };
 export const managed = import.meta.env?.MODE === "multiplayer";
-export const addServerLabel = managed ? "Open Shared Workspace…" : "Add server…";
+export const addServerLabel = "Add server…";
 
 export const inTauri = () => isTauri();
 
@@ -39,15 +39,11 @@ function browserTarget(): { base: string; token: string } | null {
   return base ? { base, token: q.get("token") ?? "" } : null;
 }
 
-export async function loadServers(execution?: Execution): Promise<Server[]> {
+export async function loadServers(): Promise<Server[]> {
   if (inTauri()) {
     const { load } = await import("@tauri-apps/plugin-store");
-    const store = await load("servers.json");
-    const saved = (await store.get<Server[]>("servers")) ?? [];
-    if (!execution) return saved;
-    // Only a display name is configurable. Never restore a host or credentials from the store.
-    const name = saved.find(s => serverKey(s) === execution.id)?.name;
-    return [{ host: execution.id, name: name || "Urby" }];
+    const store = await load(managed ? "personal-servers.json" : "servers.json");
+    return (await store.get<Server[]>("servers")) ?? [];
   }
   try {
     const saved = JSON.parse(localStorage.getItem(LS_KEY) ?? "null");
@@ -60,7 +56,7 @@ export async function loadServers(execution?: Execution): Promise<Server[]> {
 export async function saveServers(list: Server[]) {
   if (inTauri()) {
     const { load } = await import("@tauri-apps/plugin-store");
-    const store = await load("servers.json");
+    const store = await load(managed ? "personal-servers.json" : "servers.json");
     await store.set("servers", list);
     await store.save();
     // Every window keeps the list; each loads it again (onServersChanged).
@@ -105,7 +101,7 @@ async function connectServer(s: Server, attempt?: string): Promise<Conn> {
       port: s.port,
       ...(attempt && { attempt }),
     });
-    conn = { id: r.id, base: `http://127.0.0.1:${r.port}`, token: r.token, home: r.home ?? "" };
+    conn = { id: r.id, ...(managed && { privateSocket: true }), base: `http://127.0.0.1:${r.port}`, token: r.token, home: r.home ?? "" };
     if (r.home && r.version) return { ...conn, home: r.home, version: r.version };
   } else {
     const t = browserTarget();
@@ -167,6 +163,8 @@ export class ServerLink {
   name: string;
   status: LinkStatus = "connecting";
   error = "";
+  needsProjectUpdate = false;
+  projectResume = false;
   private rawSessions: Session[] | null = null;
   sessions: Session[] | null = null; // null until the first list arrives
   ports: Port[] = [];
@@ -240,6 +238,8 @@ export class ServerLink {
         const identity = await new Api(conn).health();
         if (identity.owner !== this.execution.owner || identity.workspace !== this.execution.workspace || identity.home !== conn.home)
           throw new Error("Private connection does not match this workspace and account.");
+        this.needsProjectUpdate = identity.projectProtocol !== 2 || typeof identity.providerChanged !== "boolean";
+        this.projectResume = !!identity.projectResume;
         conn.version = identity.version;
       }
       // stop() may have run before the Rust side knew about this connect; close what it opened.

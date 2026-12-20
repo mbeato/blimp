@@ -4,6 +4,10 @@ fn main() {
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(&[
+                "urby_connection",
+                "read_device",
+                "save_device",
+                "read_execution",
                 "connect",
                 "disconnect",
                 "drop_tunnel",

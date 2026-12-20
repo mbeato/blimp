@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { errorText, inTauri, serverKey, sshHosts, tryConnect, type Server } from "../lib/connection";
+import { errorText, serverKey, sshHosts, tryConnect, type Server } from "../lib/connection";
 import { connectHint, isNotSetUp } from "../lib/hints";
-import { installServer } from "../lib/updates";
+import { canUpdate, installServer } from "../lib/updates";
 import { Dialog } from "./Dialog";
 
 // Host is anything ssh accepts, including a Host alias from ~/.ssh/config (offered as suggestions).
@@ -189,7 +189,7 @@ export function AddServerDialog(props: { known: string[]; onAdd: (s: Server) => 
         )}
         {failed && !busy && (
           <>
-            {inTauri() && isNotSetUp(error) && (
+            {canUpdate() && isNotSetUp(error) && (
               <button type="button" onClick={() => void install(failed)}>
                 Install blimpd
               </button>

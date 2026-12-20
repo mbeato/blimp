@@ -168,6 +168,7 @@ export function WorkspaceCenter(props: {
   channelId: string;
   activeThread?: ThreadRef;
   front: boolean;
+  hidden?: boolean;
   conversations: Conversation[];
   loadingConvs: boolean;
   onRefreshConvs: () => void;
@@ -472,6 +473,11 @@ export function WorkspaceCenter(props: {
   };
 
   const handlePinTarget = async (target: ThreadTarget, pinned: boolean) => {
+    const saved = multi && target.sessionName?.startsWith("shared-") && multi.threads.get(target.sessionName);
+    if (saved && multi) {
+      multi.pinSaved(saved, pinned);
+      return;
+    }
     const curApi = apiRef.current;
     if (!curApi) {
       props.onNotice("Not connected.");
@@ -497,6 +503,11 @@ export function WorkspaceCenter(props: {
 
   const handleMoveTarget = async (target: ThreadTarget, targetChannelId: string) => {
     if (target.channelId === targetChannelId) return;
+    if (multi) {
+      const thread = target.sessionName && multi.threads.get(target.sessionName);
+      if (thread) await multi.move(thread, targetChannelId).catch(e => props.onNotice(errorText(e)));
+      return;
+    }
     const curApi = apiRef.current;
     if (!curApi) {
       props.onNotice("Not connected.");
@@ -508,7 +519,7 @@ export function WorkspaceCenter(props: {
     const reqWs = workspaceKeyRef.current;
     const reqDir = dirRef.current;
     try {
-      await curApi.moveThread(reqDir, target.key, multi ? await multi.executionChannel(targetChannelId) : targetChannelId, target.sessionName);
+      await curApi.moveThread(reqDir, target.key, targetChannelId, target.sessionName);
       if (!mountedRef.current || workspaceKeyRef.current !== reqWs) return;
       const curActive = activeThreadRef.current;
       const isViewingMoved =
@@ -906,7 +917,7 @@ export function WorkspaceCenter(props: {
 
   return (
     <>
-      <div className="ws-center-main">
+      <div className="ws-center-main" hidden={props.hidden}>
           {renderChannel && (
             <ChannelView
               link={link}
@@ -958,12 +969,16 @@ export function WorkspaceCenter(props: {
 
           {mountedLiveSessions.map((s) => {
             const isActive = activeLiveSession?.name === s.name;
+            const shared = multi?.threads.get(s.name);
             const guest = multi && s.kind === "shared";
+            const canOrganize = shared && (shared.owner === multi?.me || (multi?.workspaceOwner && !!shared.channel));
             const view = guest ? "chat" : viewOf(s);
             const chatShown = view === "chat";
             if (chatShown) chattedRef.current.add(s.name);
             const bar = runBar(s, link.sessions ?? wsSessions, hiddenRuns);
-            const switcher = !guest && hasSwitch(s) ? (
+            const switcher = guest && shared?.project && shared.owner === multi.me ? (
+              <ViewSwitch view="chat" off={null} terminalOff="Terminal requires your live project session" onPick={() => {}} />
+            ) : !guest && hasSwitch(s) ? (
               <ViewSwitch view={view} off={whyNoChat(s)} onPick={(v) => v !== view && setView(s.name, v)} />
             ) : null;
             const pinned = sessionPinned(s, link.channels, dir);
@@ -973,6 +988,14 @@ export function WorkspaceCenter(props: {
               sessionName: s.name,
             };
             const liveChannel = channels.find((c) => c.id === target.channelId) ?? channel;
+            const source = multi?.rooms.find(r => r.id === shared?.channel);
+            const moveChannels = !multi ? channels : !multi.canMove || !source || shared?.legacy ? [] :
+              channels.filter(c => multi.rooms.some(r => r.local === c.id && r.visibility === source.visibility &&
+                r.people.length === source.people.length && r.people.every(p => source.people.includes(p))));
+            const moveDisabled = !multi?.workspaceOwner || !source || shared?.legacy ? undefined :
+              !multi.canMove ? "Update the collaboration service to move sessions" :
+              shared?.activity === "running" || shared?.activity === "starting" ? "Wait for the project to finish" :
+              moveChannels.length < 2 ? "No other connected channel has the same members and visibility" : undefined;
 
             return (
               <section
@@ -984,12 +1007,13 @@ export function WorkspaceCenter(props: {
               >
                 <ThreadHeader
                   channel={liveChannel}
-                  channels={multi ? [] : channels}
+                  channels={moveChannels}
+                  moveDisabled={moveDisabled}
                   hideChannel={!!multi && !multi.rooms.some(r => r.local === liveChannel.id)}
                   title={sessionTitle(s)}
-                  readOnly={!!guest}
+                  readOnly={!!guest && !canOrganize}
                   live={guest ? undefined : { link, session: s }}
-                  pill={guest ? null : sessionPillOf(s)}
+                  pill={guest && !shared?.project ? null : sessionPillOf(s)}
                   pinned={pinned}
                   onBack={() => (liveChannel.id !== props.channelId ? props.onSelectChannel(liveChannel.id) : props.onBackToChannel())}
                   onPin={(nextPinned) => void handlePinTarget(target, nextPinned)}

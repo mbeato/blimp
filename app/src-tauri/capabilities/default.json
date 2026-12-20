@@ -4,6 +4,10 @@
   "description": "What the blimp UI may call in its own web views (main, and w-1, w-2... opened later): only what it uses (docs/DESIGN.md, Content security policy).",
   "webviews": ["main", "w-*"],
   "permissions": [
+    "allow-urby-connection",
+    "allow-read-device",
+    "allow-save-device",
+    "allow-read-execution",
     "allow-connect",
     "allow-disconnect",
     "allow-drop-tunnel",

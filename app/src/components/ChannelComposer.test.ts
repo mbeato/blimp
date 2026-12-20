@@ -9,6 +9,7 @@ import {
   COORDINATOR_MODELS,
   DEFAULT_CHANNEL_MODEL_KEY,
   ChannelComposer,
+  channelMentions,
   applyLeadingMention,
   buildDefaultModelOptions,
   buildSessionRefItems,
@@ -926,4 +927,20 @@ describe("resolveChannelSubmitRoute", () => {
     expect(shouldFocusComposer(0, 1)).toBe(false);
     expect(shouldFocusComposer(1, 0)).toBe(true);
   });
+});
+
+test("shared mentions use personal aliases and model IDs and exclude non-project commands", () => {
+  const groups = [
+    { kind: "claude", model: "opus", label: "Opus" },
+    { kind: "antigravity", model: "gemini-4-neon", label: "Neon" },
+    { kind: "codex", model: "gpt-6.3-astra", label: "GPT-6.3-Astra" },
+  ] as const;
+  const catalog = groups.map(o => ({ harness: o.kind, label: o.label, options: [{ ...o, pill: o.label }] }));
+  const kinds = [...groups.map(o => o.kind), "shell", "claude-glm", "custom"].map(id => ({ id, label: id, available: true }));
+  const shared = channelMentions(catalog, kinds, true);
+  for (const [index, alias] of ["opus", "neon", "astra"].entries()) {
+    const { kind, model } = groups[index];
+    for (const name of [alias, model]) expect(parseChannelMention("@" + name + " hello", shared)).toMatchObject({kind, model, prompt:"hello"});
+  }
+  expect(shared.some(m => ["shell", "claude-glm", "custom"].includes(m.kind))).toBe(false);
 });

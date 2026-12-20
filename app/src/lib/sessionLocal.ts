@@ -1,7 +1,7 @@
 import type { Session } from "./api";
 
 // A name may be reused after archiving. The process creation time stays put across model switches.
-export const sessionKey = (server: string, s: Session) => JSON.stringify([server, s.name, s.created]);
+export const sessionKey = (server: string, s: Session) => s.project ? JSON.stringify([server, "project", s.project]) : JSON.stringify([server, s.name, s.created]);
 export const channelKey = (server: string, dir: string, id: string) => JSON.stringify([server, dir, id]);
 
 export function readLocal(key: string): string {
