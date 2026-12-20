@@ -61,6 +61,7 @@ export const LinksContext = createContext<ChatLinks>({ names: [], mark: () => "i
 // sanitized as the files pane's preview is (FileViews.tsx), with web links and paths to files on the server.
 export const ChatMessageView = memo(function ChatMessageView(props: {
   m: ChatMessage;
+  actions?: ReactNode;
   onOpenVisual: (id: string, title: string) => void;
   onOpenPath?: (path: string) => void;
 }) {
@@ -73,11 +74,14 @@ export const ChatMessageView = memo(function ChatMessageView(props: {
           <div className={"chat-msg " + m.role} data-id={m.id}>
             <LinkedText text={m.text} />
           </div>
-          <When at={m.at} />
+          {props.actions ? <div className="chat-c3 chat-acts">
+            {props.actions}
+            <time className="chat-when">{clockTime(m.at)}</time>
+          </div> : <When at={m.at} />}
         </div>
       );
     case "assistant":
-      return <AssistantText id={m.id} at={m.at} text={m.text} onOpenPath={props.onOpenPath} />;
+      return <AssistantText id={m.id} at={m.at} text={m.text} onOpenPath={props.onOpenPath} actions={props.actions} />;
     case "tool":
       return (
         <ol className="chat-tl chat-tight">
@@ -231,7 +235,7 @@ function When(props: { at: number }) {
 
 // Claude's text, and in the margin beside it, shown on hover or keyboard focus: Copy (as it reads) and Copy as
 // Markdown (as Claude wrote it), then its time.
-function AssistantText(props: { id: string; at: number; text: string; onOpenPath?: (path: string) => void }) {
+function AssistantText(props: { id: string; at: number; text: string; onOpenPath?: (path: string) => void; actions?: ReactNode }) {
   const body = useRef<HTMLDivElement>(null);
   const [failedLink, setFailedLink] = useState("");
   const [copied, setCopied] = useState<"text" | "md" | null>(null);
@@ -251,6 +255,7 @@ function AssistantText(props: { id: string; at: number; text: string; onOpenPath
     <div className="chat-r chat-reply">
       <MarkdownText className="chat-msg assistant" id={props.id} text={props.text} chat ref={body} onOpenPath={props.onOpenPath} onLinkError={setFailedLink} />
       <div className="chat-c3 chat-acts">
+        {props.actions}
         <button type="button" aria-label="Copy" title="Copy" onClick={() => copy("text")}>
           <Icon name={copied === "text" ? "check" : "copy"} />
         </button>

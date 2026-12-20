@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api, Kind, Secret } from "../lib/api";
-import { errorText, managed, type ServerLink } from "../lib/connection";
+import { errorText, inTauri, managed, type ServerLink } from "../lib/connection";
 import { changeSettings, DEFAULTS, useSettings, type Settings } from "../lib/settings";
 import { relTime } from "../lib/time";
 import { appVersion } from "../lib/version";
@@ -12,6 +12,8 @@ const sections = {
   Terminal: "M3 4h18v16H3zM7 9l3 3-3 3m6 0h4",
   Editor: "M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4",
   Notifications: "M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 2 4 0",
+  Multiplayer: "M3 18v-1a5 5 0 0 1 10 0v1M5 7a3 3 0 1 0 6 0 3 3 0 1 0-6 0M15 4a3 3 0 0 1 0 6m1 2a5 5 0 0 1 5 5v1",
+  "AI Accounts": "M4 20v-2a6 6 0 0 1 12 0v2M10 4a4 4 0 1 0 0 8 4 4 0 1 0 0-8M17 9l2 2 4-5",
   Models: "M12 2 3 7v10l9 5 9-5V7zM3 7l9 5 9-5m-9 5v10",
   Integrations: "M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zm7 10v4",
   Assistant: "M10 4Q11 12 19 13 11 14 10 22 9 14 1 13 9 12 10 4ZM19 2v6m-3-3h6",
@@ -24,11 +26,17 @@ type Section = keyof typeof sections;
 // Models, Integrations and Assistant are the exceptions: keys, sign-ins, integrations and the assistant belong to each server, where sessions run.
 // at: open scrolled to that section (the session chevron's "Models and keys…").
 // onCodexSignIn: start Codex's sign-in in a session on that server.
-export function SettingsDialog(props: { onClose: () => void; at?: "models"; links: ServerLink[]; onCodexSignIn: (l: ServerLink) => void }) {
+export function SettingsDialog(props: { onClose: () => void; at?: "models" | "accounts"; accounts?: ReactNode; urbyStatus?: string; links: ServerLink[]; onCodexSignIn: (l: ServerLink) => void }) {
   const s = useSettings();
+  const multiplayer = !managed && inTauri() && /Mac/.test(navigator.userAgent);
   const body = useRef<HTMLDivElement>(null);
-  const [current, setCurrent] = useState<Section>(props.at ? "Models" : "Appearance");
+  const [current, setCurrent] = useState<Section>(props.at === "accounts" ? "AI Accounts" : props.at ? "Models" : "Appearance");
   const jump = (name: Section) => {
+    if (name === "AI Accounts") {
+      setCurrent(name);
+      return;
+    }
+    if (body.current) body.current.hidden = false;
     body.current?.querySelector(`section[aria-label="${name}"]`)?.scrollIntoView({ block: "start" });
     setCurrent(name);
   };
@@ -36,6 +44,7 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models"; link
     if (props.at === "models") jump("Models");
   }, [props.at]);
   const followScroll = () => {
+    if (current === "AI Accounts") return;
     const el = body.current!;
     const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
     // Several short sections can share the final scroll position. Keep the one clicked.
@@ -59,7 +68,7 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models"; link
     <Dialog className="settings" onClose={props.onClose}>
       <nav className="settings-nav" aria-label="Settings sections">
         <h2>Settings</h2>
-        {(Object.keys(sections) as Section[]).map((name) => (
+        {(Object.keys(sections) as Section[]).filter(name => name === "Multiplayer" ? multiplayer : name !== "AI Accounts" || props.accounts).map((name) => (
           <button key={name} aria-current={current === name ? "location" : undefined} onClick={() => jump(name)}>
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
               <path d={sections[name]} />
@@ -71,10 +80,13 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models"; link
       <div className="settings-main">
         <div className="settings-head">
           <span>blimp {appVersion}</span>
-          <button className="link-button" onClick={() => set(DEFAULTS)}>Reset all</button>
+          {current !== "AI Accounts" && <button className="link-button" onClick={() => set(DEFAULTS)}>Reset all</button>}
           <DialogClose label="Close settings" onClose={props.onClose} />
         </div>
-        <div className="settings-body" ref={body} onScroll={followScroll}>
+        {current === "AI Accounts" && <div className="settings-body">
+          <section aria-label="AI Accounts"><h3>AI Accounts</h3>{props.accounts ?? props.urbyStatus ?? "Multiplayer is off."}</section>
+        </div>}
+        <div className="settings-body" ref={body} onScroll={followScroll} hidden={current === "AI Accounts"}>
           <section aria-label="Appearance">
             <h3>Appearance</h3>
             <Row label="Theme">
@@ -119,6 +131,11 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models"; link
             {check("notifications", "Notify when a session waits for you")}
             {check("dockBadge", "Dock badge with the number waiting")}
           </section>
+          {multiplayer && <section aria-label="Multiplayer">
+            <h3>Multiplayer</h3>
+            {check("urby", "Connect to Urby", "Use this Mac’s existing Urby setup and Keychain access. Reconnect automatically. Private channels, history and files stay private.")}
+            {s.urby && <p className="settings-note" role="status">{props.urbyStatus}{props.accounts && ". Right-click a workspace and choose Connect collaboration to open a channel."}</p>}
+          </section>}
           <section aria-label="Models">
             <h3>Models</h3>
             {props.links.length === 0 && <p className="settings-note">Connect to a server to set its keys.</p>}

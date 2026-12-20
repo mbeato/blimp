@@ -11,7 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import { channelKey } from "../lib/sessionLocal";
-import { clearDraft, draftText, useDraft } from "./DraftMark";
+import { clearDraft, draftText, onDraftCleared, useDraft } from "./DraftMark";
 import { ApiError, type Api, type Harness, type Kind, type Session, type SwitchModelGroup } from "../lib/api";
 import { buildModelMentions, parseChannelMention, type ChannelThreadItem, type ModelMention } from "../lib/channels";
 import { chatModelName } from "../lib/chatdoc";
@@ -83,11 +83,21 @@ type PendingAttachment = {
   uploadedPath?: string;
 };
 
+export function channelMentions(groups: SwitchModelGroup[], kinds: Kind[], shared = false) {
+  const items = buildModelMentions(groups, kinds);
+  if (!shared) return items;
+  const models = items.filter(m => TAKES_MODEL_KINDS.has(m.kind));
+  const astra = models.find(m => m.kind === "codex" && m.model?.endsWith("-astra"));
+  if (astra && !models.some(m => m.alias === "astra")) models.push({ ...astra, alias: "astra" });
+  return models;
+}
+
 /** Refreshes the server model/kind catalog before mention parsing when retrying a model error or loading initially. */
 export async function resolveSubmitCatalog(opts: {
   rawText: string;
   linkId: number;
   needsCatalogRefresh: boolean;
+  shared?: boolean;
   currentCatalog: CatalogSnapshot | null;
   inFlightLinkId: number | null;
   mentions: ModelMention[];
@@ -112,7 +122,7 @@ export async function resolveSubmitCatalog(opts: {
   }
   return {
     stale: false,
-    mentions: buildModelMentions(loaded.groups, loaded.kinds),
+    mentions: channelMentions(loaded.groups, loaded.kinds, opts.shared),
     defaultModel: resolveDefaultModel(opts.storedDefault, buildDefaultModelOptions(loaded.groups, loaded.kinds)),
   };
 }
@@ -494,6 +504,9 @@ export function shouldFocusComposer(focusTick: number | undefined, prevFocusTick
   return focusTick !== undefined && focusTick > 0 && focusTick !== prevFocusTick;
 }
 
+// The shared composer can unmount and reopen before the machine acknowledges a launch.
+const startingProjects = new Set<string>();
+
 export function ChannelComposer(props: {
   link: ServerLink;
   dir: string;
@@ -515,7 +528,9 @@ export function ChannelComposer(props: {
 }) {
   const multi = useContext(MultiplayerContext);
   const [modelRef, setModelRef] = useState<string>();
-  const contextKey = channelKey(props.link.key, props.dir, props.channelId);
+  // The collaboration link already identifies the account and workspace.
+  // Losing a machine must not change which discussion draft is open.
+  const contextKey = channelKey(props.link.key, multi ? "" : props.dir, props.channelId);
   const [text, setText] = useState(() => draftText(contextKey));
   const [caretPos, setCaretPos] = useState(0);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
@@ -652,12 +667,7 @@ export function ChannelComposer(props: {
   const activeKinds = catalog?.linkId === props.link.id ? catalog.kinds : [];
 
   const mentions = useMemo(() => {
-    const items = buildModelMentions(activeGroups, activeKinds);
-    if (!multi) return items;
-    const codex = items.filter(m => m.kind === "codex");
-    const astra = codex.find(m => m.model?.endsWith("-astra"));
-    if (astra && !codex.some(m => m.alias === "astra")) codex.push({ ...astra, alias: "astra" });
-    return codex;
+    return channelMentions(activeGroups, activeKinds, !!multi);
   }, [activeGroups, activeKinds, !!multi]);
   const defaultOptions = useMemo(() => buildDefaultModelOptions(activeGroups, activeKinds), [activeGroups, activeKinds]);
   const selectedDefault = useMemo(() => resolveDefaultModel(storedDefault, defaultOptions), [storedDefault, defaultOptions]);
@@ -750,8 +760,9 @@ export function ChannelComposer(props: {
   const people = multi?.people.filter(p => p.id !== multi.me) ?? [];
   const targets = multi ? recipients(text, people, modelRef) : [];
   const room = multi?.rooms.find(r => r.local === props.channelId);
+  const addressed = multi && parseChannelMention(text, mentions);
   const channelMessage = multi && (targets === null || targets.length > 0 ||
-    (!parseChannelMention(text, mentions).matched && !text.trimStart().startsWith("@")));
+    (!addressed?.matched && !text.trimStart().startsWith("@")));
   const tokenText = rawToken ? `@${rawToken.query}` : null;
   useEffect(() => {
     if (dismissedToken !== null && tokenText !== dismissedToken) {
@@ -935,14 +946,32 @@ export function ChannelComposer(props: {
     setError(null);
   };
 
+  // A response may belong to a previous mount of this channel composer.
+  useLayoutEffect(() => {
+    if (!multi) return;
+    return onDraftCleared((id, sent) => {
+      const saved = draftsRef.current.get(id);
+      if (saved?.text === sent && !saved.attachments.length) draftsRef.current.delete(id);
+      if (contextKeyRef.current === id && textRef.current === sent && !attachmentsRef.current.length)
+        clearDraftAfterSubmit(id);
+    });
+  }, [!!multi]);
+
   const submit = async () => {
     if (submittingRef.current) return;
     const rawText = textRef.current;
     const currentAttachments = attachmentsRef.current;
     if (!rawText.trim() && currentAttachments.length === 0) return;
     if (multi && !targets?.length && rawText.trimStart().startsWith("@") && !props.link.api) {
-      setError({ message: multi.blocked || "Open a shared thread and choose Ask my Codex.", showModels: false });
+      setError({ message: multi.blocked || "Mention @codex in a shared session.", showModels: false });
       return;
+    }
+    function clearIfUnchanged() {
+      if (mountedRef.current && contextKeyRef.current === contextKey) {
+        if (textRef.current === rawText && attachmentsRef.current.length === 0) clearDraftAfterSubmit(contextKey);
+      } else if (draftText(contextKey) === rawText) {
+        clearDraft(contextKey);
+      }
     }
     if (multi && channelMessage) {
       if (!targets || currentAttachments.length) {
@@ -955,12 +984,7 @@ export function ChannelComposer(props: {
       setSubmitting(true);
       try {
         await multi.post(props.channelId, rawText.trim(), targets);
-        if (mountedRef.current && contextKeyRef.current === contextKey) {
-          if (textRef.current === rawText && attachmentsRef.current.length === 0) clearDraftAfterSubmit(contextKey);
-        } else if (draftText(contextKey) === rawText) {
-          draftsRef.current.delete(contextKey);
-          clearDraft(contextKey);
-        }
+        clearIfUnchanged();
       } catch (e) {
         if (current()) setError({ message: errorText(e), showModels: false });
         else multi.notice(`Could not confirm delivery in #${props.channelName}. Check the channel before resending.`);
@@ -970,6 +994,10 @@ export function ChannelComposer(props: {
           setSubmitting(false);
         }
       }
+      return;
+    }
+    if (multi && startingProjects.has(contextKey)) {
+      setError({ message: "A project is still starting in this channel.", showModels: false });
       return;
     }
     if (multi?.blocked) {
@@ -1006,6 +1034,7 @@ export function ChannelComposer(props: {
     setSubmitting(true);
     setError(null);
 
+    if (multi) startingProjects.add(reqContext);
     let routeAction: ChannelSubmitRoute["action"] = "noop";
 
     try {
@@ -1013,6 +1042,7 @@ export function ChannelComposer(props: {
         rawText,
         linkId: reqLinkId,
         needsCatalogRefresh,
+        shared: !!multi,
         currentCatalog: catalogRef.current,
         inFlightLinkId: catalogLoadRef.current?.linkId ?? null,
         mentions,
@@ -1038,8 +1068,8 @@ export function ChannelComposer(props: {
         return;
       }
 
-      if (multi && route.action === "thread" && route.kind !== "codex") {
-        setError({ message: "Choose a Codex model for this channel.", showModels: false });
+      if (multi && (!room || !parseChannelMention(rawText, resolved.mentions).matched || route.action !== "thread")) {
+        setError({ message: "Choose an available model in this channel.", showModels: false });
         return;
       }
       const uploadedById = new Map<string, string>();
@@ -1081,26 +1111,25 @@ export function ChannelComposer(props: {
         return;
       }
 
-      if (multi) {
-        const kind = (await api.kinds()).find(k => k.id === "codex");
-        if (!kind?.available || kind.note === "not signed in") {
-          setError({ message: "Sign in to Codex below.", showModels: false });
-          return;
-        }
-        if (isStale()) return;
-      }
+      const project = multi && room && await multi.projectTicket(room.id, route.kind, route.model, route.prompt || "Attachment");
       const res = await api.createSession({
         dir: reqDir,
         kind: route.kind,
         ...(route.model ? { model: route.model } : {}),
         ...(finalPrompt ? { prompt: finalPrompt } : {}),
         channelId: multi ? await multi.executionChannel(reqChannelId) : reqChannelId,
-        ...(multi && room && { ticket: await multi.projectTicket(room.id, route.model ?? "codex", route.prompt || "Attachment") }),
+        ...(project && { ticket: project.ticket }),
       });
-      if (isStale()) return;
+      if (project) project.delivered();
+      if (isStale()) {
+        if (multi) clearIfUnchanged();
+        return;
+      }
 
       clearDraftAfterSubmit(reqContext);
-      props.onStarted(res.name, route.initialView);
+      // Navigation can unmount this composer before useDraft persists the reset.
+      if (multi && draftText(reqContext) === rawText) clearDraft(reqContext);
+      props.onStarted(project ? "shared-" + project.id : res.name, route.initialView);
     } catch (e) {
       if (isStale()) return;
       const message = errorText(e);
@@ -1109,6 +1138,7 @@ export function ChannelComposer(props: {
         showModels: routeAction === "thread" && isModelAvailabilityError(message),
       });
     } finally {
+      if (multi) startingProjects.delete(reqContext);
       if (mountedRef.current && contextKeyRef.current === reqContext && submitReqRef.current === reqId) {
         submittingRef.current = false;
         setSubmitting(false);
@@ -1455,7 +1485,7 @@ export function ChannelComposer(props: {
           <span className="ch-composer-hint" aria-live={coordEnabled && props.coordinatorWaking ? "polite" : undefined}>
             {multi ? !targets ? "Choose from @" : targets.some(id => !room?.people.includes(id)) ?
               "Add participants before sending" : channelMessage ?
-              (room?.visibility === "public" ? "Everyone in this workspace" : "Everyone in #" + props.channelName) + " · No AI" : multi.blocked || (props.link.api ? multi.account + " · Your Codex · Prompts and replies in #" + props.channelName : "Codex is available in shared threads") : coordEnabled
+              (room?.visibility === "public" ? "Everyone in this workspace" : "Everyone in #" + props.channelName) + " · No AI" : multi.blocked || (props.link.api ? multi.account + " · " + (addressed?.matched ? "@" + addressed.alias : "Choose a model") + " · Prompts and replies in #" + props.channelName : "Codex is available in shared threads") : coordEnabled
               ? props.coordinatorWaking
                 ? "Waking coordinator…"
                 : "@model for thread · ^ session · Enter to send"

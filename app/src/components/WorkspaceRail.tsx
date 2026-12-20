@@ -40,6 +40,7 @@ export function WorkspaceRail(props: {
   onSelect: (index: number) => void;
   onReorder: (from: number, to: number) => void; // 1-based workspace indices in tabs
   onClose: (index: number) => void;
+  onCollaborate?: (index: number) => void;
   onAddFolder: () => void;
   onOpenUsage: () => void;
   onManageServers: () => void;
@@ -297,6 +298,10 @@ export function WorkspaceRail(props: {
                 el.style.top = `${Math.max(4, Math.min(ctx.y, innerHeight - el.offsetHeight - 4))}px`;
               }}
             >
+              {props.onCollaborate && <button type="button" role="menuitem" onClick={() => {
+                closeMenu(false);
+                props.onCollaborate!(ctx.index);
+              }}>Connect collaboration…</button>}
               <button
                 type="button"
                 role="menuitem"

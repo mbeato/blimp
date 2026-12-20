@@ -159,6 +159,7 @@ export function ThreadHeader(props: {
   onBack: () => void;
   onPin: (pinned: boolean) => void;
   onMoveChannel: (targetChannelId: string) => void;
+  moveDisabled?: string;
   onArchive?: () => void;
   viewSwitch?: ReactNode;
   workbenchControls?: ReactNode;
@@ -225,7 +226,7 @@ export function ThreadHeader(props: {
           <span className="ch-btn-label">{props.pinned ? "Unpin" : "Pin"}</span>
         </button>
 
-        {props.channels.length > 1 && otherChannels.length > 0 && (
+        {(props.moveDisabled || (props.channels.length > 1 && otherChannels.length > 0)) && (
           <div ref={moveAnchorRef} className="thread-move-anchor">
             <button
               ref={moveBtnRef}
@@ -233,7 +234,8 @@ export function ThreadHeader(props: {
               className="ch-topbar-btn"
               aria-haspopup="menu"
               aria-expanded={moveOpen}
-              title="Move to channel…"
+              disabled={!!props.moveDisabled}
+              title={props.moveDisabled || "Move to channel…"}
               aria-label="Move to channel"
               onClick={() => setMoveOpen((o) => !o)}
             >
@@ -241,7 +243,7 @@ export function ThreadHeader(props: {
               <span className="ch-btn-label">Move</span>
               <PickerChevron />
             </button>
-            {moveOpen && (
+            {moveOpen && !props.moveDisabled && (
               <div className="thread-move-menu" role="menu" aria-label="Move to channel" onKeyDown={onPickerMenuKeyDown}>
                 {otherChannels.map((ch) => (
                   <button

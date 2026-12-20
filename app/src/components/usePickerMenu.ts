@@ -32,6 +32,10 @@ export function usePickerMenu<T>(opts: {
   const btnRef = useRef<HTMLButtonElement>(null);
   const reqId = useRef(0);
 
+  useEffect(() => {
+    if (error) rootRef.current?.querySelector(".model-menu")?.scrollTo(0, 0);
+  }, [error]);
+
   const switching = session.switch?.state === "writing" || session.switch?.state === "swapping";
   const disabledReason = switching
     ? "Switching models…"
@@ -114,7 +118,7 @@ export function usePickerMenu<T>(opts: {
     );
   };
 
-  const runSwitch = async (isActive: boolean, body: SwitchBody) => {
+  const runSwitch = async (isActive: boolean, body: SwitchBody, handoff?: () => Promise<void>) => {
     if (busy) return;
     if (isActive) {
       setOpen(false);
@@ -128,7 +132,8 @@ export function usePickerMenu<T>(opts: {
     setBusy(true);
     setError(null);
     try {
-      await api.switchSession(session.name, body);
+      if (handoff) await handoff();
+      else await api.switchSession(session.name, body);
       setOpen(false);
       onSwitched?.();
     } catch (e) {

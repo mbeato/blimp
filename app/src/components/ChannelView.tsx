@@ -1803,10 +1803,7 @@ export function ChannelView(props: {
                 const ovTip = isLive ? overlapTooltip(item.session.overlaps) : undefined;
                 const replies = !isLive ? item.conversation.replyCount : undefined;
 
-                const openCard = () => {
-                  if (typeof window !== "undefined" && window.getSelection()?.toString()) return;
-                  props.onOpenThread(threadRefOf(item));
-                };
+                const openCard = () => props.onOpenThread(threadRefOf(item));
 
                 return (
                   <Fragment key={item.key}>
@@ -1820,7 +1817,12 @@ export function ChannelView(props: {
                       tabIndex={0}
                       data-thread-key={item.key}
                       className={`ch-msg ch-msg-thread clickable${extraUnread ? " unread" : ""} ${state}`}
-                      onClick={openCard}
+                      onClick={(e) => {
+                        // A pointer drag selects card text. Keyboard and accessibility presses still open it.
+                        const selection = window.getSelection();
+                        if (e.detail && selection?.toString() && selection.containsNode(e.currentTarget, true)) return;
+                        openCard();
+                      }}
                       onAuxClick={(e) => {
                         if (multi || e.button !== 1 || !isLive || (e.target as Element).closest("button")) return;
                         e.preventDefault();
@@ -1897,7 +1899,8 @@ export function ChannelView(props: {
                         </div>
                       </div>
 
-                      <div className="ch-msg-hover-bar" hidden={!!multi}>
+                      {/* WebKit routes accessibility presses to the first nested button, even if hidden. */}
+                      {!multi && <div className="ch-msg-hover-bar">
                         <button
                           type="button"
                           className="ch-msg-act"
@@ -1925,7 +1928,7 @@ export function ChannelView(props: {
                             <Icon name="archive" />
                           </button>
                         )}
-                      </div>
+                      </div>}
                     </div>
                   </Fragment>
                 );

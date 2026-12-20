@@ -1,7 +1,10 @@
-import { useMemo } from "react";
+import { MultiplayerContext } from "../lib/multiplayer";
+import { useContext, useEffect, useMemo, useState } from "react";
+import { ApiError } from "../lib/api";
 import type { Session, SwitchHarness, SwitchModelGroup, SwitchModelOption } from "../lib/api";
 import type { ServerLink } from "../lib/connection";
 import { onPickerMenuKeyDown, usePickerMenu } from "./usePickerMenu";
+import { HarnessLogo } from "./HarnessLogo";
 
 const CLAUDE_FAMILIES = ["fable", "opus", "sonnet", "haiku"] as const;
 
@@ -82,16 +85,43 @@ export function ModelPicker(props: {
   hasMessages: boolean;
   currentEffort?: string;
   onSwitched?: () => void;
+  handoff?: (option: SwitchModelOption) => Promise<void>;
 }) {
-  const { link, session, label, hasMessages } = props;
+  const { link, session, label, hasMessages, handoff } = props;
   const picker = usePickerMenu({
     link,
     session,
-    parseModels: (res) => (Array.isArray(res?.groups) ? res.groups : []),
+    parseModels: (res) => {
+      const groups = Array.isArray(res?.groups) ? res.groups : [];
+      if (!handoff) return groups;
+      return groups.map(g => ({ ...g, options: g.options.filter(o =>
+        ["claude", "codex", "antigravity"].includes(o.kind)) })).filter(g => g.options.length);
+    },
     onSwitched: props.onSwitched,
   });
 
+  const multi = useContext(MultiplayerContext);
   const curHarness = currentSwitchHarness(session);
+  // Installed CLIs can still lack a verified project account. Check each
+  // alternative once per menu opening. Launch also rechecks the exact model.
+  const [accounts, setAccounts] = useState<Record<string, string>>({});
+  const checkGroups = handoff && picker.open && !picker.loading ? picker.data : null;
+  useEffect(() => {
+    const api = link.api;
+    if (!api || !checkGroups) return;
+    let closed = false;
+    for (const { harness } of checkGroups) {
+      if (harness === curHarness) continue;
+      const update = (status: string) => {
+        if (!closed) setAccounts(prev => ({ ...prev, [harness]: status }));
+      };
+      void api.checkProject(harness).then(() => update(""), e => {
+        if (!(e instanceof ApiError) || ![403, 409].includes(e.status)) return update("Unavailable");
+        update(e.message.startsWith("No verified ") ? "Setup required" : "Check login");
+      });
+    }
+    return () => { closed = true; setAccounts({}); };
+  }, [checkGroups, curHarness, link.api]);
   const orderedGroups = useMemo(
     () => (picker.data ? orderSwitchGroups(picker.data, curHarness) : []),
     [picker.data, curHarness],
@@ -102,7 +132,7 @@ export function ModelPicker(props: {
       kind: opt.kind,
       ...(opt.model !== undefined && { model: opt.model }),
       ...(props.currentEffort && { currentEffort: props.currentEffort }),
-    });
+    }, handoff ? () => handoff(opt) : undefined);
 
   const curFamily = harnessFamily(curHarness);
 
@@ -114,11 +144,13 @@ export function ModelPicker(props: {
         className="chat-ctx-model model-picker-btn"
         aria-haspopup="menu"
         aria-expanded={picker.open}
+        aria-label={handoff ? "Switch model" : undefined}
         disabled={!!picker.disabledReason}
         title={picker.disabledReason ?? "Switch model"}
         onClick={picker.toggle}
       >
-        <span>{picker.switching ? "Switching…" : label}</span>
+        {handoff && <HarnessLogo harness={curHarness} />}
+        <span>{picker.switching || picker.busy ? "Switching…" : label}</span>
         <PickerChevron />
       </button>
       {picker.open && (
@@ -132,13 +164,19 @@ export function ModelPicker(props: {
           {picker.data && orderedGroups.length === 0 && !picker.loading && !picker.error && (
             <div className="model-menu-note">No models available</div>
           )}
+          {handoff && orderedGroups.length > 0 && <div className="model-menu-note">Switching starts a linked session with recent shared messages.</div>}
           {orderedGroups.map((g) => {
-            const viaHandoff = hasMessages && curFamily !== harnessFamily(g.harness);
+            const viaHandoff = !handoff && hasMessages && curFamily !== harnessFamily(g.harness);
+            const status = handoff && g.harness !== curHarness ? accounts[g.harness] ?? "Checking…" : "";
             return (
               <div key={g.harness} className="model-group" role="group" aria-label={g.label}>
                 <div className="model-group-head">
-                  <span>{g.label}</span>
+                  <span>{handoff && <HarnessLogo harness={g.harness} />} {g.label}</span>
                   {viaHandoff && <span className="model-group-tag">via handoff</span>}
+                  {status && (multi && status !== "Checking…" ?
+                    <button type="button" className="model-group-tag link-button" aria-label={"Manage " + (g.harness === "codex" ? "Codex" : g.label)}
+                      onClick={() => { picker.toggle(); multi.manageAccount(g.harness); }}>{status} →</button> :
+                    <span className="model-group-tag" role="status">{status}</span>)}
                 </div>
                 {g.options.map((opt) => {
                   const active = isModelOptionActive(session, label, opt);
@@ -149,7 +187,7 @@ export function ModelPicker(props: {
                       role="menuitem"
                       className="model-opt"
                       aria-current={active ? "true" : undefined}
-                      disabled={picker.busy}
+                      disabled={picker.busy || !!status}
                       onClick={() => void choose(opt)}
                     >
                       <span className="model-opt-check" aria-hidden>

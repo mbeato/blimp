@@ -23,7 +23,8 @@
 }
 .mp-card :is(h2,p) { margin: 0; }
 .mp-card p, .mp-message time { color: var(--fg-dim); }
-.mp-card :is(input,button), .mp-audience > button {
+.mp-card select { display: block; margin-top: 4px; width: 100%; }
+.mp-card :is(input,button,select), .mp-audience > button {
   background: var(--control);
   color: var(--fg);
   padding: 7px 10px;
@@ -43,6 +44,7 @@
 }
 .mp-status { justify-content: flex-start; border-top: 1px solid var(--line); }
 .mp-group { justify-content: flex-start; }
+.thread-actions .ch-topbar-btn:disabled { opacity: .5; cursor: default; background: transparent; }
 .mp-tag, .mp-card strong { color: var(--sky); }
 .mp-message { padding: 10px 18px; font-size: 14px; user-select: text; overflow-wrap: anywhere; white-space: pre-wrap; }
 .mp-message time { font-size: 11px; margin-left: 6px; }
@@ -84,3 +86,24 @@
   font-weight: 600;
 }
 .mp-card [role="alert"] { color: var(--fg); }
+
+.mp-linked:empty { display: none; }
+.model-menu-note, .model-menu-error { white-space: normal; }
+.model-group-head > span:has(.harness-logo) { display: inline-flex; align-items: center; gap: 5px; }
+.chat-turn:has(> .chat-acts) { position: relative; }
+.chat-turn > .chat-acts { visibility: visible; }
+.chat-turn > .chat-acts button { opacity: 0; }
+.chat-turn:is(:hover, :focus-within) > .chat-acts button { opacity: 1; }
+@container chat (max-width: 760px) {
+  .chat-turn:not(:hover, :focus-within) > .chat-acts { opacity: 0; pointer-events: none; }
+}
+.mp-linked .ch-list { padding: 0; overflow: visible; }
+.mp-linked .ch-section-head { margin-top: 10px; }
+.mp-card form { display: flex; gap: 8px; }
+
+.ai-account:focus { outline: 2px solid var(--focus); outline-offset: -2px; }
+.ai-account .settings-label { gap: 5px; }
+.ai-account .settings-label button { align-self: flex-start; }
+.ai-account form { display: flex; gap: 6px; }
+.ai-account form input { min-width: 0; }
+.model-group-head button.model-group-tag { color: var(--fg); }

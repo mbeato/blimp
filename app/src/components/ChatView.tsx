@@ -1,5 +1,5 @@
-import { useContext } from "react";
-import { MultiplayerContext, inlineMessages, peopleItems, personTag, recipients } from "../lib/multiplayer";
+import { type ReactNode, useContext } from "react";
+import { MultiplayerContext, inlineMessages, modelAlias, peopleItems, personTag, projectKind, recipients, routeMessage } from "../lib/multiplayer";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ChatCommand, Job, Session, SessionCommands } from "../lib/api";
 import { ChatClient, initial, type ChatMessage, type ChatState } from "../lib/chat";
@@ -9,7 +9,7 @@ import { baseName } from "../lib/files";
 import { pastedImages, pickFiles, type Item } from "../lib/transfers";
 import { activity, pendingTools, rows, type Row } from "../lib/chatrows";
 import { agentName, chatPrompt, isQueued } from "../lib/chatview";
-import { dayLabel, effortLabel, newMessages, sameDay, turnMeta, type TurnMeta } from "../lib/chatdoc";
+import { chatModelName, dayLabel, effortLabel, newMessages, sameDay, turnMeta, type TurnMeta } from "../lib/chatdoc";
 import {
   activeSlashCommand,
   filterCommands,
@@ -84,6 +84,7 @@ function writeCmdsCache(key: string, info: SessionCommands) {
 // and the 1s activity clock never re-render the conversation rows.
 const ChatRows = memo(function ChatRows(props: {
   list: Row[];
+  actions?: (m: ChatMessage) => ReactNode;
   meta: TurnMeta;
   sinceId?: string;
   jobsById: Map<string, Job>;
@@ -121,7 +122,7 @@ const ChatRows = memo(function ChatRows(props: {
             ) : r.kind === "agent" ? (
               <AgentCard m={r.m} job={r.m.agent?.id ? jobsById.get(r.m.agent.id) : undefined} />
             ) : (
-              <ChatMessageView m={r.m} onOpenVisual={openVisual} onOpenPath={openPath} />
+              <ChatMessageView m={r.m} actions={props.actions?.(r.m)} onOpenVisual={openVisual} onOpenPath={openPath} />
             )}
             {end && end.files.length > 0 && <ChangedFilesRow files={end.files} onOpenPath={openPath} />}
             {end && end.footer && <TurnFooter footer={end.footer} />}
@@ -166,12 +167,12 @@ export function ChatView(props: {
     const p = people.find(p => p.id === id);
     return p ? personTag(p, people) : "Former member";
   }).join(", ");
-  const [selected, setSelected] = useState<string>();
   const remote = !!multi && session.kind === "shared";
   const project = !!thread?.project && !remote;
-  // Keep comments as comments when the audience changes. Asking a remote model requires a fresh opt-in.
-  const modeKey = thread && (project ? thread.id : thread.id + ":" + thread.version);
-  const askCodex = !!thread && (project ? selected !== modeKey : selected === modeKey);
+  const savedProject = remote && thread?.project && thread.owner === multi.me;
+  const resume = savedProject && thread.activity === "done" ? multi.resumeProject : undefined;
+  const projectModelId = project && thread?.project ? thread.project.replace(/^(claude|antigravity)\./, "") : undefined;
+  const alias = projectModelId ? modelAlias(projectModelId) : thread && !savedProject ? "codex" : undefined;
   const [reference, setReference] = useState<string>();
   const [posting, setPosting] = useState(false);
   // The chat's text follows the terminal's size, one step bigger: at the same size its letters look smaller than the terminal's.
@@ -584,8 +585,27 @@ export function ChatView(props: {
   const prompt = chatPrompt(session);
   const asked = !!prompt;
   const targets = multi ? recipients(text, people, reference) : [];
-  const human = (!!thread && !askCodex) || !!targets?.length || !targets;
-  const canSend = !posting && (human || remote ? !!text.trim() : live && !uploading && (shellMode ? !!text.trim() : !!text.trim() || files.length > 0) && !asked && !switching);
+  const route = thread && multi ? routeMessage(thread, multi.me, project, text, targets, reference) : undefined;
+  // Receiving a comment while typing must not silently redirect an untagged draft.
+  const draftRoute = useRef<typeof route>(undefined);
+  const implicit = text.trim() && !text.trimStart().startsWith("@") && targets?.length === 0;
+  useLayoutEffect(() => {
+    if (!implicit || !route) draftRoute.current = undefined;
+    else draftRoute.current ??= route;
+  }, [implicit, route]);
+  const human = route ? route.to === "people" : !!targets?.length || !targets;
+  const recipient = room?.visibility === "public" ? "Everyone in this workspace" : audience || "Only you";
+  const scope = [room && "#" + room.name, recipient, multi?.account].filter(Boolean).join(" · ");
+  const warning = thread && (!targets ? "Choose from @" :
+    targets.some(id => !thread.people.includes(id)) ? "Add participants before sending" :
+    thread.activity === "withheld" ? "Audience changed · reply withheld" :
+    thread.activity === "unavailable" ? "Project machine unavailable" :
+    !human && multi?.blocked);
+  const sendTitle = human ? "Message people" : remote ? "Ask your Codex · Shared text only" :
+    "Send to " + agentName(session) + (multi?.destination ? " on " + multi.destination : "");
+  const hasBody = !!(route?.body ?? text.trim());
+  const canSend = !posting && (human || remote ? hasBody : live && !uploading &&
+    (hasBody || (!shellMode && files.length > 0)) && !asked && !switching);
 
   const onCancelSwitch = async () => {
     if (!props.link.api || switchBusy) return;
@@ -619,7 +639,9 @@ export function ChatView(props: {
 
   // Pasted pictures and dropped files go up to ~/.blimp/uploads (the pane's upload) and go with the next message.
   const attach = async (list: Item[]) => {
-    if (thread || !list.length || switchingRef.current) return;
+    if (!list.length || switchingRef.current) return;
+    if (thread && (human || !project)) return setLocal("Only the live project model can receive files.");
+    if (thread && list.some(item => item.local)) return setLocal("Use Attach files to choose files for this project.");
     const room = MAX_FILES - held.current;
     if (list.length > room) setLocal("At most 10 files on one message");
     const take = list.slice(0, Math.max(0, room));
@@ -627,10 +649,13 @@ export function ChatView(props: {
     held.current += take.length;
     setUploading((n) => n + 1);
     try {
+      if (thread && multi) await multi.checkProject(thread);
       const paths = await props.upload(take);
+      if (thread && paths.length !== take.length) setLocal("Some files could not be attached. Check the file list before sending.");
       held.current -= take.length - paths.length;
       setFiles((f) => [...f, ...paths]);
-    } catch {
+    } catch (e) {
+      if (thread) setLocal(errorText(e));
       held.current -= take.length;
     } finally {
       setUploading((n) => n - 1);
@@ -755,10 +780,16 @@ export function ChatView(props: {
     };
   }, [wantFiles, session.dir, props.link.api, projectFiles?.dir]);
   const mentionSessions = useMemo(() => props.sessions.filter((s) => !s.coordinator), [props.sessions]);
+  const atStart = mention && !text.slice(0, mention.start).trim();
   const mentionItems = useMemo(
     () =>
       mention
-        ? [...(mention.trigger === "@" ? peopleItems(people, mention.query) : []), ...buildMentionItems(
+        ? [...(mention.trigger === "@" ? peopleItems(people, mention.query) : []),
+          ...(mention.trigger === "@" && atStart && alias && alias.startsWith(mention.query.toLowerCase()) ? [{
+            kind: "model" as const, key: "model:" + alias, label: "@" + alias, insert: "@" + alias,
+            harness: project && thread?.project ? projectKind(thread.project) : "codex" as const,
+            sub: project ? "Current session" : "Your Codex · shared text only",
+          }] : []), ...buildMentionItems(
             mention.trigger,
             mention.query,
             mentionSessions,
@@ -767,7 +798,7 @@ export function ChatView(props: {
             markOf,
           )]
         : [],
-    [mention?.trigger, mention?.query, mentionOpen, mentionSessions, session.name, projectFiles, session.dir, multi],
+    [alias, atStart, project, thread?.project, mention?.trigger, mention?.query, mentionOpen, mentionSessions, session.name, projectFiles, session.dir, multi],
   );
   const [mentionIndex, setMentionIndex] = useState(0);
   useEffect(() => {
@@ -784,16 +815,51 @@ export function ChatView(props: {
     box.current?.focus();
   };
 
+  const messageActions = useMemo(() => {
+    if (!thread || !multi) return;
+    const shared = new Map(thread.messages.map(m => ["shared-" + m.seq, m]));
+    const others = multi.people.filter(p => p.id !== multi.me);
+    function address(tag: string, quote?: string) {
+      const draft = box.current?.value ?? "";
+      if (quote && draft.trim()) return setLocal("Send or clear your draft first.");
+      const next = tag + " " + (quote ?? draft);
+      setLocal(null);
+      caret.current = next.length;
+      setCaretPos(next.length);
+      setText(next);
+      box.current?.focus();
+    }
+    return (m: ChatMessage) => {
+      const entry = shared.get(m.id);
+      const person = entry && m.role === "user" && others.find(p => p.id === entry.author);
+      const replyAI = alias && m.role === "assistant" && (project ? !entry : entry?.role === "assistant" && entry.author === multi.me);
+      const forward = alias && entry?.role === "comment";
+      if (!person && !replyAI && !forward) return;
+      const label = "Reply to " + (person ? person.name : "@" + alias);
+      return <>
+        {(person || replyAI) && <button type="button" aria-label={label} title={label}
+          onClick={() => address(person ? personTag(person, others) : "@" + alias)}><Icon name="reply" /></button>}
+        {forward && <button type="button" aria-label={"Ask @" + alias + " about this"} title={"Ask @" + alias + " about this"}
+          onClick={() => address("@" + alias, entry.text.replace(/(^|\s)@([^\s·]+)·[\w-]+/g, "$1$2"))}><Icon name="bot" /></button>}
+      </>;
+    };
+  }, [thread, multi, project, alias]);
+
   const send = () => {
     const c = client.current;
     if (!canSend) return;
+    if (implicit && route && draftRoute.current && draftRoute.current.to !== route.to) {
+      draftRoute.current = route;
+      return setLocal(route.to === "people" ? "The conversation changed. Send again to message people." :
+        "The conversation changed. Send again to ask the model.");
+    }
     if (multi && (remote || human)) {
       if (!thread) return setLocal("This session is private. Mention people in a channel or shared session.");
       if (!targets) return setLocal("Pick the recipient or file from @ first.");
       if (files.length || shellMode) return setLocal("Shared messages are text only. Remove attachments or exit shell mode.");
       setPosting(true);
       setLocal(null);
-      const action = !human ? multi.ask(thread, text.trim()) :
+      const action = !human ? multi.ask(thread, route!.body) :
         multi.reply(thread, text.trim(), targets);
       void action
         .then(() => { setText(""); setCaretPos(0); setReference(undefined); stick.current = true; })
@@ -801,21 +867,22 @@ export function ChatView(props: {
         .finally(() => setPosting(false));
       return;
     }
-    if (multi?.blocked && session.kind === "codex") return setLocal(multi.blocked);
+    if (multi?.blocked && (project || session.kind === "codex")) return setLocal(multi.blocked);
     if (!c) return;
     c.clearNotice();
     setLocal(null);
     setSinceId(undefined);
     markLastShown(sessionKey);
-    const payload = shellMode ? `!${text.trim()}` : text.trim();
+    const payload = shellMode ? `!${text.trim()}` : route?.body ?? text.trim();
     if (project && thread && multi) {
       if (payload.startsWith("!")) return setLocal("Shell commands are unavailable in a shared project.");
       const api = props.link.api;
       if (!api) return setLocal("Project machine unavailable.");
       setPosting(true);
-      void multi.continueProject(thread, payload || "Attachment").then(async ticket => {
+      void multi.continueProject(thread, payload || "Attachment").then(async ({ ticket, delivered }) => {
         try {
           await api.projectInput(session, ticket, payload, files);
+          delivered();
         } catch {
           multi.notice("Project delivery is uncertain. Check history before sending again.");
           return;
@@ -911,6 +978,7 @@ export function ChatView(props: {
             <div className="chat-items" ref={items}>
               <ChatRows
                 list={list}
+                actions={messageActions}
                 meta={meta}
                 sinceId={sinceId}
                 jobsById={jobsById}
@@ -1099,23 +1167,7 @@ export function ChatView(props: {
           send();
         }}
       >
-        {multi && <div className="mp-audience">
-          {thread && <button type="button" className="ch-topbar-btn" onClick={() => {
-            setLocal(null);
-            setSelected(selected === modeKey ? undefined : modeKey);
-          }}>{askCodex ? "Comment" : project ? "Ask project model" : "Ask my Codex"}</button>}
-          {thread?.activity && <span role="status">{{
-            starting: "Starting project…", running: "Project running", done: "Project finished",
-            unavailable: "Project machine unavailable", withheld: "Audience changed · reply withheld",
-          }[thread.activity]}</span>}
-          <span>{!targets ? "Choose from @" : human ? "Comment · No AI" : project ?
-            multi.account + " · " + thread.project + " · Project session" : thread ?
-            multi.blocked || multi.account + " · Codex · Shared text only · No files" : "Private · " + agentName(session)}
-            {room && " · #" + room.name}
-            {thread && " · " + (room?.visibility === "public" ? "Everyone in this workspace" : audience || "Only you")}
-            {thread && targets?.some(id => !thread.people.includes(id)) && " · Add participants before sending"}
-          </span>
-        </div>}
+        {warning && warning !== notice && <div className="mp-audience" role="status">{warning}</div>}
         <div className="chat-r">
           <div className="chat-span">
             <div className={"chat-box-row" + (shellMode ? " shell-mode" : commandMode ? " command-mode" : "")}>
@@ -1160,7 +1212,7 @@ export function ChatView(props: {
                   ref={box}
                   ariaLabel="Message"
                   readOnly={posting}
-                  placeholder={human ? "Write a comment…" : remote ? "Ask your Codex…" : switching ? "Switching models…" : asked ? "Answer the question above first" : shellMode ? "Run a shell command…" : `Message ${agentName(session)}…`}
+                  placeholder={human ? (alias ? "Message everyone or @" + alias + "…" : "Reply…") : remote ? "Ask your Codex…" : switching ? "Switching models…" : asked ? "Answer the question above first" : shellMode ? "Run a shell command…" : `Message ${agentName(session)}…`}
                   title={shellMode ? "Enter to run" : "Enter to send · Shift+Enter for a new line"}
                   disabled={switching && !human && !thread}
                   value={text}
@@ -1251,10 +1303,24 @@ export function ChatView(props: {
                   }}
                 />
               </div>
-              <div className="chat-box-tools">
-                <button hidden={!!thread} type="button" className="chat-attach" aria-label="Attach files" title="Attach files" disabled={switching} onClick={() => void pickFiles().then((list) => attach(list))}>
+              <div className="chat-box-tools" data-activity={thread?.activity}>
+                <button hidden={!!thread && (!project || human)} type="button" className="chat-attach" aria-label="Attach files"
+                  title={project ? "Attach to your project. Model replies are shared." : "Attach files"}
+                  disabled={switching || posting} onClick={() => void pickFiles(project).then(attach)}>
                   <Icon name="clip" />
                 </button>
+                {thread && multi && <>
+                  {resume && (
+                    <button type="button" className="ch-topbar-btn" aria-label="Resume session" disabled={posting || !!text}
+                      title={text ? "Send or clear your comment before resuming" : "Resume on " + multi.destination}
+                      onClick={() => {
+                        setLocal(null);
+                        setPosting(true);
+                        void resume(thread).catch(e => setLocal(errorText(e))).finally(() => setPosting(false));
+                      }}><Icon name="run" />Resume</button>
+                  )}
+                  {remote && thread.activity === "running" && <span className="chat-ctx" role="status">Project running</span>}
+                </>}
                 {shellMode && (
                   <span className="chat-mode-badge shell">
                     Shell
@@ -1271,7 +1337,12 @@ export function ChatView(props: {
                     </button>
                   </span>
                 )}
-                <span className="chat-ctx" hidden={!!thread}>
+                <span className="chat-ctx" hidden={!!thread && !project}>
+                  {thread ? multi && projectModelId && (
+                    <ModelPicker link={props.link} session={{ ...session, model: projectModelId }} hasMessages={state.messages.length > 0}
+                      label={chatModelName(projectModelId)}
+                      handoff={choice => multi.switchModel(thread, choice)} />
+                  ) : <>
                   {(model || (session.chat && !session.worker && sw)) &&
                     (session.chat && !session.worker ? (
                       <ModelPicker
@@ -1297,13 +1368,14 @@ export function ChatView(props: {
                       {cost && <span className="chat-ctx-cost">{cost}</span>}
                     </span>
                   )}
+                  </>}
                 </span>
                 {!doing.back.length && !shellMode && !(matchedCmd && !slashOpen) && (
                   <span className="chat-hints">
                     {supportsSlash && <span>/ commands</span>}
                     {supportsBang && <span>! shell</span>}
-                    <span>{multi ? thread ? "@ people · references share names" : "@ people and files" : "@ files"}</span>
-                    <span>^ sessions</span>
+                    <span>{multi ? thread ? alias ? "@ people & AI" : "@ people" : "@ people and files" : "@ files"}</span>
+                    <span title={thread ? "Session references share names" : undefined}>^ sessions</span>
                   </span>
                 )}
                 {session.state === "working" && !asked && (
@@ -1317,8 +1389,9 @@ export function ChatView(props: {
                     Run
                   </button>
                 ) : (
-                  <button type="submit" className="chat-send" aria-label="Send" title="Send (Enter)" disabled={!canSend}>
-                    <Icon name="up" />
+                  <button type="submit" className="chat-send" aria-label="Send" data-target={route?.to}
+                    title={thread ? sendTitle + " · " + scope : "Send (Enter)"} disabled={!canSend}>
+                    <Icon name={thread && human ? "msg" : "up"} />
                   </button>
                 )}
               </div>

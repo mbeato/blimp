@@ -18,6 +18,7 @@ export type Settings = {
   notifications: boolean;
   dockBadge: boolean;
   autoUpdate: boolean;
+  urby: boolean;
   sessionView: "chat" | "terminal"; // how a session that can be shown as chat opens (lib/chatview.ts)
 };
 
@@ -35,6 +36,7 @@ export const DEFAULTS: Settings = {
   notifications: true,
   dockBadge: true,
   autoUpdate: true,
+  urby: false,
   sessionView: "chat",
 };
 
@@ -64,6 +66,7 @@ export function readSettings(v: any): Settings {
     notifications: bool(v.notifications, d.notifications),
     dockBadge: bool(v.dockBadge, d.dockBadge),
     autoUpdate: bool(v.autoUpdate, d.autoUpdate),
+    urby: bool(v.urby, d.urby),
     sessionView: pick(v.sessionView, ["chat", "terminal"] as const, d.sessionView),
   };
 }

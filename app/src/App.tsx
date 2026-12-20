@@ -1,8 +1,9 @@
-import { invoke } from "@tauri-apps/api/core";
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useUrby } from "./lib/urby";
+import type { AccountTarget } from "./components/AIAccounts";
 import { AddServerDialog } from "./components/AddServerDialog";
 import { BrowserWorkspace, type PageOpener } from "./components/BrowserWorkspace";
-import { ChannelSidebar } from "./components/ChannelSidebar";
+import { ChannelSidebar, type Discussion } from "./components/ChannelSidebar";
 import { HomeView } from "./components/HomeView";
 import { ManageServersDialog } from "./components/ManageServersDialog";
 import { OpenFolderDialog } from "./components/OpenFolderDialog";
@@ -16,7 +17,7 @@ import { UpdateBars } from "./components/UpdateBars";
 import { Workbench, type FileDrop, type Opener } from "./components/Workbench";
 import { WorkspaceCenter } from "./components/WorkspaceCenter";
 import { WorkspaceRail } from "./components/WorkspaceRail";
-import type { Conversation, Harness, Session } from "./lib/api";
+import type { Channel, Conversation, Harness, Session } from "./lib/api";
 import {
   channelsForWorkspace,
   findChannelCoordinator,
@@ -28,7 +29,7 @@ import {
 } from "./lib/channels";
 import { commandForKey, inChord, REPO, runner, type Action } from "./lib/commands";
 import { menuSpec, onMenu, setMenu } from "./lib/menu";
-import { errorText, inTauri, loadServers, onServersChanged, saveServers, serverKey, ServerLink, serverName, type Execution, type Server } from "./lib/connection";
+import { errorText, inTauri, loadServers, onServersChanged, saveServers, serverKey, ServerLink, serverName, type Server } from "./lib/connection";
 import { baseName, parentDir } from "./lib/files";
 import { buildHomeWorkspaces, fetchServerActivity, workspaceDisplayName, type HomeWorkspaceSummary, type ServerActivity } from "./lib/home";
 import { dropPoint, type Item } from "./lib/transfers";
@@ -91,6 +92,7 @@ import {
   type Layout,
   type Show,
   type Tab,
+  type ThreadRef,
 } from "./lib/tabs";
 import { changeSettings, getSettings, startSettings, textSize, useSettings } from "./lib/settings";
 import { blimpdBehind, canUpdate, updateLink } from "./lib/updates";
@@ -185,10 +187,32 @@ export function resolveSelectSessionAction(
   return { kind: "session", server: p.server, dir, session: p.session };
 }
 
+export type CollaborationProps = {
+  openAccounts: (target: AccountTarget) => void;
+  workspaceKey: string;
+  channels: Channel[];
+  front: boolean;
+  active?: { channel: string; thread?: ThreadRef };
+  select: (channel: string, thread?: ThreadRef) => void;
+  configuring: boolean;
+  target?: Channel;
+  attach: (rows: Discussion[]) => void;
+  openPrivate: (id: string) => void;
+  close: () => void;
+  notice: (message: string) => void;
+  controls: ReactNode;
+};
+
 // One window: project tabs along the top (Home, the server's home folder, first), each laid out
 // by its own Workbench. Every tab stays mounted while open, so its files and terminals survive
 // switching. Several windows each run their own App; Rust shares the SSH tunnels between them.
-export function App({ execution }: { execution?: Execution }) {
+export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
+  Collaboration?: React.ComponentType<CollaborationProps>;
+  Accounts?: React.ComponentType<{ target?: AccountTarget }>;
+}) {
+  const [configuring, setConfiguring] = useState<{ key: string; target?: Channel }>();
+  const [attached, setAttached] = useState<Record<string, Discussion[]>>({});
+  const [shared, setShared] = useState<{ key: string; channel: string; thread?: ThreadRef }>();
   const [servers, setServers] = useState<Server[] | null>(null);
   // The list as it is now, for a change that lands late (an Add server try that took a while, a
   // name field's blur): its closure's servers may be from before another window changed them.
@@ -198,7 +222,7 @@ export function App({ execution }: { execution?: Execution }) {
   const [layout, setLayout] = useState<Layout | null>(() => readLayout());
   const [dialog, setDialog] = useState<DialogKind>(null);
   // Settings opened at a section (the session chevron's "Models and keys…" opens it at Models).
-  const [settingsAt, setSettingsAt] = useState<"models" | undefined>();
+  const [settingsAt, setSettingsAt] = useState<"models" | AccountTarget>();
   const [notice, setNotice] = useState("");
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   // Per tab (by workbench key): ⌘-click's file opener and the terminal pane's actions (⌘N).
@@ -267,6 +291,16 @@ export function App({ execution }: { execution?: Execution }) {
     },
   );
   const settings = useSettings();
+  const urby = useUrby(!devChannels && inTauri() && settings.urby);
+  const Collaboration = devChannels ?? urby?.client?.LinkedChannel;
+  const Accounts = devAccounts ?? urby?.client?.Accounts;
+  useLayoutEffect(() => {
+    if (!Collaboration) {
+      setShared(undefined);
+      setConfiguring(undefined);
+      setAttached({});
+    }
+  }, [Collaboration]);
   // The sessions on screen in this window while it has focus are read, here and on the phone.
   const seenSent = useRef(new Map<string, number>()).current;
   const markSeen = (l: ServerLink) => {
@@ -301,7 +335,7 @@ export function App({ execution }: { execution?: Execution }) {
   useEffect(() => void startSettings(), []);
 
   useEffect(() => {
-    loadServers(execution).then(
+    loadServers().then(
       async (list) => {
         const keys = list.map(serverKey);
         if (!layout && keys.length) {
@@ -322,7 +356,7 @@ export function App({ execution }: { execution?: Execution }) {
   useEffect(() => {
     let off = () => {};
     void onServersChanged(() =>
-      loadServers(execution).then(
+      loadServers().then(
         (list) => {
           if (JSON.stringify(serversNow.current) === JSON.stringify(list)) return;
           // serversNow first: a change made here before the next render builds on this list.
@@ -343,7 +377,7 @@ export function App({ execution }: { execution?: Execution }) {
     for (const s of servers) {
       const had = links.get(serverKey(s));
       // A rename keeps the link (and its tunnel): only the name changes.
-      const l = had ?? new ServerLink(s, onLinkChange, execution);
+      const l = had ?? new ServerLink(s, onLinkChange);
       l.server = s;
       l.name = serverName(s, servers);
       if (had) continue;
@@ -371,7 +405,11 @@ export function App({ execution }: { execution?: Execution }) {
   const connected = linkList.filter((l) => l.status === "connected");
   const rootOf = (t: Tab) => t.dir;
   const front = layout ? layout.tabs[layout.active] : null;
-  frontRef.current = front;
+  useEffect(() => {
+    if (shared && !layout?.tabs.some(t => tabKey(t) === shared.key)) setShared(undefined);
+  }, [shared, layout]);
+  const sharedFront = !!front && shared?.key === tabKey(front);
+  frontRef.current = sharedFront ? null : front;
   const link = front ? (links.get(front.server) ?? null) : null;
   const root = front ? rootOf(front) : null;
 
@@ -485,7 +523,7 @@ export function App({ execution }: { execution?: Execution }) {
   // What this window shows (the front tab's splits on Home, the viewed live thread, or an open channel's live coordinator),
   // while it has focus: no notification for those sessions from any window, nor for the jobs of a
   // session whose jobs popover is open.
-  const viewing = viewingForFrontTab(front, link?.status === "connected" ? link.sessions : null);
+  const viewing = viewingForFrontTab(frontRef.current, link?.status === "connected" ? link.sessions : null);
   viewingRef.current = viewing;
   const viewingKey = viewing.join("\n");
   // A manual reminder set while reading stays until the next visit.
@@ -497,7 +535,7 @@ export function App({ execution }: { execution?: Execution }) {
       link.refreshLocalSessions();
     }
   }, [viewingKey, link?.status]);
-  const viewingChannels = viewingChannelsForFrontTab(front);
+  const viewingChannels = viewingChannelsForFrontTab(frontRef.current);
   viewingChannelsRef.current = viewingChannels;
   const viewingChannelsKey = viewingChannels.join("\n");
   useEffect(() => {
@@ -805,6 +843,7 @@ export function App({ execution }: { execution?: Execution }) {
   const open = (server: string, dir: string | null, session?: string, channelId?: string) => {
     setDialog(null);
     const normDir = dir === null ? null : tabDir(server, dir);
+    if (session || channelId) setShared(undefined);
     if (session) takeSession(`${server}/${session}`);
     setLayout((l) => {
       if (!l) return l;
@@ -956,6 +995,7 @@ export function App({ execution }: { execution?: Execution }) {
     }
     if (!mountedRef.current) return;
     if (dir) void rememberProject(server, dir);
+    setShared(undefined);
     setLayout((l) => {
       if (!l) return l;
       const next = openTab(l, server, dir);
@@ -969,6 +1009,7 @@ export function App({ execution }: { execution?: Execution }) {
     const dir = tabDir(l.key, wsDir);
     if (!dir) return;
     void rememberProject(l.key, dir);
+    setShared(undefined);
     setLayout((cur) => {
       if (!cur) return cur;
       const next = openTab(cur, l.key, dir);
@@ -992,10 +1033,7 @@ export function App({ execution }: { execution?: Execution }) {
     void saveServers(next);
   };
 
-  const openServer = () => {
-    if (execution) void invoke("open_collaboration").catch(e => setNotice(errorText(e)));
-    else setDialog("add");
-  };
+  const openServer = () => setDialog("add");
   const addServer = (s: Server) => {
     setDialog(null);
     const cur = serversNow.current;
@@ -1079,6 +1117,7 @@ export function App({ execution }: { execution?: Execution }) {
     if (el && wb && frontKey && items !== undefined) {
       const split = el.closest<HTMLElement>(".tsplit[data-split]");
       const row = el.closest<HTMLElement>(".wb-tree [data-path]");
+      if (split && sharedFront) return;
       if (split) {
         lit = split;
         go = () => items && actions.get(frontKey)?.current.dropFiles(split.dataset.split!, items);
@@ -1175,7 +1214,7 @@ export function App({ execution }: { execution?: Execution }) {
       window.removeEventListener("drop", drop);
     };
   }, []);
-  const frontActions = link && root ? refFor(actions, wbKey(link, root), noActions) : null;
+  const frontActions = link && root && !sharedFront ? refFor(actions, wbKey(link, root), noActions) : null;
   const frontPages = !!root && !!link?.browserTabs.some((b) => b.folder === root);
   const setTabBrowserMode = (key: string, open: boolean) =>
     setLayout((l) => {
@@ -1252,7 +1291,7 @@ export function App({ execution }: { execution?: Execution }) {
       "toggle-terminal": { run: () => toggle("term"), checked: show?.term },
       // On only for a focused split whose session can be shown as chat.
       "toggle-view": { run: () => frontActions?.current.toggleView(), enabled: !front?.browserMode && !!frontActions?.current.canToggleView() },
-      "back-to-channel": { run: () => setLayout((l) => l && backToChannel(l, l.active)), enabled: !front?.browserMode && !!front?.activeThread },
+      "back-to-channel": { run: () => setLayout((l) => l && backToChannel(l, l.active)), enabled: !sharedFront && !front?.browserMode && !!front?.activeThread },
       "toggle-sessions": { run: () => toggle("sessions"), checked: show?.sessions },
       "toggle-browsers": { run: () => toggleFrontBrowser(), enabled: !!frontKey, checked: !!front?.browserMode },
       "text-bigger": { run: () => void changeSettings(textSize(getSettings(), 1)) },
@@ -1374,6 +1413,8 @@ export function App({ execution }: { execution?: Execution }) {
         {/* With no server, its Models and Assistant sections say to connect one first. */}
         {dialog === "settings" && (
           <SettingsDialog
+            urbyStatus={urby?.status}
+            accounts={Accounts && <Accounts key={urby?.key}/>}
             links={[]}
             onCodexSignIn={() => {}}
             onClose={() => {
@@ -1443,7 +1484,7 @@ export function App({ execution }: { execution?: Execution }) {
       return selectWorkspaceAt(l, i);
     });
   const close = (i: number) => setLayout((l) => l && closeTab(l, i));
-  const focusedSession = front?.activeThread?.kind === "live" ? front.activeThread.name : undefined;
+  const focusedSession = !sharedFront && front?.activeThread?.kind === "live" ? front.activeThread.name : undefined;
 
   // Where a drag from another window would land here: in the front tab when it's that session's
   // folder (the pane shows which half of which split); else the whole window, as a drop does.
@@ -1461,6 +1502,10 @@ export function App({ execution }: { execution?: Execution }) {
         onSelect={select}
         onReorder={(from, to) => setLayout((l) => l && moveTab(l, from, to))}
         onClose={close}
+        onCollaborate={Collaboration && (i => {
+          setConfiguring({ key: tabKey(layout.tabs[i]) });
+          setLayout(l => l && setBrowserMode(selectWorkspaceAt(l, i), i, false));
+        })}
         onAddFolder={() => setDialog("open")}
         onOpenUsage={() => setDialog("usage")}
         onManageServers={() => setDialog("manage")}
@@ -1602,6 +1647,19 @@ export function App({ execution }: { execution?: Execution }) {
             </div>
           );
 
+          const workspaceKey = tabKey(t);
+          const showShared = shared?.key === workspaceKey;
+          const bound = attached[workspaceKey];
+          const discussion = (id: string) => bound?.find(row => row.local === id);
+          const privateDiscussion = discussion(activeChannelId);
+          const selectDiscussion = (channel: string, thread?: ThreadRef) => setShared({ key: workspaceKey, channel, thread });
+          const openPrivate = (id: string) => {
+            setShared(undefined);
+            setLayout(x => {
+              const idx = x ? x.tabs.findIndex(y => tabKey(y) === workspaceKey) : -1;
+              return x && idx >= 0 ? selectChannel(x, idx, id) : x;
+            });
+          };
           const tabActions = refFor(actions, key, noActions);
           return (
             <Fragment key={key}>
@@ -1624,19 +1682,23 @@ export function App({ execution }: { execution?: Execution }) {
                   show.sessions ? (
                     <ChannelSidebar
                       mode="workspace"
+                      inactive={showShared}
+                      discussion={showShared ? shared.channel : undefined}
+                      attached={bound}
+                      onChannelSettings={Collaboration && (target => setConfiguring({ key: workspaceKey, target }))}
                       link={l}
                       dir={r}
                       multiServer={linkList.length > 1}
                       activeChannelId={activeChannelId}
                       activeThread={t.activeThread}
                       conversations={wsConvs}
-                      onSelectChannel={(channelId) =>
-                        setLayout((x) => {
-                          const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
-                          return x && idx >= 0 ? selectChannel(x, idx, channelId) : x;
-                        })
-                      }
+                      onSelectChannel={id => {
+                        const row = discussion(id);
+                        if (row) selectDiscussion(row.channel);
+                        else openPrivate(id);
+                      }}
                       onOpenThread={(ref, channelId) => {
+                        setShared(undefined);
                         if (ref.kind === "live") takeSession(`${t.server}/${ref.name}`);
                         setLayout((x) => {
                           const idx = x ? x.tabs.findIndex((y) => tabKey(y) === tabKey(t)) : -1;
@@ -1644,7 +1706,10 @@ export function App({ execution }: { execution?: Execution }) {
                         });
                       }}
                       onRefreshConvs={() => refreshConvs(l, r)}
-                      onNewSessionInChannel={(channelId) => tabActions.current.newSessionInChannel(channelId)}
+                      onNewSessionInChannel={(channelId) => {
+                        setShared(undefined);
+                        tabActions.current.newSessionInChannel(channelId);
+                      }}
                       onArchiveSession={(session) => tabActions.current.archiveSession(session)}
                       onTogglePinSession={(session) => tabActions.current.togglePinSession(session)}
                       onMoveSessionToChannel={(session, channelId) =>
@@ -1654,13 +1719,18 @@ export function App({ execution }: { execution?: Execution }) {
                     />
                   ) : null
                 }
-                center={
+                center={<>
+                  {privateDiscussion && !showShared && <div className="mp-audience">
+                    <span>Only you · {l.name}</span>
+                    <button onClick={() => selectDiscussion(privateDiscussion.channel)}>Channel discussion</button>
+                  </div>}
                   <WorkspaceCenter
                     link={l}
                     dir={r}
                     channelId={activeChannelId}
                     activeThread={t.activeThread}
-                    front={isFront && !browserMode}
+                    front={isFront && !browserMode && !showShared}
+                    hidden={showShared}
                     conversations={wsConvs}
                     loadingConvs={wsLoadingConvs}
                     onRefreshConvs={() => refreshConvs(l, r)}
@@ -1694,7 +1764,19 @@ export function App({ execution }: { execution?: Execution }) {
                     actions={tabActions}
                     workbenchControls={compactWorkbenchToggles}
                   />
-                }
+                  {Collaboration && <Collaboration key={urby?.key} workspaceKey={workspaceKey} channels={channelsForWorkspace(l.channels, r)}
+                    active={showShared ? shared : undefined} front={isFront && !browserMode}
+                    openAccounts={target => { setSettingsAt(target); setDialog("settings"); }}
+                    select={selectDiscussion}
+                    configuring={configuring?.key === workspaceKey} close={() => setConfiguring(undefined)}
+                    target={configuring?.key === workspaceKey ? configuring.target : undefined}
+                    openPrivate={openPrivate}
+                    attach={rows => {
+                      setAttached(prev => ({ ...prev, [workspaceKey]: rows }));
+                      setShared(prev => prev?.key === workspaceKey && !rows.some(row => row.channel === prev.channel) ? undefined : prev);
+                    }}
+                    notice={setNotice} controls={compactWorkbenchToggles} />}
+                </>}
               />
               <BrowserWorkspace
                 link={l}
@@ -1761,7 +1843,9 @@ export function App({ execution }: { execution?: Execution }) {
       )}
       {dialog === "settings" && (
         <SettingsDialog
-          at={settingsAt}
+          at={typeof settingsAt === "object" ? "accounts" : settingsAt}
+          urbyStatus={urby?.status}
+          accounts={Accounts && <Accounts key={urby?.key} target={typeof settingsAt === "object" ? settingsAt : undefined}/>}
           links={connected}
           onCodexSignIn={(l) => startKind(l, "codex-login")}
           onClose={() => {

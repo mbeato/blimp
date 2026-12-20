@@ -6,6 +6,7 @@ mod relaunch;
 mod transfer;
 mod tunnel;
 mod windows;
+mod urby;
 
 use tauri::{Manager, RunEvent, WindowEvent};
 
@@ -20,6 +21,7 @@ fn main() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(urby::Urby::default())
         .manage(tunnel::Tunnels::default())
         .manage(transfer::Transfers::default())
         .manage(windows::Windows::default())
@@ -29,6 +31,10 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            urby::urby_connection,
+            urby::read_device,
+            urby::save_device,
+            urby::read_execution,
             tunnel::connect,
             tunnel::disconnect,
             tunnel::drop_tunnel,
@@ -59,6 +65,7 @@ fn main() {
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::Destroyed => {
+                window.state::<urby::Urby>().release(window.label());
                 window.state::<windows::Windows>().forget(window.app_handle(), window.label());
                 // The last window is gone, and with it the page that described the menu and
                 // would act on its items.
@@ -81,6 +88,7 @@ fn main() {
             // ssh children would otherwise outlive the app and keep their tunnels open.
             RunEvent::Exit => {
                 app.state::<windows::Windows>().exiting(app);
+                app.state::<urby::Urby>().close();
                 app.state::<tunnel::Tunnels>().close_all()
             }
             #[cfg(target_os = "macos")]

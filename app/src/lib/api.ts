@@ -333,6 +333,12 @@ function chatImagePath(source: string, dir: string, home: string): string | null
   return dir ? resolvePath(dir, src) : null;
 }
 
+export type AccountAction = "approve" | "clear" | "status" | "login" | "logout" | "submit" | "cancel";
+export type AccountStatus = {
+  state: "enroll" | "occupied" | "review" | "connected" | "login" | "missing" | "setup" | "mismatch" | "unverified" | "pending" | "failed" | "expired" | "offline" | "update" | "denied";
+  email?: string; orgId?: string; clearable?: boolean; enroll?: boolean; url?: string; code?: string; attempt?: string;
+};
+
 export class Api {
   constructor(private conn: Conn) {}
 
@@ -363,7 +369,7 @@ export class Api {
   }
 
   health() {
-    return this.json<{ version: string; home: string; owner?: string; workspace?: string }>("/health",
+    return this.json<{ version: string; home: string; owner?: string; workspace?: string; providerChanged?: boolean; projectProtocol?: number; projectResume?: boolean }>("/health",
       this.conn.privateSocket ? { redirect: "error", signal: AbortSignal.timeout(5000) } : {});
   }
 
@@ -374,6 +380,25 @@ export class Api {
   // The conversation is on screen: its replies so far are read, here and on the phone.
   async seen(sessionId: string) {
     await this.req("/seen", { method: "POST", body: JSON.stringify({ sessionId }), headers: { "Content-Type": "application/json" } });
+  }
+
+  projectAccount({ owner, workspace }: { owner: string; workspace: string }, kind: string, action: AccountAction,
+    details: { code?: string; attempt?: string; ticket?: string; email?: string; orgId?: string }) {
+    return this.json<AccountStatus>("/projects/account", {
+      method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(25000),
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ owner, workspace, home: this.conn.home, kind, action, ...details }),
+    });
+  }
+
+  checkProject(kind: string, model?: string, session?: Session) {
+    return this.post("/projects/check", { kind, model, ...(session && {
+      name: session.name, created: session.created, pid: session.pid, thread: session.project,
+    }) });
+  }
+
+  resumeProject(thread: string) {
+    return this.post("/projects/resume", { thread });
   }
 
   projectInput(session: Session, ticket: string, prompt: string, files: string[]) {

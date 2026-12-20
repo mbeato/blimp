@@ -55,3 +55,10 @@ test("this window's own settings-changed event, back after a newer change here, 
     if (!had) delete (globalThis as any).document;
   }
 });
+
+test("Urby stays off for existing profiles and requires explicit opt-in", () => {
+  expect(DEFAULTS.urby).toBe(false);
+  expect(readSettings({ theme: "dark" }).urby).toBe(false);
+  expect(readSettings({ urby: "true" }).urby).toBe(false);
+  expect(readSettings({ urby: true }).urby).toBe(true);
+});
