@@ -43,3 +43,23 @@ test("repeated project replies retain distinct shared identities and the develop
   expect(messages.map(m => m.id)).toEqual(["shared-2", "shared-4"]);
   expect(messages[0]).toMatchObject({ role: "assistant", text: "@Max·abcdef · astra\n\nhello" });
 });
+
+test("a lost reservation or launch reply cannot start the same project twice", async () => {
+  const { projectDelivery } = await import("./multiplayer");
+  const items = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => { items.set(key, value); },
+    removeItem: (key: string) => { items.delete(key); },
+  };
+  const scope = ["workspace", "owner", "channel", "model", "private prompt"];
+  const first = await projectDelivery(scope, storage);
+  const retry = await projectDelivery(scope, storage);
+  expect(retry.requestId).toBe(first.requestId);
+  retry.reserved("thread");
+  expect(JSON.stringify([...items])).not.toContain("private prompt");
+  expect((await projectDelivery(scope, storage)).thread).toBe("thread");
+  expect((await projectDelivery([...scope, "another channel"], storage)).requestId).not.toBe(first.requestId);
+  retry.delivered();
+  expect((await projectDelivery(scope, storage)).requestId).not.toBe(first.requestId);
+});

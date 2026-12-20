@@ -84,7 +84,7 @@ function AccountRow({ grant, kind, focused, load, others, intended, reuse }: {
       });
       if (sequence.current === id) {
         setStatus(result);
-        if (result.state !== state) setConfirm(false);
+        if (result.state !== state || result.email !== status?.email || result.orgId !== status?.orgId) setConfirm(false);
       }
     } catch (e) {
       if (sequence.current !== id) return;
@@ -127,7 +127,7 @@ function AccountRow({ grant, kind, focused, load, others, intended, reuse }: {
       " in your dedicated environment.",
     expired: "Sign-in expired.",
     offline: "Environment offline. Reconnect to check this login.",
-    update: "Update this Dev environment to manage accounts.",
+    update: "Update this environment to manage accounts.",
     denied: "Access changed. Check your private project connection.",
   };
   return <div className="settings-row ai-account" role="group" aria-label={name} tabIndex={-1} ref={row}>

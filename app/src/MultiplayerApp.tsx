@@ -18,7 +18,7 @@ import { ServerLink, errorText } from "./lib/connection";
 import { sessionPinned, workspaceSessions } from "./lib/channels";
 import { chatModelName } from "./lib/chatdoc";
 import { homeTab, type ThreadRef } from "./lib/tabs";
-import { MultiplayerContext, personTag, projectKind, projectModel, type Multiplayer, type Person, type Room, type Thread } from "./lib/multiplayer";
+import { MultiplayerContext, personTag, projectDelivery, projectKind, projectModel, type Multiplayer, type Person, type Room, type Thread } from "./lib/multiplayer";
 import { loadDevice, saveDevice } from "../../collaboration/web/device.js";
 import "./styles/multiplayer.css";
 
@@ -70,7 +70,7 @@ async function loadProfile(device?: Device): Promise<Profile | undefined> {
 }
 
 async function readGrants(owner: string) {
-  const data = isTauri() ? await invoke<string | null>("read_execution", { owner }).catch(() => null) : null;
+  const data = isTauri() ? await invoke<string | null>("read_execution", { owner }) : null;
   const grants = await executionGrants(data, owner);
   if (!projectPort) return grants;
   return grants.filter(g => g.base === "http://127.0.0.1:17429")
@@ -136,6 +136,7 @@ function LinkPicker({ target, close, choose, notice, bindings }: {
   const [rooms, setRooms] = useState<Room[]>([]);
   const [people, setPeople] = useState<Person[]>([]);
   const [busy, setBusy] = useState(true);
+  const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   async function selectSpace(profile: Profile, workspace: Space) {
     setBusy(true);
@@ -166,6 +167,7 @@ function LinkPicker({ target, close, choose, notice, bindings }: {
     finally { setBusy(false); }
   }
   async function startDiscussion(user: Profile, space: Space, target: Channel, member?: Person) {
+    setCreating(true);
     setBusy(true);
     setError("");
     const path = "/workspaces/" + space.id + "/channels";
@@ -181,14 +183,14 @@ function LinkPicker({ target, close, choose, notice, bindings }: {
         notice("Could not confirm access for " + memberName(member, people) + ". Check Participants before sending."));
       choose({ user: user.account.user.id, workspace: space.id, channel: room.id, local: target.id }, user);
     } catch (e) { setError(errorText(e)); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setCreating(false); }
   }
   useEffect(() => { void login(); }, []);
   const title = target ? "Channel settings · #" + target.name : "Connect collaboration";
   const grants = user?.executions.filter(e => e.workspace === space?.id) ?? [];
   const preferred = user && space && readLocal(executionKey(user.account.user.id, space.id, "default"));
   const destination = (preferred ? grants.find(e => e.id === preferred) : grants.length === 1 ? grants[0] : undefined)?.destination;
-  return <Dialog className={target ? "mp-card mp-roster" : "mp-card"} ariaLabel={title} onClose={close}>
+  return <Dialog className={target ? "mp-card mp-roster" : "mp-card"} ariaLabel={title} onClose={() => { if (!creating) close(); }}>
     <h2>{title}</h2>
     <p>{target ? "Only you can see earlier messages, sessions and drafts. People you add can join the new discussion." :
       "Choose a channel to show in this workspace. Private work stays on your server."}</p>
@@ -229,7 +231,7 @@ function LinkPicker({ target, close, choose, notice, bindings }: {
       </button>)}
     </>}
     {error && <p role="alert">{error}</p>}
-    <button onClick={close}>Cancel</button>
+    <button disabled={creating} onClick={close}>Cancel</button>
   </Dialog>;
 }
 
@@ -916,6 +918,19 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     if (textWorker && health.providerChanged) throw new Error("Provider account changed. Check your Codex login.");
     return api;
   }
+  async function delivery(scope: unknown[]) {
+    const attempt = await projectDelivery([space.id, me, ...scope]);
+    if (attempt.thread) {
+      const result = await request<{ threads: Thread[] }>(token, path + "/threads");
+      const existing = result.threads.find(t => t.id === attempt.thread);
+      if (existing?.channel) {
+        if (existing.activity === "done" || existing.activity === "unavailable") attempt.delivered();
+        setActive({ kind: "live", name: "shared-" + existing.id }, existing.channel);
+      }
+      throw new Error("Already submitted. Check project history before sending again.");
+    }
+    return attempt;
+  }
   const multi: Multiplayer = {
     workspaceOwner: space.role === "owner",
     canMove: !!data?.canMove,
@@ -957,14 +972,16 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
       await api.checkProject(kind, selected);
       if (api !== await verifyExecution()) throw new Error("Environment changed. Check your access.");
       const model = projectModel(kind, selected);
+      const attempt = await delivery(["launch", channel, model, prompt, parent?.id]);
       const result = await request<{id: string; ticket: string}>(token, path + "/threads", {
-        channel, model, prompt, requestId: crypto.randomUUID(),
+        channel, model, prompt, requestId: attempt.requestId,
         ...(parent && { parent: parent.id, version: parent.version }),
       });
       if (!result.ticket) throw new Error("Project delivery unavailable. Check the channel.");
+      attempt.reserved(result.id);
       starting.current.add("shared-" + result.id);
       writeLocal(key("project", result.id), execution!.id);
-      return result;
+      return { ...result, delivered: attempt.delivered };
     },
     manageAccount: provider => {
       if (execution) (inline?.openAccounts ?? openAccounts)?.({ environment: execution.id, provider });
@@ -987,10 +1004,12 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     },
     async continueProject(t, text) {
       await multi.checkProject(t);
+      const attempt = await delivery(["input", t.id, text]);
       const result = await request<{ticket: string}>(token, path + "/threads/" + t.id,
-        { version: t.version, role: "project-prompt", text, requestId: crypto.randomUUID() });
+        { version: t.version, role: "project-prompt", text, requestId: attempt.requestId });
       if (!result.ticket) throw new Error("Project delivery unavailable. Check the channel.");
-      return result.ticket;
+      attempt.reserved(t.id);
+      return { ticket: result.ticket, delivered: attempt.delivered };
     },
     async executionChannel(id) {
       if (id !== "private" && !roomFor(id)) throw new Error("Channel access changed.");
@@ -1005,7 +1024,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
         const t = await request<{ id: string }>(token, path + "/threads", { channel: room.id });
         await sync();
         if (!inline) setChannel(id);
-        setActive({ kind: "live", name: "shared-" + t.id });
+        setActive({ kind: "live", name: "shared-" + t.id }, room.id);
       } catch (e) { notice(errorText(e)); }
     },
     async post(id, text, mentions) {
@@ -1063,6 +1082,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
       const result = await multi.projectTicket(t.channel, kind, model, prompt, t);
       await api.createSession({ dir, kind, model, ticket: result.ticket,
         prompt: prompt + ". Pick up the work using this shared history:\n" + context });
+      result.delivered();
       setActive({ kind: "live", name: "shared-" + result.id });
     } finally { setSending(false); }
   }

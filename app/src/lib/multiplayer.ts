@@ -25,8 +25,8 @@ export type Multiplayer = {
   create: (name: string, visibility: Room["visibility"]) => Promise<{ id: string }>;
   archived: Set<string>;
   archive: (name: string) => void;
-  projectTicket: (channel: string, kind: string, model: string | undefined, prompt: string, parent?: Thread) => Promise<{id: string; ticket: string}>;
-  continueProject: (thread: Thread, prompt: string) => Promise<string>;
+  projectTicket: (channel: string, kind: string, model: string | undefined, prompt: string, parent?: Thread) => Promise<{id: string; ticket: string; delivered: () => void}>;
+  continueProject: (thread: Thread, prompt: string) => Promise<{ticket: string; delivered: () => void}>;
   resumeProject?: (thread: Thread) => Promise<void>;
   manageAccount: (kind: string) => void;
   switchModel: (thread: Thread, choice: SwitchModelOption) => Promise<void>;
@@ -131,4 +131,18 @@ export function projectKind(model: string): "claude" | "antigravity" | "codex" {
   if (model === "claude" || model.startsWith("claude.")) return "claude";
   if (model === "antigravity" || model.startsWith("antigravity.")) return "antigravity";
   return "codex";
+}
+
+// The service rejects repeated request IDs atomically. Remember the reservation
+// until the daemon acknowledges it, without persisting prompts or tickets here.
+export async function projectDelivery(scope: unknown[], store: Pick<Storage, "getItem" | "setItem" | "removeItem"> = localStorage) {
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(scope)));
+  const key = "blimp.delivery." + Array.from(new Uint8Array(hash)).join("-");
+  const [requestId, thread] = (store.getItem(key) || crypto.randomUUID()).split(":");
+  if (!thread) store.setItem(key, requestId);
+  return {
+    requestId, thread,
+    reserved(id: string) { store.setItem(key, requestId + ":" + id); },
+    delivered() { store.removeItem(key); },
+  };
 }

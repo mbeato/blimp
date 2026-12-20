@@ -8,7 +8,10 @@ use std::time::Duration;
 use tauri::{Emitter, Manager, State, WebviewWindow as Window};
 
 #[derive(Default)]
-pub struct Urby(Mutex<Option<Forward>>);
+pub struct Urby {
+    windows: Mutex<std::collections::HashSet<String>>,
+    forward: Mutex<Option<Forward>>,
+}
 
 struct Forward {
     child: Child,
@@ -113,21 +116,40 @@ fn start() -> Result<Forward, &'static str> {
 
 impl Urby {
     pub fn close(&self) {
-        self.0.lock().unwrap().take();
+        self.windows.lock().unwrap().clear();
+        self.forward.lock().unwrap().take();
     }
 
-    fn connect(&self) -> Result<[u16; 2], &'static str> {
-        let mut current = self.0.lock().unwrap();
-        if let Some(f) = current.as_mut() {
-            if matches!(f.child.try_wait(), Ok(None)) {
-                return Ok(f.ports);
+    pub fn release(&self, label: &str) {
+        let mut windows = self.windows.lock().unwrap();
+        if windows.remove(label) && windows.is_empty() {
+            // A launch still in progress rechecks the window set before returning.
+            if let Ok(mut current) = self.forward.try_lock() {
+                current.take();
             }
         }
-        current.take();
-        let forward = start()?;
-        let ports = forward.ports;
-        *current = Some(forward);
-        Ok(ports)
+    }
+
+    fn connect(&self, label: &str) -> Result<[u16; 2], &'static str> {
+        let mut current = self.forward.lock().unwrap();
+        if !self.windows.lock().unwrap().contains(label) {
+            return Err(OFFLINE);
+        }
+        if !current
+            .as_mut()
+            .is_some_and(|f| matches!(f.child.try_wait(), Ok(None)))
+        {
+            current.take();
+            *current = Some(start()?);
+        }
+        let windows = self.windows.lock().unwrap();
+        if windows.is_empty() {
+            current.take();
+        }
+        if !windows.contains(label) {
+            return Err(OFFLINE);
+        }
+        Ok(current.as_ref().unwrap().ports)
     }
 }
 
@@ -145,13 +167,18 @@ pub async fn urby_connection(
     if !local(&window) || !cfg!(target_os = "macos") {
         return Err(SETUP);
     }
+    let state = window.state::<Urby>();
+    if !enabled {
+        state.release(window.label());
+        return Ok(None);
+    }
+    state
+        .windows
+        .lock()
+        .unwrap()
+        .insert(window.label().to_owned());
     tauri::async_runtime::spawn_blocking(move || {
-        let state = window.state::<Urby>();
-        if !enabled {
-            state.close();
-            return Ok(None);
-        }
-        state.connect().map(Some)
+        window.state::<Urby>().connect(window.label()).map(Some)
     })
     .await
     .map_err(|_| OFFLINE)?
@@ -159,12 +186,12 @@ pub async fn urby_connection(
 
 fn connected(window: &Window, state: State<'_, Urby>) -> Result<(), ()> {
     if local(window)
-        && state
-            .0
-            .lock()
-            .unwrap()
-            .as_mut()
-            .is_some_and(|f| matches!(f.child.try_wait(), Ok(None)))
+        && state.windows.lock().unwrap().contains(window.label())
+        && state.forward.try_lock().is_ok_and(|mut current| {
+            current
+                .as_mut()
+                .is_some_and(|f| matches!(f.child.try_wait(), Ok(None)))
+        })
     {
         return Ok(());
     }
@@ -219,35 +246,56 @@ pub fn save_device(window: Window, state: State<'_, Urby>, value: String) -> Res
 
 // The pilot owns its grant. Never consume an import file or modify that Keychain item.
 #[tauri::command]
-pub fn read_execution(window: Window, state: State<'_, Urby>, owner: String) -> Option<String> {
-    connected(&window, state).ok()?;
+pub fn read_execution(
+    window: Window,
+    state: State<'_, Urby>,
+    owner: String,
+) -> Result<Option<String>, ()> {
+    connected(&window, state)?;
     if owner.len() != 36 || !owner.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
-        return None;
+        return Err(());
     }
     #[cfg(target_os = "macos")]
     {
         let name = format!("execution-{owner}");
-        let mut value = read(PILOT, &name).ok()??;
+        let Some(mut value) = read(PILOT, &name)? else {
+            return Ok(None);
+        };
         if value.lines().count() == 3 {
             let route = home()
-                .ok()?
+                .map_err(|_| ())?
                 .join("Library/Application Support/dev.blimp.pilot")
                 .join(format!("{name}.route"));
             value = format!(
                 "{}\n{}",
                 value.trim_end(),
-                std::fs::read_to_string(route).ok()?
+                std::fs::read_to_string(route).map_err(|_| ())?
             );
         }
-        return Some(value);
+        Ok(Some(value))
     }
     #[cfg(not(target_os = "macos"))]
-    None
+    Err(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_one_window_keeps_the_other_subscription() {
+        let urby = Urby::default();
+        urby.windows
+            .lock()
+            .unwrap()
+            .extend(["main".into(), "second".into()]);
+        urby.release("main");
+        assert!(urby.windows.lock().unwrap().contains("second"));
+        assert!(urby.connect("main").is_err());
+        urby.release("second");
+        assert!(urby.windows.lock().unwrap().is_empty());
+        assert!(urby.connect("second").is_err());
+    }
 
     #[test]
     fn only_the_provisioned_host_and_two_loopback_routes() {

@@ -1120,6 +1120,7 @@ export function ChannelComposer(props: {
         channelId: multi ? await multi.executionChannel(reqChannelId) : reqChannelId,
         ...(project && { ticket: project.ticket }),
       });
+      if (project) project.delivered();
       if (isStale()) {
         if (multi) clearIfUnchanged();
         return;

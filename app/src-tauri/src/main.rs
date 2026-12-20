@@ -65,6 +65,7 @@ fn main() {
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::Destroyed => {
+                window.state::<urby::Urby>().release(window.label());
                 window.state::<windows::Windows>().forget(window.app_handle(), window.label());
                 // The last window is gone, and with it the page that described the menu and
                 // would act on its items.

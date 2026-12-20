@@ -586,6 +586,13 @@ export function ChatView(props: {
   const asked = !!prompt;
   const targets = multi ? recipients(text, people, reference) : [];
   const route = thread && multi ? routeMessage(thread, multi.me, project, text, targets, reference) : undefined;
+  // Receiving a comment while typing must not silently redirect an untagged draft.
+  const draftRoute = useRef<typeof route>(undefined);
+  const implicit = text.trim() && !text.trimStart().startsWith("@") && targets?.length === 0;
+  useLayoutEffect(() => {
+    if (!implicit || !route) draftRoute.current = undefined;
+    else draftRoute.current ??= route;
+  }, [implicit, route]);
   const human = route ? route.to === "people" : !!targets?.length || !targets;
   const recipient = room?.visibility === "public" ? "Everyone in this workspace" : audience || "Only you";
   const scope = [room && "#" + room.name, recipient, multi?.account].filter(Boolean).join(" · ");
@@ -841,6 +848,11 @@ export function ChatView(props: {
   const send = () => {
     const c = client.current;
     if (!canSend) return;
+    if (implicit && route && draftRoute.current && draftRoute.current.to !== route.to) {
+      draftRoute.current = route;
+      return setLocal(route.to === "people" ? "The conversation changed. Send again to message people." :
+        "The conversation changed. Send again to ask the model.");
+    }
     if (multi && (remote || human)) {
       if (!thread) return setLocal("This session is private. Mention people in a channel or shared session.");
       if (!targets) return setLocal("Pick the recipient or file from @ first.");
@@ -867,9 +879,10 @@ export function ChatView(props: {
       const api = props.link.api;
       if (!api) return setLocal("Project machine unavailable.");
       setPosting(true);
-      void multi.continueProject(thread, payload || "Attachment").then(async ticket => {
+      void multi.continueProject(thread, payload || "Attachment").then(async ({ ticket, delivered }) => {
         try {
           await api.projectInput(session, ticket, payload, files);
+          delivered();
         } catch {
           multi.notice("Project delivery is uncertain. Check history before sending again.");
           return;
