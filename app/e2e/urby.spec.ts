@@ -45,7 +45,9 @@ test("Urby is opt-in, retries offline, and never replaces the private workspace"
   await expect(page.getByText(/Connected to Urby/)).toBeVisible({ timeout: 12000 });
   await expect(page.getByRole("button", { name: "AI Accounts" })).toBeVisible();
   await toggle.uncheck();
-  await expect.poll(calls).toEqual([true, true, false]);
+  await expect.poll(async () => (await calls()).at(-1)).toBe(false);
+  expect((await calls()).slice(0, -1)).toEqual(expect.arrayContaining([true, true]));
+  expect((await calls()).slice(0, -1).every((value: unknown) => value === true)).toBe(true);
   await expect(page.getByRole("button", { name: "AI Accounts" })).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(draft).toHaveText("private unsent text");

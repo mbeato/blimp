@@ -25,7 +25,7 @@ export function AIAccounts({ target, load }: {
       if (!active) return;
       setEnvironments(list);
       setOffline(false);
-      if (list.length === 1) setSelection(previous => previous ?? list[0].id);
+      if (list.length === 1) setSelection(previous => previous || list[0].id);
     }, () => { if (active) { setOffline(true); setEnvironments(undefined); } });
     return () => { active = false; };
   }, [load, revision]);
@@ -76,9 +76,21 @@ function AccountRow({ grant, kind, focused, load, others, intended, reuse }: {
       const current = (await load()).find(e => e.id === grant.id && e.base === grant.base);
       if (sequence.current !== id) return;
       if (!current) return setStatus({ state: "denied" });
+      const api = new Api(current);
+      if (action === "logout" || action === "clear") {
+        const latest = await api.projectAccount(current, kind, "status", {
+          ticket: kind === "codex" ? undefined : await current.ticket(),
+        });
+        if (sequence.current !== id) return;
+        if (latest.state !== state || latest.email !== status?.email || latest.orgId !== status?.orgId) {
+          setStatus(latest);
+          setError("The account changed. Check it before signing out.");
+          return;
+        }
+      }
       const ticket = kind === "codex" ? undefined : await current.ticket();
       if (sequence.current !== id) return;
-      const result = await new Api(current).projectAccount(current, kind, action, {
+      const result = await api.projectAccount(current, kind, action, {
         ticket, code, attempt: status?.attempt,
         ...(action === "login" && email && { email: email.trim(), orgId: intended?.orgId }),
       });

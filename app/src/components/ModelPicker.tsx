@@ -92,7 +92,7 @@ export function ModelPicker(props: {
     link,
     session,
     parseModels: (res) => {
-      const groups = res?.groups ?? [];
+      const groups = Array.isArray(res?.groups) ? res.groups : [];
       if (!handoff) return groups;
       return groups.map(g => ({ ...g, options: g.options.filter(o =>
         ["claude", "codex", "antigravity"].includes(o.kind)) })).filter(g => g.options.length);
@@ -174,7 +174,7 @@ export function ModelPicker(props: {
                   <span>{handoff && <HarnessLogo harness={g.harness} />} {g.label}</span>
                   {viaHandoff && <span className="model-group-tag">via handoff</span>}
                   {status && (multi && status !== "Checking…" ?
-                    <button className="model-group-tag link-button" aria-label={"Manage " + (g.harness === "codex" ? "Codex" : g.label)}
+                    <button type="button" className="model-group-tag link-button" aria-label={"Manage " + (g.harness === "codex" ? "Codex" : g.label)}
                       onClick={() => { picker.toggle(); multi.manageAccount(g.harness); }}>{status} →</button> :
                     <span className="model-group-tag" role="status">{status}</span>)}
                 </div>

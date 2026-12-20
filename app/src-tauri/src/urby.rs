@@ -149,7 +149,9 @@ impl Urby {
         if !windows.contains(label) {
             return Err(OFFLINE);
         }
-        Ok(current.as_ref().unwrap().ports)
+        let ports = current.as_ref().unwrap().ports;
+        drop(current);
+        Ok(ports)
     }
 }
 
@@ -212,7 +214,7 @@ fn read(service: &str, name: &str) -> Result<Option<String>, ()> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_device(window: Window, state: State<'_, Urby>) -> Result<Option<String>, ()> {
     connected(&window, state)?;
     #[cfg(target_os = "macos")]
@@ -226,7 +228,7 @@ pub fn read_device(window: Window, state: State<'_, Urby>) -> Result<Option<Stri
     Err(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_device(window: Window, state: State<'_, Urby>, value: String) -> Result<(), ()> {
     connected(&window, state)?;
     #[cfg(target_os = "macos")]
@@ -245,7 +247,7 @@ pub fn save_device(window: Window, state: State<'_, Urby>, value: String) -> Res
 }
 
 // The pilot owns its grant. Never consume an import file or modify that Keychain item.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn read_execution(
     window: Window,
     state: State<'_, Urby>,
