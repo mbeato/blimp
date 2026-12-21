@@ -1237,9 +1237,10 @@ export function serve(): Server {
     unix: sock,
     // Uploads stream to disk; the cap itself is checked as they go (files.ts).
     maxRequestBodySize: MAX_UPLOAD + 1024 * 1024,
-    // The relay's GET /messages/out waits up to 25 s for texts. Bun closes a request quiet for its default 10 s
-    // (about 12 in practice), and server.timeout() for one request does nothing on a unix socket.
-    idleTimeout: 35,
+    // The relay's GET /messages/out waits up to 25 s for texts, and POST /feed/chat can wait up to 130 s
+    // (10 s page read + 120 s Claude reply). Bun closes a request quiet for its default 10 s (about 12 in
+    // practice), and server.timeout() for one request does nothing on a unix socket.
+    idleTimeout: 150,
     async fetch(req, server) {
       // Preflights carry no token. `*` is safe because the token isn't a cookie.
       if (req.method === "OPTIONS")
