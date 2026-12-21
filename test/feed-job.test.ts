@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { TRENDING } from "../src/feed/github";
 import { HN_FRONT, hnItem } from "../src/feed/hn";
 import { type FeedDeps, feedTick, fetchRun, summarizeOnce } from "../src/feed/job";
+import { DAILY_PAPERS } from "../src/feed/papers";
 import { forgetRedditToken, REDDIT_TOKEN, redditCommentsUrl, redditListing } from "../src/feed/reddit";
 import { type Card, type FeedSettings, feedMessage, markFeedSeen, setFeedSaved, readFeed, shownFeed, updateFeed } from "../src/feed/store";
 import { cardId } from "../src/feed/text";
@@ -53,6 +54,7 @@ const pages = {
   [redditListing("programming")]: json({ data: { children: [{ kind: "t3", data: { title: "Bun 2.0 is out", url: "https://www.bun.com/blog/bun-v2.0", permalink: PERMALINK, score: 230, num_comments: 12 } }] } }),
   [redditCommentsUrl(PERMALINK)]: json([{}, { data: { children: [{ kind: "t1", data: { body: "Finally." } }] } }]),
   [TRENDING]: 503,
+  [DAILY_PAPERS]: "[]",
   "https://a.dev/feed.xml": `<rss><channel><title>A Dev</title><item><title>A post</title><link>https://a.dev/post</link><pubDate>${new Date(start - HOUR).toUTCString()}</pubDate><description>About it.</description></item></channel></rss>`,
 };
 
@@ -81,6 +83,7 @@ describe("fetchRun", () => {
       "Hacker News": { at: start, ok: true },
       "r/programming": { at: start, ok: true },
       "GitHub trending": { at: start, ok: false, reason: "answered 503" },
+      "arXiv papers": { at: start, ok: true },
       "a.dev": { at: start, ok: true },
     });
   });

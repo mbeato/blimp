@@ -74,3 +74,38 @@ test("project context uses the channel bound to the session", () => {
     else process.env.BLIMPD_SOCKET = prev;
   }
 });
+
+test("research papers and GitHub repos searches pass expected options, filter URLs, and appear in digestPrompt", async () => {
+  const now = Date.parse("2026-12-21");
+  const paper = { title: "Agent Scaling Laws", url: "https://arxiv.org/abs/2612.12345", highlights: ["Paper abstract"], publishedDate: "2026-12-20" };
+  const papers = await discover("Research papers", now, async (args) => {
+    expect(args.category).toBe("research paper");
+    expect(args.includeDomains).toBeUndefined();
+    return JSON.stringify({ results: [paper] });
+  });
+  expect(papers).toEqual([{ kind: "exa", source: "arxiv.org", rank: 1, title: paper.title, url: paper.url, text: "Paper abstract" }]);
+
+  const repo = { title: "owner/repo", url: "https://github.com/owner/repo", highlights: ["Repo summary"], publishedDate: "2026-12-20" };
+  const release = { title: "owner/repo v1.0", url: "https://github.com/owner/repo/releases/tag/v1.0", highlights: ["Release notes"], publishedDate: "2026-12-20" };
+  const badUrls = [
+    "https://github.com/owner",
+    "https://github.com/owner/repo/issues/12",
+    "https://github.com/owner/repo/pull/34",
+    "https://github.com/owner/repo/tree/main",
+  ];
+  const repos = await discover("GitHub repos", now, async (args) => {
+    expect(args.includeDomains).toEqual(["github.com"]);
+    expect(args.category).toBeUndefined();
+    return JSON.stringify({
+      results: [repo, release, ...badUrls.map((url) => ({ ...repo, url }))],
+    });
+  });
+  expect(repos).toEqual([
+    { kind: "exa", source: "github.com", rank: 1, title: repo.title, url: repo.url, text: "Repo summary" },
+    { kind: "exa", source: "github.com", rank: 2, title: release.title, url: release.url, text: "Release notes" },
+  ]);
+
+  const prompt = digestPrompt([], [], [], []);
+  expect(prompt).toContain("arXiv/research papers");
+  expect(prompt).toContain("GitHub repositories");
+});

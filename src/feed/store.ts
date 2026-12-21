@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { configFile, readConfig } from "../names";
 import { blimpDir } from "../sessions";
 
-export type Kind = "hn" | "reddit" | "github" | "rss" | "exa";
+export type Kind = "hn" | "reddit" | "github" | "arxiv" | "rss" | "exa";
 // A post a source found in a run, before it's a card. rank: its place in its source's list, from 1. ref: what its
 // source needs to read more (HN's story id, Reddit's permalink, GitHub's owner/repo).
 export type Found = {
@@ -135,7 +135,7 @@ export function cleanup(f: FeedFile, now: number) {
 // A card shows once it has a summary, or after two failed tries with its title only.
 export const ready = (c: Card) => c.summary !== undefined || c.tries >= 2;
 
-const KINDS: Kind[] = ["hn", "github", "reddit", "rss", "exa"];
+const KINDS: Kind[] = ["hn", "github", "arxiv", "reddit", "rss", "exa"];
 
 // Interest matches first; then the newest run; then each source's place, the sources taking turns at each place
 // (HN, GitHub, Reddit, release notes).

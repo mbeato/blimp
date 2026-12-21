@@ -10,6 +10,7 @@ import { readGithub, readReadme } from "./github";
 import { hnComments, readHn, socialLinks } from "./hn";
 import { type Get, liveGet, whyFailed } from "./net";
 import { type Page, readPage } from "./page";
+import { readPapers } from "./papers";
 import { readReddit, readRedditKey, redditComments, type RedditKey } from "./reddit";
 import { readRss } from "./rss";
 import { type Card, type CardSource, cleanup, feedChanged, feedFile, type FeedSettings, type Found, readFeed, readFeedSettings, type Run, updateFeed } from "./store";
@@ -58,6 +59,7 @@ function sources(d: FeedDeps, s: FeedSettings, key: RedditKey | undefined, now: 
   const list = [{ name: "Hacker News", read: () => readHn(d.get) }];
   if (key) for (const sub of s.subreddits) list.push({ name: `r/${sub}`, read: () => readReddit(d.get, key, sub, now) });
   list.push({ name: "GitHub trending", read: () => readGithub(d.get) });
+  list.push({ name: "arXiv papers", read: () => readPapers(d.get, now) });
   for (const url of s.rss) list.push({ name: host(url), read: () => readRss(d.get, url, now) });
   if (s.digest && d.search) {
     for (const name of Object.keys(searches) as Search[]) list.push({ name, read: () => d.search!(name, now) });
