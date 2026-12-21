@@ -13,7 +13,21 @@ import { type Page, readPage } from "./page";
 import { readPapers } from "./papers";
 import { readReddit, readRedditKey, redditComments, type RedditKey } from "./reddit";
 import { readRss } from "./rss";
-import { type Card, type CardSource, cleanup, feedChanged, feedFile, type FeedSettings, type Found, readFeed, readFeedSettings, type Run, updateFeed } from "./store";
+import {
+  type Card,
+  type CardSource,
+  cleanup,
+  feedChanged,
+  feedFile,
+  type FeedSettings,
+  type Found,
+  readFeed,
+  readFeedSettings,
+  type Run,
+  shownFeed,
+  type ShownFeed,
+  updateFeed,
+} from "./store";
 import { cardInput, checkSummaries, feedPrompt } from "./summary";
 import { cardId } from "./text";
 
@@ -226,10 +240,11 @@ export async function summarizeOnce(d: FeedDeps, s: FeedSettings): Promise<void>
   }, d.file);
 }
 
+const MANUAL_COOLDOWN = 5 * MIN;
 let busy = false;
 let wasOn: boolean | undefined;
 
-export async function feedTick(d: FeedDeps = live): Promise<void> {
+export async function feedTick(d: FeedDeps = live, force = false): Promise<void> {
   if (busy) return;
   busy = true;
   try {
@@ -242,7 +257,7 @@ export async function feedTick(d: FeedDeps = live): Promise<void> {
     const t = d.now();
     const last = readFeed(d.file);
     const lastCheck = s.digest ? last.lastDigest : last.lastRun;
-    if (!lastCheck || t - lastCheck >= HOUR) {
+    if (force || !lastCheck || t - lastCheck >= HOUR) {
       // Saved first, so a restart part way through doesn't fetch again.
       updateFeed((f) => {
         f.lastRun = t;
@@ -260,6 +275,18 @@ export async function feedTick(d: FeedDeps = live): Promise<void> {
   } finally {
     busy = false;
   }
+}
+
+export async function refreshFeed(d: FeedDeps = live): Promise<{ started: boolean; feed: ShownFeed }> {
+  const s = d.settings();
+  const now = d.now();
+  const feed = shownFeed(s.on, d.file, !!s.digest, { now });
+  if (!s.on || busy) return { started: false, feed };
+  const f = readFeed(d.file);
+  const lastCheck = s.digest ? f.lastDigest : f.lastRun;
+  if (lastCheck && now - lastCheck < MANUAL_COOLDOWN) return { started: false, feed };
+  void feedTick(d, true);
+  return { started: true, feed: shownFeed(s.on, d.file, !!s.digest, { now }) };
 }
 
 // Once now (a run if the last started an hour ago or more), then every minute.
