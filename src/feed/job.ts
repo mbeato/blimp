@@ -3,6 +3,7 @@
 // then each new card's comments, page or README for the model. Then one call to the small model a minute, at most 6
 // an hour, summarizes the 10 newest cards waiting. Digest mode instead makes a single editorial pass per run. Its errors are caught, so it can't take blimpd down.
 
+import { isFeedReplying } from "./chat";
 import { digestPrompt, picks, recentProjects } from "./digest";
 import { discover, searches, type Search } from "./exa";
 import { askClaude } from "../names";
@@ -280,13 +281,15 @@ export async function feedTick(d: FeedDeps = live, force = false): Promise<void>
 export async function refreshFeed(d: FeedDeps = live): Promise<{ started: boolean; feed: ShownFeed }> {
   const s = d.settings();
   const now = d.now();
-  const feed = shownFeed(s.on, d.file, !!s.digest, { now });
-  if (!s.on || busy) return { started: false, feed };
+  const replying = isFeedReplying();
+  if (!s.on || busy) return { started: false, feed: shownFeed(s.on, d.file, !!s.digest, { now, replying }) };
   const f = readFeed(d.file);
   const lastCheck = s.digest ? f.lastDigest : f.lastRun;
-  if (lastCheck && now - lastCheck < MANUAL_COOLDOWN) return { started: false, feed };
+  if (lastCheck && now - lastCheck < MANUAL_COOLDOWN) {
+    return { started: false, feed: shownFeed(s.on, d.file, !!s.digest, { now, replying }) };
+  }
   void feedTick(d, true);
-  return { started: true, feed: shownFeed(s.on, d.file, !!s.digest, { now }) };
+  return { started: true, feed: shownFeed(s.on, d.file, !!s.digest, { now, replying }) };
 }
 
 // Once now (a run if the last started an hour ago or more), then every minute.

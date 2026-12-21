@@ -135,7 +135,7 @@ async function readStoryText(get: Get, url: string): Promise<string | undefined>
 }
 
 function fenceJson(value: unknown): string {
-  return ["```json", JSON.stringify(value), "```"].join("\n");
+  return ["```json", JSON.stringify(value).replaceAll("`", "\\u0060"), "```"].join("\n");
 }
 
 function buildPrompt(args: {
