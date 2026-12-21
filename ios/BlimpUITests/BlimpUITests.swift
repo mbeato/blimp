@@ -389,7 +389,7 @@ final class BlimpUITests: XCTestCase {
         try ensureChannelExpanded("general")
         let quiz = element("drawerSession-demo-quiz")
         try scrollTo(quiz, direction: .down, "demo-quiz's name in the drawer")
-        try until(quiz, "label CONTAINS 'Configure Integration Test Pipeline Runs'", "demo-quiz's title in the drawer")
+        try until(quiz, "label CONTAINS 'Integration Infrastructure Configuration'", "demo-quiz's title in the drawer")
         shot("27-drawer-names")
         try closeDrawer()
     }
