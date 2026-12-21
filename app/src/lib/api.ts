@@ -339,6 +339,26 @@ export type AccountStatus = {
   email?: string; orgId?: string; clearable?: boolean; enroll?: boolean; url?: string; code?: string; attempt?: string;
 };
 
+export type NewsMode = "digest" | "articles" | "off";
+type NewsCard = {
+  id: string;
+  title: string;
+  url: string;
+  at: number;
+  summary?: string;
+  why?: string;
+  sources: { name: string; thread?: string }[];
+  related?: { name: string; url: string }[];
+};
+export type NewsFeed = {
+  on: boolean;
+  digest?: boolean;
+  cards: NewsCard[];
+  saved: NewsCard[];
+  runs: Record<string, { at: number; ok: boolean; reason?: string; count?: number }>;
+  next: number;
+};
+
 export class Api {
   constructor(private conn: Conn) {}
 
@@ -476,6 +496,18 @@ export class Api {
 
   async removeZaiKey() {
     await this.req("/keys/zai", { method: "DELETE" });
+  }
+
+  news(mode?: NewsMode) {
+    return this.json<NewsFeed>("/feed", mode && { method: "PUT", body: JSON.stringify({ mode }) });
+  }
+
+  async readNews(ids: string[]) {
+    await this.req("/feed/seen", { method: "POST", body: JSON.stringify({ ids }) });
+  }
+
+  async saveNews(id: string, saved: boolean) {
+    await this.req("/feed/saved", { method: "POST", body: JSON.stringify({ id, saved }) });
   }
 
   // The assistant's switch: on, blimpd keeps its chat running; off ends it (its folder and conversations stay).

@@ -171,6 +171,7 @@ export class ServerLink {
   portsKnown = false; // the first port list has arrived
   browserTabs: BrowserTab[] = [];
   browserTabsKnown = false; // the first browser tab list has arrived
+  newsUnseen = 0;
   // The assistant's switch, from the events socket's assistant message; null until it says (an older blimpd never
   // does, and Settings then shows no switch for it).
   assistantOn: boolean | null = null;
@@ -264,6 +265,10 @@ export class ServerLink {
         onBrowser: (tabs) => {
           this.browserTabs = tabs;
           this.browserTabsKnown = true;
+          this.onChange(this);
+        },
+        onNews: (unseen) => {
+          this.newsUnseen = unseen;
           this.onChange(this);
         },
         onAssistant: (on) => {
