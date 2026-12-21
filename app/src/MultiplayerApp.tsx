@@ -2,6 +2,7 @@ import { lazy, Suspense, useMemo, useLayoutEffect, useEffect, useRef, useState }
 import { createPortal } from "react-dom";
 import type { CollaborationProps } from "./App";
 import { AIAccounts, type AccountTarget } from "./components/AIAccounts";
+import type { PendingAttachment } from "./components/ChannelComposer";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { Dialog } from "./components/Dialog";
 import { Icon } from "./components/ChatIcons";
@@ -127,6 +128,27 @@ function executionKey(me: string, workspace: string, scope: string, id?: string)
   return JSON.stringify(["blimp.execution", origin, me, workspace, scope, id]);
 }
 
+function grantName(grants: Execution[], id: string) {
+  const saved = readLocal("blimp.environment." + id);
+  return grants.find(g => g.id === id)?.destination ?? (id ? (saved || "Environment") + " unavailable" : "No environment");
+}
+
+function ProjectSelect({ grants, preferred, value, change, workspace, channel }: {
+  grants: Execution[]; preferred: string; value: string; change: (id: string) => void; workspace?: boolean; channel?: boolean;
+}) {
+  const label = workspace ? "Workspace default" : channel ? "This channel" : "Run on";
+  const selected = grants.find(g => g.id === (value || preferred));
+  return <label className="run-select">{label}
+    <select aria-label={label} value={value} onChange={e => change(e.target.value)}>
+      {!workspace && <option value="">Use workspace default ({grantName(grants, preferred)})</option>}
+      {(value || workspace) && !grants.some(g => g.id === value) &&
+        <option value={value} disabled>{grantName(grants, value)}</option>}
+      {grants.map(g => <option key={g.id} value={g.id}>{g.destination}</option>)}
+    </select>
+    {selected && <span className="run-path">{selected.destination} · {selected.dir}</span>}
+  </label>;
+}
+
 function LinkPicker({ target, close, choose, notice, bindings }: {
   bindings: Binding[];
   target?: Channel; close: () => void; choose: (binding: Binding, profile: Profile) => void; notice: (text: string) => void;
@@ -137,6 +159,7 @@ function LinkPicker({ target, close, choose, notice, bindings }: {
   const [people, setPeople] = useState<Person[]>([]);
   const [busy, setBusy] = useState(true);
   const [creating, setCreating] = useState(false);
+  const [override, setOverride] = useState("");
   const [error, setError] = useState("");
   async function selectSpace(profile: Profile, workspace: Space) {
     setBusy(true);
@@ -178,6 +201,7 @@ function LinkPicker({ target, close, choose, notice, bindings }: {
         if (errorText(e) !== "channel already exists") throw e;
         return create(target.name.slice(0, 73) + "-" + crypto.randomUUID().slice(0, 6));
       });
+      if (override) writeLocal(executionKey(user.account.user.id, space.id, "channel", room.id), override);
       // Keep the identity even if the participant response is lost.
       if (member) await request(user.token, path + "/" + room.id + "/participants/" + member.id, {}).catch(() =>
         notice("Could not confirm access for " + memberName(member, people) + ". Check Participants before sending."));
@@ -188,8 +212,8 @@ function LinkPicker({ target, close, choose, notice, bindings }: {
   useEffect(() => { void login(); }, []);
   const title = target ? "Channel settings · #" + target.name : "Connect collaboration";
   const grants = user?.executions.filter(e => e.workspace === space?.id) ?? [];
-  const preferred = user && space && readLocal(executionKey(user.account.user.id, space.id, "default"));
-  const destination = (preferred ? grants.find(e => e.id === preferred) : grants.length === 1 ? grants[0] : undefined)?.destination;
+  const preferred = (user && space && readLocal(executionKey(user.account.user.id, space.id, "default"))) || (grants.length === 1 ? grants[0].id : "");
+  const destination = grants.find(e => e.id === (override || preferred))?.destination;
   return <Dialog className={target ? "mp-card mp-roster" : "mp-card"} ariaLabel={title} onClose={() => { if (!creating) close(); }}>
     <h2>{title}</h2>
     <p>{target ? "Only you can see earlier messages, sessions and drafts. People you add can join the new discussion." :
@@ -211,6 +235,8 @@ function LinkPicker({ target, close, choose, notice, bindings }: {
       {!user.account.workspaces.length && <p>No workspaces available.</p>}
       {space && !target && !rooms.length && <p>No channels available.</p>}
       {space && target && (space.role !== "owner" ? <p>Only the owner of {space.name} can add people.</p> : <>
+        <p>{space.name} · Channel discussion saved on Urby · Private history stays here.</p>
+        <ProjectSelect grants={grants} preferred={preferred} value={override} change={setOverride}/>
         <p>Only you can see the new discussion until you add people. {destination ?
           "Models run on " + destination + "." : grants.length ? "Choose an AI environment to run models." : "Messages only. No AI environment is connected."}</p>
         <button onClick={() => void startDiscussion(user, space, target)}>Start a private discussion</button>
@@ -225,20 +251,36 @@ function LinkPicker({ target, close, choose, notice, bindings }: {
         ))}
         <WorkspaceInvite space={space} token={user.token}/>
       </>)}
-      {space && rooms.map(room => <button key={room.id} onClick={() =>
-        choose({ user: user.account.user.id, workspace: space.id, channel: room.id }, user)}>
-        #{room.name} · {room.visibility === "public" ? "Public" : "Private"}
-      </button>)}
+      {space && rooms.map(room => {
+        const key = executionKey(user.account.user.id, space.id, "channel", room.id);
+        return <DiscussionChoice key={room.id} room={room} grants={grants} preferred={preferred} initial={readLocal(key)}
+          choose={value => {
+            writeLocal(key, value);
+            choose({ user: user.account.user.id, workspace: space.id, channel: room.id }, user);
+          }}/>;
+      })}
     </>}
     {error && <p role="alert">{error}</p>}
     <button disabled={creating} onClick={close}>Cancel</button>
   </Dialog>;
 }
 
+function DiscussionChoice({ room, grants, preferred, initial, choose }: {
+  room: Room; grants: Execution[]; preferred: string; initial: string; choose: (id: string) => void;
+}) {
+  const [choice, setChoice] = useState(initial);
+  return <div className="run-channel">
+    <button onClick={() => choose(choice)}>#{room.name} · {room.visibility === "public" ? "Public" : "Private"}</button>
+    <div>Urby · {room.visibility === "public" ? "Everyone in this workspace" : "Channel participants"}</div>
+    <ProjectSelect grants={grants} preferred={preferred} value={choice} change={setChoice}/>
+  </div>;
+}
+
+type RoomSummary = Room & { audience: string; runOn: React.ReactNode };
 type Inline = CollaborationProps & {
   bindings: Binding[];
   rows: Record<string, HTMLDivElement | null>;
-  updateRooms: (rooms: Room[]) => void;
+  updateRooms: (rooms: RoomSummary[], offline?: string[]) => void;
   revoke: (bindings: Binding[]) => void;
 };
 
@@ -255,12 +297,18 @@ export function LinkedChannel(props: CollaborationProps) {
   const [offline, setOffline] = useState(false);
   const [rows, setRows] = useState<Record<string, HTMLDivElement | null>>({});
   const [rooms, setRooms] = useState<Record<string, { name: string; unread: boolean; mentioned: boolean }>>({});
-  function updateRooms(value: Room[]) {
+  function updateRooms(value: RoomSummary[], offline: string[] = []) {
     const updates = value.map(r => [r.id, {
-      name: r.name, unread: !!r.unread,
+      name: r.name, unread: !!r.unread, audience: r.audience, runOn: r.runOn,
       mentioned: r.messages.some(m => m.seq > r.readSeq && m.mentions.some(p => p.id === user?.account.user.id)),
     }]);
-    setRooms(prev => ({ ...prev, ...Object.fromEntries(updates) }));
+    setRooms(prev => {
+      const next = { ...prev, ...Object.fromEntries(updates) };
+      for (const id of offline) {
+        if (prev[id]) next[id] = { ...prev[id], audience: "Collaboration offline", runOn: null };
+      }
+      return next;
+    });
   }
   const [adding, setAdding] = useState(false);
   const slots = useMemo(() => bindings.map(({ channel, local }) => ({
@@ -622,6 +670,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
   const [data, setData] = useState<{ people: Person[]; rooms: Room[]; handoffs?: boolean; canMove?: boolean; threads: Thread[] }>();
   const [panel, setPanel] = useState<{ id: string; target?: string; settings?: boolean }>();
   const [, setRevision] = useState(0);
+  const attachments = useRef(new Map<string, PendingAttachment[]>()).current;
   const host = "dev-" + me + "-" + space.id;
   const [remote] = useState(() => new ServerLink({ host, name: space.name }, () => {}));
   const routes = useMemo(() => executions.filter(e => e.workspace === space.id && e.owner === me).map(grant => ({
@@ -630,7 +679,10 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     link: new ServerLink({ host, name: space.name }, () => {}),
   })), [executions, space.id, me]);
   useEffect(() => {
-    for (const r of routes) r.daemon.start();
+    for (const r of routes) {
+      writeLocal("blimp.environment." + r.grant.id, r.grant.destination);
+      r.daemon.start();
+    }
     return () => { for (const r of routes) r.daemon.stop(); };
   }, [routes]);
 
@@ -786,7 +838,32 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     previousIds.current = channelIds;
     void sync().catch(() => setOffline(true));
   }, [channelIds]);
-  useLayoutEffect(() => { inline?.updateRooms(data?.rooms ?? []); }, [data]);
+  const grants = routes.map(r => r.grant);
+  const statusKey = routes.map(r => r.daemon.status).join();
+  const roomChoices = data?.rooms.map(r => readLocal(key("channel", r.id))).join();
+  useLayoutEffect(() => {
+    if (!inline) return;
+    if (!data) {
+      if (offline) inline.updateRooms([], inline.bindings.map(b => b.channel));
+      return;
+    }
+    inline.updateRooms(data.rooms.map(r => {
+      const choiceKey = key("channel", r.id);
+      const choice = readLocal(choiceKey);
+      const next = routes.find(x => x.grant.id === (choice || preferred));
+      return { ...r,
+        audience: r.visibility === "public" ? "Everyone in " + space.name :
+          r.people.length === 1 && r.people[0] === me ? "Only you" :
+          data.people.filter(p => r.people.includes(p.id)).map(p => memberName(p, data.people)).join(", "),
+        runOn: <>
+          {ownProject && current.channel === r.id && <div>Current session · {execution?.destination ?? (pinned ? grantName(grants, pinned) : "Unavailable")}</div>}
+          <div>Your new projects · {grantName(grants, choice || preferred)} · {next?.daemon.status ?? "Check access"} · {choice ? "Channel override" : "Workspace default"}</div>
+          <ProjectSelect workspace grants={grants} preferred={preferred} value={preferred} change={v => change(defaultKey, v)}/>
+          <ProjectSelect grants={grants} preferred={preferred} value={choice} change={v => change(choiceKey, v)}/>
+        </>,
+      };
+    }));
+  }, [data, offline, preferred, roomChoices, statusKey, routes, current, execution, pinned]);
   const localRooms = data?.rooms ?? [];
   const people = data?.people ?? [];
   const threads = new Map<string, Thread>();
@@ -942,6 +1019,13 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
       });
       await sync();
     },
+    sessionServer(name) {
+      const thread = threads.get(name);
+      if (!thread?.project || thread.owner !== me) return;
+      const pin = readLocal(key("project", thread.id));
+      return pin ? grantName(grants, pin) : undefined;
+    },
+    attachments, nextExecution: override || preferred,
     destination: ownProject ? execution?.destination : undefined,
     pinSaved(thread, pinned) {
       writeLocal(pinKey(thread), pinned ? "1" : "");
@@ -952,10 +1036,12 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
       const room = roomFor(local);
       if (room) setPanel({ id: room.id, settings: true });
     },
-    async create(name, visibility) {
+    runSelect: (value, change) => <ProjectSelect grants={grants} preferred={preferred} value={value} change={change}/>,
+    async create(name, visibility, choice) {
       name = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
       if (!name || name.length > 40) throw new Error("Use 1–40 letters, numbers or hyphens.");
       const r = await request<{ id: string }>(token, path + "/channels", { name, visibility });
+      if (choice) change(key("channel", r.id), choice);
       await sync();
       return r;
     },
@@ -969,6 +1055,8 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     },
     async projectTicket(channel, kind, selected, prompt, parent) {
       const api = await verifyExecution();
+      if (!parent && (readLocal(key("channel", channel)) || readLocal(defaultKey) || only?.grant.id) !== execution?.id)
+        throw new Error("Run on changed. Check your destination before sending.");
       await api.checkProject(kind, selected);
       if (api !== await verifyExecution()) throw new Error("Environment changed. Check your access.");
       const model = projectModel(kind, selected);
@@ -1118,28 +1206,15 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
             </button>}
             {inline ? inline.controls : <button className="ch-topbar-btn" onClick={settings}>Workspace</button>}
           </>}/>;
-  const picker = selected && !show && (routes.length > 1 || (routes.length === 1 &&
-    (override || preferred !== routes[0].grant.id))) &&
+  const picker = selected && !show && (routes.length > 0 || !!override || !!preferred) &&
     <button className="ch-topbar-btn" onClick={() => setChoosing(true)}>My AI environment</button>;
-  const options = routes.map(({ grant }) => <option key={grant.id} value={grant.id}>{grant.destination}</option>);
+
   return <MultiplayerContext.Provider value={multi}>
     {choosing && selected && <Dialog ariaLabel="My AI environment" className="mp-card" onClose={() => setChoosing(false)}>
       <h2>My AI environment</h2>
       <p>Only your new project sessions on this device use these choices. Existing sessions and channel access stay the same.</p>
-      <label>Workspace default
-        <select value={preferred} onChange={e => change(defaultKey, e.target.value)}>
-          {!routes.some(r => r.grant.id === preferred) && <option value={preferred} disabled>
-            {preferred ? "Environment unavailable" : "Choose an environment"}</option>}
-          {options}
-        </select>
-      </label>
-      <label>This channel
-        <select value={override} onChange={e => change(overrideKey, e.target.value)}>
-          <option value="">Use workspace default</option>
-          {override && !routes.some(r => r.grant.id === override) && <option value={override} disabled>Environment unavailable</option>}
-          {options}
-        </select>
-      </label>
+      <ProjectSelect workspace grants={grants} preferred={preferred} value={preferred} change={v => change(defaultKey, v)}/>
+      <ProjectSelect channel grants={grants} preferred={preferred} value={override} change={v => change(overrideKey, v)}/>
       <button onClick={() => setChoosing(false)}>Done</button>
     </Dialog>}
     {inline ? <>
@@ -1152,7 +1227,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
             people.filter(p => scope?.people.includes(p.id)).map(p => memberName(p, people)).join(", ")}
             {" · Posting as "}{multi.account}{" · "}
             {execution ? "Shared projects run on " + execution.destination + " · " + (blocked || "Project prompts and replies are shared") :
-              "Messages only · " + blocked}</span>
+              "Messages only · " + (override || preferred ? grantName(grants, override || preferred) + " · " : "") + blocked}</span>
           {picker}
           {history}
         </div>}

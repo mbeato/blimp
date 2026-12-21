@@ -1,4 +1,6 @@
 import { Fragment, lazy, Suspense, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { privateRoute, RunGate, RunOverview, type Locations } from "./components/RunOn";
+import { folderKey, folderOf, knownChannels, privateChannels } from "./lib/runOn";
 import { useUrby } from "./lib/urby";
 import type { AccountTarget } from "./components/AIAccounts";
 import { AddServerDialog } from "./components/AddServerDialog";
@@ -226,6 +228,19 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
   // Settings opened at a section (the session chevron's "Models and keys…" opens it at Models).
   const [settingsAt, setSettingsAt] = useState<"models" | AccountTarget>();
   const [notice, setNotice] = useState("");
+  const [inspect, setInspect] = useState<{ key: string; channel?: string }>();
+  const [bindings, setBindings] = useState(privateChannels);
+  useEffect(() => {
+    const refresh = (e: Event) => {
+      if (!(e instanceof StorageEvent) || e.key?.startsWith("blimp.runOn.") || e.key?.startsWith("blimp.privateChannel.")) setBindings(privateChannels());
+    };
+    window.addEventListener("storage", refresh);
+    window.addEventListener("blimp-run-on", refresh);
+    return () => {
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener("blimp-run-on", refresh);
+    };
+  }, []);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   // Per tab (by workbench key): ⌘-click's file opener and the terminal pane's actions (⌘N).
   const openers = useRef(new Map<string, { current: Opener }>()).current;
@@ -816,11 +831,16 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
       const l = links.get(t.server);
       if (!l || l.status !== "connected" || !l.channels) return "";
       return `${t.server}\n${t.dir}\n${channelsForWorkspace(l.channels, t.dir)
-        .map((c) => c.id)
+        .map((c) => c.id + ":" + c.name)
         .join(",")}`;
     })
     .join("\t");
   useEffect(() => {
+    for (const t of layout?.tabs ?? []) {
+      const l = links.get(t.server);
+      if (t.dir && l?.status === "connected" && l.channels)
+        knownChannels(folderOf(l, t.dir), channelsForWorkspace(l.channels, t.dir));
+    }
     setLayout((cur) => {
       if (!cur) return cur;
       let next = cur;
@@ -829,11 +849,15 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
         const l = links.get(t.server);
         if (!l || l.status !== "connected" || !l.channels) continue;
         const valid = new Set(channelsForWorkspace(l.channels, t.dir).map((c) => c.id));
+        // A missing destination channel must never turn into a send to #general.
+        for (const b of bindings) {
+          if (b.target.server === t.server && b.target.dir === t.dir) valid.add(b.local.id);
+        }
         next = reconcileDeletedChannels(next, t.server, t.dir, valid);
       }
       return next;
     });
-  }, [channelsSig]);
+  }, [channelsSig, bindings]);
 
   // A folder as a tab's dir: null only for Home (Activity).
   const tabDir = (server: string, dir: string | null | undefined) => {
@@ -1504,6 +1528,14 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
     });
   };
   const close = (i: number) => setLayout((l) => l && closeTab(l, i));
+  const locations: Locations = { links, bindings, discussions: attached, folders: layout.tabs.flatMap(t => {
+    const server = links.get(t.server);
+    return t.dir && server ? [folderOf(server, t.dir)] : [];
+  }) };
+  const inspectSettings = (key: string, channel?: string) => {
+    setInspect({ key, channel });
+    setDialog("settings");
+  };
   const focusedSession = !sharedFront && front?.activeThread?.kind === "live" ? front.activeThread.name : undefined;
 
   // Where a drag from another window would land here: in the front tab when it's that session's
@@ -1522,6 +1554,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
         onSelect={select}
         onReorder={(from, to) => setLayout((l) => l && moveTab(l, from, to))}
         onClose={close}
+        onWorkspaceSettings={i => inspectSettings(tabKey(layout.tabs[i]))}
         onCollaborate={Collaboration && (i => {
           setNewsOpen(false);
           setConfiguring({ key: tabKey(layout.tabs[i]) });
@@ -1622,6 +1655,11 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
           const wsConvs = convsByWorkspace[pk] ?? [];
           const wsLoadingConvs = !!loadingConvsByWorkspace[pk];
           const activeChannelId = t.channelId ?? GENERAL_CHANNEL_ID;
+          const folder = folderOf(l, r);
+          const route = privateRoute(locations, folder, activeChannelId);
+          const redirect = folderKey(route.next) !== folderKey(folder);
+          const missing = !channelsForWorkspace(l.channels, r).some(c => c.id === activeChannelId &&
+            (!route.binding || c.createdAt === route.binding.local.createdAt));
           const browserMode = !!t.browserMode;
           const tabPageCount = l.browserTabs.filter((b) => b.folder === r).length;
           const tabGlobe =
@@ -1709,6 +1747,13 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
                       inactive={showShared}
                       discussion={showShared ? shared.channel : undefined}
                       attached={bound}
+                      locations={locations}
+                      onRunSettings={ch => inspectSettings(workspaceKey, ch.id)}
+                      onRemote={(b, session) => {
+                        setShared(undefined);
+                        if (session) open(b.target.server, b.target.dir, session, b.local.id);
+                        else void pickChannel(b.target.server, b.target.dir, b.local.id, { localOnly: true });
+                      }}
                       onChannelSettings={Collaboration && (target => setConfiguring({ key: workspaceKey, target }))}
                       link={l}
                       dir={r}
@@ -1748,7 +1793,16 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
                     <span>Only you · {l.name}</span>
                     <button onClick={() => selectDiscussion(privateDiscussion.channel)}>Channel discussion</button>
                   </div>}
+                  {!showShared && <div className="run-strip">
+                    <span>{t.activeThread ? "Current session" : "Private history"} · <b>{l.name}</b>
+                      {route.binding && " · #" + route.binding.channel.name + " from " + route.home.name}</span>
+                    <button onClick={() => inspectSettings(workspaceKey, activeChannelId)}>Run on · {route.target?.name ?? route.next.name}</button>
+                  </div>}
                   <WorkspaceCenter
+                    routed={!!route.binding}
+                    runGate={missing ? <div className="run-gate">Channel unavailable on {l.name}. Check access.</div> :
+                      redirect ? <RunGate key={folderKey(route.next) + activeChannelId} loc={locations} folder={folder} id={activeChannelId}
+                        open={(f,c) => void pickChannel(f.server, f.dir, c.id, { localOnly: true })}/> : undefined}
                     link={l}
                     dir={r}
                     channelId={activeChannelId}
@@ -1856,10 +1910,10 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
           onClose={() => setDialog(null)}
         />
       )}
-      {dialog === "open" && connected.length > 0 && (
+      {dialog === "open" && (
         <OpenFolderDialog
           links={connected}
-          initial={link.status === "connected" ? link : connected[0]}
+          initial={link}
           onPick={(l, d) => void openProject(l, d)}
           onClose={() => setDialog(null)}
         />
@@ -1880,8 +1934,11 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
           urbyStatus={urby?.status}
           accounts={Accounts && <Accounts key={urby?.key} target={typeof settingsAt === "object" ? settingsAt : undefined}/>}
           links={connected}
+          overview={<RunOverview loc={locations} tabs={layout.tabs} selected={inspect ? layout.tabs.find(t => tabKey(t) === inspect.key) : front ?? undefined}
+            workspaceOnly={!!inspect && !inspect.channel} channelId={inspect?.channel} discussion={!inspect && sharedFront ? shared?.channel : undefined} />}
           onCodexSignIn={(l) => startKind(l, "codex-login")}
           onClose={() => {
+            setInspect(undefined);
             setDialog(null);
             setSettingsAt(undefined);
           }}

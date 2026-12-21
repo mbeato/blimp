@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { peopleItems, inlineMessages, recipients, routeMessage, type Thread } from "./multiplayer";
+import { draftExecution, peopleItems, inlineMessages, recipients, routeMessage, type Thread } from "./multiplayer";
 
 test("a project stays conversational until a person takes the floor", () => {
   const t: Thread = { project:"gpt-6.3-astra", id:"t", owner:"me", created:1, legacy:false, version:1,
@@ -62,4 +62,13 @@ test("a lost reservation or launch reply cannot start the same project twice", a
   expect((await projectDelivery([...scope, "another channel"], storage)).requestId).not.toBe(first.requestId);
   retry.delivered();
   expect((await projectDelivery(scope, storage)).requestId).not.toBe(first.requestId);
+});
+
+test("an unsent human post cannot pin a later project to a stale grant", () => {
+  const restored = draftExecution(true, false, "", "stale");
+  expect(restored).toBe("");
+  expect(draftExecution(false, false, restored, "verified")).toBe("verified");
+  expect(draftExecution(false, false, "original", "other")).toBe("original");
+  expect(draftExecution(true, true, "original", "other")).toBe("original");
+  expect(draftExecution(true, false, "original", "other")).toBe("");
 });

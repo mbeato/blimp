@@ -11,6 +11,7 @@ export function clearDraft(id: string) {
   const text = draftText(id);
   attached.delete(id);
   writeLocal(key(id), "");
+  writeLocal("blimp.draftTarget." + id, "");
   window.dispatchEvent(new Event(change));
   for (const notify of cleared) notify(id, text);
 }
