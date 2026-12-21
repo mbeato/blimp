@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { socialLinks } from "../src/feed/hn";
-import { picks } from "../src/feed/digest";
+import { digestPrompt, picks } from "../src/feed/digest";
 import { discover } from "../src/feed/exa";
 import type { Card } from "../src/feed/store";
 
@@ -38,4 +38,18 @@ test("HN fallback keeps recent social threads and identifies their source", asyn
   const posts = await socialLinks(async () => ({status:200, type:"application/json", text:JSON.stringify({hits})}), "x.com", now);
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({source:"X via HN", url:hit.url, thread:"https://news.ycombinator.com/item?id=5"});
+});
+
+test("major AI news can come from outside the tracked blogs and qualify without a project match", async () => {
+  const item = { title: "New AI law takes effect", url: "https://example.org/news/ai-law", publishedDate: "2026-12-20" };
+  const found = await discover("Major AI news", Date.parse("2026-12-21"), async args => {
+    expect(args.category).toBe("news");
+    expect(args.includeDomains).toBeUndefined();
+    expect(args.query).toContain("AI");
+    return JSON.stringify({ results: [item] });
+  });
+  expect(found[0]).toMatchObject({ title: item.title, source: "example.org" });
+  const prompt = digestPrompt([], [], [], ["iOS layout"]);
+  expect(prompt).toContain("even without a project or interest match");
+  expect(prompt).toContain("broader impact");
 });

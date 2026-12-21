@@ -66,7 +66,7 @@ export function NewsDialog({ link, onClose }: { link: ServerLink; onClose: () =>
         {feed && api && <>
           {!feed.digest && (!saved || !feed.on) && <div className="news-intro">
             <strong>Get the highlights every hour</strong>
-            <p>Claude picks up to five stories using your interests and recent project, channel and session names.
+            <p>Claude picks up to five stories about major AI developments or your work. It uses your interests and recent project, channel and session names.
               Exa searches public posts and blogs with generic queries. Both use your connected accounts.</p>
             <button className="primary" disabled={busy} onClick={() => mode("digest")}>Enable hourly digest</button>
           </div>}
