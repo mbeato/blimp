@@ -3,6 +3,7 @@ import { privateRoute, RunGate, RunOverview, type Locations } from "./components
 import { folderKey, folderOf, knownChannels, privateChannels } from "./lib/runOn";
 import { useUrby } from "./lib/urby";
 import type { AccountTarget } from "./components/AIAccounts";
+import { Icon } from "./components/ChatIcons";
 import { AddServerDialog } from "./components/AddServerDialog";
 import { BrowserWorkspace, type PageOpener } from "./components/BrowserWorkspace";
 import { ChannelSidebar, type Discussion } from "./components/ChannelSidebar";
@@ -1658,6 +1659,13 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
           const folder = folderOf(l, r);
           const route = privateRoute(locations, folder, activeChannelId);
           const redirect = folderKey(route.next) !== folderKey(folder);
+          const nextName = route.target?.name ?? route.next.name;
+          const locationLabel = [
+            (t.activeThread ? "Current session" : "Private history") + " on " + l.name,
+            "New sessions on " + nextName,
+            route.binding && "#" + route.binding.channel.name + " from " + route.home.name,
+            route.blocked,
+          ].filter(Boolean).join(". ");
           const missing = !channelsForWorkspace(l.channels, r).some(c => c.id === activeChannelId &&
             (!route.binding || c.createdAt === route.binding.local.createdAt));
           const browserMode = !!t.browserMode;
@@ -1793,11 +1801,6 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
                     <span>Only you · {l.name}</span>
                     <button onClick={() => selectDiscussion(privateDiscussion.channel)}>Channel discussion</button>
                   </div>}
-                  {!showShared && <div className="run-strip">
-                    <span>{t.activeThread ? "Current session" : "Private history"} · <b>{l.name}</b>
-                      {route.binding && " · #" + route.binding.channel.name + " from " + route.home.name}</span>
-                    <button onClick={() => inspectSettings(workspaceKey, activeChannelId)}>Run on · {route.target?.name ?? route.next.name}</button>
-                  </div>}
                   <WorkspaceCenter
                     routed={!!route.binding}
                     runGate={missing ? <div className="run-gate">Channel unavailable on {l.name}. Check access.</div> :
@@ -1841,6 +1844,15 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
                     onNotice={setNotice}
                     actions={tabActions}
                     workbenchControls={compactWorkbenchToggles}
+                    serverControl={
+                      <button type="button" className="run-location" title={locationLabel}
+                        aria-label={locationLabel + ". Open workspace settings"} onClick={() => inspectSettings(workspaceKey, activeChannelId)}>
+                        <Icon name="server" />
+                        <span>{l.name}</span>
+                        {redirect && <span className="run-next">New on {nextName}</span>}
+                        <Icon name="chev" />
+                      </button>
+                    }
                   />
                   {Collaboration && <Collaboration key={urby?.key} workspaceKey={workspaceKey} channels={channelsForWorkspace(l.channels, r)}
                     active={showShared ? shared : undefined} front={isFront && !browserMode}

@@ -81,6 +81,7 @@ test("the pinned Assistant group shows the assistant and its job, folds, and ope
   // Settings: on; Turn Off asks first; Cancel keeps it; Turn Off ends it, and the group goes.
   await page.keyboard.press("Meta+,");
   const dialog = page.locator(".dialog.settings");
+  await page.locator(".settings-nav").getByRole("button", { name: "Assistant" }).click();
   const box = dialog.getByRole("checkbox", { name: "Assistant" });
   await expect(box).toBeChecked();
   const ask = dialog.locator(".settings-confirm");

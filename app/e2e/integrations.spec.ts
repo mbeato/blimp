@@ -124,8 +124,9 @@ test("Settings > Integrations adds, tests, edits preserving secrets, toggles, an
 
   const dialog = page.locator(".dialog.settings");
   await expect(dialog).toBeVisible();
+  await page.locator(".settings-nav").getByRole("button", { name: "Integrations" }).click();
   const section = dialog.locator('section[aria-label="Integrations"]');
-  await expect(section.getByRole("heading", { name: "Integrations" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Integrations" })).toBeVisible();
   await expect(section.getByText(/Shared across Claude, GLM, Antigravity, and Codex/)).toBeVisible();
 
   // Add a Remote MCP integration with a Bearer token and custom header.
@@ -239,6 +240,7 @@ test("Settings > Integrations handles older servers returning 404 gracefully", a
   await expect(page.getByRole("navigation", { name: "Workspaces" }).getByRole("button", { name: "Open Folder", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
 
+  await page.locator(".settings-nav").getByRole("button", { name: "Integrations" }).click();
   const section = page.locator('.dialog.settings section[aria-label="Integrations"]');
   await expect(section.getByText("Update the server to manage shared integrations.")).toBeVisible();
 });

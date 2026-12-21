@@ -546,6 +546,7 @@ export function ChannelView(props: {
   routed?: boolean;
   runGate?: ReactNode;
   workbenchControls?: ReactNode;
+  serverControl?: ReactNode;
 }) {
   const multi = useContext(MultiplayerContext);
   const room = multi?.rooms.find(r => r.local === props.channel.id);
@@ -1486,6 +1487,7 @@ export function ChannelView(props: {
             #
           </span>
           <span className="ch-topbar-name">{props.channel.name}</span>
+          {props.serverControl}
           {coordinatorEnabled && (
             <span
               className={

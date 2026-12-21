@@ -55,6 +55,7 @@ test("⌘+, ⌘- and ⌘0 change the terminal and editor text size settings", as
 
   await page.keyboard.press("Meta+Equal");
   await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator(".settings-nav").getByRole("button", { name: "Appearance" }).click();
   await expect(page.locator(".dialog.settings").getByLabel("Terminal text size")).toHaveValue("14");
 });
 
@@ -133,6 +134,7 @@ test("with no server saved, ⌘, opens Settings over the Add server form and ⌘
   await page.keyboard.press("Meta+,");
   const settings = page.locator(".dialog.settings");
   await expect(settings.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await page.locator(".settings-nav").getByRole("button", { name: "Models" }).click();
   await expect(settings).toContainText("Connect to a server to set its keys.");
   await expect(page.locator(".dialog.palette")).toHaveCount(0);
   await page.keyboard.press("Escape");

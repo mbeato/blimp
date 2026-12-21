@@ -50,6 +50,7 @@ test("PUT /secrets and POST /secrets/:name/tell keep the value out of the termin
   // Settings > Models: lists API_KEY (never the value), and Remove takes the file away.
   await page.keyboard.press("Meta+,");
   const settings = page.locator(".dialog.settings");
+  await page.locator(".settings-nav").getByRole("button", { name: "Models" }).click();
   await expect(settings.locator(".secrets")).toContainText("API_KEY");
   expect(await settings.innerText()).not.toContain("sk-e2e-do-not-show");
   await settings.getByRole("button", { name: "Remove API_KEY" }).click();

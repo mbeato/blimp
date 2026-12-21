@@ -338,6 +338,9 @@ test("workspace opens on #general with nested channel sessions: order, move, col
 
     // Create #ops and move sWork underneath it via the nested session context menu.
     await wb.getByRole("button", { name: "New channel" }).first().click();
+    const create = wb.getByRole("dialog", { name: "New channel" });
+    await expect(create).toContainText("Saved and run on");
+    await expect(create.locator("select")).toHaveCount(0);
     await wb.getByLabel("New channel name").fill("ops");
     await wb.getByLabel("New channel name").press("Enter");
     await expect(wb.locator(".ch-topbar-name")).toHaveText("ops");
