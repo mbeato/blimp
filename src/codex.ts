@@ -106,12 +106,12 @@ function cloneFallback(): CodexModelInfo[] {
   return FALLBACK_MODELS.map((m) => ({ slug: m.slug, label: m.label, efforts: [...m.efforts] }));
 }
 
-export function codexModels(dir = codexDir()): CodexModelInfo[] {
+export function codexModels(dir = codexDir(), fallback = true): CodexModelInfo[] {
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(join(dir, "models_cache.json"), "utf8"));
   } catch {
-    return cloneFallback();
+    return fallback ? cloneFallback() : [];
   }
   const list = Array.isArray(raw) ? raw : Array.isArray((raw as any)?.models) ? (raw as any).models : [];
   const out: CodexModelInfo[] = [];
@@ -125,7 +125,7 @@ export function codexModels(dir = codexDir()): CodexModelInfo[] {
     const label = displayName || codexModelLabel(slug) || slug;
     out.push({ slug, label, efforts: parseEfforts((m as any).supported_reasoning_levels) });
   }
-  return out.length ? out : cloneFallback();
+  return out.length || !fallback ? out : cloneFallback();
 }
 
 function withDb<T>(dir: string, fallback: T, fn: (db: Database, cols: Set<string>) => T): T {

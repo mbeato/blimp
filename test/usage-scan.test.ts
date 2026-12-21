@@ -469,3 +469,11 @@ test("old Codex totals move once, leaving history from missing sessions in the o
   expect(scan(d, NOW).replies).toBe(0);
   expect(rows(d)).toEqual(after);
 });
+
+test("Codex limits carry the same pseudonym as the recorded session, never the raw account", () => {
+  const d = fresh();
+  put(codexFile(d), codexLine("session_meta", { creator_account_id: "fixture-private" }) + tokenCount([1,0,1], T0, limits(40)));
+  scan(d, NOW);
+  expect(JSON.parse(meta(d, "codexLimit")!).account).toBe(rows(d)[0].account);
+  expect(meta(d, "codexLimit")).not.toContain("fixture-private");
+});

@@ -31,7 +31,7 @@ export type NowView = {
   today: { cost: number; tokens: number };
   statusline: boolean;
 };
-export type Limits = { at: number; fiveHour?: { used: number; resetsAt: number }; sevenDay?: { used: number; resetsAt: number } };
+export type Limits = { account?: string; at: number; fiveHour?: { used: number; resetsAt: number }; sevenDay?: { used: number; resetsAt: number } };
 
 type Row = { hour: number; account: string; model: string; project: string; helper: number; tier: Tier; replies: number; input: number; output: number; cache_read: number; write_5m: number; write_1h: number };
 

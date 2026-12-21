@@ -33,6 +33,7 @@ import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
 import { saveJob } from "./jobs";
 import { isValidMarkerKey, parseMarker, removeMarker, setMarker } from "./markers";
+import { modelAdvice } from "./modelAdvice";
 import { CLAUDE_AGY_EFFORTS, effortMap, isValidEffort, listSwitchModels } from "./models";
 import { markSent, messagesOn, relayKeyFile } from "./messages/store";
 import { startMessages, theTexter } from "./messages/texter";
@@ -469,6 +470,8 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     }
   }
   if (path === "/kinds" && get) return Response.json(listKinds(await installed()));
+  if (!phone && path === "/models/advice" && get)
+    return Response.json(await modelAdvice(q.get("job") ?? "", q.get("writer") ?? ""), { headers: { "Cache-Control": "no-store" } });
   if (path === "/models" && get) return Response.json({ groups: listSwitchModels(await installed()), efforts: effortMap() });
   // Keys go in, never out: GET /keys only says whether there is one.
   if (path === "/keys" && get) return Response.json({ zai: !!zaiKey() });
