@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { asked, e2e, fakeClaude, fixtureDir, frontChat, killSession, openApp, said } from "./helpers";
@@ -46,6 +46,30 @@ test("inline chat images load from the session server and missing images show th
     expect(await page.content()).not.toContain(e2e().token);
   } finally {
     rmSync(temp, { force: true });
+    killSession(name);
+  }
+});
+
+test("a screenshot in a temporary subfolder opens from a chat link and loads inline", async ({ page }) => {
+  const name = `blimpe2e-preview-${process.pid}`;
+  const dir = fixtureDir("chat-preview");
+  const temp = mkdtempSync("/tmp/blimp-preview-");
+  try {
+    mkdirSync(join(temp, "live-use"));
+    const path = join(temp, "live-use", "02-tab-approvals-wallet.png");
+    writeFileSync(path, png);
+    fakeClaude(name, dir, [
+      asked("Show the screenshot"),
+      said(`[Open screenshot](${path})\n\n![wallet](${path})`),
+    ]);
+    await openApp(page, { dir, session: name, view: "chat" });
+    const chat = frontChat(page);
+    await chat.getByRole("link", { name: "Open screenshot" }).click();
+    const viewer = page.locator(".wb:not([hidden]) .image-view img");
+    await expect.poll(() => viewer.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+    await expect(chat.locator('img[alt="wallet"]')).toHaveAttribute("src", /^blob:/);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
     killSession(name);
   }
 });

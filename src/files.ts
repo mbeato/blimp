@@ -311,15 +311,39 @@ const types: Record<string, string> = {
 
 export const contentType = (path: string) => types[extname(path).slice(1).toLowerCase()] ?? "application/octet-stream";
 
-// Chat screenshots are often saved directly in /tmp. Keep this exception out of guardFile:
-// no subfolders, links, other users' files or active formats. Check and read the same descriptor.
+// Reject links in every component at open time, even if a temporary folder is replaced.
+async function openTempImage(path: string) {
+  const flags = constants.O_RDONLY | constants.O_NONBLOCK;
+  if (process.platform === "darwin") {
+    // Darwin's O_NOFOLLOW_ANY isn't exposed by node:fs. /tmp itself links to /private/tmp.
+    const O_NOFOLLOW_ANY = 0x20000000;
+    return open("/private" + path, flags | O_NOFOLLOW_ANY);
+  }
+
+  // Linux: open each child relative to the pinned parent directory.
+  let parent;
+  let dir = "/tmp";
+  try {
+    for (const part of path.slice("/tmp/".length).split("/").slice(0, -1)) {
+      const child = await open(join(dir, part), flags | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      await parent?.close();
+      parent = child;
+      dir = "/proc/self/fd/" + parent.fd;
+    }
+    return await open(join(dir, basename(path)), flags | constants.O_NOFOLLOW);
+  } finally {
+    await parent?.close();
+  }
+}
+
+// Keep this read-only exception out of guardFile. Check and read the same descriptor.
 export async function tempChatImage(path: string | null): Promise<Response> {
   if (process.platform === "darwin" && path?.startsWith("/private/tmp/")) path = path.slice("/private".length);
-  if (!path || !/^\/tmp\/[^/\0]+$/.test(path) || !/\.(png|jpe?g|gif|webp)$/i.test(path)) {
-    throw new HttpError(400, "expected an image directly in /tmp");
+  if (!path?.startsWith("/tmp/") || path.includes("\0") || resolve(path) !== path || !/\.(png|jpe?g|gif|webp)$/i.test(path)) {
+    throw new HttpError(400, "expected an image under /tmp");
   }
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((e) => {
-    if (e.code === "ELOOP") throw new HttpError(403, "image links are not allowed");
+  const file = await openTempImage(path).catch((e) => {
+    if (e.code === "ELOOP" || e.code === "ENOTDIR") throw new HttpError(403, "image links are not allowed");
     throw e;
   });
   try {

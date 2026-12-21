@@ -816,16 +816,22 @@ export class Api {
     return this.json<DirListing>("/fs/list", { query: { path } });
   }
 
+  private previewRoute(path: string) {
+    if (this.conn.home && path.startsWith(this.conn.home + "/")) return "/fs/file";
+    return /^\/(?:private\/)?tmp\/.+\.(png|jpe?g|gif|webp)$/i.test(path) ? "/chat/temp-image" : "/fs/file";
+  }
+
   async chatImage(source: string, dir: string, signal: AbortSignal): Promise<Blob | null> {
     const path = chatImagePath(source, dir, this.conn.home);
     if (!path) return null;
-    const temp = /^\/(?:private\/)?tmp\/[^/]+$/.test(path);
-    const res = await this.req(temp ? "/chat/temp-image" : "/fs/file", { query: { path }, signal });
+    const res = await this.req(this.previewRoute(path), { query: { path }, signal });
     return res.blob();
   }
 
-  async fsRead(path: string): Promise<FileBody> {
-    const res = await this.req("/fs/file", { query: { path } });
+  // Only an opened document can use the screenshot route, never its embedded assets.
+  async fsRead(path: string, { allowTempImage = false } = {}): Promise<FileBody> {
+    const route = allowTempImage ? this.previewRoute(path) : "/fs/file";
+    const res = await this.req(route, { query: { path } });
     return {
       bytes: new Uint8Array(await res.arrayBuffer()),
       mtime: Number(res.headers.get("X-Blimp-Mtime") ?? 0),
