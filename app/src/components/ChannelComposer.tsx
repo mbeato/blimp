@@ -1,3 +1,4 @@
+import { ModelAdvice } from "./ModelAdvice";
 import { useContext } from "react";
 import { MultiplayerContext, draftExecution, peopleItems, recipients } from "../lib/multiplayer";
 import {
@@ -1512,6 +1513,7 @@ export function ChannelComposer(props: {
           </div>
           {!multi && connected && <span className="composer-server" title={props.dir}><Icon name="server" />{props.link.name}</span>}
 
+          {(!multi || props.link.api) && <ModelAdvice key={contextKey + props.link.id} link={props.link} dir={props.dir} />}
           <span className="ch-composer-hint" aria-live={coordEnabled && props.coordinatorWaking ? "polite" : undefined}>
             {multi ? !targets ? "Choose from @" : targets.some(id => !room?.people.includes(id)) ?
               "Add participants before sending" : channelMessage ?
