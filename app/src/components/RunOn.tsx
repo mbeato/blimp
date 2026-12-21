@@ -1,3 +1,4 @@
+import { ModelAdvice } from "./ModelAdvice";
 import { useState } from "react";
 import type { Channel } from "../lib/api";
 import { channelsForWorkspace, sessionChannelId, workspaceSessions } from "../lib/channels";
@@ -157,6 +158,7 @@ export function RunGate({ loc, folder, id, open }: {
     <div className="run-path">{next.dir}</div>
     {blocked || !channel ? <div role="status">{blocked || "Channel unavailable. Check access."}</div> :
       <button className="primary" disabled={busy} onClick={prepare}>Open private channel on {label(loc, next)}</button>}
+    {!blocked && channel && target && <ModelAdvice link={target} dir={next.dir}/>}
     <div>History and drafts stay here. A separate private channel opens in the selected folder.</div>
     {error && <div role="alert">{error}</div>}
   </div>;

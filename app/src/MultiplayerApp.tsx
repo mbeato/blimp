@@ -17,6 +17,7 @@ import { executionGrants, type Execution } from "./lib/executions";
 import type { Channel, Session, SwitchModelOption } from "./lib/api";
 import { ServerLink, errorText } from "./lib/connection";
 import { sessionPinned, workspaceSessions } from "./lib/channels";
+import { describeAdvice } from "./lib/modelAdvice";
 import { chatModelName } from "./lib/chatdoc";
 import { homeTab, type ThreadRef } from "./lib/tabs";
 import { MultiplayerContext, personTag, projectDelivery, projectKind, projectModel, type Multiplayer, type Person, type Room, type Thread } from "./lib/multiplayer";
@@ -1084,6 +1085,32 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
         throw new Error("Check the session and your original environment before resuming.");
       await api.resumeProject(t.id);
     } : undefined,
+    async modelAdvice(job, writer, project) {
+      if (blocked || offline || !selected || !execution) throw new Error(blocked || "Check channel access.");
+      const api = await verifyExecution();
+      const checkDestination = () => {
+        const id = project ? readLocal(key("project", project)) :
+          readLocal(overrideKey) || readLocal(defaultKey) || only?.grant.id;
+        if (id !== execution.id) throw new Error("Run on changed. Check your destination.");
+      };
+      checkDestination();
+      if (project) {
+        if (!ownProject || current.id !== project || !data.handoffs || current.activity !== "done" ||
+            current.people.some(id => !current.inherited.includes(id)))
+          throw new Error("Check the original session and participants before switching.");
+        const { threads } = await request<{ threads: Thread[] }>(token, path + "/threads");
+        if (!threads.some(t => t.id === project && t.version === current.version && t.owner === me && t.channel === current.channel))
+          throw new Error("Session access changed.");
+        await multi.checkProject(current);
+      } else {
+        const { channels } = await request<{ channels: Room[] }>(token, path + "/channels");
+        if (!channels.some(r => r.id === selected.id && r.people.includes(me))) throw new Error("Channel access changed.");
+      }
+      const answer = await describeAdvice(await api.modelAdvice(job, writer), job, (kind, model) => api.checkProject(kind, model));
+      if (api !== await verifyExecution()) throw new Error("Environment access changed.");
+      checkDestination();
+      return answer;
+    },
     async checkProject(t) {
       if (!localProject || localProject.project !== t.id) throw new Error("Reopen the original project.");
       const api = await verifyExecution();

@@ -3661,3 +3661,31 @@
   padding: 10px 0 3px;
 }
 .run-discussion { padding-left: 10px; border-left: 2px solid var(--sky); }
+
+.advice-fields {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  white-space: normal;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.advice-fields select {
+  color: var(--fg);
+  background: var(--bg-input);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px;
+}
+.model-menu-note summary { cursor: pointer; color: var(--sky); }
+.model-menu-note .advice-fields { padding: 8px 0; }
+.advice-fields button.primary {
+  justify-self: start;
+  background: var(--fg);
+  color: var(--bg);
+  padding: 5px 10px;
+  border-radius: 6px;
+}
+.advice-fields button:disabled { opacity: .5; }
+.advice-trigger { font-size: 12px; }
+.run-gate .advice-trigger { margin-left: 8px; }

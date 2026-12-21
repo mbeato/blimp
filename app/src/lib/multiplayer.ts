@@ -35,6 +35,7 @@ export type Multiplayer = {
   resumeProject?: (thread: Thread) => Promise<void>;
   manageAccount: (kind: string) => void;
   switchModel: (thread: Thread, choice: SwitchModelOption) => Promise<void>;
+  modelAdvice: (job: string, writer: string, project?: string) => Promise<string>;
   checkProject: (thread: Thread) => Promise<void>;
   executionChannel: (channel: string) => Promise<string>;
   post: (channel: string, text: string, mentions: string[]) => Promise<void>;

@@ -45,3 +45,7 @@ For regular Blimp routing tests, use separate personal daemons and the productio
 Check the renderer’s required project protocol against the rehearsal daemon before testing shared launches. The regular 0.4.13 server lacks the protocol 2 checks used by the Phase 20d project service. Use the matching disposable service for those tests and keep the renderer’s access checks enabled. Isolate the server test data with a disposable BLIMPD_SOCKET. Putting HOME under /tmp hides recent folders and long home paths can truncate terminal assertions.
 
 When testing draft destinations, close the sender immediately after posting a human message, reopen once with a mismatched grant, then reconnect with the correct grant. Verify a fresh model mention launches exactly once. A restored human post must never pin a later project. Test an unfinished model prompt and an attachment separately so a changed default cannot redirect either.
+
+The channel model chip identifies the actual model picker in regular and linked rehearsals. Give adjacent actions their own selectors. Wait for the destination gate to appear before counting writes caused by advice, so the preceding channel creation has completed. In the native bridge fixture, supply attachments through pick_upload.
+
+When deriving a short reason from evaluation notes, test a sentence that praises a different model. Keep the reason with its named model when account checks remove the first choice.

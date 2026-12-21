@@ -6,7 +6,7 @@
 
 import { closeSync, copyFileSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { accountsDir, privateDir, readState, write } from "../accounts/store";
+import { accountsDir, privateDir, readRecord, readState, write } from "../accounts/store";
 import { shellQuote, writeSettings } from "../hooks";
 import { claudeDir } from "../sessions";
 import { usageDir } from "./db";
@@ -71,7 +71,7 @@ function repliedSince(path: string, after: number): boolean {
 }
 
 // input: what Claude Code gives the status line. Returns whether it saved.
-export function saveLimits(input: unknown, o: { usage?: string; accounts?: string; now?: number } = {}): boolean {
+export function saveLimits(input: unknown, o: { usage?: string; accounts?: string; account?: string; now?: number } = {}): boolean {
   const r = (input as any)?.rate_limits;
   if (!r || typeof r !== "object") return false;
   const win = (w: any) => (typeof w?.used_percentage === "number" && typeof w?.resets_at === "number" ? { used: w.used_percentage, resetsAt: w.resets_at * 1000 } : undefined);
@@ -91,7 +91,7 @@ export function saveLimits(input: unknown, o: { usage?: string; accounts?: strin
   const usage = o.usage ?? usageDir();
   privateDir(usage);
   privateDir(limitsDir(usage));
-  write(join(limitsDir(usage), `${state.active ?? "one"}.json`), JSON.stringify({ at: o.now ?? Date.now(), ...(fiveHour && { fiveHour }), ...(sevenDay && { sevenDay }) }));
+  write(join(limitsDir(usage), `${state.active ?? "one"}.json`), JSON.stringify({ ...(!state.active && o.account && { account: o.account }), at: o.now ?? Date.now(), ...(fiveHour && { fiveHour }), ...(sevenDay && { sevenDay }) }));
   return true;
 }
 
@@ -140,7 +140,7 @@ export function statuslineInstalled(settingsPath = settingsFile()): boolean {
 export async function runStatusline(): Promise<number> {
   const text = await Bun.stdin.text();
   try {
-    saveLimits(JSON.parse(text));
+    saveLimits(JSON.parse(text), { account: readRecord()?.id });
   } catch {}
   let command: unknown;
   try {

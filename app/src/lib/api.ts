@@ -472,6 +472,12 @@ export class Api {
     return this.json<Kind[]>("/kinds");
   }
 
+  modelAdvice(job: string, writer: string) {
+    return this.json<import("./modelAdvice").Advice>("/models/advice", {
+      query: { job, writer }, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(12000),
+    });
+  }
+
   models() {
     return this.json<{ groups: SwitchModelGroup[]; efforts?: Record<SwitchHarness, EffortLevel[]> }>("/models");
   }

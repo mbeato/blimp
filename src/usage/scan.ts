@@ -36,6 +36,8 @@ type Kind = "claude" | "codex" | "antigravity";
 type Kept = { account: string; model: string; cwd: string; input: number; cached: number; output: number };
 type Row = { hour: number; account: string; model: string; project: string; helper: number; tier: string; replies: number; input: number; output: number; cacheRead: number; write5m: number; write1h: number };
 
+export const codexAccount = (id: string) => "codex:" + createHash("sha256").update(id).digest("hex").slice(0, 12);
+
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
 // A transcript line that is a reply from the model. An API error (rate limit, refusal) is written as an
@@ -259,7 +261,7 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
         // The session creator is recorded even when no login email is available. Keep only
         // a stable pseudonym. Never infer a past session's owner from today's login.
         if (j.type === "session_meta" && typeof p?.creator_account_id === "string" && p.creator_account_id.trim()) {
-          kept.account = "codex:" + createHash("sha256").update(p.creator_account_id).digest("hex").slice(0, 12);
+          kept.account = codexAccount(p.creator_account_id);
         }
         if (typeof p?.cwd === "string") kept.cwd = p.cwd;
         if (j.type === "turn_context" && typeof p?.model === "string") kept.model = p.model;
@@ -280,7 +282,7 @@ function scanWith(db: Database, claude: string, codex: string, agy: string, extr
       const r = p.rate_limits;
       if (r && typeof r === "object" && ms > limitAt) {
         limitAt = ms;
-        setMeta.run("codexLimit", JSON.stringify({ at: ms, plan: r.plan_type, primary: r.primary, secondary: r.secondary }));
+        setMeta.run("codexLimit", JSON.stringify({ at: ms, ...(kept.account !== "codex" && { account: kept.account }), plan: r.plan_type, primary: r.primary, secondary: r.secondary }));
       }
     };
 
