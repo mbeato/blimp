@@ -39,3 +39,9 @@ On the pilot host, check that the disposable Linux user can traverse the fixture
 For private desktop comparisons, wait for the connected channel controls and the usage total before capturing either window. A mounted composer alone can still show the connecting state. In live shell rehearsals, save the session name returned by POST /sessions before making assertions. A custom name is a suffix. Confirm the disposable folder and session identity before cleanup.
 
 For integration checks, use a disposable home with no configured integrations. Preserve the browser cache path before changing home. Match the message composer by its textbox role and check its rendered text so the test covers inline session pills.
+
+For regular Blimp routing tests, use separate personal daemons and the production renderer. Right-click an inactive destination workspace while it has a routed thread selected. Workspace settings must describe that workspace, while the open thread must show its original channel and its actual session server.
+
+Check the renderer’s required project protocol against the rehearsal daemon before testing shared launches. The regular 0.4.13 server lacks the protocol 2 checks used by the Phase 20d project service. Use the matching disposable service for those tests and keep the renderer’s access checks enabled. Isolate the server test data with a disposable BLIMPD_SOCKET. Putting HOME under /tmp hides recent folders and long home paths can truncate terminal assertions.
+
+When testing draft destinations, close the sender immediately after posting a human message, reopen once with a mismatched grant, then reconnect with the correct grant. Verify a fresh model mention launches exactly once. A restored human post must never pin a later project. Test an unfinished model prompt and an attachment separately so a changed default cannot redirect either.
