@@ -137,9 +137,17 @@ function HomeAssistantView(props: {
   };
 
   const dropFiles = async (items: Item[]) => {
-    if (chatShown) return chatDrops.get(s.name)?.(items);
+    if (chatShown) {
+      const receive = chatDrops.get(s.name);
+      if (!receive) return props.onNotice("This conversation can’t take files right now.");
+      return receive(items);
+    }
+    const paste = termPastes.get(s.name);
+    if (!paste || link.status !== "connected") return props.onNotice("The terminal isn’t connected.");
     const paths = await uploadAll(items);
-    if (paths.length) termPastes.get(s.name)?.(paths.join(" ") + " ");
+    if (!paths.length) return;
+    if (termPastes.get(s.name) !== paste) return props.onNotice("Files uploaded, but the terminal closed before their paths could be pasted.");
+    paste(paths.join(" ") + " ");
   };
 
   return (

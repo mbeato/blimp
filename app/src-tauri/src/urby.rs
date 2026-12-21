@@ -354,6 +354,13 @@ mod tests {
         assert!(project
             .token(&format!("{records}\n\n{records}"), 50124, dir)
             .is_none());
+        assert!(project
+            .token(
+                &records.replace(&"a".repeat(64), &"z".repeat(64)),
+                50124,
+                dir
+            )
+            .is_none());
         project.workspace = "other".into();
         assert!(project.token(&records, 50124, dir).is_none());
     }

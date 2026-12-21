@@ -183,6 +183,7 @@ test("Finder paths reach the draft even when drag enter has no paths", async ({ 
   await finderDrop(chat, "/Users/test/Desktop/file one.txt");
   await expect(chat.locator(".chat-file")).toContainText("file-one.txt");
   await expect(input).toHaveText("Keep this draft");
+  await expect(chat.getByText(/Some files could not be attached/)).toHaveCount(0);
   await page.keyboard.press("Meta+BracketLeft");
   const draft = frontTab(page).getByLabel("Message #general");
   await finderDrop(draft, "/Users/test/Documents/file two.txt");
