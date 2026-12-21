@@ -9,6 +9,7 @@ export type EventHandlers = {
   onSessions: (sessions: Session[]) => void;
   onPorts: (ports: Port[]) => void;
   onBrowser: (tabs: BrowserTab[]) => void;
+  onNews?: (unseen: number) => void;
   onAssistant: (on: boolean) => void; // the assistant's switch (Settings)
   onChannels?: (state: ChannelsState) => void;
   onSchedules?: (snap: SchedulesSnapshot) => void;
@@ -38,6 +39,7 @@ export class EventsSocket {
       if (msg.type === "sessions" && Array.isArray(msg.sessions)) this.h.onSessions(msg.sessions);
       else if (msg.type === "ports" && Array.isArray(msg.ports)) this.h.onPorts(msg.ports);
       else if (msg.type === "browser" && Array.isArray(msg.tabs)) this.h.onBrowser(msg.tabs);
+      else if (msg.type === "feed" && typeof msg.unseen === "number") this.h.onNews?.(msg.on ? msg.unseen : 0);
       else if (msg.type === "assistant" && typeof msg.on === "boolean") this.h.onAssistant(msg.on);
       else if (
         msg.type === "channels" &&

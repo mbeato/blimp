@@ -6,6 +6,7 @@ import { BrowserWorkspace, type PageOpener } from "./components/BrowserWorkspace
 import { ChannelSidebar, type Discussion } from "./components/ChannelSidebar";
 import { HomeView } from "./components/HomeView";
 import { ManageServersDialog } from "./components/ManageServersDialog";
+import { NewsDialog } from "./components/NewsDialog";
 import { OpenFolderDialog } from "./components/OpenFolderDialog";
 import { Palette } from "./components/Palette";
 import { DragGhost, noActions, type PaneActions } from "./components/TerminalPane";
@@ -103,7 +104,7 @@ import blimpInk from "./assets/blimp-ink.svg";
 
 const UsageDialog = lazy(() => import("./components/UsageDialog").then((m) => ({ default: m.UsageDialog })));
 
-type DialogKind = "palette" | "open" | "add" | "manage" | "settings" | "shortcuts" | "usage" | null;
+type DialogKind = "palette" | "open" | "add" | "manage" | "settings" | "shortcuts" | "usage" | "news" | null;
 
 /** Sessions on screen in the front tab for seen-tracking and notification suppression. */
 export function viewingForFrontTab(front: Tab | null, sessions?: Session[] | null): string[] {
@@ -1514,6 +1515,8 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
           setLayout(l => l && setBrowserMode(selectWorkspaceAt(l, i), i, false));
         })}
         onAddFolder={() => setDialog("open")}
+        onOpenNews={() => setDialog("news")}
+        newsUnseen={link.newsUnseen}
         onOpenUsage={() => setDialog("usage")}
         onManageServers={() => setDialog("manage")}
         onOpenSettings={() => setDialog("settings")}
@@ -1843,6 +1846,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
         <ManageServersDialog links={linkList} onRename={renameServer} onRemove={removeServer} onAdd={openServer} onNotice={setNotice} onClose={() => setDialog(null)} />
       )}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
+      {dialog === "news" && <NewsDialog key={link.key} link={link} onClose={() => setDialog(null)} />}
       {dialog === "usage" && (
         <Suspense fallback={null}>
           <UsageDialog link={link} onClose={() => setDialog(null)} />

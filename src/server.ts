@@ -37,10 +37,10 @@ import { CLAUDE_AGY_EFFORTS, effortMap, isValidEffort, listSwitchModels } from "
 import { markSent, messagesOn, relayKeyFile } from "./messages/store";
 import { startMessages, theTexter } from "./messages/texter";
 import { addOpened, readOpened } from "./opened";
-import { startNaming } from "./names";
+import { readConfig, saveConfig, startNaming } from "./names";
 import { startDigests } from "./digests";
-import { startFeed } from "./feed/job";
-import { FEED_ID, feedMessage, markFeedSeen, onFeedChange, setFeedSaved, shownFeed } from "./feed/store";
+import { feedTick, startFeed } from "./feed/job";
+import { FEED_ID, feedChanged, feedMessage, markFeedSeen, onFeedChange, setFeedSaved, shownFeed } from "./feed/store";
 import { listSecrets, removeSecret, saveSecret, tellSecret } from "./secrets";
 import { testIntegration } from "./integrations/bridge";
 import { type IntegrationInput, listIntegrations, removeIntegration, saveIntegration, toggleIntegration } from "./integrations/store";
@@ -1084,8 +1084,18 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     return new Response(null, { status: 204 });
   }
 
-  // The phone's feed (feed/store.ts): its cards, the ones it saw, the ones it saved.
+  // Desktop and phone share one hourly run and the same saved and read items.
   if (path === "/feed" && get) return Response.json(shownFeed());
+  if (path === "/feed" && req.method === "PUT") {
+    if (phone) throw new HttpError(403, "change News from the desktop");
+    const mode = (await req.json())?.mode;
+    if (mode !== "digest" && mode !== "articles" && mode !== "off") throw new HttpError(400, "unknown news mode");
+    const { feed } = readConfig() as { feed?: Record<string, unknown> };
+    saveConfig({ feed: { ...feed, on: mode !== "off", digest: mode === "digest" } });
+    feedChanged();
+    if (mode === "digest") void feedTick();
+    return Response.json(shownFeed());
+  }
   if (path === "/feed/seen" && req.method === "POST") {
     const { ids } = ((await req.json()) ?? {}) as Record<string, unknown>;
     if (!Array.isArray(ids) || ids.length > 500 || !ids.every((id) => typeof id === "string" && FEED_ID.test(id))) throw new HttpError(400, "ids must be card ids");

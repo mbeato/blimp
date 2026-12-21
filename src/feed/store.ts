@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { configFile, readConfig } from "../names";
 import { blimpDir } from "../sessions";
 
-export type Kind = "hn" | "reddit" | "github" | "rss";
+export type Kind = "hn" | "reddit" | "github" | "rss" | "exa";
 // A post a source found in a run, before it's a card. rank: its place in its source's list, from 1. ref: what its
 // source needs to read more (HN's story id, Reddit's permalink, GitHub's owner/repo).
 export type Found = {
@@ -26,7 +26,10 @@ export type Found = {
 export type CardSource = { kind: Kind; name: string; score?: number; comments?: number; thread?: string };
 // at: when the run that found it started (ms). rank: its best place in its sources' lists in that run. tries: failed
 // summaries, triedAt the last one's time. input: what the model reads, dropped once there's a summary.
+export type Brief = { title: string; summary: string; why: string; related: {name: string; url: string}[]; at: number; rank: number };
 export type Card = {
+  brief?: Brief;
+  reviewed?: boolean;
   id: string;
   url: string;
   title: string;
@@ -40,11 +43,11 @@ export type Card = {
   triedAt?: number;
   input?: string;
 };
-export type Run = { at: number; ok: boolean; reason?: string };
+export type Run = { count?: number; at: number; ok: boolean; reason?: string };
 // seen: card id -> when. saved: card ids, the newest last. runs: each source's last result. calls: the model calls
 // of the last hour.
-export type FeedFile = { cards: Record<string, Card>; seen: Record<string, number>; saved: string[]; runs: Record<string, Run>; lastRun: number; calls: number[] };
-export type FeedSettings = { on: boolean; subreddits: string[]; rss: string[]; interests: string[] };
+export type FeedFile = { cards: Record<string, Card>; seen: Record<string, number>; saved: string[]; runs: Record<string, Run>; lastRun: number; lastDigest?: number; calls: number[] };
+export type FeedSettings = { on: boolean; digest?: boolean; subreddits: string[]; rss: string[]; interests: string[] };
 
 export const DEFAULT_SUBREDDITS = ["programming", "LocalLLaMA", "ClaudeAI", "MachineLearning"];
 // Checked live when the feed was built (the plan's Task 3); one that stops working shows on the caught-up card.
@@ -70,6 +73,7 @@ export function readFeedSettings(file = configFile()): FeedSettings {
   const f = ((readConfig(file) as { feed?: any }).feed ?? {}) as Record<string, unknown>;
   return {
     on: f.on === true,
+    ...(f.digest === true && { digest: true }),
     subreddits: list(f.subreddits)?.map((s) => s.replace(/^\/?r\//i, "")).filter((s) => /^[A-Za-z0-9_]{2,21}$/.test(s)) ?? DEFAULT_SUBREDDITS,
     rss: list(f.rss)?.filter((s) => /^https?:\/\/\S+$/i.test(s)) ?? DEFAULT_RSS,
     interests: (list(f.interests)?.filter((s) => s.length > 0 && s.length <= 60) ?? []).slice(0, 20),
@@ -104,6 +108,7 @@ export function readFeed(file = feedFile()): FeedFile {
   if (Array.isArray(v.saved)) f.saved = v.saved.filter((id: unknown) => typeof id === "string" && f.cards[id]);
   for (const [k, r] of Object.entries(v.runs ?? {}) as [string, any][]) if (r && typeof r.at === "number" && typeof r.ok === "boolean") f.runs[k] = r;
   if (typeof v.lastRun === "number") f.lastRun = v.lastRun;
+  if (typeof v.lastDigest === "number") f.lastDigest = v.lastDigest;
   if (Array.isArray(v.calls)) f.calls = v.calls.filter((t: unknown) => typeof t === "number");
   return f;
 }
@@ -130,7 +135,7 @@ export function cleanup(f: FeedFile, now: number) {
 // A card shows once it has a summary, or after two failed tries with its title only.
 export const ready = (c: Card) => c.summary !== undefined || c.tries >= 2;
 
-const KINDS: Kind[] = ["hn", "github", "reddit", "rss"];
+const KINDS: Kind[] = ["hn", "github", "reddit", "rss", "exa"];
 
 // Interest matches first; then the newest run; then each source's place, the sources taking turns at each place
 // (HN, GitHub, Reddit, release notes).
@@ -145,10 +150,10 @@ export function byOrder(a: Card, b: Card): number {
 }
 
 // What the phone gets of a card.
-export type ShownCard = { id: string; url: string; title: string; sources: CardSource[]; at: number; image?: string; summary?: string; interest: boolean };
-export type ShownFeed = { on: boolean; cards: ShownCard[]; saved: ShownCard[]; runs: Record<string, Run>; next: number };
+export type ShownCard = { why?: string; related?: Brief["related"]; id: string; url: string; title: string; sources: CardSource[]; at: number; image?: string; summary?: string; interest: boolean };
+export type ShownFeed = { digest?: boolean; on: boolean; cards: ShownCard[]; saved: ShownCard[]; runs: Record<string, Run>; next: number };
 
-const shown = (c: Card): ShownCard => ({
+const shown = (c: Card, digest: boolean): ShownCard => ({
   id: c.id,
   url: c.url,
   title: c.title,
@@ -157,27 +162,31 @@ const shown = (c: Card): ShownCard => ({
   ...(c.image && { image: c.image }),
   ...(c.summary !== undefined && { summary: c.summary }),
   interest: !!c.interest,
+  ...(digest && c.brief && { title: c.brief.title, summary: c.brief.summary, why: c.brief.why, related: c.brief.related, at: c.brief.at }),
 });
 
-const unseen = (f: FeedFile) => Object.values(f.cards).filter((c) => ready(c) && !(c.id in f.seen));
+const unseen = (f: FeedFile, digest: boolean) => Object.values(f.cards).filter((c) => (digest ? !!c.brief : ready(c)) && !(c.id in f.seen));
 
 // GET /feed: the unseen cards that are ready, in order; the saved ones, newest first; each source's last run; when
 // the next run starts. Off: nothing.
-export function shownFeed(on = readFeedSettings().on, file = feedFile()): ShownFeed {
+export function shownFeed(on = readFeedSettings().on, file = feedFile(), digest = !!readFeedSettings().digest): ShownFeed {
   if (!on) return { on: false, cards: [], saved: [], runs: {}, next: 0 };
   const f = readFeed(file);
   return {
     on: true,
-    cards: unseen(f).sort(byOrder).map(shown),
-    saved: [...f.saved].reverse().map((id) => shown(f.cards[id])),
+    ...(digest && { digest }),
+    cards: unseen(f, digest)
+      .sort(digest ? (a, b) => b.brief!.at - a.brief!.at || a.brief!.rank - b.brief!.rank : byOrder)
+      .map(c => shown(c, digest)),
+    saved: [...f.saved].reverse().map((id) => shown(f.cards[id], digest)),
     runs: f.runs,
-    next: f.lastRun + HOUR,
+    next: digest ? (f.lastDigest ? f.lastDigest + HOUR : 0) : f.lastRun + HOUR,
   };
 }
 
 // The events socket's message: the switch, and how many cards the phone hasn't seen (its Feed button's dot).
-export function feedMessage(on = readFeedSettings().on, file = feedFile()): string {
-  return JSON.stringify({ type: "feed", on, unseen: on ? unseen(readFeed(file)).length : 0 });
+export function feedMessage(on = readFeedSettings().on, file = feedFile(), digest = !!readFeedSettings().digest): string {
+  return JSON.stringify({ type: "feed", on, unseen: on ? unseen(readFeed(file), digest).length : 0 });
 }
 
 const listeners: (() => void)[] = [];

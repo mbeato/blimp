@@ -1,0 +1,29 @@
+.news-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  height: 7px;
+  width: 7px;
+  border-radius: 50%;
+  background: var(--sky);
+}
+
+.dialog.news { width: 660px; max-height: 82vh; }
+.news .dialog-head { padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.news small, .news footer, .news-actions, .news .dialog-head button { font-size: 12px; font-weight: 400; color: var(--fg-dim); }
+.news .dialog-head button[aria-pressed="true"] { color: var(--fg); font-weight: 600; }
+.news-body { padding: 0 24px; overflow: auto; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.news-intro, .news article { padding: 18px 0; }
+.news-intro p { color: var(--fg-dim); margin: 6px 0 14px; }
+.news-empty { text-align: center; color: var(--fg-dim); padding: 28px 0; }
+.news article + article, .news-intro + article { border-top: 1px solid var(--line); }
+.news h3 { color: var(--sky); font-size: 12px; margin: 0 0 12px; }
+.news h4 { margin: 0; font-size: 17px; line-height: 1.3; }
+.news h4 button { text-align: left; }
+.news article p { margin: 6px 0; line-height: 1.55; font-size: 14px; }
+.news-why { padding-left: 10px; border-left: 2px solid var(--sky); }
+.news-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+.news-actions span { flex: 1; }
+.news-actions button:hover, .news h4 button:hover { color: var(--sky); text-decoration: underline; }
+.news footer { border-top: 1px solid var(--line); padding: 12px 24px; }
+.news details { max-height: 20vh; overflow: auto; line-height: 1.7; }

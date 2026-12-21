@@ -1,11 +1,13 @@
 // The feed's job (docs/DESIGN.md, "Feed"). Every minute it reads config.json. While the feed is on and an hour has
 // passed since the last run started, it runs: every source, one request at a time, merged into one card per link,
 // then each new card's comments, page or README for the model. Then one call to the small model a minute, at most 6
-// an hour, summarizes the 10 newest cards waiting. Its errors are caught, so it can't take blimpd down.
+// an hour, summarizes the 10 newest cards waiting. Digest mode instead makes a single editorial pass per run. Its errors are caught, so it can't take blimpd down.
 
+import { digestPrompt, picks, recentProjects } from "./digest";
+import { discover, searches, type Search } from "./exa";
 import { askClaude } from "../names";
 import { readGithub, readReadme } from "./github";
-import { hnComments, readHn } from "./hn";
+import { hnComments, readHn, socialLinks } from "./hn";
 import { type Get, liveGet, whyFailed } from "./net";
 import { type Page, readPage } from "./page";
 import { readReddit, readRedditKey, redditComments, type RedditKey } from "./reddit";
@@ -21,6 +23,8 @@ const CALLS = 6;
 const TRIES = 2;
 
 export type FeedDeps = {
+  projects?: (now: number) => string[];
+  search?: (name: Search, now: number) => Promise<Found[]>;
   get: Get;
   ask: (prompt: string) => Promise<string | undefined>;
   settings: () => FeedSettings;
@@ -30,6 +34,8 @@ export type FeedDeps = {
 };
 const live: FeedDeps = {
   get: liveGet,
+  projects: recentProjects,
+  search: discover,
   ask: (p) => askClaude(p, 120_000),
   settings: () => readFeedSettings(),
   redditKey: () => readRedditKey(),
@@ -53,6 +59,9 @@ function sources(d: FeedDeps, s: FeedSettings, key: RedditKey | undefined, now: 
   if (key) for (const sub of s.subreddits) list.push({ name: `r/${sub}`, read: () => readReddit(d.get, key, sub, now) });
   list.push({ name: "GitHub trending", read: () => readGithub(d.get) });
   for (const url of s.rss) list.push({ name: host(url), read: () => readRss(d.get, url, now) });
+  if (s.digest && d.search) {
+    for (const name of Object.keys(searches) as Search[]) list.push({ name, read: () => d.search!(name, now) });
+  }
   return list;
 }
 
@@ -83,7 +92,7 @@ async function readMore(d: FeedDeps, key: RedditKey | undefined, c: Card, finds:
     } catch {}
   // A thread or a repo is its own page: there's nothing more to read there.
   let page: Page | undefined;
-  if (!finds.some((f) => f.kind === "github" || f.thread === c.url))
+  if (!finds.some((f) => f.kind === "github" || f.kind === "exa" || f.source.endsWith(" via HN") || f.thread === c.url))
     try {
       page = await readPage(d.get, c.url);
     } catch {}
@@ -99,17 +108,32 @@ export async function fetchRun(d: FeedDeps, s: FeedSettings, start: number): Pro
   const found: Found[] = [];
   for (const src of sources(d, s, key, start))
     try {
-      found.push(...(await src.read()));
-      runs[src.name] = { at: start, ok: true };
+      const items = await src.read();
+      found.push(...items);
+      runs[src.name] = { at: start, ok: true, ...(src.name in searches && { count: items.length }) };
     } catch (e) {
       runs[src.name] = { at: start, ok: false, reason: whyFailed(e) };
     }
+
+  if (s.digest) {
+    for (const [search, name, domain] of [["X", "X via HN", "x.com"], ["Reddit search", "Reddit via HN", "reddit.com"]] as const) {
+      if (runs[search]?.count) continue;
+      try {
+        const items = await socialLinks(d.get, domain, start);
+        found.push(...items);
+        runs[name] = { at: start, ok: true, count: items.length };
+      } catch (e) {
+        runs[name] = { at: start, ok: false, reason: whyFailed(e) };
+      }
+    }
+  }
 
   // One card per link: a link already kept only gets its new scores; a new one is read further for the model.
   const known = readFeed(d.file).cards;
   const rescored = new Map<string, CardSource[]>();
   const fresh = new Map<string, { card: Card; finds: Found[] }>();
   for (const f of found) {
+    if (!/^https?:\/\//i.test(f.url)) continue;
     const id = cardId(f.url);
     if (known[id]) {
       const list = rescored.get(id) ?? [...known[id].sources];
@@ -136,6 +160,31 @@ export async function fetchRun(d: FeedDeps, s: FeedSettings, start: number): Pro
     for (const [id, { card }] of fresh) if (!g.cards[id]) g.cards[id] = card;
     g.runs = runs;
     cleanup(g, d.now());
+  }, d.file);
+}
+
+async function editDigest(d: FeedDeps, s: FeedSettings, at: number) {
+  const f = readFeed(d.file);
+  const cards = Object.values(f.cards);
+  const previous = cards.filter(c => c.brief).sort((a,b) => b.brief!.at - a.brief!.at).slice(0, 50);
+  const candidates = cards.filter(c => !c.reviewed && !(c.id in f.seen) && at - c.at <= 3 * 24 * HOUR)
+    .sort((a,b) => b.at - a.at || a.rank - b.rank).slice(0, 100);
+  const prompt = digestPrompt(candidates, previous, s.interests, d.projects?.(at) ?? []);
+  const out = candidates.length ? await d.ask(prompt).catch(() => undefined) : "[]";
+  const selected = picks(out ?? "", candidates, at);
+  updateFeed(g => {
+    if (!selected) {
+      g.runs.Digest = {at, ok:false, reason:"couldn’t prepare digest. Check Claude sign-in"};
+      return;
+    }
+    g.runs.Digest = {at, ok:true};
+    for (const {id} of candidates) {
+      const card = g.cards[id];
+      if (!card) continue;
+      card.reviewed = true;
+      const pick = selected.get(id);
+      if (pick) card.brief = pick;
+    }
   }, d.file);
 }
 
@@ -189,12 +238,20 @@ export async function feedTick(d: FeedDeps = live): Promise<void> {
     }
     if (!s.on) return;
     const t = d.now();
-    if (t - readFeed(d.file).lastRun >= HOUR) {
+    const last = readFeed(d.file);
+    const lastCheck = s.digest ? last.lastDigest : last.lastRun;
+    if (!lastCheck || t - lastCheck >= HOUR) {
       // Saved first, so a restart part way through doesn't fetch again.
-      updateFeed((f) => void (f.lastRun = t), d.file);
+      updateFeed((f) => {
+        f.lastRun = t;
+        if (s.digest) f.lastDigest = t;
+      }, d.file);
       await fetchRun(d, s, t);
+      const current = d.settings();
+      if (s.digest && current.digest && current.on) await editDigest(d, current, t);
       feedChanged();
     }
+    if (s.digest) return;
     await summarizeOnce(d, s);
     feedChanged();
   } catch {

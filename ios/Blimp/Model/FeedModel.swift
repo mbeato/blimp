@@ -49,7 +49,7 @@ final class FeedModel {
         do { try await api.feedSaved(id: card.id, saved: save) } catch { saved = was }
     }
 
-    private func mark(_ id: String, _ api: API?) {
+    func mark(_ id: String, _ api: API?) {
         Self.unsent.insert(id)
         guard let api else { return }
         Task { await send(api) }
