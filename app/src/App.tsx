@@ -411,7 +411,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
     if (shared && !layout?.tabs.some(t => tabKey(t) === shared.key)) setShared(undefined);
   }, [shared, layout]);
   const sharedFront = !!front && shared?.key === tabKey(front);
-  frontRef.current = sharedFront ? null : front;
+  frontRef.current = sharedFront || newsOpen ? null : front;
   const link = front ? (links.get(front.server) ?? null) : null;
   const root = front ? rootOf(front) : null;
 

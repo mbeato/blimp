@@ -408,6 +408,8 @@ export function NewsView({ link }: { link: ServerLink }) {
   const nearBottomRef = useRef(true);
   const didInitialScrollRef = useRef(false);
   const prevItemCountRef = useRef(0);
+  const prevLastMsgIdRef = useRef("");
+  const prevReplyingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
 
@@ -424,6 +426,8 @@ export function NewsView({ link }: { link: ServerLink }) {
     markedSeenRef.current.clear();
     didInitialScrollRef.current = false;
     prevItemCountRef.current = 0;
+    prevLastMsgIdRef.current = "";
+    prevReplyingRef.current = false;
   }, [api]);
 
   useEffect(() => {
@@ -461,25 +465,32 @@ export function NewsView({ link }: { link: ServerLink }) {
     });
   }, [api, feed?.on, feed?.digest, feed?.cards, savedView]);
 
-  // Auto-scroll to bottom on first load and when new items arrive while within 120px of bottom.
+  // Auto-scroll to bottom on first load and when new items or finished replies arrive while within 120px of bottom.
+  const messages = feed?.on && feed.digest ? (feed.messages ?? []) : [];
+  const lastMsgId = messages[messages.length - 1]?.id ?? "";
+  const isReplying = !!feed?.replying;
   const timelineCount =
     feed?.on && feed.digest
-      ? buildNewsTimeline(feed.history ?? feed.cards, feed.messages ?? []).length +
-        (feed.replying ? 1 : 0)
+      ? buildNewsTimeline(feed.history ?? feed.cards, messages).length + (isReplying ? 1 : 0)
       : 0;
   useLayoutEffect(() => {
     if (!feed?.on || !feed.digest || savedView) return;
     const el = scrollRef.current;
     if (!el) return;
+    const grew = timelineCount > prevItemCountRef.current;
+    const newMsg = lastMsgId !== "" && lastMsgId !== prevLastMsgIdRef.current;
+    const replyFinished = prevReplyingRef.current && !isReplying;
     if (!didInitialScrollRef.current) {
       el.scrollTop = el.scrollHeight;
       didInitialScrollRef.current = true;
       nearBottomRef.current = true;
-    } else if (timelineCount > prevItemCountRef.current && nearBottomRef.current) {
+    } else if ((grew || newMsg || replyFinished) && nearBottomRef.current) {
       el.scrollTop = el.scrollHeight;
     }
     prevItemCountRef.current = timelineCount;
-  }, [feed?.on, feed?.digest, savedView, timelineCount]);
+    prevLastMsgIdRef.current = lastMsgId;
+    prevReplyingRef.current = isReplying;
+  }, [feed?.on, feed?.digest, savedView, timelineCount, lastMsgId, isReplying]);
 
   useEffect(() => {
     if (!refreshNote) return;
@@ -599,9 +610,8 @@ export function NewsView({ link }: { link: ServerLink }) {
     setActionError("");
     setSending(true);
     try {
-      const seq = ++reqSeqRef.current;
       const data = await api.retryNewsChat(retryId);
-      applyFeed(data, seq);
+      applyFeed(data, ++reqSeqRef.current);
     } catch (e) {
       setActionError(errorText(e));
     } finally {
@@ -621,13 +631,13 @@ export function NewsView({ link }: { link: ServerLink }) {
     setSending(true);
     nearBottomRef.current = true;
     try {
-      const seq = ++reqSeqRef.current;
       const data = await api.chatNews(text, prevQuoted?.id);
-      applyFeed(data, seq);
+      applyFeed(data, ++reqSeqRef.current);
     } catch (e) {
       setActionError(errorText(e));
       setDraft((cur) => cur || prevDraft);
       setQuoted((cur) => cur ?? prevQuoted);
+      requestAnimationFrame(resizeComposer);
     } finally {
       setSending(false);
     }

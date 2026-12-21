@@ -365,6 +365,26 @@
   flex: none;
 }
 
+.news-welcome button.primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 14px;
+  border-radius: 7px;
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.news-welcome button.primary:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.news-welcome button.primary:disabled {
+  opacity: 0.45;
+}
+
 /* ---- timeline & digest editions ---- */
 
 .news-timeline {

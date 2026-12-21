@@ -306,3 +306,55 @@ test("WorkspaceRail renders ~ monogram and label for server home folder workspac
   expect(html).toContain('aria-label="~"');
   expect(html).toContain(">BL<");
 });
+
+test("WorkspaceRail marks only News active when newsActive is true", () => {
+  const srv = mkLink({ key: "srv", name: "Lab", home: "/home/max", status: "connected" });
+  const tabs: Tab[] = [
+    homeTab("srv"),
+    { server: "srv", dir: "/home/max/blimp", panes: [], focus: 0, groups: [] },
+  ];
+
+  const htmlHome = renderToStaticMarkup(
+    createElement(WorkspaceRail, {
+      links: new Map([[srv.key, srv]]),
+      linkList: [srv],
+      tabs,
+      active: 0,
+      connectedCount: 1,
+      newsActive: true,
+      onOpenNews: () => {},
+      onSelect: () => {},
+      onReorder: () => {},
+      onClose: () => {},
+      onAddFolder: () => {},
+      onOpenUsage: () => {},
+      onManageServers: () => {},
+      onOpenSettings: () => {},
+    }),
+  );
+  expect(htmlHome).toMatch(/class="ws-util-btn active"[^>]*aria-label="News"[^>]*aria-current="page"/);
+  expect(htmlHome.match(/aria-current="page"/g)?.length).toBe(1);
+  expect(htmlHome).not.toContain('class="ws-tile ws-home active"');
+
+  const htmlWs = renderToStaticMarkup(
+    createElement(WorkspaceRail, {
+      links: new Map([[srv.key, srv]]),
+      linkList: [srv],
+      tabs,
+      active: 1,
+      connectedCount: 1,
+      newsActive: true,
+      onOpenNews: () => {},
+      onSelect: () => {},
+      onReorder: () => {},
+      onClose: () => {},
+      onAddFolder: () => {},
+      onOpenUsage: () => {},
+      onManageServers: () => {},
+      onOpenSettings: () => {},
+    }),
+  );
+  expect(htmlWs).toMatch(/class="ws-util-btn active"[^>]*aria-label="News"[^>]*aria-current="page"/);
+  expect(htmlWs.match(/aria-current="page"/g)?.length).toBe(1);
+  expect(htmlWs).not.toContain('class="ws-tile active"');
+});

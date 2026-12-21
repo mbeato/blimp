@@ -128,10 +128,10 @@ export function WorkspaceRail(props: {
     <nav className="ws-rail" aria-label="Workspaces">
       <button
         type="button"
-        className={"ws-tile ws-home" + (props.active === 0 ? " active" : "")}
+        className={"ws-tile ws-home" + (!props.newsActive && props.active === 0 ? " active" : "")}
         title={needsCount > 0 ? `Home (⌘1) · ${homeDetail}` : "Home (⌘1)"}
         aria-label={needsCount > 0 ? `Home, ${homeDetail}` : "Home"}
-        aria-current={props.active === 0 ? "page" : undefined}
+        aria-current={!props.newsActive && props.active === 0 ? "page" : undefined}
         onClick={() => props.onSelect(0)}
       >
         <img className="brand-mark-dark" src={blimpSilver} alt="" />
@@ -179,7 +179,7 @@ export function WorkspaceRail(props: {
                 ? " · Offline"
                 : "";
           const title = props.shared ? name : `${name}${shortcut}\n${where}${serverLabel}${stateSuffix}`;
-          const isActive = props.active === tabIndex;
+          const isActive = !props.newsActive && props.active === tabIndex;
 
           return (
             <button
