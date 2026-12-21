@@ -43,6 +43,7 @@ export function WorkspaceRail(props: {
   onCollaborate?: (index: number) => void;
   onAddFolder: () => void;
   onOpenNews?: () => void;
+  newsActive?: boolean;
   newsUnseen?: number;
   onOpenUsage: () => void;
   onManageServers: () => void;
@@ -238,8 +239,14 @@ export function WorkspaceRail(props: {
       <div className="ws-util">
         {!props.shared && <>
         {props.onOpenNews && (
-          <button type="button" className="ws-util-btn" title={props.newsUnseen ? "News · New stories" : "News"}
-            aria-label="News" onClick={props.onOpenNews}>
+          <button
+            type="button"
+            className={"ws-util-btn" + (props.newsActive ? " active" : "")}
+            title={props.newsUnseen ? "News · New stories" : "News"}
+            aria-label="News"
+            aria-current={props.newsActive ? "page" : undefined}
+            onClick={props.onOpenNews}
+          >
             <svg width="17" height="17" viewBox="0 0 20 20" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
               <path d="M3 3h12v12a2 2 0 0 0 2 2H5a2 2 0 0 1-2-2zM15 7h4v8a2 2 0 0 1-2 2M6 7h6M6 10h6M6 13h4"/>
             </svg>
