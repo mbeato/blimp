@@ -382,7 +382,7 @@ export function Workbench(props: {
   const loadDoc = async (doc: Doc) => {
     try {
       if (!link.api) throw new Error("Not connected.");
-      await applyBody(doc, await link.api.fsRead(doc.path));
+      await applyBody(doc, await link.api.fsRead(doc.path, { allowTempImage: true }));
     } catch (e) {
       doc.phase = "error";
       doc.error = e instanceof ApiError && e.status === 413 ? "This file is over 50 MB." : errorText(e);
@@ -423,7 +423,7 @@ export function Workbench(props: {
     if (doc.phase !== "ready" || !link.api) return;
     let body: FileBody;
     try {
-      body = await link.api.fsRead(doc.path);
+      body = await link.api.fsRead(doc.path, { allowTempImage: true });
     } catch (e) {
       // Deleted: keep what's open and say so. Unreadable for another reason: keep it quietly.
       if (e instanceof ApiError && e.status === 404 && docs.get(doc.path) === doc && !doc.deleted) {
@@ -443,7 +443,7 @@ export function Workbench(props: {
 
   const reloadDoc = async (doc: Doc) => {
     try {
-      await applyBody(doc, await link.api!.fsRead(doc.path));
+      await applyBody(doc, await link.api!.fsRead(doc.path, { allowTempImage: true }));
     } catch (e) {
       doc.notice = `Couldn't reload: ${errorText(e)}`;
       rerender();

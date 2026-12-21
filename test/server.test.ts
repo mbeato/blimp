@@ -99,10 +99,11 @@ describe("phone token", () => {
     return s;
   };
 
-  test("temporary chat screenshots are read-only, Mac-only and limited to real images directly in /tmp", async () => {
+  test("temporary chat screenshots are read-only, Mac-only and limited to real images under /tmp", async () => {
     const path = `/tmp/blimp-preview-${crypto.randomUUID()}.png`;
     const url = "/chat/temp-image?path=" + path;
     const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+    const dir = mkdtempSync("/tmp/blimp-screenshots-");
     writeFileSync(path, bytes, { flag: "wx" });
     try {
       writeFileSync(phoneFile, phone + "\n", { mode: 0o600 });
@@ -113,11 +114,29 @@ describe("phone token", () => {
       const res = await api(url);
       expect(res.headers.get("content-type")).toBe("image/png");
       expect(Buffer.from(await res.arrayBuffer())).toEqual(bytes);
+      mkdirSync(join(dir, "live-use"));
+      const nested = join(dir, "live-use", "wallet.png");
+      const preview = "/chat/temp-image?path=" + nested;
+      writeFileSync(nested, bytes);
+      expect((await asPhone(preview)).status).toBe(403);
+      expect((await api("/fs/file?path=" + nested)).status).toBe(403);
+      const image = await api(preview);
+      expect(image.status).toBe(200);
+      expect(Buffer.from(await image.arrayBuffer())).toEqual(bytes);
+      if (process.platform === "darwin") {
+        expect((await api("/chat/temp-image?path=/private" + nested)).status).toBe(200);
+      }
+      symlinkSync(join(dir, "live-use"), join(dir, "alias"));
+      expect((await api(preview.replace("live-use", "alias"))).status).toBe(403);
+      symlinkSync(path, nested + ".png");
+      expect((await api(preview + ".png")).status).toBe(403);
+      expect((await api(preview + ".svg")).status).toBe(400);
       symlinkSync(path, path + ".png");
       expect((await api(url + ".png")).status).toBe(403);
       writeFileSync(path, "not an image");
       expect((await api(url)).status).toBe(415);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
       for (const file of [path, path + ".png", phoneFile]) rmSync(file, { force: true });
     }
   });
