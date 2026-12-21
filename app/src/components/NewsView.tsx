@@ -412,6 +412,9 @@ export function NewsView({ link }: { link: ServerLink }) {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshNote, setRefreshNote] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [visible, setVisible] = useState(
+    () => typeof document === "undefined" || document.visibilityState === "visible",
+  );
   const [draft, setDraft] = useState("");
   const [quoted, setQuoted] = useState<{ id: string; title: string } | null>(null);
 
@@ -466,9 +469,17 @@ export function NewsView({ link }: { link: ServerLink }) {
     };
   }, [api, link.newsUnseen, fastPoll]);
 
-  // Auto-mark unseen digest cards read when News is visible in chat mode without removing editions from scrollback.
   useEffect(() => {
-    if (!api || !feed?.on || !feed.digest || savedView || !feed.cards.length) return;
+    if (typeof document === "undefined") return;
+    const onVis = () => setVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  // Auto-mark unseen digest cards read when News is visible in chat mode without removing editions from scrollback.
+  // Only auto-mark when the server supplies persistent `history` (older blimpd versions only return unread `cards`).
+  useEffect(() => {
+    if (!api || !visible || !feed?.on || !feed.digest || !Array.isArray(feed.history) || savedView || !feed.cards.length) return;
     const unseenIds = feed.cards
       .map((card) => card.id)
       .filter((id) => !markedSeenRef.current.has(id));
@@ -477,7 +488,7 @@ export function NewsView({ link }: { link: ServerLink }) {
     api.readNews(unseenIds).catch(() => {
       for (const id of unseenIds) markedSeenRef.current.delete(id);
     });
-  }, [api, feed?.on, feed?.digest, feed?.cards, savedView]);
+  }, [api, visible, feed?.on, feed?.digest, feed?.history, feed?.cards, savedView]);
 
   // Auto-scroll to bottom on first load and when new items or finished replies arrive while within 120px of bottom.
   const messages = feed?.on && feed.digest ? (feed.messages ?? []) : [];
@@ -726,7 +737,7 @@ export function NewsView({ link }: { link: ServerLink }) {
                         type="button"
                         className="news-mode-btn"
                         aria-pressed={feed.on && !!feed.digest}
-                        disabled={busy || !connected}
+                        disabled={busy || refreshing || !connected}
                         onClick={() => void setMode("digest")}
                       >
                         Hourly digest
@@ -735,7 +746,7 @@ export function NewsView({ link }: { link: ServerLink }) {
                         type="button"
                         className="news-mode-btn"
                         aria-pressed={feed.on && !feed.digest}
-                        disabled={busy || !connected}
+                        disabled={busy || refreshing || !connected}
                         onClick={() => void setMode("articles")}
                       >
                         Articles
@@ -744,7 +755,7 @@ export function NewsView({ link }: { link: ServerLink }) {
                         type="button"
                         className="news-mode-btn news-mode-off"
                         aria-pressed={!feed.on}
-                        disabled={busy || !connected}
+                        disabled={busy || refreshing || !connected}
                         onClick={() => void setMode("off")}
                       >
                         Turn off News
@@ -761,7 +772,7 @@ export function NewsView({ link }: { link: ServerLink }) {
                             <button
                               type="button"
                               aria-label={`Remove interest ${item}`}
-                              disabled={busy || !connected}
+                              disabled={busy || refreshing || sending || !!feed.replying || !connected}
                               onClick={() => void handleRemoveInterest(i)}
                             >
                               ×
