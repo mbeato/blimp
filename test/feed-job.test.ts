@@ -9,7 +9,7 @@ import { TRENDING } from "../src/feed/github";
 import { HN_FRONT, hnItem } from "../src/feed/hn";
 import { type FeedDeps, feedTick, fetchRun, summarizeOnce } from "../src/feed/job";
 import { forgetRedditToken, REDDIT_TOKEN, redditCommentsUrl, redditListing } from "../src/feed/reddit";
-import { type Card, type FeedSettings, readFeed, shownFeed, updateFeed } from "../src/feed/store";
+import { type Card, type FeedSettings, feedMessage, markFeedSeen, setFeedSaved, readFeed, shownFeed, updateFeed } from "../src/feed/store";
 import { cardId } from "../src/feed/text";
 import { fakeGet } from "./feed-fake";
 
@@ -199,5 +199,49 @@ describe("feedTick", () => {
     now += MIN;
     await feedTick(d);
     expect(fronts()).toBe(2);
+  });
+});
+
+describe("hourly digest", () => {
+  const config = settings({ digest: true, interests: ["Bun"] });
+  test("one editorial pass across sources, only picks are counted and saved, and quiet hours leave no filler", async () => {
+    let now = start;
+    const { d, prompts } = deps(pages, {
+      settings: () => config, now: () => now, projects: () => ["Demo — Bun runtime"],
+      search: async () => [],
+    }, (prompt) => {
+      const n = JSON.parse(prompt.split("Candidates\n")[1]).find((c: any) => c.text.includes("Bun 2.0"))?.n;
+      return n ? json([{ n, title: "Bun ships 2.0", summary: "Bun 2 is out.", why: "Check Demo’s runtime." }]) : "[]";
+    });
+    await feedTick(d);
+    await feedTick(d);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("Demo — Bun runtime");
+    const view = () => shownFeed(true, d.file, true);
+    expect(view().cards).toHaveLength(1);
+    const [pick] = view().cards;
+    expect(pick).toMatchObject({ title: "Bun ships 2.0", url: BUN, why: "Check Demo’s runtime." });
+    expect(pick.sources).toHaveLength(2);
+    expect(JSON.parse(feedMessage(true, d.file, true)).unseen).toBe(1);
+    setFeedSaved(pick.id, true, d.file);
+    markFeedSeen([pick.id], now, d.file);
+    now += HOUR;
+    d.search = async () => [{kind:"exa", source:"X", rank:1, title:"Noise", url:"https://x.com/test/status/1"}];
+    await feedTick(d);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]).toContain("Bun ships 2.0");
+    expect(view().cards).toEqual([]);
+    expect(view().saved).toEqual([pick]);
+    expect(JSON.parse(feedMessage(true, d.file, true)).unseen).toBe(0);
+  });
+  test("an unavailable model cannot expose raw articles and retries next hour", async () => {
+    let now = start;
+    const {d, prompts} = deps(pages, {settings: () => config, now: () => now, search: async () => []});
+    await feedTick(d);
+    expect(shownFeed(true, d.file, true).runs.Digest.ok).toBe(false);
+    now += HOUR;
+    await feedTick(d);
+    expect(prompts).toHaveLength(2);
+    expect(shownFeed(true, d.file, true).cards).toEqual([]);
   });
 });

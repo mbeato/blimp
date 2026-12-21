@@ -41,3 +41,16 @@ export function parseItem(json: any): string[] {
 
 export const readHn = async (get: Get) => parseFront(await getJson(get, HN_FRONT));
 export const hnComments = async (get: Get, id: string) => parseItem(await getJson(get, hnItem(id)));
+
+// Public posts submitted to HN are useful when a search index lacks social coverage.
+export async function socialLinks(get: Get, domain: "x.com" | "reddit.com", now: number): Promise<Found[]> {
+  const data = await getJson(get, "https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=50&restrictSearchableAttributes=url&query=" + domain);
+  const hits = (Array.isArray(data?.hits) ? data.hits : []).filter((h: any) => {
+    if (!URL.canParse(h?.url) || !(Date.parse(h.created_at) >= now - 3 * 86400000)) return false;
+    const url = new URL(h.url);
+    if (url.protocol !== "https:" || url.hostname.replace(/^www\./, "") !== domain) return false;
+    return domain === "x.com" ? /\/status\/\d+/.test(url.pathname) : url.pathname.includes("/comments/");
+  });
+  const source = domain === "x.com" ? "X via HN" : "Reddit via HN";
+  return parseFront({ hits }).slice(0, 10).map(item => ({ ...item, source }));
+}

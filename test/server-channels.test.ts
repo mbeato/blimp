@@ -496,6 +496,19 @@ describe("feed", () => {
     rmSync(feedFile, { force: true });
   });
 
+  test("desktop switches to digest without losing settings or showing raw cards", async () => {
+    setUp(true);
+    const raw = JSON.parse(readFileSync(feedFile, "utf8"));
+    writeFileSync(feedFile, JSON.stringify({ ...raw, lastDigest: raw.lastRun }));
+    writeFileSync(config, JSON.stringify({ names: false, feed: { on: true, interests: ["Swift"] } }));
+    const set = (mode: string) => api("/feed", { method: "PUT", body: JSON.stringify({mode}) });
+    expect((await set("broken")).status).toBe(400);
+    expect(await (await set("digest")).json()).toMatchObject({on:true, digest:true, cards:[]});
+    expect(JSON.parse(readFileSync(config, "utf8"))).toMatchObject({ names: false, feed: { interests: ["Swift"], digest: true } });
+    expect((await (await set("articles")).json()).cards).toHaveLength(2);
+    expect((await (await set("off")).json()).on).toBe(false);
+  });
+
   test("GET /feed while it's off: nothing", async () => {
     setUp(false);
     expect(await (await api("/feed")).json()).toEqual({ on: false, cards: [], saved: [], runs: {}, next: 0 });

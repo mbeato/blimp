@@ -470,16 +470,17 @@ function extractTools(result: unknown): { ok: true; tools: number; names: string
   return { ok: true, tools: names.length, names: names.slice(0, 20) };
 }
 
-async function testHttpIntegration(
+async function withHttpTools<T>(
   rec: Extract<IntegrationRecord, { kind: "http" }>,
   timeoutMs: number,
-  file = integrationsFile(),
-): Promise<IntegrationTestResult> {
+  file: string,
+  run: (tools: any, call: (name: string, args: Record<string, unknown>) => Promise<any>) => Promise<T>,
+): Promise<T> {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(new Error(`timed out after ${timeoutMs}ms`)), timeoutMs);
   const state: HttpMcpState = {};
 
-  const rpcCall = async (req: { id: number; method: string; params?: unknown }): Promise<JsonRpcMsg> => {
+  const rpcCall = async (req: { jsonrpc?: string; id: number; method: string; params?: unknown }): Promise<JsonRpcMsg> => {
     let matched: JsonRpcMsg | undefined;
     await postHttpMcp(
       rec,
@@ -498,17 +499,39 @@ async function testHttpIntegration(
 
   try {
     const init = await rpcCall(INIT_REQ);
-    if (init.error !== undefined) return { ok: false, error: formatRpcError(init.error) };
+    if (init.error !== undefined) throw new Error(formatRpcError(init.error));
     await postHttpMcp(rec, INITIALIZED_NOTIF, state, () => {}, ac.signal, undefined, file);
     const listed = await rpcCall(TOOLS_LIST_REQ);
-    if (listed.error !== undefined) return { ok: false, error: formatRpcError(listed.error) };
-    return extractTools(listed.result);
+    if (listed.error !== undefined) throw new Error(formatRpcError(listed.error));
+    return await run(listed.result, async (name, args) => {
+      const reply = await rpcCall({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name, arguments: args } });
+      if (reply.error || reply.result?.isError) throw new Error("tool call failed");
+      return reply.result;
+    });
   } catch (e) {
-    const reason = ac.signal.aborted && ac.signal.reason instanceof Error ? ac.signal.reason : e;
-    return { ok: false, error: (reason as Error)?.message ?? String(reason) };
+    throw ac.signal.aborted && ac.signal.reason instanceof Error ? ac.signal.reason : e;
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function testHttpIntegration(rec: Extract<IntegrationRecord, { kind: "http" }>, timeoutMs: number, file: string): Promise<IntegrationTestResult> {
+  try {
+    return await withHttpTools(rec, timeoutMs, file, async tools => extractTools(tools));
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message ?? String(e) };
+  }
+}
+
+export async function searchExa(args: Record<string, unknown>, file = integrationsFile()): Promise<string> {
+  const rec = getIntegration("exa", file);
+  if (!rec?.enabled || rec.kind !== "http") throw new Error("Exa not connected");
+  return withHttpTools(rec, 20000, file, async (tools, call) => {
+    const name = "web_search_advanced_exa";
+    if (!tools?.tools?.some((t: any) => t?.name === name)) throw new Error("advanced search unavailable");
+    const result = await call(name, args);
+    return result?.content?.find((part: any) => part.type === "text")?.text ?? "";
+  });
 }
 
 async function testStdioIntegration(rec: Extract<IntegrationRecord, { kind: "stdio" }>, timeoutMs: number): Promise<IntegrationTestResult> {
