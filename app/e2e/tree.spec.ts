@@ -6,7 +6,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixtureDir, frontTab, killSession, openSessionTab, screenText, startSession, useClipboard } from "./helpers";
+import { fixtureDir, frontTab, killSession, openApp, openSessionTab, screenText, startSession, useClipboard } from "./helpers";
 
 const pid = process.pid;
 const sessions = ["copy", "send", "drag", "rename", "delete", "move", "tab", "focus", "unsaved"].map((t) => `blimpe2e-tree${t}-${pid}`);
@@ -41,6 +41,22 @@ async function drag(page: Page, from: Locator, to: Locator) {
   await page.mouse.move(b.x + 30, b.y + b.height / 2, { steps: 8 });
   await page.mouse.up();
 }
+
+test("the file drawer scrolls to the last row with and without an editor", async ({ page }) => {
+  const dir = fixtureDir("tree-scroll");
+  for (let i = 0; i < 100; i++) writeFileSync(join(dir, `file-${i}.txt`), "hello");
+  await openApp(page, { dir });
+  const tree = frontTab(page).locator(".tree");
+  const last = row(page, "file-99.txt");
+  await expect(last).toBeAttached();
+  for (const editor of [false, true]) {
+    if (editor) await row(page, "file-0.txt").click();
+    await tree.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await expect(last).toBeInViewport();
+    await expect(frontTab(page).locator(".wb-tree .pane-head")).toBeInViewport();
+    await tree.evaluate((el) => (el.scrollTop = 0));
+  }
+});
 
 test("Copy Path and Copy Relative Path, from the right-click menu and from ⌥⌘C and ⌥⇧⌘C", async ({ page }) => {
   const dir = fixtureDir("tree-copy");

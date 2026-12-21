@@ -20,7 +20,7 @@ import { runBar } from "../lib/runs";
 import { lastActivity, sessionTitle } from "../lib/sessions";
 import { useSettings } from "../lib/settings";
 import type { ThreadRef } from "../lib/tabs";
-import { freePlainUploadName, pastedImages, upload, type Item } from "../lib/transfers";
+import { fileDropRef, freePlainUploadName, pastedImages, upload, type Item } from "../lib/transfers";
 import { overlapHarnessLabel } from "../lib/work";
 import { ArchivedThreadView, ThreadBackButton, ThreadHeader } from "./ArchivedThreadView";
 import { ChannelView } from "./ChannelView";
@@ -455,6 +455,15 @@ export function WorkspaceCenter(props: {
   };
 
   const uploadIntoTerminal = async (name: string, uploadItems: Item[]) => {
+    if (multi) {
+      const thread = multi.threads.get(name);
+      if (!thread?.project) return props.onNotice("Only a live project can receive files.");
+      try {
+        await multi.checkProject(thread);
+      } catch (e) {
+        return props.onNotice(errorText(e));
+      }
+    }
     const paths = await uploadAll(uploadItems);
     if (!mountedRef.current || !paths.length) return;
     termPastes.get(name)?.(paths.join(" ") + " ");
@@ -708,7 +717,15 @@ export function WorkspaceCenter(props: {
       recentNamesRef.current = recentNamesRef.current.filter((n) => n !== name);
       setMountedNames((prev) => (prev.includes(name) ? prev.filter((n) => n !== name) : prev));
     },
-    dropFiles: (name, dropped) => (chatDrops.has(name) ? chatDrops.get(name)!(dropped) : void uploadIntoTerminal(name, dropped)),
+    dropFiles: (name, dropped) => {
+      const receive = chatDrops.get(name);
+      if (receive) return receive(dropped);
+      const target = wsSessionsRef.current.find((s) => s.name === name);
+      if (!target || target.kind === "shared" || viewOf(target) === "chat") {
+        return props.onNotice("This conversation can’t take files right now.");
+      }
+      void uploadIntoTerminal(name, dropped);
+    },
     targets: () => {
       const focusedName = activeThreadRef.current?.kind === "live" ? activeThreadRef.current.name : null;
       const list = wsSessionsRef.current.filter((s) => !endedRef.current.has(s.name));
@@ -1002,6 +1019,7 @@ export function WorkspaceCenter(props: {
                 key={s.name}
                 className="thread-shell tsplit"
                 data-split={s.name}
+                ref={fileDropRef((items) => props.actions.current.dropFiles(s.name, items))}
                 aria-label={sessionTitle(s)}
                 hidden={!isActive}
               >

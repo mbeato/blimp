@@ -178,7 +178,7 @@ export class ServerLink {
   schedules: ScheduledJob[] | null = null;
   runningScheduleIds: string[] = [];
   botPosts: BotPost[] | null = null;
-  conn: Conn | null = null;
+  conn: Conn | Execution | null = null;
   api: Api | null = null;
   private events: EventsSocket | null = null;
   private attempt = 0;

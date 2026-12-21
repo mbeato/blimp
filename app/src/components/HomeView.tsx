@@ -18,7 +18,7 @@ import { sessionTitle } from "../lib/sessions";
 import { useSettings } from "../lib/settings";
 import type { Tab } from "../lib/tabs";
 import { relTime } from "../lib/time";
-import { freePlainUploadName, upload, type Item } from "../lib/transfers";
+import { fileDropRef, freePlainUploadName, upload, type Item } from "../lib/transfers";
 import { Icon } from "./ChatIcons";
 import { ChatView } from "./ChatView";
 import { HarnessLogo } from "./HarnessLogo";
@@ -136,8 +136,22 @@ function HomeAssistantView(props: {
     return paths;
   };
 
+  const dropFiles = async (items: Item[]) => {
+    if (chatShown) {
+      const receive = chatDrops.get(s.name);
+      if (!receive) return props.onNotice("This conversation can’t take files right now.");
+      return receive(items);
+    }
+    const paste = termPastes.get(s.name);
+    if (!paste || link.status !== "connected") return props.onNotice("The terminal isn’t connected.");
+    const paths = await uploadAll(items);
+    if (!paths.length) return;
+    if (termPastes.get(s.name) !== paste) return props.onNotice("Files uploaded, but the terminal closed before their paths could be pasted.");
+    paste(paths.join(" ") + " ");
+  };
+
   return (
-    <section className="home-view home-assistant-shell" aria-label={sessionTitle(s)}>
+    <section className="home-view home-assistant-shell" aria-label={sessionTitle(s)} ref={fileDropRef(dropFiles)}>
       <header className="thread-head">
         <div className="thread-crumb">
           <button

@@ -10,6 +10,18 @@ import { baseName, joinPath } from "./files";
 // browser, a File.
 export type Item = { name: string; local?: string; file?: File };
 
+// Finder reports a point in the window. Use the handler on the visible conversation
+// at that point, since Home and shared projects have their own session and server.
+export const fileDropTargets = new WeakMap<Element, (items: Item[]) => void>();
+
+export function fileDropRef(receive: (items: Item[]) => void) {
+  return (el: HTMLElement | null) => {
+    if (!el) return;
+    fileDropTargets.set(el, receive);
+    return () => { fileDropTargets.delete(el); };
+  };
+}
+
 export type Transfer = {
   id: number;
   kind: "down" | "up";
@@ -184,8 +196,12 @@ export async function upload(link: ServerLink, dir: string, item: Item, mode: "n
   const t = begin("up", as);
   const path = joinPath(dir, as);
   try {
-    if (item.local) await invoke("upload", { server: link.key, local: item.local, remoteDir: dir, name: as, mode, id: t.id });
-    else {
+    if (item.local) {
+      const conn = link.conn;
+      if (!conn) throw new Error("Not connected.");
+      const project = "owner" in conn ? { owner: conn.owner, workspace: conn.workspace, base: conn.base } : undefined;
+      await invoke("upload", { server: link.key, project, local: item.local, remoteDir: dir, name: as, mode, id: t.id });
+    } else {
       if (!link.api || !item.file) throw new Error("Not connected.");
       const ac = new AbortController();
       aborts.set(t.id, ac);

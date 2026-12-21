@@ -273,11 +273,17 @@ fn send(local: &Path, remote: &str, mode: &str, port: u16, token: &str, meter: &
         return Ok(());
     }
     let file = File::open(local).map_err(|e| e.to_string())?;
+    send_file(file, meta.len(), remote, mode, port, &auth, meter)?;
+    *count += 1;
+    Ok(())
+}
+
+fn send_file(file: File, len: u64, remote: &str, mode: &str, port: u16, auth: &str, meter: &mut Meter) -> Result<(), String> {
     let url = format!("http://127.0.0.1:{port}/fs/upload?path={}&mode={mode}", query(remote));
     let body = Counted { inner: file, meter };
     ureq::put(&url)
-        .set("Authorization", &auth)
-        .set("Content-Length", &meta.len().to_string())
+        .set("Authorization", auth)
+        .set("Content-Length", &len.to_string())
         .send(body)
         .map_err(|e| match e {
             ureq::Error::Transport(t) if t.to_string().contains("Cancelled") => "Cancelled.".into(),
@@ -285,9 +291,21 @@ fn send(local: &Path, remote: &str, mode: &str, port: u16, token: &str, meter: &
             // all, so a big one sees the connection close instead of the answer.
             ureq::Error::Transport(_) => format!("The server stopped taking {} (the name may be taken, the disk full, or it's over 2 GB).", remote.rsplit('/').next().unwrap_or(remote)),
             e => http_error(e),
-        })?;
-    *count += 1;
-    Ok(())
+        })
+        .map(|_| ())
+}
+
+// Keep the validated file open. A project attachment must never enter the folder walker.
+fn project_file(local: &Path, mode: &str) -> Result<(File, u64), String> {
+    if mode != "new" || !local.is_file() {
+        return Err("Attach individual files to a project.".into());
+    }
+    let file = File::open(local).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("Attach individual files to a project.".into());
+    }
+    Ok((file, meta.len()))
 }
 
 /// Uploads a dropped or picked file or folder into `remote_dir` on the server, as `name`.
@@ -295,7 +313,7 @@ fn send(local: &Path, remote: &str, mode: &str, port: u16, token: &str, meter: &
 /// a folder of that name is merged into. Resolves to the number of files sent.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub async fn upload(window: Window, server: String, local: String, remote_dir: String, name: String, mode: String, id: u64) -> Result<u32, String> {
+pub async fn upload(window: Window, server: String, project: Option<crate::urby::ProjectUpload>, local: String, remote_dir: String, name: String, mode: String, id: u64) -> Result<u32, String> {
     let app = window.app_handle().clone();
     let Some(local) = app.state::<Transfers>().may_read(Path::new(&local)) else {
         return Err("Drop it on the window, or pick it with Upload…, to send it.".into());
@@ -306,13 +324,23 @@ pub async fn upload(window: Window, server: String, local: String, remote_dir: S
     if mode != "new" && mode != "replace" {
         return Err("mode must be new or replace".into());
     }
-    let (port, token) = app.state::<Tunnels>().endpoint(&server).ok_or("Not connected.")?;
+    let ((port, token), attachment) = if let Some(project) = project {
+        (project.endpoint(&window, &remote_dir)?, Some(project_file(&local, &mode)?))
+    } else {
+        (app.state::<Tunnels>().endpoint(&server).ok_or("Not connected.")?, None)
+    };
     let cancel = app.state::<Transfers>().start(id);
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<u32, String> {
-        let total = size_of(&local);
+        let total = attachment.as_ref().map_or_else(|| size_of(&local), |(_, len)| *len);
         let mut meter = Meter { window, id, done: 0, total, last: Instant::now(), cancel };
         let mut count = 0;
-        send(&local, &format!("{}/{name}", remote_dir.trim_end_matches('/')), &mode, port, &token, &mut meter, &mut count)?;
+        let remote = format!("{}/{name}", remote_dir.trim_end_matches('/'));
+        if let Some((file, len)) = attachment {
+            send_file(file, len, &remote, &mode, port, &format!("Bearer {token}"), &mut meter)?;
+            count = 1;
+        } else {
+            send(&local, &remote, &mode, port, &token, &mut meter, &mut count)?;
+        }
         meter.emit();
         Ok(count)
     })
@@ -354,6 +382,24 @@ mod tests {
         assert_eq!(safe_name(".bashrc"), "bashrc");
         assert_eq!(disposition_name(Some("attachment; filename*=UTF-8''a%20b%C3%A9.tar.gz")).as_deref(), Some("a bé.tar.gz"));
         assert_eq!(query("/h/a b&c=d"), "/h/a%20b%26c%3Dd");
+    }
+
+    #[test]
+    fn project_upload_keeps_the_original_file() {
+        let d = std::env::temp_dir().join(format!("blimp-project-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let path = d.join("notes");
+        fs::write(&path, "draft").unwrap();
+        assert!(project_file(&path, "replace").is_err());
+        let (mut file, len) = project_file(&path, "new").unwrap();
+        fs::rename(&path, d.join("original")).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(project_file(&path, "new").is_err());
+        let mut body = String::new();
+        file.read_to_string(&mut body).unwrap();
+        assert_eq!(body, "draft");
+        assert_eq!(len, 5);
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

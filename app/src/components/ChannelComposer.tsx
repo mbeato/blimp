@@ -19,7 +19,7 @@ import { insertMention, mentionAt } from "../lib/chatrules";
 import { errorText, type ServerLink } from "../lib/connection";
 import { joinPath } from "../lib/files";
 import { fuzzyFilter } from "../lib/fuzzy";
-import { freePlainUploadName, pastedImages, pickFiles, upload, type Item } from "../lib/transfers";
+import { fileDropRef, freePlainUploadName, pastedImages, pickFiles, upload, type Item } from "../lib/transfers";
 import { Icon } from "./ChatIcons";
 import { ComposerInput, type ComposerInputHandle, type ComposerSessionRef } from "./ComposerInput";
 import { HarnessLogo } from "./HarnessLogo";
@@ -843,6 +843,10 @@ export function ChannelComposer(props: {
 
   const addAttachments = (items: Item[]) => {
     if (!items.length || submittingRef.current) return;
+    if (multi && !props.link.api) {
+      setError({ message: "Only a live project can receive files.", showModels: false });
+      return;
+    }
     const prev = attachmentsRef.current;
     const room = MAX_FILES - prev.length;
     if (items.length > room) {
@@ -896,13 +900,17 @@ export function ChannelComposer(props: {
     }
   };
 
+  const receiveDrop = (items: Item[]) => {
+    addAttachments(items);
+    textareaRef.current?.focus();
+  };
+
   const handleDrop = (e: ReactDragEvent<HTMLDivElement>) => {
     setDragOver(false);
     const dropped = [...(e.dataTransfer?.files ?? [])];
     if (!dropped.length) return;
     e.preventDefault();
-    addAttachments(dropped.map((file) => ({ name: file.name, file })));
-    textareaRef.current?.focus();
+    receiveDrop(dropped.map((file) => ({ name: file.name, file })));
   };
 
   const chooseDefaultModel = (opt: SelectableDefaultModel) => {
@@ -1206,7 +1214,7 @@ export function ChannelComposer(props: {
   const coordEnabled = !!props.coordinatorEnabled;
 
   return (
-    <div className="ch-composer" onPaste={handlePaste}>
+    <div className="ch-composer" onPaste={handlePaste} ref={fileDropRef(receiveDrop)}>
       {error && (
         <div className="ch-composer-error" role="alert">
           <span className="ch-composer-error-msg">{error.message}</span>
