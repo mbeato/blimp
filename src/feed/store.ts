@@ -180,7 +180,7 @@ export function shownFeed(on = readFeedSettings().on, file = feedFile(), digest 
       .map(c => shown(c, digest)),
     saved: [...f.saved].reverse().map((id) => shown(f.cards[id], digest)),
     runs: f.runs,
-    next: digest && !f.lastDigest ? 0 : f.lastRun + HOUR,
+    next: digest ? (f.lastDigest ? f.lastDigest + HOUR : 0) : f.lastRun + HOUR,
   };
 }
 

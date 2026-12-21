@@ -17,7 +17,7 @@ test("News switches to a digest, shows sources, saves a pick and clears the unre
   };
   const card = {
     id: "a".repeat(16), title: "Original article", url: "https://bun.sh/blog", at, brief,
-    sources: [{ kind: "rss", name: "Bun" }], reviewed: true, tries: 0,
+    sources: [{ kind: "reddit", name: "Reddit", thread: "https://www.reddit.com/r/bun/comments/abc" }], reviewed: true, tries: 0,
   };
   try {
     // Seed a completed hour so the real server never contacts the web or model during the test.
@@ -27,12 +27,17 @@ test("News switches to a digest, shows sources, saves a pick and clears the unre
     }));
     await openApp(page);
     const button = page.getByRole("button", { name: "News", exact: true });
+    await expect(page.getByRole("dialog", { name: "News" })).toHaveCount(0);
     await button.click();
     const news = page.getByRole("dialog", { name: "News" });
     await news.getByRole("button", { name: "Enable hourly digest" }).click();
     await expect(news.getByText(brief.why)).toBeVisible();
     await expect(button.locator(".news-dot")).toBeVisible();
     await expect(news.getByRole("button", { name: "Hacker News" })).toBeVisible();
+    await expect(news.getByRole("button", { name: "Reddit" })).toBeVisible();
+    await news.getByRole("button", { name: /Saved/ }).click();
+    await expect(news.getByText("No saved stories yet.")).toBeVisible();
+    await news.getByRole("button", { name: "Hourly digest" }).click();
     await news.getByRole("button", { name: "Save", exact: true }).click();
     await expect(news.getByRole("button", { name: "Unsave" })).toBeVisible();
     await news.getByRole("button", { name: "Mark read" }).click();

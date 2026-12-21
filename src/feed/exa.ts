@@ -33,7 +33,8 @@ export async function discover(source: Search, now: number, search = searchExa):
     if (url.protocol !== "https:" || (domains && !domains.some(d => (host + url.pathname).startsWith(d + "/")))) continue;
     if (source === "X" && !/\/status\/\d+/.test(url.pathname)) continue;
     if (source === "Reddit search" && !url.pathname.includes("/comments/")) continue;
-    if (r.publishedDate && !(Date.parse(r.publishedDate) >= since)) continue;
+    const published = Date.parse(r.publishedDate);
+    if (r.publishedDate && !(published >= since && published <= now)) continue;
     const text = Array.isArray(r.highlights) ? clip(r.highlights.join(" "), 900) : "";
     const title = clip(typeof r.title === "string" && r.title.trim() ? r.title : text, 240);
     if (title) found.push({kind:"exa", source: source === "X" ? source : host, rank: found.length + 1, title, url: url.href, text});

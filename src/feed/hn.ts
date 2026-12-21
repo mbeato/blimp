@@ -46,7 +46,8 @@ export const hnComments = async (get: Get, id: string) => parseItem(await getJso
 export async function socialLinks(get: Get, domain: "x.com" | "reddit.com", now: number): Promise<Found[]> {
   const data = await getJson(get, "https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=50&restrictSearchableAttributes=url&query=" + domain);
   const hits = (Array.isArray(data?.hits) ? data.hits : []).filter((h: any) => {
-    if (!URL.canParse(h?.url) || !(Date.parse(h.created_at) >= now - 3 * 86400000)) return false;
+    const published = Date.parse(h?.created_at);
+    if (!URL.canParse(h?.url) || !(published >= now - 3 * 86400000 && published <= now)) return false;
     const url = new URL(h.url);
     if (url.protocol !== "https:" || url.hostname.replace(/^www\./, "") !== domain) return false;
     return domain === "x.com" ? /\/status\/\d+/.test(url.pathname) : url.pathname.includes("/comments/");

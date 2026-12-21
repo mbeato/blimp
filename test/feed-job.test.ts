@@ -234,6 +234,18 @@ describe("hourly digest", () => {
     expect(view().saved).toEqual([pick]);
     expect(JSON.parse(feedMessage(true, d.file, true)).unseen).toBe(0);
   });
+  test("an article refresh does not postpone the next digest", async () => {
+    const { d, prompts } = deps(pages, { settings: () => config, search: async () => [] }, () => "[]");
+    updateFeed(f => {
+      f.lastRun = start - MIN;
+      f.lastDigest = start - HOUR;
+    }, d.file);
+    expect(shownFeed(true, d.file, true).next).toBe(start);
+    await feedTick(d);
+    expect(prompts).toHaveLength(1);
+    expect(shownFeed(true, d.file, true).next).toBe(start + HOUR);
+  });
+
   test("an unavailable model cannot expose raw articles and retries next hour", async () => {
     let now = start;
     const {d, prompts} = deps(pages, {settings: () => config, now: () => now, search: async () => []});

@@ -239,7 +239,8 @@ export async function feedTick(d: FeedDeps = live): Promise<void> {
     if (!s.on) return;
     const t = d.now();
     const last = readFeed(d.file);
-    if (t - last.lastRun >= HOUR || (s.digest && !last.lastDigest)) {
+    const lastCheck = s.digest ? last.lastDigest : last.lastRun;
+    if (!lastCheck || t - lastCheck >= HOUR) {
       // Saved first, so a restart part way through doesn't fetch again.
       updateFeed((f) => {
         f.lastRun = t;

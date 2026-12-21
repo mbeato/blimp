@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { socialLinks } from "../src/feed/hn";
-import { digestPrompt, picks } from "../src/feed/digest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { digestPrompt, picks, recentProjects } from "../src/feed/digest";
 import { discover } from "../src/feed/exa";
 import type { Card } from "../src/feed/store";
 
@@ -24,7 +27,7 @@ test("search keeps recent public posts, discards profiles, other hosts and stale
   const got = await discover("X", now, async args => {
     expect(args.includeDomains).toContain("x.com");
     expect(args.startPublishedDate).toBe("2026-12-18T00:00:00.000Z");
-    return JSON.stringify({results:[x, {...x, url:"https://x.com/org"}, {...x, url:"https://fakex.com/org/status/1"}, {...x,publishedDate:"2020-01-01"}]});
+    return JSON.stringify({results:[x, {...x, url:"https://x.com/org"}, {...x, url:"https://fakex.com/org/status/1"}, {...x,publishedDate:"2020-01-01"}, {...x,publishedDate:"2026-12-22"}]});
   });
   expect(got).toEqual([{kind:"exa", source:"X", url:x.url, rank:1, title:"Post text", text:"Post text"}]);
   expect(await discover("Reddit search", now, async () => '{"requestId":"empty"}')).toEqual([]);
@@ -34,7 +37,7 @@ test("search keeps recent public posts, discards profiles, other hosts and stale
 test("HN fallback keeps recent social threads and identifies their source", async () => {
   const now = Date.parse("2026-12-21");
   const hit = {objectID:"5", title:"Post", url:"https://x.com/org/status/55", created_at:"2026-12-20"};
-  const hits = [hit, {...hit, url:"https://x.com/org"}, {...hit, url:"https://other.com/x.com/status/6"}, {...hit,created_at:"2025-12-01"}];
+  const hits = [hit, {...hit, url:"https://x.com/org"}, {...hit, url:"https://other.com/x.com/status/6"}, {...hit,created_at:"2025-12-01"}, {...hit,created_at:"2026-12-22"}];
   const posts = await socialLinks(async () => ({status:200, type:"application/json", text:JSON.stringify({hits})}), "x.com", now);
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({source:"X via HN", url:hit.url, thread:"https://news.ycombinator.com/item?id=5"});
@@ -52,4 +55,22 @@ test("major AI news can come from outside the tracked blogs and qualify without 
   const prompt = digestPrompt([], [], [], ["iOS layout"]);
   expect(prompt).toContain("even without a project or interest match");
   expect(prompt).toContain("broader impact");
+});
+
+test("project context uses the channel bound to the session", () => {
+  const folder = mkdtempSync(join(tmpdir(), "feed-context-"));
+  const prev = process.env.BLIMPD_SOCKET;
+  const now = Date.now();
+  try {
+    process.env.BLIMPD_SOCKET = join(folder, "blimpd.sock");
+    const channels = ["mobile", "desktop"].map((name, i) => ({ name, id: "ch_0000000" + i, createdAt: now }));
+    writeFileSync(join(folder, "channels.json"), JSON.stringify({
+      workspaces: { "/demo": { channels } },
+      bindings: { "name:demo": { workspace: "/demo", channelId: channels[1].id, updatedAt: now } },
+    }));
+    expect(recentProjects(now)).toEqual(["demo · desktop"]);
+  } finally {
+    if (prev === undefined) delete process.env.BLIMPD_SOCKET;
+    else process.env.BLIMPD_SOCKET = prev;
+  }
 });
