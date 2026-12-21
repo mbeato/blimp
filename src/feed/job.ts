@@ -3,6 +3,7 @@
 // then each new card's comments, page or README for the model. Then one call to the small model a minute, at most 6
 // an hour, summarizes the 10 newest cards waiting. Digest mode instead makes a single editorial pass per run. Its errors are caught, so it can't take blimpd down.
 
+import { isFeedReplying } from "./chat";
 import { digestPrompt, picks, recentProjects } from "./digest";
 import { discover, searches, type Search } from "./exa";
 import { askClaude } from "../names";
@@ -10,9 +11,24 @@ import { readGithub, readReadme } from "./github";
 import { hnComments, readHn, socialLinks } from "./hn";
 import { type Get, liveGet, whyFailed } from "./net";
 import { type Page, readPage } from "./page";
+import { readPapers } from "./papers";
 import { readReddit, readRedditKey, redditComments, type RedditKey } from "./reddit";
 import { readRss } from "./rss";
-import { type Card, type CardSource, cleanup, feedChanged, feedFile, type FeedSettings, type Found, readFeed, readFeedSettings, type Run, updateFeed } from "./store";
+import {
+  type Card,
+  type CardSource,
+  cleanup,
+  feedChanged,
+  feedFile,
+  type FeedSettings,
+  type Found,
+  readFeed,
+  readFeedSettings,
+  type Run,
+  shownFeed,
+  type ShownFeed,
+  updateFeed,
+} from "./store";
 import { cardInput, checkSummaries, feedPrompt } from "./summary";
 import { cardId } from "./text";
 
@@ -58,6 +74,7 @@ function sources(d: FeedDeps, s: FeedSettings, key: RedditKey | undefined, now: 
   const list = [{ name: "Hacker News", read: () => readHn(d.get) }];
   if (key) for (const sub of s.subreddits) list.push({ name: `r/${sub}`, read: () => readReddit(d.get, key, sub, now) });
   list.push({ name: "GitHub trending", read: () => readGithub(d.get) });
+  list.push({ name: "arXiv papers", read: () => readPapers(d.get, now) });
   for (const url of s.rss) list.push({ name: host(url), read: () => readRss(d.get, url, now) });
   if (s.digest && d.search) {
     for (const name of Object.keys(searches) as Search[]) list.push({ name, read: () => d.search!(name, now) });
@@ -224,10 +241,11 @@ export async function summarizeOnce(d: FeedDeps, s: FeedSettings): Promise<void>
   }, d.file);
 }
 
+const MANUAL_COOLDOWN = 5 * MIN;
 let busy = false;
 let wasOn: boolean | undefined;
 
-export async function feedTick(d: FeedDeps = live): Promise<void> {
+export async function feedTick(d: FeedDeps = live, force = false): Promise<void> {
   if (busy) return;
   busy = true;
   try {
@@ -240,7 +258,7 @@ export async function feedTick(d: FeedDeps = live): Promise<void> {
     const t = d.now();
     const last = readFeed(d.file);
     const lastCheck = s.digest ? last.lastDigest : last.lastRun;
-    if (!lastCheck || t - lastCheck >= HOUR) {
+    if (force || !lastCheck || t - lastCheck >= HOUR) {
       // Saved first, so a restart part way through doesn't fetch again.
       updateFeed((f) => {
         f.lastRun = t;
@@ -258,6 +276,20 @@ export async function feedTick(d: FeedDeps = live): Promise<void> {
   } finally {
     busy = false;
   }
+}
+
+export async function refreshFeed(d: FeedDeps = live): Promise<{ started: boolean; feed: ShownFeed }> {
+  const s = d.settings();
+  const now = d.now();
+  const replying = isFeedReplying();
+  if (!s.on || busy) return { started: false, feed: shownFeed(s.on, d.file, !!s.digest, { now, replying }) };
+  const f = readFeed(d.file);
+  const lastCheck = s.digest ? f.lastDigest : f.lastRun;
+  if (lastCheck && now - lastCheck < MANUAL_COOLDOWN) {
+    return { started: false, feed: shownFeed(s.on, d.file, !!s.digest, { now, replying }) };
+  }
+  void feedTick(d, true);
+  return { started: true, feed: shownFeed(s.on, d.file, !!s.digest, { now, replying }) };
 }
 
 // Once now (a run if the last started an hour ago or more), then every minute.

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { e2e, openApp } from "./helpers";
 
-test("News switches to a digest, shows sources, saves a pick and clears the unread dot", async ({ page }) => {
+test("News opens full-window, clears the unread dot while keeping stories, saves, quotes for Ask, and shows sources in Settings", async ({ page }) => {
   const folder = dirname(e2e().statusDir);
   const config = join(folder, "config.json");
   const file = join(folder, "feed.json");
@@ -27,27 +27,42 @@ test("News switches to a digest, shows sources, saves a pick and clears the unre
     }));
     await openApp(page);
     const button = page.getByRole("button", { name: "News", exact: true });
+    await expect(page.getByRole("region", { name: "News" })).toHaveCount(0);
     await expect(page.getByRole("dialog", { name: "News" })).toHaveCount(0);
     await button.click();
-    const news = page.getByRole("dialog", { name: "News" });
+    await expect(page.getByRole("dialog", { name: "News" })).toHaveCount(0);
+    await expect(button).toHaveAttribute("aria-current", "page");
+
+    const news = page.getByRole("region", { name: "News" });
+    await expect(news).toBeVisible();
     await news.getByRole("button", { name: "Enable hourly digest" }).click();
     await expect(news.getByText(brief.why)).toBeVisible();
-    await expect(button.locator(".news-dot")).toBeVisible();
-    await expect(news.getByRole("button", { name: "Hacker News" })).toBeVisible();
-    await expect(news.getByRole("button", { name: "Reddit" })).toBeVisible();
+    await expect(button.locator(".news-dot")).toHaveCount(0);
+    await expect(news.getByRole("link", { name: "Hacker News" })).toBeVisible();
+    await expect(news.getByRole("link", { name: "Reddit" })).toBeVisible();
+
     await news.getByRole("button", { name: /Saved/ }).click();
     await expect(news.getByText("No saved stories yet.")).toBeVisible();
-    await news.getByRole("button", { name: "Hourly digest" }).click();
+    await news.getByRole("button", { name: "Chat", exact: true }).click();
     await news.getByRole("button", { name: "Save", exact: true }).click();
     await expect(news.getByRole("button", { name: "Unsave" })).toBeVisible();
-    await news.getByRole("button", { name: "Mark read" }).click();
-    await expect(news.getByText(brief.title)).toHaveCount(0);
-    await expect(button.locator(".news-dot")).toHaveCount(0);
+
+    await news.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(news.locator(".news-composer-quote")).toContainText(brief.title);
+    await news.getByRole("button", { name: "Remove quoted story" }).click();
+    await expect(news.locator(".news-composer-quote")).toHaveCount(0);
+
     await news.getByRole("button", { name: /Saved/ }).click();
     await expect(news.getByText(brief.title)).toBeVisible();
     await news.getByRole("button", { name: "Unsave" }).click();
     await expect(news.getByText("No saved stories yet.")).toBeVisible();
-    await news.getByRole("button", { name: "Turn off News" }).click();
+
+    await news.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = news.getByRole("dialog", { name: "News settings" });
+    await expect(settings.getByText(/Sources/)).toBeVisible();
+    await settings.getByText(/Sources/).click();
+    await expect(settings.getByText(/Digest · Checked/)).toBeVisible();
+    await settings.getByRole("button", { name: "Turn off News" }).click();
     await expect(news.getByRole("button", { name: "Enable hourly digest" })).toBeVisible();
   } finally {
     if (oldConfig) writeFileSync(config, oldConfig);

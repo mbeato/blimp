@@ -340,7 +340,7 @@ export type AccountStatus = {
 };
 
 export type NewsMode = "digest" | "articles" | "off";
-type NewsCard = {
+export type NewsCard = {
   id: string;
   title: string;
   url: string;
@@ -350,11 +350,27 @@ type NewsCard = {
   sources: { name: string; thread?: string }[];
   related?: { name: string; url: string }[];
 };
+export type NewsChatLink = { name: string; url: string };
+export type NewsChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  at: number;
+  cardId?: string;
+  cardTitle?: string;
+  links?: NewsChatLink[];
+  interestsChanged?: { added: string[]; removed: string[] };
+  error?: string;
+};
 export type NewsFeed = {
   on: boolean;
   digest?: boolean;
   cards: NewsCard[];
   saved: NewsCard[];
+  history?: NewsCard[];
+  messages?: NewsChatMessage[];
+  interests?: string[];
+  replying?: boolean;
   runs: Record<string, { at: number; ok: boolean; reason?: string; count?: number }>;
   next: number;
 };
@@ -499,15 +515,38 @@ export class Api {
   }
 
   news(mode?: NewsMode) {
-    return this.json<NewsFeed>("/feed", mode && { method: "PUT", body: JSON.stringify({ mode }) });
+    return this.json<NewsFeed>("/feed", mode && { method: "PUT", body: JSON.stringify({ mode }), headers: { "Content-Type": "application/json" } });
   }
 
   async readNews(ids: string[]) {
-    await this.req("/feed/seen", { method: "POST", body: JSON.stringify({ ids }) });
+    await this.req("/feed/seen", { method: "POST", body: JSON.stringify({ ids }), headers: { "Content-Type": "application/json" } });
   }
 
   async saveNews(id: string, saved: boolean) {
-    await this.req("/feed/saved", { method: "POST", body: JSON.stringify({ id, saved }) });
+    await this.req("/feed/saved", { method: "POST", body: JSON.stringify({ id, saved }), headers: { "Content-Type": "application/json" } });
+  }
+
+  chatNews(text: string, cardId?: string) {
+    return this.post<NewsFeed>("/feed/chat", cardId ? { text, cardId } : { text });
+  }
+
+  retryNewsChat(retryId: string) {
+    return this.post<NewsFeed>("/feed/chat", { retryId });
+  }
+
+  setNewsInterests(interests: string[]) {
+    return this.json<NewsFeed>("/feed/interests", {
+      method: "PUT",
+      body: JSON.stringify({ interests }),
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  refreshNews() {
+    return this.json<{ started: boolean; feed: NewsFeed }>("/feed/refresh", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
   }
 
   // The assistant's switch: on, blimpd keeps its chat running; off ends it (its folder and conversations stay).

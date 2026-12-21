@@ -511,7 +511,7 @@ describe("feed", () => {
 
   test("GET /feed while it's off: nothing", async () => {
     setUp(false);
-    expect(await (await api("/feed")).json()).toEqual({ on: false, cards: [], saved: [], runs: {}, next: 0 });
+    expect(await (await api("/feed")).json()).toEqual({ on: false, cards: [], saved: [], history: [], messages: [], interests: [], runs: {}, next: 0 });
   });
 
   test("on: the unseen cards in order; a seen one doesn't come back; a saved one is listed until it's unsaved", async () => {
@@ -561,6 +561,55 @@ describe("feed", () => {
     try {
       const r = await api("/feed", { headers: { Authorization: `Bearer ${widgetKey(phone)}` } }, false);
       expect(r.status).toBe(401);
+    } finally {
+      rmSync(phoneFile, { force: true });
+    }
+  });
+
+  test("feed chat, interests, and manual refresh routes", async () => {
+    const phoneFile = join(tmp, "phone-token");
+    const phone = "beef".repeat(16);
+    const asPhone = (path: string, init: RequestInit = {}) =>
+      api(path, { ...init, headers: { Authorization: `Bearer ${phone}`, ...(init.headers as any) } }, false);
+    const put = (path: string, body: unknown) => api(path, { method: "PUT", body: JSON.stringify(body) });
+
+    writeFileSync(phoneFile, phone);
+    try {
+      // News off: GET /feed includes additive fields; POST /feed/chat returns 400 (including for phone token).
+      setUp(false);
+      const offFeed = await (await api("/feed")).json();
+      expect(offFeed).toMatchObject({ on: false, history: [], messages: [], interests: [] });
+      expect((await post("/feed/chat", { text: "hello" })).status).toBe(400);
+      expect((await asPhone("/feed/chat", { method: "POST", body: JSON.stringify({ text: "hello" }) })).status).toBe(400);
+
+      // News on: GET /feed includes history, messages, interests.
+      setUp(true);
+      const onFeed = await (await api("/feed")).json();
+      expect(onFeed.history).toEqual([]);
+      expect(onFeed.messages).toEqual([]);
+      expect(onFeed.interests).toEqual([]);
+
+      // PUT /feed/interests: rejects phone (403) and non-array (400); updates and sanitizes for desktop.
+      expect((await asPhone("/feed/interests", { method: "PUT", body: JSON.stringify({ interests: ["Rust"] }) })).status).toBe(403);
+      expect((await put("/feed/interests", { interests: "Rust" })).status).toBe(400);
+      const updated = await put("/feed/interests", { interests: ["  Swift ", "", "swift", "AI Agents", "x".repeat(61)] });
+      expect(updated.status).toBe(200);
+      const updatedJson = await updated.json();
+      expect(updatedJson.interests).toEqual(["Swift", "AI Agents"]);
+      expect(JSON.parse(readFileSync(config, "utf8"))).toMatchObject({ feed: { on: true, interests: ["Swift", "AI Agents"] } });
+
+      // POST /feed/chat while News is on: empty/missing text returns 400 (both desktop and phone tokens).
+      expect((await post("/feed/chat", { text: "   " })).status).toBe(400);
+      expect((await post("/feed/chat", {})).status).toBe(400);
+      expect((await asPhone("/feed/chat", { method: "POST", body: JSON.stringify({ text: "" }) })).status).toBe(400);
+
+      // POST /feed/refresh: rejects phone (403); within 5-minute cooldown returns 200 { started: false, feed }.
+      expect((await asPhone("/feed/refresh", { method: "POST" })).status).toBe(403);
+      const refreshRes = await api("/feed/refresh", { method: "POST" });
+      expect(refreshRes.status).toBe(200);
+      const refreshJson = await refreshRes.json();
+      expect(refreshJson.started).toBe(false);
+      expect(refreshJson.feed).toMatchObject({ on: true, interests: ["Swift", "AI Agents"], history: [], messages: [] });
     } finally {
       rmSync(phoneFile, { force: true });
     }

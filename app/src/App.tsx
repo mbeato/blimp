@@ -8,7 +8,7 @@ import { BrowserWorkspace, type PageOpener } from "./components/BrowserWorkspace
 import { ChannelSidebar, type Discussion } from "./components/ChannelSidebar";
 import { HomeView } from "./components/HomeView";
 import { ManageServersDialog } from "./components/ManageServersDialog";
-import { NewsDialog } from "./components/NewsDialog";
+import { NewsView } from "./components/NewsView";
 import { OpenFolderDialog } from "./components/OpenFolderDialog";
 import { Palette } from "./components/Palette";
 import { DragGhost, noActions, type PaneActions } from "./components/TerminalPane";
@@ -106,7 +106,7 @@ import blimpInk from "./assets/blimp-ink.svg";
 
 const UsageDialog = lazy(() => import("./components/UsageDialog").then((m) => ({ default: m.UsageDialog })));
 
-type DialogKind = "palette" | "open" | "add" | "manage" | "settings" | "shortcuts" | "usage" | "news" | null;
+type DialogKind = "palette" | "open" | "add" | "manage" | "settings" | "shortcuts" | "usage" | null;
 
 /** Sessions on screen in the front tab for seen-tracking and notification suppression. */
 export function viewingForFrontTab(front: Tab | null, sessions?: Session[] | null): string[] {
@@ -224,6 +224,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
   // null until the servers have loaded, when a new start reopens the last tabs.
   const [layout, setLayout] = useState<Layout | null>(() => readLayout());
   const [dialog, setDialog] = useState<DialogKind>(null);
+  const [newsOpen, setNewsOpen] = useState(false);
   // Settings opened at a section (the session chevron's "Models and keys…" opens it at Models).
   const [settingsAt, setSettingsAt] = useState<"models" | AccountTarget>();
   const [notice, setNotice] = useState("");
@@ -425,7 +426,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
     if (shared && !layout?.tabs.some(t => tabKey(t) === shared.key)) setShared(undefined);
   }, [shared, layout]);
   const sharedFront = !!front && shared?.key === tabKey(front);
-  frontRef.current = sharedFront ? null : front;
+  frontRef.current = sharedFront || newsOpen ? null : front;
   const link = front ? (links.get(front.server) ?? null) : null;
   const root = front ? rootOf(front) : null;
 
@@ -867,6 +868,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
 
   const open = (server: string, dir: string | null, session?: string, channelId?: string) => {
     setDialog(null);
+    setNewsOpen(false);
     const normDir = dir === null ? null : tabDir(server, dir);
     if (session || channelId) setShared(undefined);
     if (session) takeSession(`${server}/${session}`);
@@ -902,6 +904,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
   // Opens a folder in a tab (or brings its tab forward).
   const openProject = async (l: ServerLink, d: string) => {
     setDialog(null);
+    setNewsOpen(false);
     let canonical = d;
     try {
       const listing = await l.api!.fsList(d);
@@ -1013,6 +1016,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
     opts?: { localOnly?: boolean },
   ) => {
     setDialog(null);
+    setNewsOpen(false);
     const dir = tabDir(server, wsDir);
     if (!opts?.localOnly && dir && layout) {
       const here = layout.tabs.some((t) => t.server === server && sameDir(t.dir, dir));
@@ -1031,6 +1035,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
 
   const pickArchived = (l: ServerLink, wsDir: string, channelId: string, sessionId: string, harness: Harness) => {
     setDialog(null);
+    setNewsOpen(false);
     const dir = tabDir(l.key, wsDir);
     if (!dir) return;
     void rememberProject(l.key, dir);
@@ -1268,7 +1273,10 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
     if (wsMatch) {
       const idx = Number(wsMatch[1]) - 1;
       return {
-        run: () => setLayout((l) => l && selectWorkspaceAt(l, idx)),
+        run: () => {
+          setNewsOpen(false);
+          setLayout((l) => l && selectWorkspaceAt(l, idx));
+        },
         enabled: !!layout && idx < layout.tabs.length,
       };
     }
@@ -1335,13 +1343,15 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
       reconnect: link ? { run: () => link.retryNow() } : undefined,
       "update-server": canUpdate() && link ? { run: () => void updateLink(link, setNotice), enabled: blimpdBehind(link) } : undefined,
       usage: { run: () => setDialog("usage"), enabled: link?.status === "connected" },
-      "prev-tab": { run: () => setLayout((l) => l && stepTab(l, -1)), enabled: tabs > 1 },
-      "next-tab": { run: () => setLayout((l) => l && stepTab(l, 1)), enabled: tabs > 1 },
+      "prev-tab": { run: () => { setNewsOpen(false); setLayout((l) => l && stepTab(l, -1)); }, enabled: tabs > 1 },
+      "next-tab": { run: () => { setNewsOpen(false); setLayout((l) => l && stepTab(l, 1)); }, enabled: tabs > 1 },
       home: {
-        run: () =>
+        run: () => {
+          setNewsOpen(false);
           setLayout((l) =>
-            l ? (l.active === 0 && l.tabs[0]?.activeThread ? backToChannel(l, 0) : { ...l, active: 0 }) : l,
-          ),
+            l ? (!newsOpen && l.active === 0 && l.tabs[0]?.activeThread ? backToChannel(l, 0) : { ...l, active: 0 }) : l,
+          );
+        },
       },
       shortcuts: { run: () => setDialog("shortcuts") },
       help: { run: () => openWebLink(`${REPO}#readme`) },
@@ -1508,13 +1518,15 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
     setNotice(`Open a workspace containing ${tildify(p, homeLink.home)} to view this file.`);
   };
   const show = layout.show;
-  const select = (i: number) =>
+  const select = (i: number) => {
+    setNewsOpen(false);
     setLayout((l) => {
       if (!l) return l;
-      if (i === 0 && l.active === 0 && l.tabs[0]?.activeThread) return backToChannel(l, 0);
-      if (i === l.active && l.tabs[i]?.browserMode) return setBrowserMode(l, i, false);
+      if (!newsOpen && i === 0 && l.active === 0 && l.tabs[0]?.activeThread) return backToChannel(l, 0);
+      if (!newsOpen && i === l.active && l.tabs[i]?.browserMode) return setBrowserMode(l, i, false);
       return selectWorkspaceAt(l, i);
     });
+  };
   const close = (i: number) => setLayout((l) => l && closeTab(l, i));
   const locations: Locations = { links, bindings, discussions: attached, folders: layout.tabs.flatMap(t => {
     const server = links.get(t.server);
@@ -1544,11 +1556,13 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
         onClose={close}
         onWorkspaceSettings={i => inspectSettings(tabKey(layout.tabs[i]))}
         onCollaborate={Collaboration && (i => {
+          setNewsOpen(false);
           setConfiguring({ key: tabKey(layout.tabs[i]) });
           setLayout(l => l && setBrowserMode(selectWorkspaceAt(l, i), i, false));
         })}
         onAddFolder={() => setDialog("open")}
-        onOpenNews={() => setDialog("news")}
+        onOpenNews={() => setNewsOpen((v) => !v)}
+        newsActive={newsOpen}
         newsUnseen={link.newsUnseen}
         onOpenUsage={() => setDialog("usage")}
         onManageServers={() => setDialog("manage")}
@@ -1577,7 +1591,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
 
         {layout.tabs.map((t, i) => {
           const l = links.get(t.server);
-          const isFront = i === layout.active;
+          const isFront = !newsOpen && i === layout.active;
 
           if (i === 0) {
             if (!l) return null;
@@ -1863,13 +1877,21 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
             </Fragment>
           );
         })}
+        {newsOpen && (
+          <div className="wb wb-news">
+            <NewsView key={link.key} link={link} />
+          </div>
+        )}
         {/* Under every workbench: where the front tab is (its server, branch, sessions, jobs), then its server's limits and today's cost. */}
         <StatusBar
           link={link}
           folder={front?.dir ?? null}
           focused={focusedSession}
           onOpen={() => setDialog("usage")}
-          onJump={() => setLayout((l) => l && backToChannel({ ...l, active: 0 }, 0))}
+          onJump={() => {
+            setNewsOpen(false);
+            setLayout((l) => l && backToChannel({ ...l, active: 0 }, 0));
+          }}
         />
       </div>
 
@@ -1880,6 +1902,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
           onPickSession={(l, name) => void pickSession(l, name)}
           onPickWorkspace={(index) => {
             setDialog(null);
+            setNewsOpen(false);
             setLayout((l) => l && selectWorkspaceAt(l, index));
           }}
           onPickChannel={(server, wsDir, channelId) => void pickChannel(server, wsDir, channelId)}
@@ -1900,7 +1923,6 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
         <ManageServersDialog links={linkList} onRename={renameServer} onRemove={removeServer} onAdd={openServer} onNotice={setNotice} onClose={() => setDialog(null)} />
       )}
       {dialog === "shortcuts" && <ShortcutsDialog onClose={() => setDialog(null)} />}
-      {dialog === "news" && <NewsDialog key={link.key} link={link} onClose={() => setDialog(null)} />}
       {dialog === "usage" && (
         <Suspense fallback={null}>
           <UsageDialog link={link} onClose={() => setDialog(null)} />

@@ -59,7 +59,7 @@ describe("readFeedSettings", () => {
 
 describe("readFeed and updateFeed", () => {
   test("missing or broken: empty", () => {
-    expect(readFeed(join(dir, "missing.json"))).toEqual({ cards: {}, seen: {}, saved: [], runs: {}, lastRun: 0, calls: [] });
+    expect(readFeed(join(dir, "missing.json"))).toEqual({ cards: {}, seen: {}, saved: [], runs: {}, lastRun: 0, calls: [], chat: [] });
     const f = fresh();
     writeFileSync(f, "{not json");
     expect(readFeed(f).cards).toEqual({});
@@ -103,6 +103,7 @@ test("cleanup: cards go 3 days after they were found unless saved; seen marks af
     runs: {},
     lastRun: now,
     calls: [],
+    chat: [],
   };
   cleanup(f, now);
   expect(Object.keys(f.cards).sort()).toEqual([id("b"), id("c")]);
@@ -127,7 +128,16 @@ describe("shownFeed", () => {
   test("off: nothing", () => {
     const f = fresh();
     put(f, [card(id("a"))]);
-    expect(shownFeed(false, f)).toEqual({ on: false, cards: [], saved: [], runs: {}, next: 0 });
+    expect(shownFeed(false, f, false, { configPath: join(dir, "none.json") })).toEqual({
+      on: false,
+      cards: [],
+      saved: [],
+      history: [],
+      messages: [],
+      interests: [],
+      runs: {},
+      next: 0,
+    });
   });
   test("the unseen cards that are ready, in order, without what only blimpd needs; saved ones newest first; the next run an hour after the last", () => {
     const f = fresh();
