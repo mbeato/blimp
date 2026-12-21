@@ -1325,7 +1325,7 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
         run: () => {
           setNewsOpen(false);
           setLayout((l) =>
-            l ? (l.active === 0 && l.tabs[0]?.activeThread ? backToChannel(l, 0) : { ...l, active: 0 }) : l,
+            l ? (!newsOpen && l.active === 0 && l.tabs[0]?.activeThread ? backToChannel(l, 0) : { ...l, active: 0 }) : l,
           );
         },
       },
@@ -1498,8 +1498,8 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
     setNewsOpen(false);
     setLayout((l) => {
       if (!l) return l;
-      if (i === 0 && l.active === 0 && l.tabs[0]?.activeThread) return backToChannel(l, 0);
-      if (i === l.active && l.tabs[i]?.browserMode) return setBrowserMode(l, i, false);
+      if (!newsOpen && i === 0 && l.active === 0 && l.tabs[0]?.activeThread) return backToChannel(l, 0);
+      if (!newsOpen && i === l.active && l.tabs[i]?.browserMode) return setBrowserMode(l, i, false);
       return selectWorkspaceAt(l, i);
     });
   };

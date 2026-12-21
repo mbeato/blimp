@@ -61,6 +61,7 @@ function NewsCardItem({
   card,
   kept,
   busy,
+  askDisabled,
   showAsk,
   showMarkRead,
   onSave,
@@ -71,6 +72,7 @@ function NewsCardItem({
   card: NewsCard;
   kept: boolean;
   busy: boolean;
+  askDisabled: boolean;
   showAsk: boolean;
   showMarkRead: boolean;
   onSave: (card: NewsCard, saved: boolean) => void;
@@ -120,7 +122,12 @@ function NewsCardItem({
         ))}
         <span className="news-spacer" />
         {showAsk && (
-          <button type="button" className="news-act-btn" onClick={() => onAsk(card)}>
+          <button
+            type="button"
+            className="news-act-btn"
+            disabled={askDisabled}
+            onClick={() => onAsk(card)}
+          >
             Ask
           </button>
         )}
@@ -151,6 +158,7 @@ export type NewsStreamProps = {
   feed: NewsFeed;
   savedView: boolean;
   busy: boolean;
+  offline?: boolean;
   onEnableDigest: () => void;
   onSave: (card: NewsCard, saved: boolean) => void;
   onRead?: (ids: string[]) => void;
@@ -164,6 +172,7 @@ export function NewsStream({
   feed,
   savedView,
   busy,
+  offline = false,
   onEnableDigest,
   onSave,
   onRead,
@@ -171,6 +180,7 @@ export function NewsStream({
   onRetry,
   onOpenUrl,
 }: NewsStreamProps) {
+  const actionDisabled = busy || offline;
   const savedIds = new Set(feed.saved.map((item) => item.id));
   const preparing = !!feed.digest && !feed.runs.Digest;
 
@@ -183,7 +193,7 @@ export function NewsStream({
           interests and recent project, channel and session names. Exa searches public posts and
           blogs with generic queries. Both use your connected accounts.
         </p>
-        <button type="button" className="primary" disabled={busy} onClick={onEnableDigest}>
+        <button type="button" className="primary" disabled={actionDisabled} onClick={onEnableDigest}>
           Enable hourly digest
         </button>
       </div>
@@ -201,7 +211,8 @@ export function NewsStream({
             key={card.id}
             card={card}
             kept
-            busy={busy}
+            busy={actionDisabled}
+            askDisabled={offline}
             showAsk={!!feed.digest}
             showMarkRead={false}
             onSave={onSave}
@@ -225,7 +236,7 @@ export function NewsStream({
               blogs with generic queries. Both use your connected accounts.
             </p>
           </div>
-          <button type="button" className="primary" disabled={busy} onClick={onEnableDigest}>
+          <button type="button" className="primary" disabled={actionDisabled} onClick={onEnableDigest}>
             Enable hourly digest
           </button>
         </div>
@@ -238,7 +249,8 @@ export function NewsStream({
                 key={card.id}
                 card={card}
                 kept={savedIds.has(card.id)}
-                busy={busy}
+                busy={actionDisabled}
+                askDisabled={offline}
                 showAsk={false}
                 showMarkRead
                 onSave={onSave}
@@ -293,7 +305,8 @@ export function NewsStream({
                     key={card.id}
                     card={card}
                     kept={savedIds.has(card.id)}
-                    busy={busy}
+                    busy={actionDisabled}
+                    askDisabled={offline}
                     showAsk
                     showMarkRead={false}
                     onSave={onSave}
@@ -357,7 +370,7 @@ export function NewsStream({
                 <button
                   type="button"
                   className="news-retry-btn"
-                  disabled={busy}
+                  disabled={actionDisabled}
                   onClick={() => onRetry(msg.id)}
                 >
                   Retry
@@ -388,7 +401,8 @@ export function NewsStream({
 
 /** Full-window interactive News chat view opened from the WorkspaceRail newspaper icon. */
 export function NewsView({ link }: { link: ServerLink }) {
-  const api = link.api;
+  const connected = link.status === "connected" && !!link.api;
+  const api = connected ? link.api : null;
   const [feed, setFeed] = useState<NewsFeed>();
   const [savedView, setSavedView] = useState(false);
   const [error, setError] = useState("");
@@ -428,7 +442,7 @@ export function NewsView({ link }: { link: ServerLink }) {
     prevItemCountRef.current = 0;
     prevLastMsgIdRef.current = "";
     prevReplyingRef.current = false;
-  }, [api]);
+  }, [link.key]);
 
   useEffect(() => {
     if (!api) return;
@@ -548,9 +562,8 @@ export function NewsView({ link }: { link: ServerLink }) {
   const setMode = (mode: NewsMode) =>
     runAction(async () => {
       if (!api) return;
-      const seq = ++reqSeqRef.current;
       const data = await api.news(mode);
-      applyFeed(data, seq);
+      applyFeed(data, ++reqSeqRef.current);
       setSavedView(false);
       if (mode !== "digest") setQuoted(null);
       if (mode === "off") setSettingsOpen(false);
@@ -574,9 +587,8 @@ export function NewsView({ link }: { link: ServerLink }) {
     runAction(async () => {
       if (!api || !feed) return;
       const next = (feed.interests ?? []).filter((_, i) => i !== index);
-      const seq = ++reqSeqRef.current;
       const data = await api.setNewsInterests(next);
-      applyFeed(data, seq);
+      applyFeed(data, ++reqSeqRef.current);
     });
 
   const handleRefresh = async () => {
@@ -584,9 +596,8 @@ export function NewsView({ link }: { link: ServerLink }) {
     setActionError("");
     setRefreshing(true);
     try {
-      const seq = ++reqSeqRef.current;
       const res = await api.refreshNews();
-      applyFeed(res.feed, seq);
+      applyFeed(res.feed, ++reqSeqRef.current);
       setRefreshNote(
         res.started
           ? "Checking for new stories…"
@@ -600,6 +611,7 @@ export function NewsView({ link }: { link: ServerLink }) {
   };
 
   const handleAsk = (card: NewsCard) => {
+    if (!connected) return;
     setQuoted({ id: card.id, title: card.title });
     if (savedView) setSavedView(false);
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -646,9 +658,9 @@ export function NewsView({ link }: { link: ServerLink }) {
   const runs = Object.entries(feed?.runs ?? {});
   const failedRuns = runs.filter(([, run]) => !run.ok).length;
   const interests = feed?.interests ?? [];
-  const composerDisabled = !api || !feed?.on || !feed.digest || sending || !!feed.replying;
+  const composerDisabled = !connected || !feed?.on || !feed.digest || sending || !!feed.replying;
   const canSend = !composerDisabled && draft.trim().length > 0;
-  const showComposer = !!api && !!feed?.on && !!feed.digest && !savedView;
+  const showComposer = !!feed?.on && !!feed.digest && !savedView;
 
   return (
     <section className="news-view" aria-label="News">
@@ -687,14 +699,14 @@ export function NewsView({ link }: { link: ServerLink }) {
               <button
                 type="button"
                 className="news-head-btn"
-                disabled={busy || refreshing || !api}
+                disabled={busy || refreshing || !connected}
                 onClick={() => void handleRefresh()}
               >
                 {refreshing ? "Checking…" : "Refresh"}
               </button>
             </>
           )}
-          {feed && api && (
+          {feed && (
             <div className="news-settings-anchor" ref={settingsRef}>
               <button
                 type="button"
@@ -714,7 +726,7 @@ export function NewsView({ link }: { link: ServerLink }) {
                         type="button"
                         className="news-mode-btn"
                         aria-pressed={feed.on && !!feed.digest}
-                        disabled={busy}
+                        disabled={busy || !connected}
                         onClick={() => void setMode("digest")}
                       >
                         Hourly digest
@@ -723,7 +735,7 @@ export function NewsView({ link }: { link: ServerLink }) {
                         type="button"
                         className="news-mode-btn"
                         aria-pressed={feed.on && !feed.digest}
-                        disabled={busy}
+                        disabled={busy || !connected}
                         onClick={() => void setMode("articles")}
                       >
                         Articles
@@ -732,7 +744,7 @@ export function NewsView({ link }: { link: ServerLink }) {
                         type="button"
                         className="news-mode-btn news-mode-off"
                         aria-pressed={!feed.on}
-                        disabled={busy}
+                        disabled={busy || !connected}
                         onClick={() => void setMode("off")}
                       >
                         Turn off News
@@ -749,7 +761,7 @@ export function NewsView({ link }: { link: ServerLink }) {
                             <button
                               type="button"
                               aria-label={`Remove interest ${item}`}
-                              disabled={busy}
+                              disabled={busy || !connected}
                               onClick={() => void handleRemoveInterest(i)}
                             >
                               ×
@@ -808,9 +820,9 @@ export function NewsView({ link }: { link: ServerLink }) {
         }}
       >
         <div className="news-column">
-          {!api || error ? (
+          {!connected || error ? (
             <p className="news-alert" role="alert">
-              {!api ? "Server disconnected." : error}
+              {!connected ? "Server disconnected." : error}
             </p>
           ) : (
             !feed && <p className="news-empty">Loading news…</p>
@@ -820,11 +832,12 @@ export function NewsView({ link }: { link: ServerLink }) {
               {actionError}
             </p>
           )}
-          {feed && api && (
+          {feed && (
             <NewsStream
               feed={feed}
               savedView={savedView}
               busy={busy || sending}
+              offline={!connected}
               onEnableDigest={() => void setMode("digest")}
               onSave={(card, saved) => void handleSave(card, saved)}
               onRead={(ids) => void handleRead(ids)}
@@ -847,6 +860,7 @@ export function NewsView({ link }: { link: ServerLink }) {
                 <button
                   type="button"
                   aria-label="Remove quoted story"
+                  disabled={!connected}
                   onClick={() => setQuoted(null)}
                 >
                   ×

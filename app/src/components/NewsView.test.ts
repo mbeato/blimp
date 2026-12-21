@@ -2,8 +2,9 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { NewsCard, NewsChatMessage, NewsFeed } from "../lib/api";
+import type { ServerLink } from "../lib/connection";
 import { buildNewsTimeline, renderNewsMarkdown } from "../lib/newsTimeline";
-import { NewsStream } from "./NewsView";
+import { NewsStream, NewsView } from "./NewsView";
 
 const mkCard = (overrides: Partial<NewsCard> = {}): NewsCard => ({
   id: "0123456789abcdef",
@@ -214,4 +215,78 @@ test("NewsStream renders onboarding welcome and Enable hourly digest button when
   expect(articlesHtml).toContain("Enable hourly digest");
   expect(articlesHtml).toContain("Article headline");
   expect(articlesHtml).toContain("Mark read");
+});
+
+test("NewsView shows Server disconnected when link.status is offline even if link.api is non-null", () => {
+  const link = {
+    key: "srv",
+    name: "Lab",
+    status: "offline",
+    api: { news: async () => mkFeed() },
+    newsUnseen: false,
+  } as unknown as ServerLink;
+
+  const html = renderToStaticMarkup(createElement(NewsView, { link }));
+  expect(html).toContain("Server disconnected.");
+});
+
+test("NewsStream disables actions when offline", () => {
+  const card = mkCard();
+  const errMsg = mkMsg({
+    id: "a-err",
+    role: "assistant",
+    text: "",
+    at: 1_700_000_030_000,
+    error: "Couldn’t reply.",
+  });
+
+  const digestHtml = renderToStaticMarkup(
+    createElement(NewsStream, {
+      feed: mkFeed({ history: [card], messages: [errMsg] }),
+      savedView: false,
+      busy: false,
+      offline: true,
+      onEnableDigest: () => {},
+      onSave: () => {},
+      onAsk: () => {},
+      onRetry: () => {},
+      onOpenUrl: () => {},
+    }),
+  );
+  expect(digestHtml).toMatch(/<button[^>]*disabled=""[^>]*>Ask<\/button>/);
+  expect(digestHtml).toMatch(/<button[^>]*disabled=""[^>]*>Save<\/button>/);
+  expect(digestHtml).toMatch(/<button[^>]*disabled=""[^>]*>Retry<\/button>/);
+
+  const offHtml = renderToStaticMarkup(
+    createElement(NewsStream, {
+      feed: mkFeed({ on: false, digest: false }),
+      savedView: false,
+      busy: false,
+      offline: true,
+      onEnableDigest: () => {},
+      onSave: () => {},
+      onAsk: () => {},
+      onRetry: () => {},
+      onOpenUrl: () => {},
+    }),
+  );
+  expect(offHtml).toMatch(/<button[^>]*disabled=""[^>]*>Enable hourly digest<\/button>/);
+
+  const articlesHtml = renderToStaticMarkup(
+    createElement(NewsStream, {
+      feed: mkFeed({ on: true, digest: false, cards: [card] }),
+      savedView: false,
+      busy: false,
+      offline: true,
+      onEnableDigest: () => {},
+      onSave: () => {},
+      onRead: () => {},
+      onAsk: () => {},
+      onRetry: () => {},
+      onOpenUrl: () => {},
+    }),
+  );
+  expect(articlesHtml).toMatch(/<button[^>]*disabled=""[^>]*>Enable hourly digest<\/button>/);
+  expect(articlesHtml).toMatch(/<button[^>]*disabled=""[^>]*>Save<\/button>/);
+  expect(articlesHtml).toMatch(/<button[^>]*disabled=""[^>]*>Mark read<\/button>/);
 });
