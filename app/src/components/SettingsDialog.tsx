@@ -26,11 +26,11 @@ type Section = keyof typeof sections;
 // Models, Integrations and Assistant are the exceptions: keys, sign-ins, integrations and the assistant belong to each server, where sessions run.
 // at: open scrolled to that section (the session chevron's "Models and keys…").
 // onCodexSignIn: start Codex's sign-in in a session on that server.
-export function SettingsDialog(props: { onClose: () => void; at?: "models" | "accounts"; accounts?: ReactNode; urbyStatus?: string; links: ServerLink[]; onCodexSignIn: (l: ServerLink) => void }) {
+export function SettingsDialog(props: { onClose: () => void; at?: "models" | "accounts"; overview?: ReactNode; accounts?: ReactNode; urbyStatus?: string; links: ServerLink[]; onCodexSignIn: (l: ServerLink) => void }) {
   const s = useSettings();
   const multiplayer = !managed && inTauri() && /Mac/.test(navigator.userAgent);
   const body = useRef<HTMLDivElement>(null);
-  const [current, setCurrent] = useState<Section>(props.at === "accounts" ? "AI Accounts" : props.at ? "Models" : "Appearance");
+  const [current, setCurrent] = useState<Section>(props.at === "accounts" ? "AI Accounts" : props.at ? "Models" : props.overview ? "Multiplayer" : "Appearance");
   const jump = (name: Section) => {
     if (name === "AI Accounts") {
       setCurrent(name);
@@ -68,7 +68,7 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models" | "ac
     <Dialog className="settings" onClose={props.onClose}>
       <nav className="settings-nav" aria-label="Settings sections">
         <h2>Settings</h2>
-        {(Object.keys(sections) as Section[]).filter(name => name === "Multiplayer" ? multiplayer : name !== "AI Accounts" || props.accounts).map((name) => (
+        {(Object.keys(sections) as Section[]).filter(name => name === "Multiplayer" ? multiplayer || props.overview : name !== "AI Accounts" || props.accounts).map((name) => (
           <button key={name} aria-current={current === name ? "location" : undefined} onClick={() => jump(name)}>
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
               <path d={sections[name]} />
@@ -87,6 +87,12 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models" | "ac
           <section aria-label="AI Accounts"><h3>AI Accounts</h3>{props.accounts ?? props.urbyStatus ?? "Multiplayer is off."}</section>
         </div>}
         <div className="settings-body" ref={body} onScroll={followScroll} hidden={current === "AI Accounts"}>
+          {(multiplayer || props.overview) && <section aria-label="Multiplayer">
+            <h3>Multiplayer</h3>
+            {props.overview}
+            {multiplayer && check("urby", "Connect to Urby", "Use this Mac’s existing Urby setup and Keychain access. Reconnect automatically. Private channels, history and files stay private.")}
+            {multiplayer && s.urby && <p className="settings-note" role="status">{props.urbyStatus}{props.accounts && ". Right-click a workspace and choose Connect collaboration to open a channel."}</p>}
+          </section>}
           <section aria-label="Appearance">
             <h3>Appearance</h3>
             <Row label="Theme">
@@ -131,11 +137,6 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models" | "ac
             {check("notifications", "Notify when a session waits for you")}
             {check("dockBadge", "Dock badge with the number waiting")}
           </section>
-          {multiplayer && <section aria-label="Multiplayer">
-            <h3>Multiplayer</h3>
-            {check("urby", "Connect to Urby", "Use this Mac’s existing Urby setup and Keychain access. Reconnect automatically. Private channels, history and files stay private.")}
-            {s.urby && <p className="settings-note" role="status">{props.urbyStatus}{props.accounts && ". Right-click a workspace and choose Connect collaboration to open a channel."}</p>}
-          </section>}
           <section aria-label="Models">
             <h3>Models</h3>
             {props.links.length === 0 && <p className="settings-note">Connect to a server to set its keys.</p>}

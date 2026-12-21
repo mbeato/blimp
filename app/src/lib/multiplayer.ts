@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import type { PendingAttachment } from "../components/ChannelComposer";
 import type { ChatMessage } from "./chat";
 import type { SwitchModelOption } from "./api";
 
@@ -20,9 +21,13 @@ export type Multiplayer = {
   canMove: boolean;
   move: (thread: Thread, local: string) => Promise<void>;
   destination?: string;
+  sessionServer?: (name: string) => string | undefined;
+  nextExecution?: string;
+  attachments?: Map<string, PendingAttachment[]>;
   pinSaved: (thread: Thread, pinned: boolean) => void;
   channelSettings: (local: string) => void;
-  create: (name: string, visibility: Room["visibility"]) => Promise<{ id: string }>;
+  runSelect?: (value: string, change: (id: string) => void) => React.ReactNode;
+  create: (name: string, visibility: Room["visibility"], override?: string) => Promise<{ id: string }>;
   archived: Set<string>;
   archive: (name: string) => void;
   projectTicket: (channel: string, kind: string, model: string | undefined, prompt: string, parent?: Thread) => Promise<{id: string; ticket: string; delivered: () => void}>;

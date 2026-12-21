@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { destination, folderOf } from "../lib/runOn";
 import { ApiError, type DirListing, type RecentFolder } from "../lib/api";
 import { errorText, type ServerLink } from "../lib/connection";
 import { joinPath } from "../lib/files";
@@ -26,25 +27,25 @@ export function OpenFolderDialog(props: {
   onClose: () => void;
 }) {
   const [link, setLink] = useState(props.initial);
+  const connected = props.links.includes(link);
   return (
     <Dialog onClose={props.onClose} className="newsession">
       <div className="dialog-head">
         <h2>Open folder</h2>
-        {props.links.length > 1 && (
-          <select
-            value={link.key}
-            onChange={(e) => setLink(props.links.find((l) => l.key === e.target.value) ?? link)}
-            aria-label="Server"
-          >
-            {props.links.map((l) => (
-              <option key={l.key} value={l.key}>
-                {l.name}
-              </option>
-            ))}
-          </select>
-        )}
+        <select
+          value={link.key}
+          onChange={(e) => setLink(props.links.find((l) => l.key === e.target.value) ?? link)}
+          aria-label="Server"
+        >
+          {!connected && <option value={link.key}>{link.name} · offline</option>}
+          {props.links.map((l) => (
+            <option key={l.key} value={l.key}>
+              {l.name}
+            </option>
+          ))}
+        </select>
       </div>
-      <FolderPicker key={link.key} link={link} onPick={(d) => props.onPick(link, d)} />
+      {connected ? <FolderPicker key={link.key} link={link} onPick={(d) => props.onPick(link, d)} /> : <p role="alert">{link.name} is offline. Reconnect to open this folder.</p>}
     </Dialog>
   );
 }
@@ -60,6 +61,7 @@ function FolderPicker(props: { link: ServerLink; onPick: (dir: string) => void }
   const [error, setError] = useState("");
   const [sel, setSel] = useState(0);
   const [naming, setNaming] = useState(false);
+  const [folderName, setFolderName] = useState("");
   const [nameError, setNameError] = useState("");
   const [reload, setReload] = useState(0);
 
@@ -96,18 +98,27 @@ function FolderPicker(props: { link: ServerLink; onPick: (dir: string) => void }
   const dirs = listing?.entries.filter((e) => e.kind === "dir" && e.name !== ".git") ?? [];
   const count = view === "recent" ? (recent?.length ?? 0) : dirs.length;
   const activate = (n: number) => {
+    setTyped("");
+    setNaming(false);
     if (view === "recent" && recent?.[n]) props.onPick(recent[n].dir);
     else if (view === "browse" && dirs[n]) (setBrowsePath(`${listing!.path.replace(/\/$/, "")}/${dirs[n].name}`), setSel(0));
   };
 
+  const path = naming ? joinPath(listing?.path ?? browsePath, folderName.trim()) :
+    typed.trim() ? expandPath(typed, home) : view === "browse" ? listing?.path ?? browsePath : recent?.[sel]?.dir ?? home;
+  const proposed = destination(folderOf(props.link, path));
   return (
     <>
+      <div className="run-preview">
+        <b>{props.link.name} · {path}</b>
+        <div>Only you · New sessions run on {proposed.name} · {proposed.dir}</div>
+      </div>
       <input
         className="dialog-input"
         autoFocus
         placeholder="Type a folder path, like ~/projects/app"
         value={typed}
-        onChange={(e) => setTyped(e.target.value)}
+        onChange={(e) => { setNaming(false); setTyped(e.target.value); }}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown") setSel((n) => Math.min(n + 1, count - 1));
           else if (e.key === "ArrowUp") setSel((n) => Math.max(n - 1, 0));
@@ -118,19 +129,19 @@ function FolderPicker(props: { link: ServerLink; onPick: (dir: string) => void }
       />
       <div className="segmented" role="tablist">
         {(["recent", "browse"] as const).map((v) => (
-          <button key={v} role="tab" aria-selected={view === v} onClick={() => (setView(v), setSel(0))}>
+          <button key={v} role="tab" aria-selected={view === v} onClick={() => (setNaming(false), setTyped(""), setView(v), setSel(0))}>
             {v === "recent" ? "Recent folders" : "Browse"}
           </button>
         ))}
       </div>
       {view === "browse" && (
         <div className="browse-bar">
-          <button className="link-button" disabled={browsePath === "/"} onClick={() => (setBrowsePath(parent(browsePath)), setSel(0))}>
+          <button className="link-button" disabled={browsePath === "/"} onClick={() => (setTyped(""), setNaming(false), setBrowsePath(parent(browsePath)), setSel(0))}>
             Up
           </button>
           <span className="browse-path">{tildify(listing?.path ?? browsePath, home)}</span>
-          <button onClick={() => (setNaming(true), setNameError(""))}>New folder</button>
-          <button className="primary" onClick={() => props.onPick(listing?.path ?? browsePath)}>
+          <button onClick={() => (setTyped(""), setFolderName(""), setNaming(true), setNameError(""))}>New folder</button>
+          <button className="primary" disabled={naming || !listing} onClick={() => props.onPick(typed.trim() ? expandPath(typed, home) : listing?.path ?? browsePath)}>
             Open
           </button>
         </div>
@@ -141,6 +152,7 @@ function FolderPicker(props: { link: ServerLink; onPick: (dir: string) => void }
             className="dialog-input"
             autoFocus
             aria-label="New folder name"
+            onChange={e => setFolderName(e.target.value)}
             placeholder="New folder name"
             onKeyDown={(e) => {
               e.stopPropagation();
@@ -158,7 +170,7 @@ function FolderPicker(props: { link: ServerLink; onPick: (dir: string) => void }
           recent?.map((r, n) => (
             <Item key={r.dir} n={n} sel={sel} setSel={setSel} onClick={() => activate(n)}>
               <span className="list-main">{tildify(r.dir, home)}</span>
-              <span className="list-side">{relTime(r.lastUsed)}</span>
+              <span className="list-side">{props.link.name} · Run on {destination(folderOf(props.link, r.dir)).name} · {relTime(r.lastUsed)}</span>
             </Item>
           ))}
         {view === "browse" &&

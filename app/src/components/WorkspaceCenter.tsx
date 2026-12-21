@@ -181,6 +181,8 @@ export function WorkspaceCenter(props: {
   onModels: () => void;
   onNotice: (msg: string) => void;
   actions: { current: PaneActions };
+  routed?: boolean;
+  runGate?: ReactNode;
   workbenchControls?: ReactNode;
 }) {
   const multi = useContext(MultiplayerContext);
@@ -600,6 +602,7 @@ export function WorkspaceCenter(props: {
   };
 
   const startKind = async (kind: string) => {
+    if (props.runGate && kind !== "codex-login") return props.onNotice("Open the selected Run on channel first.");
     const curApi = apiRef.current;
     if (!curApi) {
       props.onNotice("Not connected.");
@@ -937,6 +940,8 @@ export function WorkspaceCenter(props: {
       <div className="ws-center-main" hidden={props.hidden}>
           {renderChannel && (
             <ChannelView
+              routed={props.routed}
+              runGate={props.runGate}
               link={link}
               dir={dir}
               channel={channel}
