@@ -829,8 +829,9 @@
   background: var(--bg);
 }
 
-/* Keep long previews from stretching the wrapped flex row past the panel. */
-.wb-right-panel > .wb-right {
+/* Keep long previews and file lists from stretching the wrapped row past the panel. */
+.wb-right-panel > .wb-right,
+.wb-right-panel > .wb-tree {
   height: 100%;
 }
 
