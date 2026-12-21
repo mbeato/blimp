@@ -3,11 +3,11 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSy
 import { createServer, connect } from "node:net";
 import { parseZmxList } from "../src/sessions";
 
-export function machine(dir: string, port: number, workspace: string, owner: string) {
+export function machine(dir: string, port?: number, workspace?: string, owner?: string) {
   const home = dir + "/blimp-dev";
   const sock = home + "/daemon/blimpd.sock";
   const env = { HOME: home, PATH: home + ":/usr/bin:/bin", ZMX_DIR: dir + "/z", SHELL: home + "/login",
-    BLIMPD_SOCKET: sock, BLIMP_PROJECT_PORT: String(port), BLIMP_PROJECT_OWNER: owner, BLIMP_PROJECT_WORKSPACE: workspace };
+    BLIMPD_SOCKET: sock, ...(port && { BLIMP_PROJECT_PORT: String(port), BLIMP_PROJECT_OWNER: owner, BLIMP_PROJECT_WORKSPACE: workspace }) };
   const proxy = createServer(client => {
     const daemon = connect(sock);
     client.on("error", () => daemon.destroy());

@@ -1,3 +1,5 @@
+import { RemoteHistory, RunSelect, type Locations } from "./RunOn";
+import { checkFolder, destination, folderKey, folderOf, saveRun, type Binding, type Folder } from "../lib/runOn";
 import { useContext } from "react";
 import { MultiplayerContext } from "../lib/multiplayer";
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
@@ -29,6 +31,9 @@ import { ServerDot, ServerSwitcher } from "./ServerSwitcher";
 import { LiveThreadMark } from "./ThreadPopovers";
 
 export type Discussion = {
+  name?: string;
+  audience?: string;
+  runOn?: React.ReactNode;
   local?: string;
   channel: string;
   rows: React.RefCallback<HTMLDivElement>;
@@ -87,6 +92,9 @@ export type ChannelSidebarProps =
       threadsOnly?: boolean;
       attached?: Discussion[];
       onlyChannel?: string;
+      locations?: Locations;
+      onRunSettings?: (channel: Channel) => void;
+      onRemote?: (binding: Binding, session?: string) => void;
       onChannelSettings?: (channel: Channel) => void;
       link: ServerLink;
       dir: string;
@@ -245,6 +253,10 @@ type DeleteState = { channel: Channel; error: string; busy: boolean };
 export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "workspace" }>) {
   const [visibility, setVisibility] = useState<"private" | "public">("private");
   const [creating, setCreating] = useState(false);
+  const [override, setOverride] = useState<Folder>();
+  const [sharedOverride, setSharedOverride] = useState("");
+  const homeFolder = folderOf(props.link, props.dir);
+  const proposed = override ?? destination(homeFolder);
   const [createValue, setCreateValue] = useState("");
   const [createError, setCreateError] = useState("");
   const [creatingBusy, setCreatingBusy] = useState(false);
@@ -435,6 +447,8 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
     setCreateValue("");
     setCreateError("");
     setVisibility("private");
+    setOverride(undefined);
+    setSharedOverride("");
     setCreating(true);
   };
 
@@ -454,7 +468,12 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
     setCreatingBusy(true);
     setCreateError("");
     try {
-      const ch = await (multi ? multi.create(val, visibility) : props.link.api!.createChannel(props.dir, val));
+      if (!multi && props.locations && folderKey(proposed) !== folderKey(homeFolder)) {
+        await checkFolder(props.locations.links.get(proposed.server), proposed);
+        if (!override && folderKey(destination(homeFolder)) !== folderKey(proposed)) throw new Error("Run on changed. Check the destination.");
+      }
+      const ch = await (multi ? multi.create(val, visibility, sharedOverride) : props.link.api!.createChannel(props.dir, val));
+      if (!multi && override) saveRun(homeFolder, override, ch.id);
       if (!mountedRef.current || workspaceKeyRef.current !== reqWorkspace || createReq.current !== reqId) return;
       setCreating(false);
       setCreateValue("");
@@ -561,7 +580,8 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
     const isGeneral = ch.id === GENERAL_CHANNEL_ID;
     const chSessions = sorted(ch.id, liveByChannel.get(ch.id) ?? []);
     const attached = props.attached?.find(row => row.local === ch.id);
-    const hasSessions = chSessions.length > 0 || !!attached;
+    const spansServers = props.locations?.bindings.some(b => b.channel.id === ch.id && folderKey(b.source) === folderKey(homeFolder));
+    const hasSessions = chSessions.length > 0 || !!attached || !!spansServers;
     const collapsed = hasSessions && collapsedChannels.has(collapsedChannelKey(props.link.key, props.dir, ch.id));
     const expandedWithSessions = hasSessions && !collapsed;
 
@@ -834,6 +854,8 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
                   >
                     <LiveThreadMark session={s} showLogo />
                     <span className="ch-thread-title">{item.title}</span>
+                    {spansServers && <small>{props.link.name}</small>}
+                    {multi?.sessionServer?.(s.name) && <small>{multi.sessionServer(s.name)}</small>}
                     {multi?.threads.get(s.name)?.messages.some(m => m.seq > multi.threads.get(s.name)!.seen &&
                       m.mentions.includes(multi.me)) && <span className="mp-tag" aria-label="Unread session mention">@</span>}
                     <DraftMark id={sessionKey(props.link.key, s)} />
@@ -854,6 +876,7 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
             })}
           </div>
         )}
+        {spansServers && !collapsed && props.locations && props.onRemote && <RemoteHistory loc={props.locations} home={homeFolder} channel={ch} open={props.onRemote}/>}
         {attached && <div ref={attached.rows} className="mp-linked" hidden={collapsed} />}
       </div>
     );
@@ -923,7 +946,7 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
                 }}
                 onKeyDown={(e) => {
                   e.stopPropagation();
-                  if (e.key !== "Escape") return;
+                  if (e.key !== "Escape" || creatingBusy) return;
                   e.preventDefault();
                   createReq.current += 1;
                   createEsc.current = true;
@@ -937,13 +960,23 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
                     createEsc.current = false;
                     return;
                   }
-                  if (!multi && !creatingBusy && !createError && !createValue.trim()) {
+                  if (!props.locations && !multi && !creatingBusy && !createError && !createValue.trim()) {
                     setCreating(false);
                   }
                 }}
               />
             </div>
+            {props.locations && <div className="run-preview">
+              <b>{workspaceName} · Only you</b>
+              <div>Saved on {props.link.name} · {props.dir}</div>
+              <RunSelect title="Run on" loc={props.locations} home={homeFolder} value={override} change={setOverride}/>
+              <div>New sessions · {props.locations.links.get(proposed.server)?.name ?? proposed.name} · {proposed.dir}</div>
+              <button className="ch-topbar-btn" disabled={creatingBusy}>Create channel</button>
+              <button className="ch-topbar-btn" type="button" disabled={creatingBusy} onClick={() => setCreating(false)}>Cancel</button>
+            </div>}
             {multi && <div className="mp-visibility">
+              <p>{multi.workspace} · Saved on Urby</p>
+              {multi.runSelect?.(sharedOverride, setSharedOverride)}
               <label><input type="radio" name="visibility" checked={visibility === "public"}
                 onChange={() => setVisibility("public")}/> Public</label>
               <label><input type="radio" name="visibility" checked={visibility === "private"}
@@ -1009,6 +1042,10 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
                     void markChannelRead(menu.channel.id).catch(report);
                   }}>Mark all as read</button>
                 )}
+                {props.onRunSettings && <button type="button" role="menuitem" onClick={() => {
+                  closeMenu(false);
+                  props.onRunSettings?.(menu.channel);
+                }}>{props.onChannelSettings ? "Run on…" : "Channel settings"}</button>}
                 {props.onChannelSettings && (
                   <button type="button" role="menuitem" onClick={() => {
                     closeMenu(false);

@@ -19,7 +19,7 @@ test("theme, terminal text size and autosave apply at once and are kept over a r
 
   await page.keyboard.press("Meta+,");
   const dialog = page.locator(".dialog.settings");
-  await expect(dialog.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Settings", exact: true })).toBeVisible();
   await dialog.getByLabel("Theme").selectOption("light");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await dialog.getByLabel("Terminal text size").fill("20");

@@ -46,6 +46,7 @@ export function WorkspaceRail(props: {
   newsUnseen?: number;
   onOpenUsage: () => void;
   onManageServers: () => void;
+  onWorkspaceSettings?: (index: number) => void;
   onOpenSettings: () => void;
 }) {
   const [ctx, setCtx] = useState<RailMenu | null>(null);
@@ -309,6 +310,10 @@ export function WorkspaceRail(props: {
                 el.style.top = `${Math.max(4, Math.min(ctx.y, innerHeight - el.offsetHeight - 4))}px`;
               }}
             >
+              {props.onWorkspaceSettings && <button type="button" role="menuitem" onClick={() => {
+                closeMenu(false);
+                props.onWorkspaceSettings!(ctx.index);
+              }}>Workspace settings</button>}
               {props.onCollaborate && <button type="button" role="menuitem" onClick={() => {
                 closeMenu(false);
                 props.onCollaborate!(ctx.index);

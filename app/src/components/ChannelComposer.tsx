@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import { MultiplayerContext, peopleItems, recipients } from "../lib/multiplayer";
+import { MultiplayerContext, draftExecution, peopleItems, recipients } from "../lib/multiplayer";
 import {
   useEffect,
   useLayoutEffect,
@@ -10,7 +10,8 @@ import {
   type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { channelKey } from "../lib/sessionLocal";
+import { checkFolder, folderOf } from "../lib/runOn";
+import { channelKey, readLocal, writeLocal } from "../lib/sessionLocal";
 import { clearDraft, draftText, onDraftCleared, useDraft } from "./DraftMark";
 import { ApiError, type Api, type Harness, type Kind, type Session, type SwitchModelGroup } from "../lib/api";
 import { buildModelMentions, parseChannelMention, type ChannelThreadItem, type ModelMention } from "../lib/channels";
@@ -77,7 +78,7 @@ export type SelectableDefaultModel = DefaultChannelModel & {
   note?: string;
 };
 
-type PendingAttachment = {
+export type PendingAttachment = {
   id: string;
   item: Item;
   uploadedPath?: string;
@@ -510,6 +511,8 @@ const startingProjects = new Set<string>();
 export function ChannelComposer(props: {
   link: ServerLink;
   dir: string;
+  routed?: boolean;
+  paused?: boolean;
   channelId: string;
   channelName: string;
   focusTick?: number;
@@ -533,7 +536,9 @@ export function ChannelComposer(props: {
   const contextKey = channelKey(props.link.key, multi ? "" : props.dir, props.channelId);
   const [text, setText] = useState(() => draftText(contextKey));
   const [caretPos, setCaretPos] = useState(0);
-  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  const [attachments, setAttachments] = useState<PendingAttachment[]>(() => multi?.attachments?.get(contextKey) ?? []);
+  const draftTarget = "blimp.draftTarget." + contextKey;
+  const original = multi && readLocal(draftTarget);
   useDraft(contextKey, text, attachments.length > 0);
   const [dragOver, setDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -573,8 +578,6 @@ export function ChannelComposer(props: {
 
   const draftsRef = useRef(new Map<string, DraftSnapshot>());
   const prevContextKeyRef = useRef(contextKey);
-  const attachmentSeqRef = useRef(0);
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -605,7 +608,7 @@ export function ChannelComposer(props: {
 
       const saved = draftsRef.current.get(contextKey);
       const nextText = saved?.text ?? draftText(contextKey);
-      const nextAtts = saved?.attachments ?? [];
+      const nextAtts = saved?.attachments ?? multi?.attachments?.get(contextKey) ?? [];
       textRef.current = nextText;
       attachmentsRef.current = nextAtts;
       setText(nextText);
@@ -763,6 +766,12 @@ export function ChannelComposer(props: {
   const addressed = multi && parseChannelMention(text, mentions);
   const channelMessage = multi && (targets === null || targets.length > 0 ||
     (!addressed?.matched && !text.trimStart().startsWith("@")));
+  useLayoutEffect(() => {
+    if (!multi || prevContextKeyRef.current !== contextKey) return;
+    if (attachments.length) multi.attachments?.set(contextKey, attachments);
+    else multi.attachments?.delete(contextKey);
+    writeLocal(draftTarget, draftExecution(!!channelMessage, !!attachments.length, original || "", multi.nextExecution));
+  }, [contextKey, channelMessage, text, attachments, multi?.nextExecution]);
   const tokenText = rawToken ? `@${rawToken.query}` : null;
   useEffect(() => {
     if (dismissedToken !== null && tokenText !== dismissedToken) {
@@ -857,7 +866,7 @@ export function ChannelComposer(props: {
     const next = [
       ...prev,
       ...take.map((item) => ({
-        id: `att-${++attachmentSeqRef.current}`,
+        id: crypto.randomUUID(),
         item,
       })),
     ];
@@ -946,6 +955,7 @@ export function ChannelComposer(props: {
   const clearDraftAfterSubmit = (reqContext: string) => {
     setModelRef(undefined);
     draftsRef.current.delete(reqContext);
+    multi?.attachments?.delete(reqContext);
     textRef.current = "";
     attachmentsRef.current = [];
     setText("");
@@ -966,6 +976,7 @@ export function ChannelComposer(props: {
   }, [!!multi]);
 
   const submit = async () => {
+    if (props.paused) return;
     if (submittingRef.current) return;
     const rawText = textRef.current;
     const currentAttachments = attachmentsRef.current;
@@ -1002,6 +1013,10 @@ export function ChannelComposer(props: {
           setSubmitting(false);
         }
       }
+      return;
+    }
+    if (original && original !== multi?.nextExecution) {
+      setError({ message: "Run on changed. Restore the original destination or clear this draft before starting a project.", showModels: false });
       return;
     }
     if (multi && startingProjects.has(contextKey)) {
@@ -1079,6 +1094,11 @@ export function ChannelComposer(props: {
       if (multi && (!room || !parseChannelMention(rawText, resolved.mentions).matched || route.action !== "thread")) {
         setError({ message: "Choose an available model in this channel.", showModels: false });
         return;
+      }
+      if (props.routed) {
+        const checked = await checkFolder(props.link, folderOf(props.link, reqDir));
+        if (isStale()) return;
+        if (checked !== api) throw new Error("Connection changed. Check Run on.");
       }
       const uploadedById = new Map<string, string>();
       for (const att of currentAttachments) {
@@ -1214,7 +1234,8 @@ export function ChannelComposer(props: {
   const coordEnabled = !!props.coordinatorEnabled;
 
   return (
-    <div className="ch-composer" onPaste={handlePaste} ref={fileDropRef(receiveDrop)}>
+    <div className="ch-composer" hidden={props.paused} onPaste={handlePaste} ref={fileDropRef(receiveDrop)}>
+      {!multi && <div className="run-path">Run on · {props.link.name} · {props.dir}{!connected && " · Offline"}</div>}
       {error && (
         <div className="ch-composer-error" role="alert">
           <span className="ch-composer-error-msg">{error.message}</span>

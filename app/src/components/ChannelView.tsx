@@ -543,6 +543,8 @@ export function ChannelView(props: {
   onOpenPath?: (path: string) => void;
   onOpenVisual?: (id: string, title: string, session: string) => void;
   onNotice: (msg: string) => void;
+  routed?: boolean;
+  runGate?: ReactNode;
   workbenchControls?: ReactNode;
 }) {
   const multi = useContext(MultiplayerContext);
@@ -959,9 +961,9 @@ export function ChannelView(props: {
         const target = linkTargetsRef.current.get(n);
         if (target) openThreadRef.current(target.ref);
       },
-      ...(!multi && props.dir && { startWith: startWith.openFor }),
+      ...(!multi && !props.runGate && props.dir && { startWith: startWith.openFor }),
     }),
-    [linkKey, multi, props.link.api, props.dir, startWith.openFor],
+    [linkKey, multi, props.link.api, props.dir, props.runGate, startWith.openFor],
   );
 
   const hasOpenPath = !!props.onOpenPath;
@@ -2092,10 +2094,10 @@ export function ChannelView(props: {
         </div>
       )}
 
-      <StartWithMenu
+      {!props.runGate && <StartWithMenu
         controller={startWith}
         onOpenSession={(name) => props.onStarted(name, "chat")}
-      />
+      />}
 
       {doing.back.length > 0 && (
         <div className="ch-coord-jobs">
@@ -2103,7 +2105,10 @@ export function ChannelView(props: {
         </div>
       )}
 
+      {props.runGate}
       <ChannelComposer
+        routed={props.routed}
+        paused={!!props.runGate}
         link={props.link}
         dir={props.dir}
         channelId={props.channel.id}
