@@ -22,11 +22,11 @@ import { byOrder, moved, startReorder } from "../lib/reorder";
 import { tildify } from "../lib/sessions";
 import type { ThreadRef } from "../lib/tabs";
 import { AssistantGroup } from "./AssistantGroup";
+import { Dialog, DialogClose } from "./Dialog";
 import { Icon } from "./ChatIcons";
 import { channelKey, readLocal, sessionKey, unreadKey, writeLocal } from "../lib/sessionLocal";
 import { DraftMark } from "./DraftMark";
 import { popOutSession, RenameSession, SessionMenuItems, SessionPreview } from "./SessionDetails";
-import { Dialog } from "./Dialog";
 import { ServerDot, ServerSwitcher } from "./ServerSwitcher";
 import { LiveThreadMark } from "./ThreadPopovers";
 
@@ -257,6 +257,7 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
   const [sharedOverride, setSharedOverride] = useState("");
   const homeFolder = folderOf(props.link, props.dir);
   const proposed = override ?? destination(homeFolder);
+  const canChooseServer = proposed.server !== homeFolder.server || props.locations?.folders.some(f => f.server !== homeFolder.server);
   const [createValue, setCreateValue] = useState("");
   const [createError, setCreateError] = useState("");
   const [creatingBusy, setCreatingBusy] = useState(false);
@@ -287,7 +288,6 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
   const mountedRef = useRef(true);
 
   const listRef = useRef<HTMLDivElement>(null);
-  const createEsc = useRef(false);
   const renameEsc = useRef(false);
   const focusChannelRef = useRef<string | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -306,7 +306,6 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
     createReq.current += 1;
     renameReq.current += 1;
     deleteReq.current += 1;
-    createEsc.current = false;
     renameEsc.current = false;
     focusChannelRef.current = null;
     returnFocus.current = null;
@@ -439,7 +438,6 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
   const openCreate = () => {
     createReq.current += 1;
     renameReq.current += 1;
-    createEsc.current = false;
     renameEsc.current = false;
     setRenaming(null);
     setMenu(null);
@@ -450,6 +448,10 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
     setOverride(undefined);
     setSharedOverride("");
     setCreating(true);
+  };
+
+  const cancelCreate = () => {
+    if (!creatingBusy) setCreating(false);
   };
 
   const submitCreate = async () => {
@@ -918,80 +920,48 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
         </div>
         {props.attached?.map(row => !row.local && <div key={row.channel} ref={row.rows} className="mp-linked" />)}
         {creating ? (
-          <form
-            className="ch-inline-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submitCreate();
-            }}
-          >
-            <div className="ch-inline-input-wrap">
-              <span className="ch-inline-hash" aria-hidden>
-                #
-              </span>
-              <input
-                className="ch-inline-input"
-                placeholder="new-channel"
-                aria-label="New channel name"
-                value={createValue}
-                readOnly={creatingBusy}
-                autoFocus
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-                onChange={(e) => {
-                  if (creatingBusy) return;
-                  setCreateValue(e.target.value);
-                  if (createError) setCreateError("");
-                }}
-                onKeyDown={(e) => {
-                  e.stopPropagation();
-                  if (e.key !== "Escape" || creatingBusy) return;
-                  e.preventDefault();
-                  createReq.current += 1;
-                  createEsc.current = true;
-                  setCreating(false);
-                  setCreatingBusy(false);
-                  setCreateValue("");
-                  setCreateError("");
-                }}
-                onBlur={() => {
-                  if (createEsc.current) {
-                    createEsc.current = false;
-                    return;
-                  }
-                  if (!props.locations && !multi && !creatingBusy && !createError && !createValue.trim()) {
-                    setCreating(false);
-                  }
-                }}
-              />
-            </div>
-            {props.locations && <div className="run-preview">
-              <b>{workspaceName} · Only you</b>
-              <div>Saved on {props.link.name} · {props.dir}</div>
-              <RunSelect title="Run on" loc={props.locations} home={homeFolder} value={override} change={setOverride}/>
-              <div>New sessions · {props.locations.links.get(proposed.server)?.name ?? proposed.name} · {proposed.dir}</div>
-              <button className="ch-topbar-btn" disabled={creatingBusy}>Create channel</button>
-              <button className="ch-topbar-btn" type="button" disabled={creatingBusy} onClick={() => setCreating(false)}>Cancel</button>
-            </div>}
-            {multi && <div className="mp-visibility">
-              <p>{multi.workspace} · Saved on Urby</p>
-              {multi.runSelect?.(sharedOverride, setSharedOverride)}
-              <label><input type="radio" name="visibility" checked={visibility === "public"}
-                onChange={() => setVisibility("public")}/> Public</label>
-              <label><input type="radio" name="visibility" checked={visibility === "private"}
-                onChange={() => setVisibility("private")}/> Private</label>
-              <p>{visibility === "public" ? "Everyone in this workspace, including future members, can read all posts and channel sessions." :
-                "Only you and people you add can read the channel and its sessions."}</p>
-              <button className="ch-topbar-btn" disabled={creatingBusy}>Create channel</button>
-              <button className="ch-topbar-btn" type="button" disabled={creatingBusy} onClick={() => setCreating(false)}>Cancel</button>
-            </div>}
-            {createError && (
-              <div className="ch-inline-error" role="alert">
-                {createError}
+          <Dialog className="create-channel" ariaLabel="New channel" onClose={cancelCreate}>
+            <form onSubmit={e => { e.preventDefault(); void submitCreate(); }}>
+              <div className="dialog-head">
+                <h2>New channel</h2>
+                <DialogClose label="Close new channel" onClose={cancelCreate} />
               </div>
-            )}
-          </form>
+              <fieldset className="channel-fields" disabled={creatingBusy}>
+                <div className="channel-context">
+                  <Icon name={multi && visibility === "public" ? "web" : "lock"} />
+                  <strong>{workspaceName}</strong>
+                  {!multi && <span>Only you</span>}
+                </div>
+                <label className="ch-inline-input-wrap">
+                  <span className="ch-inline-hash" aria-hidden>#</span>
+                  <input className="ch-inline-input" placeholder="channel-name" aria-label="New channel name"
+                    value={createValue} autoFocus spellCheck={false} autoCapitalize="off" autoCorrect="off"
+                    onChange={e => { setCreateValue(e.target.value); setCreateError(""); }} />
+                </label>
+                {multi ? <div className="mp-visibility">
+                  <p>Saved on Urby</p>
+                  {multi.runSelect?.(sharedOverride, setSharedOverride)}
+                  <label><input type="radio" name="visibility" checked={visibility === "public"}
+                    onChange={() => setVisibility("public")}/> Public</label>
+                  <label><input type="radio" name="visibility" checked={visibility === "private"}
+                    onChange={() => setVisibility("private")}/> Private</label>
+                  <p>{visibility === "public" ? "Everyone in this workspace, including future members, can read all posts and channel sessions." :
+                    "Only you and people you add can read the channel and its sessions."}</p>
+                </div> : <>
+                  {canChooseServer && props.locations ? <>
+                    <div className="channel-storage">Saved on <b>{props.link.name}</b></div>
+                    <RunSelect title="Run new sessions on" loc={props.locations} home={homeFolder} value={override} change={setOverride} />
+                    {folderKey(proposed) !== folderKey(homeFolder) && <div className="run-path">{proposed.dir}</div>}
+                  </> : <div className="channel-storage"><Icon name="server" />Saved and run on <b>{props.link.name}</b></div>}
+                </>}
+                {createError && <div role="alert" className="ch-inline-error">{createError}</div>}
+              </fieldset>
+              <div className="dialog-actions">
+                <button type="button" disabled={creatingBusy} onClick={cancelCreate}>Cancel</button>
+                <button className="primary" disabled={creatingBusy || !createValue.trim()}>Create channel</button>
+              </div>
+            </form>
+          </Dialog>
         ) : (
           <button
             type="button"
@@ -1063,7 +1033,6 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
                         closeMenu(false);
                         createReq.current += 1;
                         renameReq.current += 1;
-                        createEsc.current = false;
                         renameEsc.current = false;
                         setCreating(false);
                         setCreatingBusy(false);

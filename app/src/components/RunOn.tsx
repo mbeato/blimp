@@ -45,13 +45,17 @@ export function RunSelect({ loc, home, value, change, workspace, title }: {
 }) {
   const choices = [home, ...loc.folders.filter(f => f.server !== home.server)];
   if (value && !choices.some(f => folderKey(f) === folderKey(value))) choices.push(value);
-  return <label className="run-select">{title}
-    <select aria-label={title} value={value ? folderKey(value) : ""} onChange={e => change(choices.find(f => folderKey(f) === e.target.value))}>
-      {!workspace && <option value="">Use workspace default ({label(loc, destination(home))})</option>}
+  const inherited = destination(home);
+  const selected = value ?? inherited;
+  const titleText = label(loc, selected) + " · " + selected.dir;
+  const onlyChoice = workspace && choices.length === 1;
+  return <label className="run-select"><span>{title}</span>
+    <select title={titleText} disabled={onlyChoice} aria-label={title} value={value ? folderKey(value) : ""} onChange={e => change(choices.find(f => folderKey(f) === e.target.value))}>
+      {!workspace && <option value="">{label(loc, inherited)} (default)</option>}
       {choices.map(f => {
         const offline = loc.links.get(f.server)?.status !== "connected";
         return <option key={folderKey(f)} value={folderKey(f)} disabled={offline}>
-          {label(loc, f)} · {f.dir}{offline && " · unavailable"}
+          {label(loc, f)}{choices.some(other => other !== f && label(loc, other) === label(loc, f)) && " · " + f.dir}{offline && " (offline)"}
         </option>;
       })}
     </select>
@@ -66,59 +70,70 @@ export function RunOverview({ loc, tabs, selected, channelId, discussion, worksp
   const chosen = physical && privateRoute(loc, physical, workspaceOnly ? "general" : channelId ?? selected?.channelId ?? "general");
   const first = chosen ? folderKey(chosen.home) : "";
   const folders = chosen ? [chosen.home, ...loc.folders.filter(f => folderKey(f) !== first)] : loc.folders;
-  return <div className="run-overview">
-    {!folders.length && <p>Open a private folder to choose where new sessions run.</p>}
-    {folders.map(home => {
-      const link = loc.links.get(home.server);
-      const tab = tabs.find(t => t.server === home.server && t.dir === home.dir);
-      const rows = tab ? loc.discussions[tabKey(tab)] ?? [] : [];
-      const active = folderKey(home) === first;
-      const channels = catalogFor(loc, home);
-      const focus = active && !workspaceOnly ? (discussion ? rows.find(r => r.channel === discussion)?.local : chosen?.channel?.id) : undefined;
-      if (active && chosen?.channel && !channels.some(c => c.id === chosen.channel?.id)) channels.push(chosen.channel);
-      const preferred = destination(home);
-      const name = label(loc, home);
-      const status = link?.status ?? "unavailable";
-      const thread = active && !workspaceOnly && !discussion && (!channelId || channelId === selected?.channelId) ? selected?.activeThread : undefined;
-      const pinned = thread && physical && resolveRun(preferred, loc.links, physical);
-      const shared = (row: Discussion) => <div key={row.channel} className="run-discussion">
-        <strong>Channel discussion · Urby · #{row.name ?? "connecting"}</strong>
-        <div>{row.audience ?? "Checking access…"}</div>
-        {row.runOn}
-      </div>;
-      return <div className="run-workspace" key={folderKey(home)}>
-        <h3>{workspaceDisplayName(home.dir, link?.home ?? "")}{focus && " / #" + channels.find(c => c.id === focus)?.name}</h3>
-        <div>Workspace files · <b>{name}</b> · {status}</div>
-        <div className="run-path">{home.dir}</div>
-        {thread && pinned && <div>Current session · <b>{label(loc, pinned.folder)}</b> · {thread.kind === "live" ? thread.name : "Archived"}
-          {pinned.blocked && <div role="status">{pinned.blocked}</div>}
-        </div>}
-        <RunSelect loc={loc} title="Workspace default" workspace home={home} value={preferred} change={f => saveRun(home, f)} />
-        {rows.filter(r => r.channel === discussion).map(shared)}
-        {[...channels].sort((a,b) => Number(b.id === focus) - Number(a.id === focus)).map(c => {
-          const { next, blocked, binding } = privateRoute(loc, home, c.id);
-          if (binding) return <div className="run-channel" key={c.id}>#{c.name} · Private sessions for #{binding.channel.name} on {binding.source.name}</div>;
-          const row = rows.find(r => r.local === c.id);
-          const override = preference(home, c.id);
-          const copies = loc.bindings.filter(b => folderKey(b.source) === folderKey(home) && b.channel.id === c.id);
-          return <div className="run-channel" key={c.id}>
-            <div><b>#{c.name}</b> · {row ? "Private history" : "Channel"} on {name} · Only you</div>
-            <div>New sessions · <b>{label(loc, next)}</b> · {override ? "Channel override" : "Workspace default"}</div>
-            {folderKey(next) !== folderKey(home) && <div className="run-path">{next.dir}</div>}
-            {blocked && <div role="status">{blocked}</div>}
-            <RunSelect loc={loc} title={"Run on · #" + c.name} home={home} value={override} change={f => saveRun(home, f, c.id)} />
-            {copies.length > 0 && [{ target: home, local: c }, ...copies].map(({ target, local }) =>
-              channelSessions(loc, target, local.id).map(s => <div key={folderKey(target) + s.name}>
-                {s.localTitle || s.title || s.name} · {label(loc, target)}
-                {pinned && folderKey(pinned.folder) === folderKey(target) && thread?.kind === "live" && thread.name === s.name && " · Selected"}
-              </div>))}
-            {row && row.channel !== discussion && shared(row)}
-          </div>;
-        })}
-        {rows.filter(r => !r.local && r.channel !== discussion).map(shared)}
+  const [inspected, inspect] = useState("");
+  const home = folders.find(f => folderKey(f) === inspected) ?? folders[0];
+  if (!home) return <p className="settings-note">Open a folder to choose where new sessions run.</p>;
+  const workspaceName = (f: Folder) => workspaceDisplayName(f.dir, loc.links.get(f.server)?.home ?? "");
+  const link = loc.links.get(home.server);
+  const tab = tabs.find(t => t.server === home.server && t.dir === home.dir);
+  const rows = tab ? loc.discussions[tabKey(tab)] ?? [] : [];
+  const active = folderKey(home) === first;
+  const channels = [...catalogFor(loc, home)];
+  const focus = active && !workspaceOnly ? (discussion ? rows.find(r => r.channel === discussion)?.local : chosen?.channel?.id) : undefined;
+  if (active && chosen?.channel && !channels.some(c => c.id === chosen.channel?.id)) channels.push(chosen.channel);
+  const preferred = destination(home);
+  const name = label(loc, home);
+  const status = link?.status ?? "unavailable";
+  const thread = active && !workspaceOnly && !discussion && (!channelId || channelId === selected?.channelId) ? selected?.activeThread : undefined;
+  const pinned = thread && physical && resolveRun(preferred, loc.links, physical);
+  const shared = (row: Discussion) => <div key={row.channel} className="run-discussion">
+    <strong>Channel discussion · Urby · #{row.name ?? "connecting"}</strong>
+    <div>{row.audience ?? "Checking access…"}</div>
+    {row.runOn}
+  </div>;
+  return <div className="run-workspace" key={folderKey(home)}>
+    <div className="run-heading">
+      {folders.length === 1 ? <strong>{workspaceName(home)}</strong> :
+        <select aria-label="Workspace" value={folderKey(home)} onChange={e => inspect(e.target.value)}>
+          {folders.map(f => <option key={folderKey(f)} value={folderKey(f)}>
+            {workspaceName(f)} on {label(loc, f)}
+            {folders.some(other => other !== f && label(loc, other) === label(loc, f) && workspaceName(other) === workspaceName(f)) && " · " + f.dir}
+          </option>)}
+        </select>}
+      <span className="run-connection" data-online={status === "connected"}>{status}</span>
+    </div>
+    <div className="run-files">Workspace files · <b>{name}</b><span>{home.dir}</span></div>
+    {thread && pinned && <div className="run-current">Current session · <b>{label(loc, pinned.folder)}</b>
+      {focus && <span> in #{channels.find(c => c.id === focus)?.name}</span>}
+      {pinned.blocked && <div role="status">{pinned.blocked}</div>}
+    </div>}
+    <RunSelect loc={loc} title="Workspace default" workspace home={home} value={preferred} change={f => saveRun(home, f)} />
+    {folderKey(preferred) !== folderKey(home) && <div className="run-path">{preferred.dir}</div>}
+    {rows.filter(r => r.channel === discussion).map(shared)}
+    <div className="run-columns"><span>Private channels on {name}</span><span>New sessions</span></div>
+    {channels.sort((a,b) => Number(b.id === focus) - Number(a.id === focus)).map(c => {
+      const { next, blocked, binding } = privateRoute(loc, home, c.id);
+      if (binding) return <div className="run-channel" key={c.id}>#{c.name} · Private sessions for #{binding.channel.name} on {binding.source.name}</div>;
+      const row = rows.find(r => r.local === c.id);
+      const override = preference(home, c.id);
+      const copies = loc.bindings.filter(b => folderKey(b.source) === folderKey(home) && b.channel.id === c.id);
+      return <div className="run-channel" key={c.id} aria-current={c.id === focus ? "location" : undefined}>
+        <RunSelect loc={loc} title={"#" + c.name} home={home} value={override} change={f => saveRun(home, f, c.id)} />
+        {override && folderKey(next) !== folderKey(home) && folderKey(next) !== folderKey(preferred) && <div className="run-path">{next.dir}</div>}
+        {blocked && <div role="status">{blocked}</div>}
+        {copies.length > 0 && <details><summary>Session locations</summary>
+          {[{ target: home, local: c }, ...copies].map(({ target, local }) =>
+            channelSessions(loc, target, local.id).map(s => <div key={folderKey(target) + s.name}>
+              {s.localTitle || s.title || s.name} · {label(loc, target)}
+              {pinned && folderKey(pinned.folder) === folderKey(target) && thread?.kind === "live" && thread.name === s.name && " · Selected"}
+            </div>))}
+        </details>}
+        {row && row.channel !== discussion && shared(row)}
       </div>;
     })}
-    <p>Open a folder on another personal server to add a destination. Changing Run on leaves files, drafts and existing sessions in place.</p>
+    {rows.filter(r => !r.local && r.channel !== discussion).map(shared)}
+    <p className="settings-note">Changes apply to new sessions. Files and existing sessions stay where they are.
+      {folders.every(f => f.server === home.server) && " Open a folder on another server to add it here."}</p>
   </div>;
 }
 

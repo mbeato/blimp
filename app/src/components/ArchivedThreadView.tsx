@@ -163,6 +163,7 @@ export function ThreadHeader(props: {
   onArchive?: () => void;
   viewSwitch?: ReactNode;
   workbenchControls?: ReactNode;
+  serverControl?: ReactNode;
 }) {
   const [renaming, setRenaming] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
@@ -210,6 +211,7 @@ export function ThreadHeader(props: {
         </span>
         {props.pill && <ThreadPill pill={props.pill} />}
         {props.archived && <span className="ch-archived-tag">Archived</span>}
+        {props.serverControl}
       </div>
 
       <div className="thread-actions">
@@ -305,6 +307,7 @@ export function ArchivedThreadView(props: {
   onOpenPath?: (path: string) => void;
   onNotice: (msg: string) => void;
   workbenchControls?: ReactNode;
+  serverControl?: ReactNode;
 }) {
   const { terminalFontSize } = useSettings();
   const fetchKey = `${props.link.id}\n${props.dir}\n${props.conversation.sessionId}`;
@@ -698,6 +701,7 @@ export function ArchivedThreadView(props: {
         onPin={props.onPin}
         onMoveChannel={props.onMoveChannel}
         workbenchControls={props.workbenchControls}
+        serverControl={props.serverControl}
       />
 
       <div className="chat archived-chat" style={{ fontSize: terminalFontSize + 1 }}>

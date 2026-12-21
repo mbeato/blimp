@@ -8,6 +8,7 @@ import { Dialog, DialogClose } from "./Dialog";
 import { IntegrationsSection } from "./IntegrationsSection";
 
 const sections = {
+  Workspaces: "M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18",
   Appearance: "M3 4h18v13H3zM8 21h8m-4-4v4M12 4v13",
   Terminal: "M3 4h18v16H3zM7 9l3 3-3 3m6 0h4",
   Editor: "M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4",
@@ -24,34 +25,17 @@ type Section = keyof typeof sections;
 
 // Settings (⌘,): every change applies at once, in every window, and is kept on this Mac.
 // Models, Integrations and Assistant are the exceptions: keys, sign-ins, integrations and the assistant belong to each server, where sessions run.
-// at: open scrolled to that section (the session chevron's "Models and keys…").
+// at: open that section (the session chevron's "Models and keys…").
 // onCodexSignIn: start Codex's sign-in in a session on that server.
 export function SettingsDialog(props: { onClose: () => void; at?: "models" | "accounts"; overview?: ReactNode; accounts?: ReactNode; urbyStatus?: string; links: ServerLink[]; onCodexSignIn: (l: ServerLink) => void }) {
   const s = useSettings();
   const multiplayer = !managed && inTauri() && /Mac/.test(navigator.userAgent);
-  const body = useRef<HTMLDivElement>(null);
-  const [current, setCurrent] = useState<Section>(props.at === "accounts" ? "AI Accounts" : props.at ? "Models" : props.overview ? "Multiplayer" : "Appearance");
-  const jump = (name: Section) => {
-    if (name === "AI Accounts") {
-      setCurrent(name);
-      return;
-    }
-    if (body.current) body.current.hidden = false;
-    body.current?.querySelector(`section[aria-label="${name}"]`)?.scrollIntoView({ block: "start" });
-    setCurrent(name);
-  };
-  useEffect(() => {
-    if (props.at === "models") jump("Models");
-  }, [props.at]);
-  const followScroll = () => {
-    if (current === "AI Accounts") return;
-    const el = body.current!;
-    const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
-    // Several short sections can share the final scroll position. Keep the one clicked.
-    const groups = [...el.querySelectorAll<HTMLElement>(":scope > section")];
-    if (atEnd && groups.some((s) => s.getAttribute("aria-label") === current && s.offsetTop >= el.scrollTop - 1)) return;
-    const section = atEnd ? groups.at(-1) : groups.reverse().find((s) => s.offsetTop <= el.scrollTop + 24);
-    if (section) setCurrent(section.getAttribute("aria-label") as Section);
+  const [current, setCurrent] = useState<Section>(props.at === "accounts" ? "AI Accounts" : props.at ? "Models" : props.overview ? "Workspaces" : "Appearance");
+  const available = (name: Section) => {
+    if (name === "Workspaces") return !!props.overview;
+    if (name === "Multiplayer") return multiplayer;
+    if (name === "AI Accounts") return !!props.accounts || current === name;
+    return true;
   };
   const set = (patch: Partial<Settings>) => void changeSettings(patch);
   const check = (k: keyof Settings, label: string, note?: string) => (
@@ -68,33 +52,30 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models" | "ac
     <Dialog className="settings" onClose={props.onClose}>
       <nav className="settings-nav" aria-label="Settings sections">
         <h2>Settings</h2>
-        {(Object.keys(sections) as Section[]).filter(name => name === "Multiplayer" ? multiplayer || props.overview : name !== "AI Accounts" || props.accounts).map((name) => (
-          <button key={name} aria-current={current === name ? "location" : undefined} onClick={() => jump(name)}>
+        {(Object.keys(sections) as Section[]).filter(available).map((name) => (
+          <button key={name} className={["Multiplayer", "Updates"].includes(name) ? "group-start" : undefined} aria-current={current === name ? "location" : undefined} onClick={() => setCurrent(name)}>
             <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
               <path d={sections[name]} />
             </svg>
             {name}
           </button>
         ))}
+        <span className="settings-version">blimp {appVersion}</span>
       </nav>
       <div className="settings-main">
         <div className="settings-head">
-          <span>blimp {appVersion}</span>
-          {current !== "AI Accounts" && <button className="link-button" onClick={() => set(DEFAULTS)}>Reset all</button>}
+          <h3>{current === "Overlap" ? "Overlap awareness" : current}</h3>
+          {["Appearance", "Terminal", "Editor", "Notifications", "Updates"].includes(current) && <button className="link-button" onClick={() => set(DEFAULTS)}>Reset all</button>}
           <DialogClose label="Close settings" onClose={props.onClose} />
         </div>
-        {current === "AI Accounts" && <div className="settings-body">
-          <section aria-label="AI Accounts"><h3>AI Accounts</h3>{props.accounts ?? props.urbyStatus ?? "Multiplayer is off."}</section>
-        </div>}
-        <div className="settings-body" ref={body} onScroll={followScroll} hidden={current === "AI Accounts"}>
-          {(multiplayer || props.overview) && <section aria-label="Multiplayer">
-            <h3>Multiplayer</h3>
-            {props.overview}
-            {multiplayer && check("urby", "Connect to Urby", "Use this Mac’s existing Urby setup and Keychain access. Reconnect automatically. Private channels, history and files stay private.")}
-            {multiplayer && s.urby && <p className="settings-note" role="status">{props.urbyStatus}{props.accounts && ". Right-click a workspace and choose Connect collaboration to open a channel."}</p>}
+        <div className="settings-body">
+          {current === "AI Accounts" && <section aria-label="AI Accounts">{props.accounts ?? props.urbyStatus ?? "Multiplayer is off."}</section>}
+          {props.overview && <section hidden={current !== "Workspaces"} aria-label="Workspaces">{props.overview}</section>}
+          {multiplayer && <section hidden={current !== "Multiplayer"} aria-label="Multiplayer">
+            {check("urby", "Connect to Urby", "Reconnect automatically using this Mac’s Keychain. Private work stays private.")}
+            {s.urby && <p className="settings-note" role="status">{props.urbyStatus}{props.accounts && ". Right-click a workspace and choose Connect collaboration to open a channel."}</p>}
           </section>}
-          <section aria-label="Appearance">
-            <h3>Appearance</h3>
+          <section hidden={current !== "Appearance"} aria-label="Appearance">
             <Row label="Theme">
               <select aria-label="Theme" value={s.theme} onChange={(e) => set({ theme: e.target.value as Settings["theme"] })}>
                 <option value="system">System</option>
@@ -105,8 +86,7 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models" | "ac
             {size("terminalFontSize", "Terminal text size")}
             {size("editorFontSize", "Editor text size")}
           </section>
-          <section aria-label="Terminal">
-            <h3>Terminal</h3>
+          <section hidden={current !== "Terminal"} aria-label="Terminal">
             <Row label="Open sessions as">
               <select aria-label="Open sessions as" value={s.sessionView} onChange={(e) => set({ sessionView: e.target.value as Settings["sessionView"] })}>
                 <option value="chat">Chat</option>
@@ -126,47 +106,40 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models" | "ac
             </Row>
             {check("optionIsMeta", "Option key as Meta", "Send Esc before a letter for shell shortcuts. Disable to type é.")}
           </section>
-          <section aria-label="Editor">
-            <h3>Editor</h3>
+          <section hidden={current !== "Editor"} aria-label="Editor">
             {check("autosave", "Autosave", "When off, files save on ⌘S or when closed.")}
             {check("wordWrap", "Wrap long lines")}
             {check("minimap", "Minimap")}
           </section>
-          <section aria-label="Notifications">
-            <h3>Notifications</h3>
+          <section hidden={current !== "Notifications"} aria-label="Notifications">
             {check("notifications", "Notify when a session waits for you")}
             {check("dockBadge", "Dock badge with the number waiting")}
           </section>
-          <section aria-label="Models">
-            <h3>Models</h3>
+          <section hidden={current !== "Models"} aria-label="Models">
             {props.links.length === 0 && <p className="settings-note">Connect to a server to set its keys.</p>}
             {props.links.map((l) => (
               <Models key={l.key} link={l} named={props.links.length > 1} onCodexSignIn={() => props.onCodexSignIn(l)} />
             ))}
           </section>
-          <section aria-label="Integrations">
-            <h3>Integrations</h3>
+          <section hidden={current !== "Integrations"} aria-label="Integrations">
             {props.links.length === 0 && <p className="settings-note">Connect to a server to manage shared integrations.</p>}
             {props.links.map((l) => (
               <IntegrationsSection key={l.key} link={l} named={props.links.length > 1} />
             ))}
           </section>
-          <section aria-label="Assistant">
-            <h3>Assistant</h3>
+          <section hidden={current !== "Assistant"} aria-label="Assistant">
             {props.links.length === 0 && <p className="settings-note">Connect to a server to turn it on.</p>}
             {props.links.map((l) => (
               <Assistant key={l.key} link={l} named={props.links.length > 1} />
             ))}
           </section>
-          <section aria-label="Overlap">
-            <h3>Overlap awareness</h3>
+          <section hidden={current !== "Overlap"} aria-label="Overlap">
             {props.links.length === 0 && <p className="settings-note">Connect to a server to configure sibling session overlap warnings.</p>}
             {props.links.map((l) => (
               <SiblingsToggle key={l.key} link={l} named={props.links.length > 1} />
             ))}
           </section>
-          <section aria-label="Updates">
-            <h3>Updates</h3>
+          <section hidden={current !== "Updates"} aria-label="Updates">
             {managed ? <p className="settings-note">Blimp Dev is updated separately.</p> : check("autoUpdate", "Check for updates automatically", "To check now, choose blimp → Check for Updates…")}
           </section>
         </div>

@@ -184,6 +184,7 @@ export function WorkspaceCenter(props: {
   routed?: boolean;
   runGate?: ReactNode;
   workbenchControls?: ReactNode;
+  serverControl?: ReactNode;
 }) {
   const multi = useContext(MultiplayerContext);
   const { link, dir, activeThread } = props;
@@ -858,6 +859,7 @@ export function WorkspaceCenter(props: {
           onOpenPath={(p) => props.onOpenPath(p)}
           onNotice={props.onNotice}
           workbenchControls={props.workbenchControls}
+          serverControl={props.serverControl}
         />
       );
     } else if (props.loadingConvs) {
@@ -868,6 +870,7 @@ export function WorkspaceCenter(props: {
               <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
               <span className="thread-crumb-title">Loading thread…</span>
               <span className="ch-archived-tag">Archived</span>
+              {props.serverControl}
             </div>
             <div className="thread-actions">{props.workbenchControls}</div>
           </header>
@@ -885,6 +888,7 @@ export function WorkspaceCenter(props: {
             <div className="thread-crumb">
               <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
               <span className="thread-crumb-title">Thread not found</span>
+              {props.serverControl}
             </div>
             <div className="thread-actions">{props.workbenchControls}</div>
           </header>
@@ -905,6 +909,7 @@ export function WorkspaceCenter(props: {
             <div className="thread-crumb">
               <ThreadBackButton channelName={channel.name} onClick={props.onBackToChannel} />
               <span className="thread-crumb-title">{activeThread.name}</span>
+              {props.serverControl}
             </div>
             <div className="thread-actions">{props.workbenchControls}</div>
           </header>
@@ -986,6 +991,7 @@ export function WorkspaceCenter(props: {
               }
               onNotice={props.onNotice}
               workbenchControls={props.workbenchControls}
+              serverControl={props.serverControl}
             />
           )}
 
@@ -1044,6 +1050,7 @@ export function WorkspaceCenter(props: {
                   onArchive={() => requestArchive(s)}
                   viewSwitch={switcher}
                   workbenchControls={props.workbenchControls}
+                  serverControl={props.serverControl}
                 />
 
                 {s.overlaps?.length ? (

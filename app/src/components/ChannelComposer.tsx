@@ -1235,7 +1235,7 @@ export function ChannelComposer(props: {
 
   return (
     <div className="ch-composer" hidden={props.paused} onPaste={handlePaste} ref={fileDropRef(receiveDrop)}>
-      {!multi && <div className="run-path">Run on · {props.link.name} · {props.dir}{!connected && " · Offline"}</div>}
+      {!multi && !connected && <div className="run-path">{props.link.name} is offline</div>}
       {error && (
         <div className="ch-composer-error" role="alert">
           <span className="ch-composer-error-msg">{error.message}</span>
@@ -1510,6 +1510,7 @@ export function ChannelComposer(props: {
               </>
             )}
           </div>
+          {!multi && connected && <span className="composer-server" title={props.dir}><Icon name="server" />{props.link.name}</span>}
 
           <span className="ch-composer-hint" aria-live={coordEnabled && props.coordinatorWaking ? "polite" : undefined}>
             {multi ? !targets ? "Choose from @" : targets.some(id => !room?.people.includes(id)) ?

@@ -2,6 +2,7 @@
 // (docs/superpowers/specs/chat-quiet-document/a.html).
 
 const PATHS = {
+  server: <><rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="M1.5 8h13M4.5 5.25H5m-.5 5.5H5" /></>,
   reply: <path d="M6.5 3 2 7l4.5 4V8.5c4 0 6 1.4 7.5 4.5-.3-5-2.6-7.5-7.5-7.5z" />,
   lock: <><rect x="3" y="7" width="10" height="7" rx="1.5" /><path d="M5 7V5a3 3 0 0 1 6 0v2" /></>,
   pin: <path d="M5 2.25h6l-.8 4L12 8.5v1.25H4V8.5l1.8-2.25zM8 9.75v4.5" />,
