@@ -39,8 +39,9 @@ import { startMessages, theTexter } from "./messages/texter";
 import { addOpened, readOpened } from "./opened";
 import { readConfig, saveConfig, startNaming } from "./names";
 import { startDigests } from "./digests";
-import { feedTick, startFeed } from "./feed/job";
-import { FEED_ID, feedChanged, feedMessage, markFeedSeen, onFeedChange, setFeedSaved, shownFeed } from "./feed/store";
+import { askNewsChat, FeedChatError, isFeedReplying } from "./feed/chat";
+import { feedTick, refreshFeed, startFeed } from "./feed/job";
+import { FEED_ID, feedChanged, feedMessage, markFeedSeen, onFeedChange, saveFeedInterests, setFeedSaved, shownFeed } from "./feed/store";
 import { listSecrets, removeSecret, saveSecret, tellSecret } from "./secrets";
 import { testIntegration } from "./integrations/bridge";
 import { type IntegrationInput, listIntegrations, removeIntegration, saveIntegration, toggleIntegration } from "./integrations/store";
@@ -1085,7 +1086,7 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
   }
 
   // Desktop and phone share one hourly run and the same saved and read items.
-  if (path === "/feed" && get) return Response.json(shownFeed());
+  if (path === "/feed" && get) return Response.json(shownFeed(undefined, undefined, undefined, { replying: isFeedReplying() }));
   if (path === "/feed" && req.method === "PUT") {
     if (phone) throw new HttpError(403, "change News from the desktop");
     const mode = (await req.json())?.mode;
@@ -1094,7 +1095,34 @@ async function route(req: Request, url: URL, server: Server, phone?: string): Pr
     saveConfig({ feed: { ...feed, on: mode !== "off", digest: mode === "digest" } });
     feedChanged();
     if (mode === "digest") void feedTick();
-    return Response.json(shownFeed());
+    return Response.json(shownFeed(undefined, undefined, undefined, { replying: isFeedReplying() }));
+  }
+  if (path === "/feed/chat" && req.method === "POST") {
+    const body = await jsonObject(req);
+    try {
+      return Response.json(
+        await askNewsChat({
+          text: body.text as string | undefined,
+          cardId: body.cardId as string | undefined,
+          retryId: body.retryId as string | undefined,
+        }),
+      );
+    } catch (e) {
+      if (e instanceof FeedChatError) throw new HttpError(e.status, e.message);
+      throw e;
+    }
+  }
+  if (path === "/feed/interests" && req.method === "PUT") {
+    if (phone) throw new HttpError(403, "change News from the desktop");
+    const { interests } = await jsonObject(req);
+    if (!Array.isArray(interests)) throw new HttpError(400, "interests must be an array");
+    saveFeedInterests(interests);
+    feedChanged();
+    return Response.json(shownFeed(undefined, undefined, undefined, { replying: isFeedReplying() }));
+  }
+  if (path === "/feed/refresh" && req.method === "POST") {
+    if (phone) throw new HttpError(403, "change News from the desktop");
+    return Response.json(await refreshFeed());
   }
   if (path === "/feed/seen" && req.method === "POST") {
     const { ids } = ((await req.json()) ?? {}) as Record<string, unknown>;
