@@ -21,7 +21,7 @@ import { rows } from "../lib/chatrows";
 import { errorText, type ServerLink } from "../lib/connection";
 import { joinPath } from "../lib/files";
 import { useSettings } from "../lib/settings";
-import { freePlainUploadName, pastedImages, pickFiles, upload, type Item } from "../lib/transfers";
+import { fileDropRef, freePlainUploadName, pastedImages, pickFiles, upload, type Item } from "../lib/transfers";
 import { overlapHarnessLabel } from "../lib/work";
 import { AgentCard, ChangedFilesRow, ModelChangeRow, TurnFooter } from "./ChatCards";
 import { Icon } from "./ChatIcons";
@@ -571,13 +571,17 @@ export function ArchivedThreadView(props: {
     }
   };
 
+  const receiveDrop = (items: Item[]) => {
+    addAttachments(items);
+    textareaRef.current?.focus();
+  };
+
   const handleDrop = (e: ReactDragEvent<HTMLDivElement>) => {
     setDragOver(false);
     const dropped = [...(e.dataTransfer?.files ?? [])];
     if (!dropped.length) return;
     e.preventDefault();
-    addAttachments(dropped.map((file) => ({ name: file.name, file })));
-    textareaRef.current?.focus();
+    receiveDrop(dropped.map((file) => ({ name: file.name, file })));
   };
 
   const submit = async () => {
@@ -764,7 +768,7 @@ export function ArchivedThreadView(props: {
       </div>
 
       {resumable ? (
-        <div className="ch-composer" onPaste={handlePaste}>
+        <div className="ch-composer" onPaste={handlePaste} ref={fileDropRef(receiveDrop)}>
           {error && (
             <div className="ch-composer-error" role="alert">
               <span className="ch-composer-error-msg">{error}</span>

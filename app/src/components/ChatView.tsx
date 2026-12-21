@@ -641,7 +641,6 @@ export function ChatView(props: {
   const attach = async (list: Item[]) => {
     if (!list.length || switchingRef.current) return;
     if (thread && (human || !project)) return setLocal("Only the live project model can receive files.");
-    if (thread && list.some(item => item.local)) return setLocal("Use Attach files to choose files for this project.");
     const room = MAX_FILES - held.current;
     if (list.length > room) setLocal("At most 10 files on one message");
     const take = list.slice(0, Math.max(0, room));
@@ -651,11 +650,11 @@ export function ChatView(props: {
     try {
       if (thread && multi) await multi.checkProject(thread);
       const paths = await props.upload(take);
-      if (thread && paths.length !== take.length) setLocal("Some files could not be attached. Check the file list before sending.");
+      if (paths.length !== take.length) setLocal("Some files could not be attached. Check the file list before sending.");
       held.current -= take.length - paths.length;
       setFiles((f) => [...f, ...paths]);
     } catch (e) {
-      if (thread) setLocal(errorText(e));
+      setLocal(errorText(e));
       held.current -= take.length;
     } finally {
       setUploading((n) => n - 1);

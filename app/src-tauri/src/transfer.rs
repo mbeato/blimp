@@ -295,7 +295,7 @@ fn send(local: &Path, remote: &str, mode: &str, port: u16, token: &str, meter: &
 /// a folder of that name is merged into. Resolves to the number of files sent.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub async fn upload(window: Window, server: String, local: String, remote_dir: String, name: String, mode: String, id: u64) -> Result<u32, String> {
+pub async fn upload(window: Window, server: String, project: Option<crate::urby::ProjectUpload>, local: String, remote_dir: String, name: String, mode: String, id: u64) -> Result<u32, String> {
     let app = window.app_handle().clone();
     let Some(local) = app.state::<Transfers>().may_read(Path::new(&local)) else {
         return Err("Drop it on the window, or pick it with Upload…, to send it.".into());
@@ -306,7 +306,14 @@ pub async fn upload(window: Window, server: String, local: String, remote_dir: S
     if mode != "new" && mode != "replace" {
         return Err("mode must be new or replace".into());
     }
-    let (port, token) = app.state::<Tunnels>().endpoint(&server).ok_or("Not connected.")?;
+    let (port, token) = if let Some(project) = project {
+        if mode != "new" || !local.is_file() {
+            return Err("Attach individual files to a project.".into());
+        }
+        project.endpoint(&window, &remote_dir)?
+    } else {
+        app.state::<Tunnels>().endpoint(&server).ok_or("Not connected.")?
+    };
     let cancel = app.state::<Transfers>().start(id);
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<u32, String> {
         let total = size_of(&local);

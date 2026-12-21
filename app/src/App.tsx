@@ -32,7 +32,7 @@ import { menuSpec, onMenu, setMenu } from "./lib/menu";
 import { errorText, inTauri, loadServers, onServersChanged, saveServers, serverKey, ServerLink, serverName, type Server } from "./lib/connection";
 import { baseName, parentDir } from "./lib/files";
 import { buildHomeWorkspaces, fetchServerActivity, workspaceDisplayName, type HomeWorkspaceSummary, type ServerActivity } from "./lib/home";
-import { dropPoint, type Item } from "./lib/transfers";
+import { dropPoint, fileDropTargets, type Item } from "./lib/transfers";
 import {
   beginSideButton,
   claimPopOut,
@@ -1104,9 +1104,8 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
   const newBrowserTab = () => frontKey && pageOpeners.get(frontKey)?.current();
 
   // ---- files dragged in from Finder ----
-  // Over the tree: into the folder under the pointer (a file's own folder). Over a terminal: up
-  // to ~/.blimp/uploads, and the paths typed into that session. Anywhere else in the tab: into
-  // the folder new files go in. What it would land in is lit while dragging.
+  // Conversations take attachments, terminals take uploaded paths, and tree rows
+  // take files in their folder. Highlight the destination before the drop.
   const frontKey = link && root ? wbKey(link, root) : null;
   const dropAt = useRef((_x: number, _y: number, _items: Item[] | null) => {});
   dropAt.current = (x, y, items) => {
@@ -1114,14 +1113,19 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
     const wb = el?.closest(".wb:not([hidden])");
     let lit: Element | null = null;
     let go = () => {};
-    if (el && wb && frontKey && items !== undefined) {
-      const split = el.closest<HTMLElement>(".tsplit[data-split]");
-      const row = el.closest<HTMLElement>(".wb-tree [data-path]");
-      if (split && sharedFront) return;
-      if (split) {
-        lit = split;
-        go = () => items && actions.get(frontKey)?.current.dropFiles(split.dataset.split!, items);
-      } else {
+    if (el && wb) {
+      const conversation = el.closest(".thread-shell, .ch-view, .home-assistant-shell");
+      if (conversation) {
+        const target = conversation.querySelector(".ch-composer") ?? conversation;
+        const receive = fileDropTargets.get(target);
+        if (receive) {
+          lit = target;
+          go = () => items && receive(items);
+        } else if (items) {
+          setNotice("This conversation can’t take files right now.");
+        }
+      } else if (frontKey && !(sharedFront && el.closest(".wb-center"))) {
+        const row = el.closest<HTMLElement>(".wb-tree [data-path]");
         const tree = wb.querySelector(".tree");
         const dir = row ? (row.dataset.kind === "dir" ? row.dataset.path! : parentDir(row.dataset.path!)) : null;
         lit = (dir && wb.querySelector(`.wb-tree [data-kind="dir"][data-path="${CSS.escape(dir)}"]`)) || tree;
@@ -1178,7 +1182,8 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
               clear();
               return setNotice("Only files can be dropped here. A picture from a web page or Photos: save it as a file first.");
             }
-            if (!files) return;
+            // Finder may supply paths only when the mouse is released.
+            if (!files && p.type !== "drop") return;
             const viewH = innerHeight;
             const { x, y } = dropPoint(p.position, { mac, dpr: devicePixelRatio, frameH: frameH || viewH, viewH });
             dropAt.current(x, y, p.type === "drop" ? p.paths.map((path) => ({ name: baseName(path), local: path })) : null);
@@ -1202,6 +1207,8 @@ export function App({ Collaboration: devChannels, Accounts: devAccounts }: {
     const leave = (e: DragEvent) => !e.relatedTarget && clear();
     const drop = (e: DragEvent) => {
       if (!files(e)) return;
+      // The browser composer handles direct drops itself, including in standalone chat.
+      if (e.defaultPrevented) return clear();
       e.preventDefault();
       dropAt.current(e.clientX, e.clientY, [...e.dataTransfer!.files].map((file) => ({ name: file.name, file })));
     };

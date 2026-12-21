@@ -18,7 +18,7 @@ import { sessionTitle } from "../lib/sessions";
 import { useSettings } from "../lib/settings";
 import type { Tab } from "../lib/tabs";
 import { relTime } from "../lib/time";
-import { freePlainUploadName, upload, type Item } from "../lib/transfers";
+import { fileDropRef, freePlainUploadName, upload, type Item } from "../lib/transfers";
 import { Icon } from "./ChatIcons";
 import { ChatView } from "./ChatView";
 import { HarnessLogo } from "./HarnessLogo";
@@ -136,8 +136,14 @@ function HomeAssistantView(props: {
     return paths;
   };
 
+  const dropFiles = async (items: Item[]) => {
+    if (chatShown) return chatDrops.get(s.name)?.(items);
+    const paths = await uploadAll(items);
+    if (paths.length) termPastes.get(s.name)?.(paths.join(" ") + " ");
+  };
+
   return (
-    <section className="home-view home-assistant-shell" aria-label={sessionTitle(s)}>
+    <section className="home-view home-assistant-shell" aria-label={sessionTitle(s)} ref={fileDropRef(dropFiles)}>
       <header className="thread-head">
         <div className="thread-crumb">
           <button

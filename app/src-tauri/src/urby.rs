@@ -280,9 +280,83 @@ pub fn read_execution(
     Err(())
 }
 
+// A project is reached through the second Urby forward, never a personal tunnel.
+// The page identifies the connected environment. Only native state supplies the
+// destination and the existing execution grant used to authenticate the upload.
+#[derive(serde::Deserialize)]
+pub struct ProjectUpload {
+    owner: String,
+    workspace: String,
+    base: String,
+}
+
+impl ProjectUpload {
+    fn token(&self, records: &str, port: u16, dir: &str) -> Option<String> {
+        if self.base != format!("http://127.0.0.1:{port}") {
+            return None;
+        }
+        let mut routes = records
+            .trim()
+            .split("\n\n")
+            .filter(|r| r.lines().nth(4) == Some("17429"));
+        let fields: Vec<_> = routes.next()?.lines().collect();
+        if routes.next().is_some()
+            || !(5..=6).contains(&fields.len())
+            || fields[0] != self.owner
+            || fields[1] != self.workspace
+            || fields[2].len() != 64
+            || !fields[2].bytes().all(|c| c.is_ascii_hexdigit())
+            || dir != format!("{}/.blimp/uploads", fields[3])
+        {
+            return None;
+        }
+        Some(fields[2].to_owned())
+    }
+
+    pub fn endpoint(
+        &self,
+        window: &tauri::Window,
+        dir: &str,
+    ) -> Result<(u16, String), &'static str> {
+        let view = window.get_webview_window(window.label()).ok_or(OFFLINE)?;
+        let state = window.state::<Urby>();
+        let records = read_execution(view, state.clone(), self.owner.clone())
+            .map_err(|_| OFFLINE)?
+            .ok_or(SETUP)?;
+        let current = state.forward.try_lock().map_err(|_| OFFLINE)?;
+        let port = current.as_ref().ok_or(OFFLINE)?.ports[1];
+        let token = self
+            .token(&records, port, dir)
+            .ok_or("Check the project connection and try again.")?;
+        Ok((port, token))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_upload_matches_only_the_active_environment_and_its_upload_folder() {
+        let mut project = ProjectUpload {
+            owner: "owner".into(),
+            workspace: "workspace".into(),
+            base: "http://127.0.0.1:50124".into(),
+        };
+        let records = format!("owner\nworkspace\n{}\n/home/test\n17429", "a".repeat(64));
+        let dir = "/home/test/.blimp/uploads";
+        assert_eq!(project.token(&records, 50124, dir), Some("a".repeat(64)));
+        assert!(project.token(&records, 50123, dir).is_none());
+        assert!(project.token(&records, 50124, "/home/test").is_none());
+        assert!(project
+            .token(&records.replace("17429", "17430"), 50124, dir)
+            .is_none());
+        assert!(project
+            .token(&format!("{records}\n\n{records}"), 50124, dir)
+            .is_none());
+        project.workspace = "other".into();
+        assert!(project.token(&records, 50124, dir).is_none());
+    }
 
     #[test]
     fn closing_one_window_keeps_the_other_subscription() {

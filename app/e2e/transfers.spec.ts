@@ -6,12 +6,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { e2e, fixtureDir, frontTab, killSession, openSessionTab, screenText, startSession } from "./helpers";
+import { asked, e2e, fakeClaude, fixtureDir, frontChat, frontTab, killSession, openApp, openSessionTab, screenText, startSession } from "./helpers";
 
 const pid = process.pid;
 // One session per test: each test has its own folder.
-const sessions = ["down", "up", "pick", "term", "paste"].map((t) => `blimpe2e-xfer${t}-${pid}`);
-const [sDown, sUp, sPick, sTerm, sPaste] = sessions;
+const sessions = ["down", "up", "pick", "term", "paste", "chat", "finder"].map((t) => `blimpe2e-xfer${t}-${pid}`);
+const [sDown, sUp, sPick, sTerm, sPaste, sChat, sFinder] = sessions;
 test.afterAll(() => sessions.forEach(killSession));
 
 // Drags files in from the computer and lets go over `target`, as the OS would (HTML drag and
@@ -115,6 +115,81 @@ test("Upload… in a folder's right-click menu", async ({ page }) => {
   await (await chooser).setFiles([{ name: "picked.txt", mimeType: "text/plain", buffer: Buffer.from("picked") }]);
   await expect.poll(() => existsSync(join(dir, "docs", "picked.txt"))).toBe(true);
   expect(readFileSync(join(dir, "docs", "picked.txt"), "utf8")).toBe("picked");
+});
+
+test("a drop on live chat uploads to the session and stays attached to the draft", async ({ page }) => {
+  const dir = fixtureDir("xfer-chat");
+  fakeClaude(sChat, dir, [asked("Look at my file")]);
+  await openApp(page, { dir, session: sChat, view: "chat" });
+  const chat = frontChat(page);
+  await dropFiles(page, chat.locator(".chat-input-wrap"), [{ name: `Chat Notes-${pid}.txt`, text: "example" }]);
+  const want = join(e2e().fixtures, ".blimp", "uploads", `Chat-Notes-${pid}.txt`);
+  await expect(chat.locator(".chat-file")).toHaveAttribute("title", want);
+  expect(readFileSync(want, "utf8")).toBe("example");
+  expect(existsSync(join(dir, `Chat Notes-${pid}.txt`))).toBe(false);
+});
+
+test("drops on new and archived conversations attach once without writing to the workspace", async ({ page }) => {
+  const dir = fixtureDir(`xfer-drafts-${pid}`);
+  const projects = join(process.env.BLIMP_E2E_CLAUDE!, "projects", dir.replace(/[^A-Za-z0-9]/g, "-"));
+  mkdirSync(projects, { recursive: true });
+  writeFileSync(join(projects, crypto.randomUUID() + ".jsonl"), JSON.stringify({ ...asked("Previous draft"), cwd: dir }) + "\n");
+  await openApp(page, { dir });
+  const wb = frontTab(page);
+  const files = [{ name: "draft.txt", text: "draft" }];
+  await dropFiles(page, wb.getByLabel("Message #general"), files);
+  await expect(wb.locator(".ch-view .ch-composer-file")).toHaveText(["draft.txt"]);
+  await wb.locator(".ch-msg-thread", { hasText: "Previous draft" }).click();
+  await dropFiles(page, wb.locator(".archived-chat"), files);
+  await expect(wb.locator(".thread-shell .ch-composer-file")).toHaveText(["draft.txt"]);
+  expect(existsSync(join(dir, "draft.txt"))).toBe(false);
+});
+
+test("Finder paths reach the draft even when drag enter has no paths", async ({ page }) => {
+  const dir = fixtureDir("xfer-finder");
+  fakeClaude(sFinder, dir, [asked("Check these notes")]);
+  const { base, token, fixtures } = e2e();
+  await page.addInitScript(({ dir, session, port, token, home }) => {
+    Object.defineProperty(navigator, "userAgent", { value: "Macintosh" });
+    const w = window as any;
+    w.isTauri = true;
+    w.handlers = {};
+    w.uploads = [];
+    w.__blimpInit = new URLSearchParams({ server: "private", dir, session }).toString();
+    w.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+      transformCallback: (fn: unknown) => fn, unregisterCallback() {},
+      async invoke(cmd: string, args: any) {
+        if (cmd === "connect") return { home, port, token, id: "private" };
+        if (cmd === "plugin:store|get") return args.key === "servers" ? [[{ host: "private" }], true] : [null, false];
+        if (cmd === "plugin:event|listen") w.handlers[args.event] = args.handler;
+        if (cmd === "upload") w.uploads.push(args);
+        return null;
+      },
+    };
+  }, { dir, session: sFinder, port: Number(new URL(base).port), token, home: fixtures });
+  await page.goto("/");
+  const finderDrop = (target: Locator, path: string) => target.evaluate((el, path) => {
+    const { x, y, width, height } = el.getBoundingClientRect();
+    const position = { x: x + width / 2, y: y + height / 2 };
+    const handlers = (window as any).handlers;
+    handlers["tauri://drag-enter"]({ payload: { position, paths: [] } });
+    handlers["tauri://drag-drop"]({ payload: { position, paths: [path] } });
+  }, path);
+  const chat = frontChat(page);
+  await expect(chat).toBeVisible();
+  const input = chat.locator(".chat-input-wrap [contenteditable]");
+  await input.fill("Keep this draft");
+  await finderDrop(chat, "/Users/test/Desktop/file one.txt");
+  await expect(chat.locator(".chat-file")).toContainText("file-one.txt");
+  await expect(input).toHaveText("Keep this draft");
+  await page.keyboard.press("Meta+BracketLeft");
+  const draft = frontTab(page).getByLabel("Message #general");
+  await finderDrop(draft, "/Users/test/Documents/file two.txt");
+  await expect(frontTab(page).locator(".ch-composer-file")).toHaveText(["file two.txt"]);
+  expect(await page.evaluate(() => (window as any).uploads)).toEqual([
+    expect.objectContaining({ server: "private", local: "/Users/test/Desktop/file one.txt", remoteDir: join(fixtures, ".blimp", "uploads") }),
+  ]);
 });
 
 test("a file dropped on a terminal goes to ~/.blimp/uploads under a plain name, and its path is typed in", async ({ page }) => {
