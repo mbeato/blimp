@@ -2111,6 +2111,7 @@ export function ChannelView(props: {
       <ChannelComposer
         routed={props.routed}
         paused={!!props.runGate}
+        active={front && !props.hidden}
         link={props.link}
         dir={props.dir}
         channelId={props.channel.id}

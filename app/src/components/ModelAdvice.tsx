@@ -1,74 +1,83 @@
-import { useContext, useState } from "react";
-import { createPortal } from "react-dom";
-import { ApiError, type Session } from "../lib/api";
+import { useContext, useEffect, useState } from "react";
+import type { Session, SwitchModelOption } from "../lib/api";
+import type { ModelMention } from "../lib/channels";
 import type { ServerLink } from "../lib/connection";
-import { describeAdvice, sessionWriter } from "../lib/modelAdvice";
+import { detectJob, eligibleAdvice, reviewWriter, sessionWriter, type Advice } from "../lib/modelAdvice";
 import { MultiplayerContext } from "../lib/multiplayer";
 import { checkFolder, folderOf } from "../lib/runOn";
-import { Dialog, DialogClose } from "./Dialog";
+import { Icon } from "./ChatIcons";
+import { currentSwitchHarness, harnessFamily, isModelOptionActive } from "./ModelPicker";
 
-const jobs = {
-  plan: "Planning or writing", build: "Build from a spec", "build-critical": "Critical build",
-  optimize: "Performance or memory", diagnose: "Diagnose a bug", review: "Code review",
-  "review-critical": "Critical review",
-};
+type Props = { link: ServerLink; dir: string; draft: string } & (
+  | { session: Session; hasMessages: boolean; onSwitch: (choice: SwitchModelOption) => void }
+  | { session?: undefined; current?: { kind: string; model?: string; label: string };
+      mentions: ModelMention[]; onPick: (alias: string) => void }
+);
 
-export function ModelAdvice({ link, dir, session }: { link: ServerLink; dir: string; session?: Session }) {
+export function ModelAdvice(props: Props) {
   const multi = useContext(MultiplayerContext);
-  const [open, setOpen] = useState(false);
-  const [job, setJob] = useState("");
-  const [author, setAuthor] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState("");
-  const review = job.startsWith("review");
-  const writer = !review ? "" : session ? sessionWriter(session.kind, session.model) : author;
-  async function ask() {
-    if (job === "unknown") return setResult("No evaluation for this job. Choose manually.");
-    setBusy(true);
-    setResult("");
-    let checkingFolder = !multi;
-    try {
-      if (multi) setResult(await multi.modelAdvice(job, writer, session?.project));
-      else {
-        const api = await checkFolder(link, folderOf(link, dir));
-        checkingFolder = false;
-        const answer = await api.modelAdvice(job, writer);
-        if (link.api !== api) throw new Error();
-        setResult(await describeAdvice(answer, job));
-      }
-    } catch (e) {
-      setResult(checkingFolder ? "Can’t confirm access to this folder. Check the connection and folder permissions." :
-        e instanceof ApiError && e.status === 404 ? "Suggestions unavailable here. Choose manually." :
-        multi ? "Check access to this channel, machine and account." : "Can’t reach this machine. Reconnect and try again.");
-    } finally { setBusy(false); }
-  }
-  const fields = <div className="advice-fields">
-    <select aria-label="Job type" disabled={busy} value={job} onChange={e => { setJob(e.target.value); setResult(""); }}>
-      <option value="">Choose a job…</option>
-      <option value="unknown">Other or unsure</option>
-      {Object.entries(jobs).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-    </select>
-    {review && (session ? <span>Excluding the current model</span> :
-      <select aria-label="Writer" disabled={busy} value={author} onChange={e => { setAuthor(e.target.value); setResult(""); }}>
-        <option value="">Who wrote it?</option>
-        <option value="human">A person</option>
-        {["Codex", "Fable", "Opus", "Sonnet", "Haiku", "Antigravity"].map(n => <option key={n} value={n.toLowerCase()}>{n}</option>)}
-      </select>)}
-    <button type="button" className="primary" disabled={busy || !job || (review && !writer)} onClick={ask}>
-      {busy ? "Checking…" : "Get suggestion"}
+  const { link, dir, session, draft } = props;
+  const job = detectJob(draft);
+  if (!job || !link.api || link.status !== "connected" || multi?.blocked) return null;
+  const writer = job.startsWith("review")
+    ? session ? sessionWriter(session.kind, session.model) : reviewWriter(draft)
+    : "";
+  if (writer === undefined) return null;
+  // One lookup per intent, even while the user continues typing. Replacing
+  // the task or destination discards both the old result and pending work.
+  const key = JSON.stringify([job, writer, link.key, link.id, dir, session?.name, session?.project,
+    multi?.me, multi?.destination, multi?.nextExecution]);
+  return <Suggestion key={key} {...props} job={job} writer={writer} />;
+}
+
+function Suggestion(props: Props & { job: string; writer: string }) {
+  const { link, dir, job, writer, session } = props;
+  const multi = useContext(MultiplayerContext);
+  const [answer, setAnswer] = useState<Advice>();
+  const [dismissed, dismiss] = useState(false);
+  const api = link.api;
+  const current = session ?? props.current;
+  const [original] = useState([current?.kind, current?.model].join(":"));
+  const changed = original !== [current?.kind, current?.model].join(":");
+
+  useEffect(() => {
+    setAnswer(undefined);
+    if (!api || changed || dismissed) return;
+    let cancelled = false;
+    async function lookup() {
+      if (multi) return multi.modelAdvice(job, writer, session?.project);
+      const checked = await checkFolder(link, folderOf(link, dir));
+      if (cancelled || checked !== api) return;
+      return eligibleAdvice(await checked.modelAdvice(job, writer), job);
+    }
+    const timer = window.setTimeout(() => {
+      void lookup().then(result => {
+        if (!cancelled && link.api === api) setAnswer(result);
+      }).catch(() => {}); // Old servers and unavailable accounts stay quiet.
+    }, 450);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [api, changed, dismissed]);
+
+  if (!answer || dismissed || changed) return null;
+  const [choice, other] = answer.choices;
+  const option = { ...choice, pill: choice.label };
+  if (current && isModelOptionActive(current, current.label ?? "", option)) return null;
+  if (current?.kind === choice.kind && !current.model) return null;
+  const mention = !session && props.mentions.find(m => m.available && m.kind === choice.kind && m.model === choice.model);
+  if (!session && !mention) return null;
+  const handoff = session && props.hasMessages && harnessFamily(currentSwitchHarness(session)) !== choice.kind;
+  const action = !session ? "Use" : multi ? "Start linked session with" : handoff ? "Hand off to" : "Switch to";
+  return <div className="model-advice" role="status">
+    <button type="button" className="advice-apply"
+      title={multi && session ? "Starts a linked session with recent shared history. This draft stays here." : answer.reason}
+      onClick={() => {
+        dismiss(true);
+        if (session) props.onSwitch(option);
+        else if (mention) props.onPick(mention.alias);
+      }}>{action} {choice.label}</button>
+    <span>{other ? "Also review separately with " + other.label + "." : answer.reason}</span>
+    <button type="button" className="advice-dismiss" aria-label="Dismiss suggestion" onClick={() => dismiss(true)}>
+      <Icon name="close" />
     </button>
-    <span role="status">{result || "Only you can see this. Your selection stays the same."}</span>
   </div>;
-  if (session) return <details className="model-menu-note" onKeyDown={e => e.stopPropagation()}>
-    <summary>Suggest a model</summary>{fields}
-  </details>;
-  return <>
-    <button type="button" className="link-button advice-trigger" aria-label="Suggest a model" title="Suggest a model"
-      onClick={() => { setOpen(true); setResult(""); }}>Suggest</button>
-    {open && createPortal(<Dialog ariaLabel="Suggest a model" onClose={() => setOpen(false)}>
-      <div className="dialog-head"><h2>Suggest a model</h2>
-        <DialogClose label="Close suggestion" onClose={() => setOpen(false)} /></div>
-      {fields}
-    </Dialog>, document.body)}
-  </>;
 }

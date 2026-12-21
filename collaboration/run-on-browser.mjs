@@ -48,27 +48,20 @@ const newChannel = async name => {
   await input.fill(name);
   return input;
 };
-const suggest = async (i, text, { thread = false, job = "build", denied = false } = {}) => {
+const hint = p.locator(".model-advice:visible");
+const suggest = async (i, input, draft, expected, job = "build") => {
   const count = advice.length;
   const before = writes.length;
-  if (thread) {
-    await p.locator(".thread-shell:visible .model-picker-btn").first().click();
-    await p.locator(".model-menu summary:visible").click();
-  } else await p.getByRole("button",{name:"Suggest a model"}).click();
-  const scope = p.locator(thread ? ".model-menu:visible" : ".dialog:visible");
-  await scope.getByLabel("Job type").selectOption(job);
-  await scope.getByRole("button",{name:"Get suggestion"}).click();
-  const result = scope.locator(".advice-fields [role=status]");
-  await expect(result).toContainText(text);
-  console.log("Advice", i, await result.textContent());
-  await shot(thread ? "thread-advice" : denied ? "denied" : "advice-" + i + "-" + job);
-  expect(advice).toHaveLength(count + (denied ? 0 : 1));
-  if (!denied) {
-    expect(advice.at(-1).port).toBe(String(hosts[i].port));
-    expect(advice.at(-1).search).toBe("?job=" + job + "&writer=");
-  }
+  const observed = p.waitForResponse(r => new URL(r.url()).pathname === "/models/advice");
+  await input.fill(draft);
+  await observed;
+  if (expected) await expect(hint).toContainText(expected);
+  else await expect(hint).toHaveCount(0);
+  await expect(input).toHaveText(draft);
+  expect(advice).toHaveLength(count + 1);
+  expect(advice.at(-1).port).toBe(String(hosts[i].port));
+  expect(advice.at(-1).search).toBe("?job=" + job + "&writer=");
   expect(writes.slice(before)).toEqual([]);
-  await esc();
 };
 const send = async i => {
   await composer.fill("@codex private " + i);
@@ -116,15 +109,26 @@ try {
   await esc();
   await (await newChannel("inherited")).press("Enter");
   await expect(p.locator(".ch-topbar-name:visible")).toContainText("inherited");
-  await composer.fill("@codex private 0");
+  await expect(p.getByRole("button",{name:"Suggest a model"})).toHaveCount(0);
+  await composer.fill("@codex implement search");
+  await p.waitForTimeout(650);
+  expect(advice).toHaveLength(0);
   await p.getByRole("button",{name:"Attach files"}).click();
-  await suggest(0, "Try Opus. It was fastest in local tests. Fallback: Astra 7.");
+  await suggest(0, composer, "Implement keyboard navigation for search", "Use Opus");
+  await composer.press("End");
+  await composer.pressSequentially(" results");
+  await shot("channel-advice");
+  await hint.getByRole("button", {name:"Use Opus"}).click();
+  await expect(composer).toHaveText("@opus Implement keyboard navigation for search results");
+  await expect(hint).toHaveCount(0);
+  expect(launches).toHaveLength(0);
+  expect(advice).toHaveLength(1);
   const limit = hosts[0].home + "/daemon/usage/limits/one.json";
   renameSync(limit, limit + ".saved");
   try {
-    await suggest(0, "No recent weekly limit", {job:"plan"});
+    await suggest(0, composer, "Plan the release", null, "plan");
   } finally { renameSync(limit + ".saved", limit); }
-  await expect(composer).toHaveText("@codex private 0");
+  await expect(composer).toHaveText("Plan the release");
   await p.getByRole("button",{name:"Remove draft.txt"}).click();
   await send(0);
   await expect(p.locator(".thread-head .run-location:visible")).toHaveText("claude1");
@@ -144,9 +148,15 @@ try {
   await shot("channel");
   await input.press("Enter");
   await p.getByRole("button",{name:"Open private channel on Urby"}).waitFor();
-  await suggest(1, "Try Astra 7. Tested fallback");
+  await expect(hint).toHaveCount(0);
   await p.getByRole("button",{name:"Open private channel on Urby"}).click();
   await expect(p.locator(".run-location:visible")).toHaveAttribute("title", /#backend from claude1/);
+  await suggest(1, composer, "Implement search on the other machine", "Use Astra 7");
+  await hint.getByLabel("Dismiss suggestion").click();
+  await composer.press("End");
+  await composer.pressSequentially(" too");
+  await p.waitForTimeout(650);
+  await expect(hint).toHaveCount(0);
   await send(1);
   await p.getByLabel("work on claude1").click();
   await p.locator(".ch-thread-main:visible").first().click();
@@ -173,7 +183,12 @@ try {
   await shot("narrow");
   await esc();
   const reply = p.locator(".thread-shell:visible [role=textbox][aria-label=Message]");
-  await suggest(0, "Try Opus.", {thread:true});
+  await suggest(0, reply, "Build a keyboard shortcut for search", "Opus");
+  await shot("session-advice-compact");
+  await p.setViewportSize({width:1440,height:840});
+  await shot("session-advice");
+  await reply.fill("thanks");
+  await expect(hint).toHaveCount(0);
   await reply.fill("stay here");
   await reply.press("Enter");
   await p.getByText("Result 2",{exact:true}).first().waitFor();
@@ -196,6 +211,15 @@ try {
   await first.getByLabel("Workspace default",{exact:true}).selectOption({index:0});
   await esc();
   await backend.click();
+  const deniedFolder = "http://127.0.0.1:" + hosts[0].port + "/fs/list**";
+  const previousRequests = advice.length;
+  await p.route(deniedFolder, r => r.fulfill({status:403,json:{error:"Folder access revoked"}}));
+  const denied = p.waitForResponse(r => r.status() === 403 && new URL(r.url()).pathname === "/fs/list");
+  await composer.fill("Implement changes in a denied folder");
+  await denied;
+  await expect(hint).toHaveCount(0);
+  expect(advice).toHaveLength(previousRequests);
+  await p.unroute(deniedFolder);
   await composer.fill("do not forward");
   const other = await ctx.newPage();
   await other.goto(p.url());
@@ -211,7 +235,7 @@ try {
   await other.close();
   const fs = "http://127.0.0.1:" + hosts[1].port + "/fs/list**";
   await p.route(fs, r => r.fulfill({status:403,json:{error:"Folder access revoked"}}));
-  await suggest(1, "Can’t confirm access", {denied:true});
+  await expect(hint).toHaveCount(0);
   await prepare.click();
   await expect(p.locator(".run-gate:visible")).toContainText("access revoked");
   await p.unroute(fs);
