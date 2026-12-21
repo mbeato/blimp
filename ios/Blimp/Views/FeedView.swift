@@ -12,6 +12,7 @@ struct FeedView: View {
     @State private var model = FeedModel()
     @State private var position: String?
     @State private var showSaved = false
+    @State private var read: Set<String> = []
 
     /// The caught-up card's place in the scroll view.
     private static let end = "feed-end"
@@ -26,7 +27,7 @@ struct FeedView: View {
         .background(Color(.systemBackground))
         .task {
             await model.load(store.api)
-            if let feed = model.feed { position = feed.cards.first?.id ?? Self.end }
+            if let feed = model.feed, !feed.digest { position = feed.cards.first?.id ?? Self.end }
         }
         .onChange(of: position) { _, id in model.show(id == Self.end ? nil : id, api: store.api) }
         .sheet(isPresented: $showSaved) { SavedView(model: model) }
@@ -43,7 +44,7 @@ struct FeedView: View {
             .accessibilityLabel("Close")
             .accessibilityIdentifier("feedClose")
             Spacer()
-            Text("Feed").font(.headline)
+            Text(model.feed?.digest == true ? "Hourly digest" : "News").font(.headline)
             Spacer()
             Button {
                 showSaved = true
@@ -57,7 +58,26 @@ struct FeedView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let feed = model.feed {
+        if let feed = model.feed, feed.digest {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(feed.cards.filter { !read.contains($0.id) }) { card in
+                        FeedCardView(card: card, saved: model.isSaved(card.id)) {
+                            Task { await model.toggleSave(card, api: store.api) }
+                        }
+                        Button("Mark read", systemImage: "checkmark") {
+                            read.insert(card.id)
+                            model.mark(card.id, store.api)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding([.horizontal, .bottom], 20)
+                        Divider()
+                    }
+                    CaughtUpView(feed: feed, savedCount: model.saved.count) { showSaved = true }
+                }
+            }
+            .refreshable { await model.load(store.api) }
+        } else if let feed = model.feed {
             ScrollView(.vertical) {
                 LazyVStack(spacing: 0) {
                     ForEach(feed.cards) { card in
@@ -93,8 +113,14 @@ struct CaughtUpView: View {
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "checkmark.circle").font(.largeTitle).foregroundStyle(.secondary)
-            Text("All caught up").font(.title2.weight(.bold))
-            Text(FeedText.nextLine(feed.next, time: Self.time)).foregroundStyle(.secondary)
+            if feed.digest && feed.runs["Digest"] == nil {
+                Text("Preparing your digest…").font(.headline)
+            } else if feed.digest && feed.runs["Digest"]?.ok == false {
+                Text("Digest unavailable").font(.headline)
+            } else {
+                Text("All caught up").font(.title2.weight(.bold))
+            }
+            if feed.next > 0 { Text(FeedText.nextLine(feed.next, time: Self.time)).foregroundStyle(.secondary) }
             ForEach(FeedText.failures(feed.runs, time: Self.time), id: \.self) { line in
                 Text(line).font(.footnote).foregroundStyle(.secondary)
             }
@@ -143,9 +169,10 @@ struct SavedView: View {
                 Button("Done") { dismiss() }.accessibilityIdentifier("savedDone")
             }
             .sheet(item: $shown) { card in
-                FeedCardView(card: card, saved: model.isSaved(card.id)) {
+                let view = FeedCardView(card: card, saved: model.isSaved(card.id)) {
                     Task { await model.toggleSave(card, api: store.api) }
                 }
+                if card.why != nil { ScrollView { view } } else { view }
             }
         }
     }

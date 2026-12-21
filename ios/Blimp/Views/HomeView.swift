@@ -451,6 +451,21 @@ struct HomeView: View {
             }
         }
         ToolbarItem(placement: .principal) { title }
+        if opened == .inbox, store.feedOn {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { showFeed = true } label: {
+                    Image(systemName: "newspaper")
+                        .overlay(alignment: .topTrailing) {
+                            if store.feedUnseen > 0 {
+                                Circle().fill(.tint).frame(width: 7, height: 7).offset(x: 3, y: -3)
+                            }
+                        }
+                }
+                .accessibilityLabel(store.feedUnseen > 0 ? "News, new stories" : "News")
+                .accessibilityIdentifier("inboxNews")
+                .accessibilityHidden(covered)
+            }
+        }
         if opened == .inbox, let counts = activeChannelCounts {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button { channelSheet = .pins } label: {

@@ -13,6 +13,11 @@ public struct FeedSource: Codable, Sendable, Equatable {
     public let thread: String?
 }
 
+public struct FeedLink: Codable, Sendable, Equatable {
+    public let name: String
+    public let url: String
+}
+
 public struct FeedCard: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let url: String
@@ -23,6 +28,8 @@ public struct FeedCard: Codable, Sendable, Equatable, Identifiable {
     public let image: String?
     /// nil: two tries failed, so it shows its title only.
     public let summary: String?
+    public let why: String?
+    public let related: [FeedLink]?
     public let interest: Bool
 }
 
@@ -33,6 +40,7 @@ public struct FeedRun: Codable, Sendable, Equatable {
 }
 
 public struct Feed: Decodable, Sendable, Equatable {
+    public let digest: Bool
     public let on: Bool
     /// The unseen cards that are ready, in order.
     public let cards: [FeedCard]
@@ -48,10 +56,11 @@ public struct Feed: Decodable, Sendable, Equatable {
         let value: FeedCard?
         init(from decoder: Decoder) throws { value = try? FeedCard(from: decoder) }
     }
-    private enum Keys: String, CodingKey { case on, cards, saved, runs, next }
+    private enum Keys: String, CodingKey { case on, digest, cards, saved, runs, next }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
+        digest = try c.decodeIfPresent(Bool.self, forKey: .digest) ?? false
         on = try c.decode(Bool.self, forKey: .on)
         cards = try c.decode([Lenient].self, forKey: .cards).compactMap(\.value)
         saved = try c.decode([Lenient].self, forKey: .saved).compactMap(\.value)

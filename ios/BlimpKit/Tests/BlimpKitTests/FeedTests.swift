@@ -78,3 +78,17 @@ private func feed() throws -> Feed { try JSONDecoder().decode(Feed.self, from: D
     #expect(EventsMessage.decode(Data(#"{"type":"feed","on":false}"#.utf8)) == .feed(on: false, unseen: 0))
     #expect(EventsMessage.decode(Data(#"{"type":"feed"}"#.utf8)) == .other)
 }
+
+@Test func digestIncludesRelevanceAndRelatedCoverage() throws {
+    let data = #"""
+    {"on":true,"digest":true,"cards":[
+      {"id":"aaaaaaaaaaaaaaaa","url":"https://bun.com","title":"Bun","at":1800000000000,"sources":[{"name":"Bun","kind":"exa"}],"summary":"New build.","why":"Check the app.","interest":false,"related":[{"name":"HN","url":"https://news.ycombinator.com/item?id=1"}]}
+    ],"saved":[],"next":1800003600000}
+    """#
+    let digest = try JSONDecoder().decode(Feed.self, from: Data(data.utf8))
+    #expect(digest.digest)
+    #expect(digest.cards.first?.why == "Check the app.")
+    #expect(digest.cards.first?.related?.first?.name == "HN")
+    let original = try feed()
+    #expect(!original.digest)
+}

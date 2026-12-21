@@ -25,7 +25,15 @@ struct FeedCardView: View {
             if let summary = card.summary {
                 Text(summary).font(.body)
             }
-            if let image = card.image.flatMap({ FeedText.link($0) }) {
+            if let why = card.why {
+                Text(why).font(.body).foregroundStyle(.secondary)
+                ForEach(card.related ?? [], id: \.url) { link in
+                    if let url = FeedText.link(link.url) {
+                        Button(link.name, systemImage: "arrow.up.right") { web = WebPage(url: url) }
+                            .font(.subheadline)
+                    }
+                }
+            } else if let image = card.image.flatMap({ FeedText.link($0) }) {
                 AsyncImage(url: image) { picture in
                     picture.resizable().scaledToFit()
                 } placeholder: {
@@ -34,11 +42,11 @@ struct FeedCardView: View {
                 .frame(maxWidth: .infinity, maxHeight: 220)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
             }
-            Spacer(minLength: 0)
+            if card.why == nil { Spacer(minLength: 0) }
             actions
         }
         .padding(20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: card.why == nil ? .infinity : nil, alignment: .topLeading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("feedCard-" + card.id)
         .sheet(item: $web) { page in
