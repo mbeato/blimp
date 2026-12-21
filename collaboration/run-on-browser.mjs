@@ -1,3 +1,4 @@
+import { renameSync } from "node:fs";
 import { createRequire } from "node:module";
 const { chromium, expect } = createRequire(new URL("../app/package.json", import.meta.url))("@playwright/test");
 const hosts = JSON.parse(process.env.FIXTURE);
@@ -5,10 +6,12 @@ const browser = await chromium.launch({ args: ["--disable-3d-apis"] });
 const ctx = await browser.newContext({ permissions:["local-network-access"], viewport:{width:1180,height:760} });
 const p = await ctx.newPage();
 p.setDefaultTimeout(9000);
-const errors = [], launches = [];
+const errors = [], launches = [], advice = [], writes = [];
 p.on("pageerror", e => errors.push(e.message));
 p.on("request", r => {
   const url = new URL(r.url());
+  if (url.pathname === "/models/advice") advice.push(url);
+  if (r.method() === "POST") writes.push(url.pathname);
   if (url.pathname === "/sessions" && r.method() === "POST") launches.push([url.port, r.postDataJSON()]);
   if (/^\/(workspaces|projects)/.test(url.pathname)) errors.push("shared request");
 });
@@ -17,6 +20,7 @@ await ctx.addInitScript(hosts => {
   window.isTauri = true;
   window.__TAURI_INTERNALS__ = {
     async invoke(cmd, args) {
+      if (cmd === "pick_upload") return ["/tmp/draft.txt"];
       if (cmd === "connect" && args.host === "Urby" && sessionStorage.offline) throw Error("Urby offline");
       if (cmd === "connect") return { ...hosts[args.host === "claude1" ? 0 : 1], id:args.host };
       if (cmd === "plugin:store|get" && args.key === "servers" && sessionStorage.single) return [[{host:"claude1"}],true];
@@ -43,6 +47,28 @@ const newChannel = async name => {
   const input = p.getByLabel("New channel name");
   await input.fill(name);
   return input;
+};
+const suggest = async (i, text, { thread = false, job = "build", denied = false } = {}) => {
+  const count = advice.length;
+  const before = writes.length;
+  if (thread) {
+    await p.locator(".thread-shell:visible .model-picker-btn").first().click();
+    await p.locator(".model-menu summary:visible").click();
+  } else await p.getByRole("button",{name:"Suggest a model"}).click();
+  const scope = p.locator(thread ? ".model-menu:visible" : ".dialog:visible");
+  await scope.getByLabel("Job type").selectOption(job);
+  await scope.getByRole("button",{name:"Get suggestion"}).click();
+  const result = scope.locator(".advice-fields [role=status]");
+  await expect(result).toContainText(text);
+  console.log("Advice", i, await result.textContent());
+  await shot(thread ? "thread-advice" : denied ? "denied" : "advice-" + i + "-" + job);
+  expect(advice).toHaveLength(count + (denied ? 0 : 1));
+  if (!denied) {
+    expect(advice.at(-1).port).toBe(String(hosts[i].port));
+    expect(advice.at(-1).search).toBe("?job=" + job + "&writer=");
+  }
+  expect(writes.slice(before)).toEqual([]);
+  await esc();
 };
 const send = async i => {
   await composer.fill("@codex private " + i);
@@ -90,6 +116,16 @@ try {
   await esc();
   await (await newChannel("inherited")).press("Enter");
   await expect(p.locator(".ch-topbar-name:visible")).toContainText("inherited");
+  await composer.fill("@codex private 0");
+  await p.getByRole("button",{name:"Attach files"}).click();
+  await suggest(0, "Try Opus. It was fastest in local tests. Fallback: Astra 7.");
+  const limit = hosts[0].home + "/daemon/usage/limits/one.json";
+  renameSync(limit, limit + ".saved");
+  try {
+    await suggest(0, "No recent weekly limit", {job:"plan"});
+  } finally { renameSync(limit + ".saved", limit); }
+  await expect(composer).toHaveText("@codex private 0");
+  await p.getByRole("button",{name:"Remove draft.txt"}).click();
   await send(0);
   await expect(p.locator(".thread-head .run-location:visible")).toHaveText("claude1");
   await shot("same-server");
@@ -107,6 +143,8 @@ try {
   await expect(create).toContainText(hosts[1].home + "/work");
   await shot("channel");
   await input.press("Enter");
+  await p.getByRole("button",{name:"Open private channel on Urby"}).waitFor();
+  await suggest(1, "Try Astra 7. Tested fallback");
   await p.getByRole("button",{name:"Open private channel on Urby"}).click();
   await expect(p.locator(".run-location:visible")).toHaveAttribute("title", /#backend from claude1/);
   await send(1);
@@ -135,6 +173,7 @@ try {
   await shot("narrow");
   await esc();
   const reply = p.locator(".thread-shell:visible [role=textbox][aria-label=Message]");
+  await suggest(0, "Try Opus.", {thread:true});
   await reply.fill("stay here");
   await reply.press("Enter");
   await p.getByText("Result 2",{exact:true}).first().waitFor();
@@ -172,6 +211,7 @@ try {
   await other.close();
   const fs = "http://127.0.0.1:" + hosts[1].port + "/fs/list**";
   await p.route(fs, r => r.fulfill({status:403,json:{error:"Folder access revoked"}}));
+  await suggest(1, "Can’t confirm access", {denied:true});
   await prepare.click();
   await expect(p.locator(".run-gate:visible")).toContainText("access revoked");
   await p.unroute(fs);

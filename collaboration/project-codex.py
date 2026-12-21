@@ -3,6 +3,8 @@
 import datetime, json, os, pathlib, sqlite3, sys, time, tty, uuid
 
 home = pathlib.Path.home()
+if sys.argv[1:] == ["login", "status"]:
+    sys.exit(0 if (home / ".codex/auth.json").exists() else 1)
 sid = str(uuid.uuid4())
 log = home / (sid + ".jsonl")
 db = sqlite3.connect(pathlib.Path(os.environ.get("CODEX_HOME", home / ".codex")) / "state_5.sqlite")

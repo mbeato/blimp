@@ -1,3 +1,4 @@
+import { adviceFixture } from "./advice-fixture";
 // Two ordinary private connections. The Tauri bridge is replaced only in Chromium.
 import { strict as assert } from "node:assert";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
@@ -8,6 +9,7 @@ const machines = ["claude1", "Urby"].map(name => machine(root + "/" + name));
 try {
   const hosts = await Promise.all(machines.map(m => m.open()));
   for (const [i, h] of hosts.entries()) {
+    adviceFixture(h.home, i === 0);
     writeFileSync(h.home + "/work/fixture", "before");
     writeFileSync(h.home + "/provider", String(i));
     writeFileSync(h.home + "/1", "");
