@@ -17,7 +17,7 @@ import { executionGrants, type Execution } from "./lib/executions";
 import type { Channel, Session, SwitchModelOption } from "./lib/api";
 import { ServerLink, errorText } from "./lib/connection";
 import { sessionPinned, workspaceSessions } from "./lib/channels";
-import { describeAdvice } from "./lib/modelAdvice";
+import { eligibleAdvice } from "./lib/modelAdvice";
 import { chatModelName } from "./lib/chatdoc";
 import { homeTab, type ThreadRef } from "./lib/tabs";
 import { MultiplayerContext, personTag, projectDelivery, projectKind, projectModel, type Multiplayer, type Person, type Room, type Thread } from "./lib/multiplayer";
@@ -1106,7 +1106,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
         const { channels } = await request<{ channels: Room[] }>(token, path + "/channels");
         if (!channels.some(r => r.id === selected.id && r.people.includes(me))) throw new Error("Channel access changed.");
       }
-      const answer = await describeAdvice(await api.modelAdvice(job, writer), job, (kind, model) => api.checkProject(kind, model));
+      const answer = await eligibleAdvice(await api.modelAdvice(job, writer), job, (kind, model) => api.checkProject(kind, model));
       if (api !== await verifyExecution()) throw new Error("Environment access changed.");
       checkDestination();
       return answer;

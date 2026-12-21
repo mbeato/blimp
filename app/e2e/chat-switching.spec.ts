@@ -1340,3 +1340,56 @@ test("typing ! in an empty box enters shell mode, ignores / menu, exits on Esc/B
   await expect(boxRow).not.toHaveClass(/\bshell-mode\b/);
   await expect.poll(() => inputs).toEqual(["!echo hi"]);
 });
+
+test("draft advice ignores stale results and the current model, and only switches on click", async ({ page }) => {
+  const dir = fixtureDir("auto-model");
+  const name = `blimpe2e-advice-${process.pid}`;
+  const reply = said("Done.");
+  fakeClaude(name, dir, [
+    { ...asked("Hello"), timestamp: new Date(Date.now() - 20_000).toISOString() },
+    { ...reply, timestamp: new Date(Date.now() - 19_000).toISOString(),
+      message: { ...reply.message, model: "claude-opus-5-5", usage: {input_tokens: 100, output_tokens: 50} } },
+  ]);
+  const calls: string[] = [];
+  const switches: { kind: string; model: string }[] = [];
+  const delayed = Promise.withResolvers<void>();
+  try {
+    await page.route(/\/models\/advice\?/, async route => {
+      const url = new URL(route.request().url());
+      calls.push(url.search);
+      const job = url.searchParams.get("job");
+      if (job === "plan") await delayed.promise;
+      const model = job === "build" ? "opus" : "sonnet";
+      await route.fulfill({ json: { choices: [{ kind: "claude", model, label: model === "opus" ? "Opus" : "Sonnet" }],
+        reason: "Local evaluations favor this model for this job." } });
+    });
+    await page.route(`**/sessions/${name}/switch`, async route => {
+      switches.push(route.request().postDataJSON());
+      await route.fulfill({ status: 202, json: { state: "swapping", targetKind: "claude", targetModel: "sonnet" } });
+    });
+    await openApp(page, { dir, session: name, view: "chat" });
+    const chat = frontChat(page);
+    const draft = chat.getByRole("textbox", {name: "Message", exact: true});
+    const hint = chat.locator(".model-advice");
+    await expect(chat.locator(".model-picker-btn")).toHaveText("Claude · Opus");
+    await draft.fill("Plan a private release");
+    await expect.poll(() => calls.length).toBe(1);
+    await draft.fill("Build a private dashboard");
+    await expect.poll(() => calls.length).toBe(2);
+    delayed.resolve();
+    await page.waitForTimeout(600);
+    await expect(hint).toHaveCount(0);
+    await draft.fill("Review this diff for regressions");
+    const use = hint.getByRole("button", { name: "Switch to Sonnet" });
+    await expect(use).toBeVisible();
+    expect(calls).toEqual(["?job=plan&writer=", "?job=build&writer=", "?job=review&writer=opus"]);
+    expect(switches).toHaveLength(0);
+    await use.click();
+    await expect.poll(() => switches.length).toBe(1);
+    expect(switches[0]).toMatchObject({kind: "claude", model: "sonnet"});
+    await expect(draft).toHaveText("Review this diff for regressions");
+  } finally {
+    delayed.resolve();
+    killSession(name);
+  }
+});

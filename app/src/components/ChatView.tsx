@@ -35,6 +35,7 @@ import { ChatMessageView, LinkedText, LinksContext, StepsRow, type ChatLinks, ty
 import { ComposerInput, type ComposerInputHandle, type ComposerSessionRef } from "./ComposerInput";
 import { Icon } from "./ChatIcons";
 import { EffortPicker } from "./EffortPicker";
+import { ModelAdvice } from "./ModelAdvice";
 import { ModelPicker } from "./ModelPicker";
 import { PromptCard } from "./PromptCard";
 import { StartWithMenu, useStartWithSession } from "./StartWithMenu";
@@ -604,7 +605,7 @@ export function ChatView(props: {
   const sendTitle = human ? "Message people" : remote ? "Ask your Codex · Shared text only" :
     "Send to " + agentName(session) + (multi?.destination ? " on " + multi.destination : "");
   const hasBody = !!(route?.body ?? text.trim());
-  const canSend = !posting && (human || remote ? hasBody : live && !uploading &&
+  const canSend = !posting && !switchBusy && (human || remote ? hasBody : live && !uploading &&
     (hasBody || (!shellMode && files.length > 0)) && !asked && !switching);
 
   const onCancelSwitch = async () => {
@@ -1302,6 +1303,20 @@ export function ChatView(props: {
                   }}
                 />
               </div>
+              {props.visible && canSend && !shellMode && !commandMode && !human &&
+                !session.worker && session.state !== "working" && session.state !== "waiting" &&
+                (multi ? project && thread?.activity === "done" && !files.length : session.chat) && (
+                <ModelAdvice link={props.link} dir={session.dir} draft={text} hasMessages={state.messages.length > 0}
+                  session={projectModelId ? { ...session, model: projectModelId } : session}
+                  onSwitch={choice => {
+                    const api = props.link.api;
+                    if (!api) return;
+                    setSwitchBusy(true);
+                    const change = thread && multi ? multi.switchModel(thread, choice) :
+                      api.switchSession(session.name, { kind: choice.kind, model: choice.model, currentEffort: activeEffort });
+                    void change.catch(e => setLocal(errorText(e))).finally(() => setSwitchBusy(false));
+                  }} />
+              )}
               <div className="chat-box-tools" data-activity={thread?.activity}>
                 <button hidden={!!thread && (!project || human)} type="button" className="chat-attach" aria-label="Attach files"
                   title={project ? "Attach to your project. Model replies are shared." : "Attach files"}

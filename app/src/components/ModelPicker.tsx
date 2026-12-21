@@ -1,4 +1,3 @@
-import { ModelAdvice } from "./ModelAdvice";
 import { MultiplayerContext } from "../lib/multiplayer";
 import { useContext, useEffect, useMemo, useState } from "react";
 import { ApiError } from "../lib/api";
@@ -156,7 +155,6 @@ export function ModelPicker(props: {
       </button>
       {picker.open && (
         <div className="model-menu" role="menu" aria-label="Models" onKeyDown={onPickerMenuKeyDown}>
-          {(!multi || session.project) && <ModelAdvice link={link} session={session} dir={session.dir} />}
           {picker.error && (
             <div className="model-menu-error" role="alert">
               {picker.error}

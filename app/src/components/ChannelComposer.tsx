@@ -514,6 +514,7 @@ export function ChannelComposer(props: {
   dir: string;
   routed?: boolean;
   paused?: boolean;
+  active?: boolean;
   channelId: string;
   channelName: string;
   focusTick?: number;
@@ -1402,6 +1403,21 @@ export function ChannelComposer(props: {
           onKeyDown={handleTextareaKeyDown}
         />
 
+        {props.active && !props.paused && !submitting && !error && targets?.length === 0 &&
+          (!multi || !original || original === multi.nextExecution) && (
+          <ModelAdvice key={contextKey} link={props.link} dir={props.dir} draft={text} mentions={mentions}
+            current={multi ? undefined : coordEnabled
+              ? { kind: selectedCoord.harness, model: selectedCoord.id ?? undefined, label: selectedCoord.label }
+              : selectedDefault}
+            onPick={alias => {
+              const next = applyLeadingMention(text, 0, alias).text;
+              if (multi) setModelRef("@" + alias);
+              pendingCaretRef.current = next.length;
+              setText(next);
+              setCaretPos(next.length);
+              textareaRef.current?.focus();
+            }} />
+        )}
         <div className="ch-composer-foot">
           <button
             type="button"
@@ -1513,7 +1529,6 @@ export function ChannelComposer(props: {
           </div>
           {!multi && connected && <span className="composer-server" title={props.dir}><Icon name="server" />{props.link.name}</span>}
 
-          {(!multi || props.link.api) && <ModelAdvice key={contextKey + props.link.id} link={props.link} dir={props.dir} />}
           <span className="ch-composer-hint" aria-live={coordEnabled && props.coordinatorWaking ? "polite" : undefined}>
             {multi ? !targets ? "Choose from @" : targets.some(id => !room?.people.includes(id)) ?
               "Add participants before sending" : channelMessage ?
