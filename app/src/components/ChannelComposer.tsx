@@ -1,5 +1,5 @@
 import { useContext } from "react";
-import { MultiplayerContext, peopleItems, recipients } from "../lib/multiplayer";
+import { MultiplayerContext, draftExecution, peopleItems, recipients } from "../lib/multiplayer";
 import {
   useEffect,
   useLayoutEffect,
@@ -578,14 +578,6 @@ export function ChannelComposer(props: {
 
   const draftsRef = useRef(new Map<string, DraftSnapshot>());
   const prevContextKeyRef = useRef(contextKey);
-  useLayoutEffect(() => {
-    if (!multi || prevContextKeyRef.current !== contextKey) return;
-    if (attachments.length) multi.attachments?.set(contextKey, attachments);
-    else multi.attachments?.delete(contextKey);
-    if (!text && !attachments.length) writeLocal(draftTarget, "");
-    else if (!original && multi.nextExecution) writeLocal(draftTarget, multi.nextExecution);
-  }, [contextKey, text, attachments, multi?.nextExecution]);
-
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -774,6 +766,12 @@ export function ChannelComposer(props: {
   const addressed = multi && parseChannelMention(text, mentions);
   const channelMessage = multi && (targets === null || targets.length > 0 ||
     (!addressed?.matched && !text.trimStart().startsWith("@")));
+  useLayoutEffect(() => {
+    if (!multi || prevContextKeyRef.current !== contextKey) return;
+    if (attachments.length) multi.attachments?.set(contextKey, attachments);
+    else multi.attachments?.delete(contextKey);
+    writeLocal(draftTarget, draftExecution(!!channelMessage, !!attachments.length, original || "", multi.nextExecution));
+  }, [contextKey, channelMessage, text, attachments, multi?.nextExecution]);
   const tokenText = rawToken ? `@${rawToken.query}` : null;
   useEffect(() => {
     if (dismissedToken !== null && tokenText !== dismissedToken) {
@@ -957,6 +955,7 @@ export function ChannelComposer(props: {
   const clearDraftAfterSubmit = (reqContext: string) => {
     setModelRef(undefined);
     draftsRef.current.delete(reqContext);
+    multi?.attachments?.delete(reqContext);
     textRef.current = "";
     attachmentsRef.current = [];
     setText("");

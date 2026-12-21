@@ -75,6 +75,12 @@ export function recipients(text: string, people: Person[], explicitReference?: s
   return [...ids];
 }
 
+// A human post has no execution destination. Keep model prompts and uploads
+// pinned while the channel reconnects or its default changes in another window.
+export function draftExecution(human: boolean, hasFiles: boolean, original: string, next?: string) {
+  return human && !hasFiles ? "" : original || next || "";
+}
+
 export function modelAlias(model: string) {
   const name = model.replace(/^(claude|antigravity)\./, "");
   return name.replace(/(?:-tiered)?-(?:low|medium|high|xhigh)$/i, "").split("-").at(-1)!.toLowerCase();

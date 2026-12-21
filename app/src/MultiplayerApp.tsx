@@ -280,7 +280,7 @@ type RoomSummary = Room & { audience: string; runOn: React.ReactNode };
 type Inline = CollaborationProps & {
   bindings: Binding[];
   rows: Record<string, HTMLDivElement | null>;
-  updateRooms: (rooms: RoomSummary[]) => void;
+  updateRooms: (rooms: RoomSummary[], offline?: string[]) => void;
   revoke: (bindings: Binding[]) => void;
 };
 
@@ -297,12 +297,18 @@ export function LinkedChannel(props: CollaborationProps) {
   const [offline, setOffline] = useState(false);
   const [rows, setRows] = useState<Record<string, HTMLDivElement | null>>({});
   const [rooms, setRooms] = useState<Record<string, { name: string; unread: boolean; mentioned: boolean }>>({});
-  function updateRooms(value: RoomSummary[]) {
+  function updateRooms(value: RoomSummary[], offline: string[] = []) {
     const updates = value.map(r => [r.id, {
       name: r.name, unread: !!r.unread, audience: r.audience, runOn: r.runOn,
       mentioned: r.messages.some(m => m.seq > r.readSeq && m.mentions.some(p => p.id === user?.account.user.id)),
     }]);
-    setRooms(prev => ({ ...prev, ...Object.fromEntries(updates) }));
+    setRooms(prev => {
+      const next = { ...prev, ...Object.fromEntries(updates) };
+      for (const id of offline) {
+        if (prev[id]) next[id] = { ...prev[id], audience: "Collaboration offline", runOn: null };
+      }
+      return next;
+    });
   }
   const [adding, setAdding] = useState(false);
   const slots = useMemo(() => bindings.map(({ channel, local }) => ({
@@ -836,7 +842,11 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
   const statusKey = routes.map(r => r.daemon.status).join();
   const roomChoices = data?.rooms.map(r => readLocal(key("channel", r.id))).join();
   useLayoutEffect(() => {
-    if (!inline || !data) return;
+    if (!inline) return;
+    if (!data) {
+      if (offline) inline.updateRooms([], inline.bindings.map(b => b.channel));
+      return;
+    }
     inline.updateRooms(data.rooms.map(r => {
       const choiceKey = key("channel", r.id);
       const choice = readLocal(choiceKey);
@@ -853,7 +863,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
         </>,
       };
     }));
-  }, [data, preferred, roomChoices, statusKey, routes, current, execution, pinned]);
+  }, [data, offline, preferred, roomChoices, statusKey, routes, current, execution, pinned]);
   const localRooms = data?.rooms ?? [];
   const people = data?.people ?? [];
   const threads = new Map<string, Thread>();
