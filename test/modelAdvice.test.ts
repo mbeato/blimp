@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
-import { advise, readRoute, remaining } from "../src/modelAdvice";
+import { advise, observedModel, readRoute, remaining } from "../src/modelAdvice";
 
 const primary = { kind: "codex", model: "gpt-7-test", effort: "high" };
 const backup = { kind: "claude", model: "claude-opus-9-1", effort: "high" };
@@ -82,4 +82,18 @@ test("the reason never credits another model's speed, and missing weekly usage s
   expect(advise(policy(), "build", "", [{...codex, left:undefined}]).reason).toContain("weekly limit");
   expect(advise(policy(), "build", "", [{...codex, efforts:["low"]}]).choices).toEqual([]);
   expect(advise(policy(), "build", "", [{...codex, left:79}]).choices).toHaveLength(1);
+});
+
+test("versioned suggestions need exact usage and exclude the reviewer's own family", () => {
+  for (const family of ["opus", "sonnet"]) {
+    const model = "claude-" + family + "-5-6";
+    const older = model.replace("-6", "-5");
+    expect(observedModel("claude", model, [older])).toBeUndefined();
+    expect(observedModel("claude", model, [older, model])).toBe(model);
+    expect(observedModel("claude", family, [older, model])).toBeUndefined();
+    const pick = { ...claude, model, selector: model };
+    const data = policy("review", { primary: pick, backup: primary, evidence });
+    expect(advise(data, "review", family, [pick, codex]).choices.map(c => c.model)).toEqual([codex.model]);
+    expect(advise(data, "review", "codex", [pick, codex]).choices[0]?.model).toBe(model);
+  }
 });

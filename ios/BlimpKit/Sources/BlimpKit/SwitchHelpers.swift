@@ -52,7 +52,10 @@ public enum SwitchHelper {
         if cur.isEmpty || tgt.isEmpty { return false }
         if cur == tgt { return true }
         if harness == "claude" || kind == "claude" {
-            let clean = cur.hasSuffix("[1m]") ? String(cur.dropLast(4)) : cur
+            let clean = cur.replacingOccurrences(of: #"(-\d{8})?(\[1m\])?$"#, with: "", options: .regularExpression)
+            if tgt.hasPrefix("claude-") || clean == "claude-opus-5-6" || clean == "claude-sonnet-5-6" {
+                return clean == tgt
+            }
             let curShort = claudeFamilies.first { clean.contains($0) } ?? String(clean.prefix(24))
             let targetShort = claudeFamilies.first { tgt.contains($0) } ?? String(tgt.prefix(24))
             return curShort == targetShort

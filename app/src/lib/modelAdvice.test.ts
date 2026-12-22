@@ -61,6 +61,7 @@ test("review excludes the writer across Claude aliases and handles unknown sessi
 
 test("channel reviews need an identifiable writer", () => {
   expect(reviewWriter("review the changes Codex wrote")).toBe("codex");
+  expect(reviewWriter("review Sonnet 5.6’s patch")).toBe("sonnet");
   expect(reviewWriter("review Opus’s patch")).toBe("opus");
   expect(reviewWriter("review this implementation by Astra")).toBe("codex");
   expect(reviewWriter("review this code I wrote")).toBe("human");

@@ -49,6 +49,8 @@ export const COORDINATOR_MODELS: CoordinatorModelOption[] = [
   { id: "sonnet", label: "Sonnet", harness: "claude" },
   { id: "fable", label: "Fable", harness: "claude" },
   { id: "opus", label: "Opus", harness: "claude" },
+  { id: "claude-opus-5-6", label: "Opus 5.6", harness: "claude" },
+  { id: "claude-sonnet-5-6", label: "Sonnet 5.6", harness: "claude" },
 ];
 
 export type SessionRefItem = {

@@ -23,7 +23,7 @@ describe("models catalog", () => {
     try {
       const onlyClaude = listSwitchModels(new Set(["claude"]), home, join(home, "kinds.json"));
       expect(onlyClaude.map((g) => g.harness)).toEqual(["claude"]);
-      expect(onlyClaude[0].options.map((o) => o.model)).toEqual(["fable", "opus", "sonnet", "haiku"]);
+      expect(onlyClaude[0].options.map((o) => o.model)).toEqual(["fable", "claude-opus-5-6", "claude-sonnet-5-6", "opus", "sonnet", "haiku"]);
 
       mkdirSync(join(home, ".config", "zai"), { recursive: true });
       writeFileSync(join(home, ".config", "zai", "key"), "secret-key-12345");
@@ -180,4 +180,15 @@ describe("models catalog", () => {
     expect(sameTargetModel({ kind: "codex", harness: "codex", model: "gpt-6.1-terra" }, { kind: "codex", harness: "codex", model: "GPT-6.1 Terra" })).toBe(true);
     expect(sameTargetModel({ kind: "codex", harness: "codex", model: "gpt-6-luna" }, { kind: "codex", harness: "codex", model: "gpt-6-astra" })).toBe(false);
   });
+});
+
+test("5.6 selection pins the version instead of continuing a 5.5 session", () => {
+  for (const family of ["opus", "sonnet"]) {
+    const model = "claude-" + family + "-5-6";
+    const target = resolveSwitchTarget("claude", model, new Set(["claude"]), "/missing", "/missing/kinds.json");
+    expect(target.model).toBe(model);
+    expect(target.label).toContain("5.6");
+    expect(sameTargetModel({ ...target, model: model.replace("-6", "-5") }, target)).toBe(false);
+    expect(sameTargetModel({ ...target, model: model + "[1m]" }, target)).toBe(true);
+  }
 });

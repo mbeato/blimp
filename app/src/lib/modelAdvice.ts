@@ -12,7 +12,7 @@ const opening = (draft: string) => draft.trimStart().slice(0, 300).split("\n", 1
 
 export function reviewWriter(draft: string) {
   const line = opening(draft);
-  const author = /\b(\w+)(?:['’]s\b| wrote\b)|\bby (\w+)\b/.exec(line);
+  const author = /\b(\w+)(?: \d+\.\d+)?(?:['’]s\b| wrote\b)|\bby (\w+)\b/.exec(line);
   const name = author?.[1] ?? author?.[2];
   if (name === "astra") return "codex";
   if (name === "neon") return "antigravity";

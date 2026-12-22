@@ -24,9 +24,11 @@ export type Entry = Price & { fast?: number; long?: { over: number; price: Price
 export const PRICES: Record<string, Entry> = {
   "claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2, write5m: 10, write1h: 16, fast: 2 },
   "claude-fable-5-1": { input: 10, output: 50, cacheRead: 0.25, write5m: 12.5, write1h: 20 },
+  "claude-opus-5-6": { input: 4, output: 20, cacheRead: 0.2, write5m: 5, write1h: 8, fast: 2 },
   "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, write5m: 5, write1h: 8, fast: 2 },
   "claude-opus-5": { input: 5, output: 25, cacheRead: 0.5, write5m: 6.25, write1h: 10, fast: 2 },
   "claude-opus-4-8": { input: 5, output: 25, cacheRead: 0.5, write5m: 6.25, write1h: 10, fast: 2 },
+  "claude-sonnet-5-6": { input: 2, output: 10, cacheRead: 0.1, write5m: 2.5, write1h: 4 },
   "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, write5m: 2.5, write1h: 4 },
   "claude-sonnet-5": { input: 2, output: 10, cacheRead: 0.2, write5m: 2.5, write1h: 4 },
   "claude-sonnet-4-6": { input: 3, output: 15, cacheRead: 0.3, write5m: 3.75, write1h: 6 },

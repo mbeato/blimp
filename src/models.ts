@@ -106,6 +106,8 @@ export const isValidModelId = (model: unknown): model is string =>
 
 const CLAUDE_MODELS: { model: string; label: string }[] = [
   { model: "fable", label: "Fable" },
+  { model: "claude-opus-5-6", label: "Opus 5.6" },
+  { model: "claude-sonnet-5-6", label: "Sonnet 5.6" },
   { model: "opus", label: "Opus" },
   { model: "sonnet", label: "Sonnet" },
   { model: "haiku", label: "Haiku" },

@@ -273,6 +273,8 @@ public enum Channels {
         CoordinatorModelPreset(id: "sonnet", label: "Sonnet", model: "sonnet"),
         CoordinatorModelPreset(id: "fable", label: "Fable", model: "fable"),
         CoordinatorModelPreset(id: "opus", label: "Opus", model: "opus"),
+        CoordinatorModelPreset(id: "claude-opus-5-6", label: "Opus 5.6", model: "claude-opus-5-6"),
+        CoordinatorModelPreset(id: "claude-sonnet-5-6", label: "Sonnet 5.6", model: "claude-sonnet-5-6"),
     ]
 
     private static let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
