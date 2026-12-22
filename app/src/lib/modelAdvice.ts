@@ -47,7 +47,7 @@ export async function eligibleAdvice(answer: Advice, job: string, verify?: (kind
   if (!choices.length || reason === "Tie in local tests.") return;
   const allowed = await Promise.all(choices.map(c => verify ? verify(c.kind, c.model).then(() => true, () => false) : true));
   const needed = job === "review-critical" ? 2 : 1;
-  const picks = choices.filter((_, i) => allowed[i]).slice(0, needed);
+  const picks = choices.filter((_, i) => allowed[i]).slice(0, job === "review" ? 2 : needed);
   if (picks.length < needed) return;
   return { choices: picks, reason: allowed[0] ? reason : "Tested alternative available on this account." };
 }

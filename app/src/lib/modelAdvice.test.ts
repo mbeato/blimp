@@ -52,6 +52,16 @@ test("shared checks filter the exact model and never reuse the winner's reason",
   expect(await eligibleAdvice({...answer, reason:"Tie in local tests."}, "build")).toBeUndefined();
 });
 
+test("an independent second reviewer is optional and optimization only suggests one model", async () => {
+  const review = { choices: [second, first], reason: "Local evaluation" };
+  expect((await eligibleAdvice(review, "review"))?.choices).toEqual([second, first]);
+  const onlyClaude = async (kind: string) => {
+    if (kind === "codex") throw Error("unavailable");
+  };
+  expect((await eligibleAdvice(review, "review", onlyClaude))?.choices).toEqual([second]);
+  expect((await eligibleAdvice(answer, "optimize"))?.choices).toEqual([first]);
+});
+
 test("review excludes the writer across Claude aliases and handles unknown sessions conservatively", () => {
   expect(sessionWriter("claude", "claude-opus-9-1[1m]")).toBe("opus");
   expect(sessionWriter("claude", "fable")).toBe("fable");
