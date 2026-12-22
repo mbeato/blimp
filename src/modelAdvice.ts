@@ -9,6 +9,7 @@ import { installed } from "./kinds";
 import { CLAUDE_AGY_EFFORTS, isValidEffort, isValidModelId, listSwitchModels } from "./models";
 import { blimpDir, loginShell } from "./sessions";
 import { openUsage } from "./usage/db";
+import { modelKey } from "./usage/prices";
 import { codexAccount } from "./usage/scan";
 import { readLimits } from "./usage/statusline";
 import type { Limits } from "./usage/summary";
@@ -160,8 +161,10 @@ function codexLimits(db: NonNullable<ReturnType<typeof openUsage>>, id: string) 
 }
 
 export function observedModel(kind: "claude" | "codex", selector: string, models: string[]) {
-  if (kind === "codex" || selector.startsWith("claude-")) return models.find(m => m === selector);
-  const matches = models.filter(m => m.startsWith("claude-" + selector + "-"));
+  if (kind === "codex") return models.find(m => m === selector);
+  const observed = [...new Set(models.map(modelKey))];
+  if (selector.startsWith("claude-")) return observed.find(m => m === selector);
+  const matches = observed.filter(m => m.startsWith("claude-" + selector + "-"));
   return matches.length === 1 ? matches[0] : undefined;
 }
 

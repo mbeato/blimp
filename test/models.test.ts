@@ -23,7 +23,7 @@ describe("models catalog", () => {
     try {
       const onlyClaude = listSwitchModels(new Set(["claude"]), home, join(home, "kinds.json"));
       expect(onlyClaude.map((g) => g.harness)).toEqual(["claude"]);
-      expect(onlyClaude[0].options.map((o) => o.model)).toEqual(["fable", "claude-opus-5-6", "claude-sonnet-5-6", "opus", "sonnet", "haiku"]);
+      expect(onlyClaude[0].options.map((o) => o.model)).toEqual(["fable", "opus", "sonnet", "claude-opus-5-6", "claude-sonnet-5-6", "haiku"]);
 
       mkdirSync(join(home, ".config", "zai"), { recursive: true });
       writeFileSync(join(home, ".config", "zai", "key"), "secret-key-12345");

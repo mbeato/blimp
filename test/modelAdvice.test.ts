@@ -89,6 +89,8 @@ test("versioned suggestions need exact usage and exclude the reviewer's own fami
     const model = "claude-" + family + "-5-6";
     const older = model.replace("-6", "-5");
     expect(observedModel("claude", model, [older])).toBeUndefined();
+    expect(observedModel("claude", model, [model + "-20261222[1m]"])).toBe(model);
+    expect(observedModel("claude", family, [model, model + "[1m]"])).toBe(model);
     expect(observedModel("claude", model, [older, model])).toBe(model);
     expect(observedModel("claude", family, [older, model])).toBeUndefined();
     const pick = { ...claude, model, selector: model };
