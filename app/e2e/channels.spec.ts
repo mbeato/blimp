@@ -472,7 +472,7 @@ test("ChannelComposer starts @claude thread and archived thread card views and r
     await box.type("@cl");
     const mentionPop = wb.locator(".ch-mention-pop");
     await expect(mentionPop).toBeVisible();
-    await expect(mentionPop.getByRole("option", { name: /@claude/ })).toBeVisible();
+    await expect(mentionPop.getByRole("option", { name: /^@claude\s/, selected: true })).toBeVisible();
     await box.press("Enter");
     await expect(box).toHaveAttribute("data-value", "@claude ");
     await box.type("Inspect auth flow");
