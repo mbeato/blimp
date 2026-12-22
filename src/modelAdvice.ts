@@ -9,6 +9,7 @@ import { installed } from "./kinds";
 import { CLAUDE_AGY_EFFORTS, isValidEffort, isValidModelId, listSwitchModels } from "./models";
 import { blimpDir, loginShell } from "./sessions";
 import { openUsage } from "./usage/db";
+import { modelKey } from "./usage/prices";
 import { codexAccount } from "./usage/scan";
 import { readLimits } from "./usage/statusline";
 import type { Limits } from "./usage/summary";
@@ -49,7 +50,9 @@ export function remaining(l: Limits | undefined, now: number) {
 
 // v1 has prose evidence. Recognize explicit ties and named timings only.
 // Do not derive a score or a victory margin from the order of the slots.
-const shortName = (c: Candidate) => c.selector.split("-").at(-1);
+const shortName = (c: Candidate) => c.kind === "claude"
+  ? c.selector.replace(/^claude-/, "").split("-")[0]
+  : c.selector.split("-").at(-1);
 function seconds(text: string, c: Candidate) {
   const name = shortName(c);
   for (const [, label, minutes, seconds] of text.matchAll(/(\w+) \((\d+)m(\d+)s\b/gi))
@@ -86,7 +89,7 @@ export function advise(raw: unknown, job: string, writer: string, available: Can
     const c = available.find(c => c.model === slot.model && c.kind === slot.kind);
     if (!c || picks.includes(c) ||
         (slot.effort && c.efforts && !c.efforts.includes(slot.effort)) ||
-        (review && (writer === c.selector || writer === c.kind)) ||
+        (review && (writer === shortName(c) || writer === c.kind)) ||
         avoid.some(a => a.model === c.model && a.jobs.includes(job))) continue;
     if (c.left === undefined) missingLimit = true;
     else if (c.left > floor && c.left <= 100) picks.push(c);
@@ -157,6 +160,14 @@ function codexLimits(db: NonNullable<ReturnType<typeof openUsage>>, id: string) 
   return { at: c.at, sevenDay: window(10080), fiveHour: window(300) };
 }
 
+export function observedModel(kind: "claude" | "codex", selector: string, models: string[]) {
+  if (kind === "codex") return models.find(m => m === selector);
+  const observed = [...new Set(models.map(modelKey))];
+  if (selector.startsWith("claude-")) return observed.find(m => m === selector);
+  const matches = observed.filter(m => m.startsWith("claude-" + selector + "-"));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 async function candidates(kind: "claude" | "codex", catalog: ReturnType<typeof listSwitchModels>): Promise<Candidate[]> {
   const options = catalog.flatMap(g => g.options).filter(o => o.kind === kind && o.model);
   if (!options.length) return [];
@@ -172,14 +183,16 @@ async function candidates(kind: "claude" | "codex", catalog: ReturnType<typeof l
     const hour = Math.floor(now / 3_600_000);
     const rows = db.query("select distinct model from rows where account = ? and hour between ? and ? and output > 0")
       .all(login.id, hour - 167, hour) as { model: string }[];
+    const models = rows.map(r => r.model);
     const cached = kind === "codex" ? codexModels(undefined, false) : [];
     const result: Candidate[] = [];
     for (const opt of options) {
       const selector = opt.model!;
       if (kind === "codex" && !cached.some(m => m.slug === selector)) continue;
-      const matches = rows.filter(r => kind === "codex" ? r.model === selector : r.model.startsWith("claude-" + selector + "-"));
-      if (matches.length !== 1) continue;
-      result.push({ kind, selector, model: matches[0].model, label: opt.label, left, efforts: opt.efforts ?? CLAUDE_AGY_EFFORTS });
+      const model = observedModel(kind, selector, models);
+      // A pinned option takes precedence over a family alias for the same usage.
+      if (!model || (selector !== model && options.some(o => o.model === model))) continue;
+      result.push({ kind, selector, model, label: opt.label, left, efforts: opt.efforts ?? CLAUDE_AGY_EFFORTS });
     }
     return result;
   } finally { db.close(); }

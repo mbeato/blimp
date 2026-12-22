@@ -25,6 +25,9 @@ test("modelKey drops a date ending and [1m]", () => {
 });
 
 test("costOf: the plain price, fast doubles it, Haiku 5.5's long prompt uses the higher row", () => {
+  expect(costOf(million, "claude-opus-5-6", "")).toBeCloseTo(37.2, 9);
+  expect(costOf(million, "claude-opus-5-6", "fast")).toBeCloseTo(74.4, 9);
+  expect(costOf(million, "claude-sonnet-5-6", "")).toBeCloseTo(18.6, 9);
   expect(costOf(million, "claude-opus-5-5", "")).toBeCloseTo(37.2, 9);
   expect(costOf(million, "claude-opus-5-5", "fast")).toBeCloseTo(74.4, 9);
   expect(costOf(million, "claude-haiku-5-5", "")).toBeCloseTo(0.935, 9);

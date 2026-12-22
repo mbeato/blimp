@@ -405,5 +405,8 @@ export function kindLabel(kind: string, custom: { id: string; label: string }[])
 // that names none of them is shown as it is, cut so it fits the row.
 export function modelLabel(model: string): string {
   const id = model.replace(/\[1m\]$/i, "");
+  const version = id.toLowerCase().replace(/-\d{8}$/, "");
+  if (version === "claude-opus-5-6") return "Opus 5.6";
+  if (version === "claude-sonnet-5-6") return "Sonnet 5.6";
   return ["Fable", "Opus", "Sonnet", "Haiku"].find((n) => id.toLowerCase().includes(n.toLowerCase())) ?? id.slice(0, 24);
 }

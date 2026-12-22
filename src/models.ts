@@ -108,6 +108,8 @@ const CLAUDE_MODELS: { model: string; label: string }[] = [
   { model: "fable", label: "Fable" },
   { model: "opus", label: "Opus" },
   { model: "sonnet", label: "Sonnet" },
+  { model: "claude-opus-5-6", label: "Opus 5.6" },
+  { model: "claude-sonnet-5-6", label: "Sonnet 5.6" },
   { model: "haiku", label: "Haiku" },
 ];
 

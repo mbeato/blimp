@@ -33,7 +33,8 @@ function matchesModel(sessionModel: string, opt: SwitchModelOption, harness: Ses
   if (!cur || !target) return false;
   if (cur === target) return true;
   if (harness === "claude" || opt.kind === "claude") {
-    const clean = cur.replace(/\[1m\]$/i, "");
+    const clean = cur.replace(/\[1m\]$/i, "").replace(/-\d{8}$/, "");
+    if (target.startsWith("claude-") || /^claude-(opus|sonnet)-5-6$/.test(clean)) return clean === target;
     const curShort = CLAUDE_FAMILIES.find((n) => clean.includes(n)) ?? clean.slice(0, 24);
     const targetShort = CLAUDE_FAMILIES.find((n) => target.includes(n)) ?? target.slice(0, 24);
     return curShort === targetShort;

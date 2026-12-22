@@ -231,6 +231,12 @@ import Testing
     #expect(SwitchHelper.isOptionActive(session: claudeSession, label: "Claude · Opus", option: claudeOpus))
     #expect(!SwitchHelper.isOptionActive(session: claudeSession, label: "Claude · Opus", option: claudeSonnet))
 
+    let pinned = SwitchModelOption(kind: "claude", model: "claude-opus-5-6", label: "Opus 5.6", pill: "Claude · Opus 5.6")
+    #expect(!SwitchHelper.isOptionActive(session: claudeSession, label: "Opus", option: pinned))
+    claudeSession.model = "claude-opus-5-6[1m]"
+    #expect(SwitchHelper.isOptionActive(session: claudeSession, label: "Opus 5.6", option: pinned))
+    #expect(!SwitchHelper.isOptionActive(session: claudeSession, label: "Opus 5.6", option: claudeOpus))
+
     var agySession = Session(name: "a", created: 1, dir: "/w", kind: "antigravity", label: nil, sessionId: nil, title: "a", updatedAt: nil, state: .done, stateSince: nil, prompt: nil)
     agySession.harness = "antigravity"
     agySession.model = "gemini-4-neon-tiered-high"

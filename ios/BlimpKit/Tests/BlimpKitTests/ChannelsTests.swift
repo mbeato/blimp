@@ -754,6 +754,8 @@ private func mkSchedule(
         "sonnet",
         "fable",
         "opus",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
     ])
     #expect(Channels.coordinatorModelLabel(nil) == "Neon (Low)")
     #expect(Channels.coordinatorModelLabel("   \n ") == "Neon (Low)")

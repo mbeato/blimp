@@ -202,6 +202,11 @@ test("a model and an effort go to Claude Code after its MCP config; not on a res
   const no = () => false;
   const args = async (opts: { model?: string; effort?: string }, resume?: string) => (await launchFor("claude", resume, home, f, no, opts)).args;
   expect(await args({ model: "opus", effort: "high" })).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--model", "opus", "--effort", "high"]);
+  for (const model of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+    expect(await args({ model })).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--model", model]);
+    const switched = await launchFor("claude", "abc", home, f, no, { model, overrideModelOnResume: true });
+    expect(switched.args.slice(-4)).toEqual(["--model", model, "--resume", "abc"]);
+  }
   expect(await args({ model: "haiku" })).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--model", "haiku"]);
   expect(await args({ effort: "low" })).toEqual(["claude", "--mcp-config", mcpConfigPath(), "--effort", "low"]);
   expect(await args({})).toEqual(["claude", "--mcp-config", mcpConfigPath()]);

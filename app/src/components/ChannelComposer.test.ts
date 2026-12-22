@@ -1,3 +1,4 @@
+import { isModelOptionActive } from "./ModelPicker";
 import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -526,6 +527,8 @@ describe("ChannelComposer coordinator SSR and fallback parity", () => {
       { id: "sonnet", label: "Sonnet", harness: "claude" },
       { id: "fable", label: "Fable", harness: "claude" },
       { id: "opus", label: "Opus", harness: "claude" },
+      { id: "claude-opus-5-6", label: "Opus 5.6", harness: "claude" },
+      { id: "claude-sonnet-5-6", label: "Sonnet 5.6", harness: "claude" },
     ]);
   });
 
@@ -943,4 +946,19 @@ test("shared mentions use personal aliases and model IDs and exclude non-project
     for (const name of [alias, model]) expect(parseChannelMention("@" + name + " hello", shared)).toMatchObject({kind, model, prompt:"hello"});
   }
   expect(shared.some(m => ["shell", "claude-glm", "custom"].includes(m.kind))).toBe(false);
+});
+
+test("5.6 suggestions select exact versions in channels and chats", () => {
+  for (const family of ["opus", "sonnet"]) {
+    const model = "claude-" + family + "-5-6";
+    const label = family === "opus" ? "Opus 5.6" : "Sonnet 5.6";
+    const option = { kind: "claude", model, label, pill: "Claude · " + label };
+    const mentions = buildModelMentions([{ harness: "claude", label: "Claude", options: [option] }], []);
+    expect(parseChannelMention("@" + family + "-5.6 build it", mentions)).toMatchObject({ model, prompt: "build it" });
+    expect(resolveCoordinatorModel(model).activeId).toBe(model);
+    const current = { kind: "claude", model: model + "[1m]" };
+    expect(isModelOptionActive(current, "", option)).toBe(true);
+    expect(isModelOptionActive(current, "", { ...option, model: family })).toBe(false);
+    expect(isModelOptionActive({ ...current, model: model.replace("-6", "-5") }, "", option)).toBe(false);
+  }
 });
