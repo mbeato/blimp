@@ -359,7 +359,9 @@ export function filterLeadingMentions(mentions: ModelMention[], query: string): 
   const q = query.trim().toLowerCase();
   const candidates = q
     ? [
-        ...mentions.filter((m) => m.alias.startsWith(q)),
+        // Keep @cl → @claude ahead of versioned IDs like @claude-opus-5-6.
+        ...mentions.filter((m) => m.alias.startsWith(q) && m.alias === m.kind),
+        ...mentions.filter((m) => m.alias.startsWith(q) && m.alias !== m.kind),
         ...mentions.filter((m) => !m.alias.startsWith(q) && (m.alias.includes(q) || m.label.toLowerCase().includes(q))),
       ]
     : mentions;
