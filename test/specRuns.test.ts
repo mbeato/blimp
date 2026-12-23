@@ -102,15 +102,32 @@ test("uncertain delivery, invalid reviews, scope questions and disagreement neve
   }
 });
 
-test("pairing requires different Claude families, eligible versions and weekly headroom", () => {
+test("document pairing requires independent families, eligible versions and weekly headroom", () => {
   const option = (kind: string, model: string) => ({ kind, model, left: 45, label: model, selector: model });
   const writer = option("claude", "claude-sonnet-5-6");
   const reviewer = option("claude", "claude-opus-5-6");
   const codex = option("codex", "gpt-7");
   const route = (primary: object, backup: object) => ({ primary, backup, evidence: "local" });
   const raw = { version: 1, routes: { plan: route(writer, codex), review: route(codex, reviewer) } };
-  expect(specPairs(raw, [writer, reviewer, codex])).toHaveLength(1);
+  expect(specPairs(raw, [writer, reviewer, codex]).map(p => p.writer.kind)).toEqual(["claude", "codex"]);
   expect(specPairs(raw, [writer, { ...reviewer, left: 20 }, codex])).toEqual([]);
   raw.routes.review = route(writer, codex);
-  expect(specPairs(raw, [writer, reviewer, codex])).toEqual([]);
+  expect(specPairs(raw, [writer, reviewer, codex])).toMatchObject([{ writer: {kind:"codex"}, reviewer: {model:writer.model} }]);
+  expect(specPairs(raw, [writer, reviewer])).toEqual([]);
+});
+
+test("builds can use Codex, keep a Claude reviewer, and never reverse the review direction", () => {
+  const writer = { kind: "codex", model: "gpt-6.3-astra", selector: "gpt-6.3-astra", label: "Astra", left: 57 };
+  const reviewer = { kind: "claude", model: "claude-opus-5-6", selector: "opus", label: "Opus", left: 42 };
+  const policy = (a: typeof writer, b: typeof writer) => ({ version: 1, routes: {
+    build: { primary: a, evidence: "local" }, review: { primary: b, evidence: "local" },
+  } });
+  const options = [writer, reviewer];
+  expect(specPairs(policy(writer, reviewer), options, true)).toMatchObject([
+    { writer: { kind: "codex", model: writer.model }, reviewer: { kind: "claude", model: reviewer.model } },
+  ]);
+  expect(specPairs(policy(reviewer, writer), options, true)).toEqual([]);
+  expect(specPairs(policy(writer, writer), options, true)).toEqual([]);
+  expect(specPairs(policy(writer, reviewer), [{ ...writer, left: 20 }, reviewer], true)).toEqual([]);
+  expect(specPairs(policy(writer, reviewer), options)).toEqual([]);
 });
