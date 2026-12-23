@@ -16,6 +16,9 @@ async function profile(index) {
   const page = await browser.newPage({ permissions: ["local-network-access"], viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
   clients.push(page);
   page.setDefaultTimeout(5000);
+  page.on("request", r => {
+    if (new URL(r.url()).pathname.startsWith("/specs/")) errors.push("Shared UI requested private workflows");
+  });
   page.on("pageerror", e => { errors.push(e.message); console.log(e.stack?.slice(0,500)); });
   page.on("console", e => { if (e.type() === "error") console.log(e.text().replace(/ticket=[a-z0-9-]+/g,"redacted").slice(0,350)); });
   page.on("response", r => {
@@ -172,6 +175,7 @@ try {
   await channel(owner).fill("@astra Plan the rollout");
   await channel(owner).press("Enter");
   await owner.getByText("Private history").waitFor();
+  assert.equal(await owner.locator(".spec-progress").count(), 0);
   assert.equal(calls.length, 1);
   await chat(owner).fill("@Steph");
   await owner.locator(".chat-mention-item").filter({ hasText: "Steph" }).nth(1).click();

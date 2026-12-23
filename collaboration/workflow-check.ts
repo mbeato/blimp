@@ -1,11 +1,13 @@
 // Linux-only rehearsal of the real process boundary with two stand-in executables.
 // The temporary profile never contains a real login. No external model is called.
 import { strict as assert } from "node:assert";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { codexAccount } from "../src/usage/scan";
 import { privateWorker } from "../src/workflowProvider";
 import { workflowProviders } from "../src/modelAdvice";
+import { SpecRuns } from "../src/specRuns";
+import { buildTarget } from "../src/buildRun";
 import { adviceFixture } from "./advice-fixture";
 
 if (process.argv[2] === "test") {
@@ -27,8 +29,25 @@ if (process.argv[2] === "test") {
   // Use the ordinary provider lookup including login status, policy, usage and weekly limits.
   const pair = (await workflowProviders(true)).find(p => p.writer.startsWith("Astra 7"));
   assert.ok(pair);
-  assert.deepEqual(await pair.ask(false, { brief, build:true }, cancel.signal), { decision:"draft", text:"Test" });
-  assert.deepEqual(await pair.ask(true, { brief, build:true, draft:"patch" }, cancel.signal), { decision:"accept", text:"Fine" });
+  const repo = home + "/repo";
+  mkdirSync(repo);
+  const git = (...args: string[]) => {
+    const p = Bun.spawnSync(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
+      "-c", "user.email=test@example.invalid", ...args], { cwd:repo });
+    assert.equal(p.exitCode, 0, p.stderr.toString());
+  };
+  git("init", "-q", "--template=");
+  git("commit", "-qm", "Empty base", "--allow-empty");
+  const parent = crypto.randomUUID();
+  const runs = new SpecRuns(home + "/daemon", workflowProviders, 0);
+  const build = { ...buildTarget(repo), paths: ["+total.ts"] };
+  await runs.start(parent, { id:crypto.randomUUID(), pair:pair.id, brief, build }, repo);
+  const [result] = runs.list(parent);
+  assert.equal(result.state, "revised", result.reason);
+  assert.deepEqual(result.results.map(r => r.decision), ["draft", "revise", "revised"]);
+  assert.match(result.results[2].text, /a \+ b/);
+  assert.ok(!existsSync(repo + "/total.ts"));
+  assert.doesNotMatch(JSON.stringify(result), /synthetic|access_token|refresh_token/);
   const auth = home + "/.codex/auth.json";
   writeFileSync(auth, readFileSync(auth, "utf8").replace("synthetic", "replacement"));
   await assert.rejects(pair.ask(false, { brief, build:true }, cancel.signal));
@@ -60,6 +79,7 @@ if (process.argv[2] === "test") {
     const compile = Bun.spawnSync([process.execPath, "build", "--compile", "collaboration/workflow-fixture.ts", "--outfile", home + "/fixture"]);
     assert.equal(compile.exitCode, 0, compile.stderr.toString());
     for (const kind of ["codex", "claude"]) symlinkSync(home + "/fixture", home + "/" + kind);
+    symlinkSync(Bun.which("git")!, home + "/git");
     const child = Bun.spawn([process.execPath, import.meta.path, "test"], {
       cwd: home, stdout: "inherit", stderr: "inherit",
       env: { PATH: home, HOME: home, SHELL: home + "/login", BLIMPD_SOCKET: home + "/daemon/blimpd.sock", TEST_SECRET: "private" },

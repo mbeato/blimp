@@ -36,7 +36,25 @@ else if (input.brief !== "tool") {
   assert.throws(() => writeFileSync(input.brief, "unexpected"));
   assert.ok(!JSON.stringify(args).includes(input.brief));
 }
-const text = JSON.stringify(input.draft ? { decision: "accept", text: "Fine" } : { decision: "draft", text: "Test" });
+function answer() {
+  if (input.findings) {
+    assert.ok(!claude && input.files[0].text.includes("a - b"));
+    assert.equal(input.findings, "Use addition.");
+    return { decision:"revised", edits:[{path:"total.ts", before:"a - b", after:"a + b"}], unresolved:"" };
+  }
+  if (input.draft) {
+    assert.ok(claude && !input.files);
+    assert.match(input.draft, /diff --git a\/total.ts b\/total.ts/);
+    return { decision:"revise", text:"Use addition." };
+  }
+  if (input.files) {
+    assert.ok(!claude);
+    assert.deepEqual(input.files, [{path:"total.ts", text:""}]);
+    return { decision:"draft", edits:[{ path:"total.ts", before:"", after:"export const total = (a, b) => a - b;\n" }] };
+  }
+  return { decision:"draft", text:"Test" };
+}
+const text = JSON.stringify(answer());
 if (claude) {
   assert.ok(["claude-tested", "claude-opus-9-1"].includes(model));
   console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, num_turns: 1,
