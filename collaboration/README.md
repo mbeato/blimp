@@ -1,3 +1,7 @@
+# Self-hosted browser chat
+
+For a private, invitation-only website, follow [the Linux installation guide](HOSTED.md). Each website has its own accounts and history. The desktop pilot below has separate provisioning.
+
 # Multiplayer in Blimp Dev
 
 The release app opens the personal workbench. Multiplayer requires the separate Dev build and a provisioned account. A normal Dev window uses the account’s private server. Choose **Server → Open Shared Workspace…** for shared channels.

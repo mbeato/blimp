@@ -939,7 +939,7 @@ export function WorkspaceSidebar(props: Extract<ChannelSidebarProps, { mode: "wo
                     onChange={e => { setCreateValue(e.target.value); setCreateError(""); }} />
                 </label>
                 {multi ? <div className="mp-visibility">
-                  <p>Saved on Urby</p>
+                  <p>Saved on {multi.instance ?? "Urby"}</p>
                   {multi.runSelect?.(sharedOverride, setSharedOverride)}
                   <label><input type="radio" name="visibility" checked={visibility === "public"}
                     onChange={() => setVisibility("public")}/> Public</label>

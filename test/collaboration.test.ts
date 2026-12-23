@@ -4,6 +4,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { instanceConfig } from "../collaboration/hosted";
 import { Store } from "../collaboration/store";
 import { serveCollaboration } from "../collaboration/server";
 
@@ -1226,4 +1227,68 @@ test("two Phase 7 upgrades preserve private general, explicit members and direct
     expect(only.messages[0].text).toBe("original");
     expect(only.version).toBe(2);
   }
+});
+
+test("pilot membership receipts bind device, owner and workspace at claim time", async () => {
+  await service.stop(true);
+  service = serveCollaboration(store, 0, true);
+  const guest = await joinGuest();
+  const issue = async () => (await request(guest.token, "POST", "/account-ticket", { workspace })).body.ticket;
+  const claim = (ticket: string, user = guest.user.id, space = workspace) =>
+    request(ticket, "POST", "/account-ticket/claim", { owner: user, workspace: space });
+  const good = await issue();
+  expect((await claim(good)).body).toEqual({ ok: true });
+  expect((await claim(good)).status).toBe(403);
+  const mismatch = await issue();
+  expect((await claim(mismatch, owner.user.id)).status).toBe(403);
+  expect((await claim(mismatch)).status).toBe(403);
+  expect((await claim(await issue(), guest.user.id, "different")).status).toBe(403);
+  const removed = await issue();
+  await api("DELETE", wp("/members/" + guest.user.id));
+  expect((await claim(removed)).status).toBe(403);
+  expect(await issue()).toBeUndefined();
+  const current = await api("POST", "/account-ticket", { workspace });
+  await api("DELETE", "/devices/" + owner.device.id);
+  expect((await claim(current.body.ticket, owner.user.id)).status).toBe(403);
+});
+
+test("hosted chat requires a named HTTPS origin and a locally initialized owner", () => {
+  for (const address of ["http://house.test", "https://user@house.test", "https://house.test/app",
+    "https://house.test?token=x", "https://house.test#fragment"])
+    expect(() => instanceConfig("House", address)).toThrow();
+  expect(() => instanceConfig(" ", "https://house.test")).toThrow();
+  const instance = instanceConfig("House", "https://house.test:8443");
+  const empty = new Store(join(dir, "empty"));
+  try {
+    expect(() => serveCollaboration(empty, 0, false, undefined, { dir, instance })).toThrow("initialize locally first");
+  } finally { empty.close(); }
+});
+
+test("hosted chat admits only the configured origin and browser surface", async () => {
+  await service.stop(true);
+  const origin = "https://house.test";
+  writeFileSync(join(dir, "index.html"), "<head><title>blimp</title></head><body>");
+  service = serveCollaboration(store, 0, false, undefined, { dir, instance: { origin, name: "A & <B>" } });
+  store.browserSession(owner.device.id, Date.now() + 60000, "Browser");
+  const send = (path: string, method = "GET", from = origin, body = "{}", host = "house.test") =>
+    fetch(new URL(path, service.url), { method, headers: { Host: host, Origin: from,
+      Cookie: "__Host-blimp=" + owner.token, "X-Blimp-Device": owner.device.id,
+      "Content-Type": "application/json" }, body: method === "POST" ? body : undefined });
+  const entry = await send("/");
+  expect(entry.headers.get("content-security-policy")).toContain("wss://house.test");
+  expect(entry.headers.get("content-security-policy")).not.toContain("127.0.0.1");
+  expect(await entry.text()).toContain("A &amp; &lt;B&gt;");
+  expect((await send("/app")).status).toBe(200);
+  expect((await send("/me")).status).toBe(200);
+  expect((await send("/me", "GET", origin, "{}", "other.test")).status).toBe(403);
+  for (const from of ["https://other.test", "null", "", "tauri://localhost"])
+    expect((await send(wp("/events"), "POST", from)).status).toBe(403);
+  for (const path of ["/sessions", "/source", "/forward", "/publisher", "/chat.js", "/collaboration.sqlite",
+    "/assets/private.map", wp("/events?ticket=bad"), wp("/channels/general/shares")])
+    expect((await send(path)).status).toBe(404);
+  for (const path of ["/devices", "/sources", "/pair", "/pair/claim", "/project-events", "/account-ticket",
+    "/account-ticket/claim", wp("/codex"), wp("/threads/id/turns")])
+    expect((await send(path, "POST")).status).toBe(404);
+  expect((await send(wp("/threads"), "POST", origin, '{"model":"codex"}')).status).toBe(403);
+  expect((await send(wp("/threads"), "POST", origin, JSON.stringify({ model: "x", prompt: "x".repeat(8200) }))).status).toBe(413);
 });

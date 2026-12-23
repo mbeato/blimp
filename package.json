@@ -11,5 +11,8 @@
   },
   "devDependencies": {
     "@resvg/resvg-js": "2.6.2"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "14.2.1"
   }
 }

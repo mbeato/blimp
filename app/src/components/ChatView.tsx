@@ -173,7 +173,7 @@ export function ChatView(props: {
   const savedProject = remote && thread?.project && thread.owner === multi.me;
   const resume = savedProject && thread.activity === "done" ? multi.resumeProject : undefined;
   const projectModelId = project && thread?.project ? thread.project.replace(/^(claude|antigravity)\./, "") : undefined;
-  const alias = projectModelId ? modelAlias(projectModelId) : thread && !savedProject ? "codex" : undefined;
+  const alias = projectModelId ? modelAlias(projectModelId) : thread && !savedProject && !multi?.instance ? "codex" : undefined;
   const [reference, setReference] = useState<string>();
   const [posting, setPosting] = useState(false);
   // The chat's text follows the terminal's size, one step bigger: at the same size its letters look smaller than the terminal's.

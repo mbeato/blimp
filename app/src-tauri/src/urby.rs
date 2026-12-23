@@ -237,7 +237,7 @@ pub fn save_device(window: Window, state: State<'_, Urby>, value: String) -> Res
     #[cfg(not(target_os = "macos"))]
     let _ = value;
     for (label, other) in window.webview_windows() {
-        if label != window.label() {
+        if crate::windows::workbench(&label) && label != window.label() {
             other
                 .emit_to(other.label(), "collaboration-device-changed", ())
                 .map_err(|_| ())?;

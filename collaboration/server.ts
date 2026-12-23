@@ -1,3 +1,5 @@
+import { checkHosted } from "./hosted";
+import { browserAuth } from "./browser-auth";
 import { browserAsset, type BrowserApp } from "./browser";
 import type { Provider } from "./turns";
 import { Shares, type SourceKind } from "./shares";
@@ -26,7 +28,10 @@ const json = (value: unknown, status = 200) => Response.json(value, {
 // One service process per database. No personal server, broadcast topics, or execution capabilities.
 export function serveCollaboration(store: Store, port: number, pilot = false, provider?: Provider, browser?: BrowserApp) {
   if (!store.initialized()) throw new Error("initialize locally first");
+  const instance = browser?.instance;
+  const auth = instance && browserAuth(store, instance);
   const tickets = new Map<string, Subscription & { expires: number }>();
+  const accountTickets = new Map<string, Subscription & { expires: number }>();
   const sources = new Map<string, { who: Identity; kind: "fixture" | "live"; expires: number }>();
   const pairings = new Map<string, { who: Identity; expires: number }>();
   function issueSource(who: Identity, kind: "fixture" | "live") {
@@ -71,7 +76,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
   // Only the bundled macOS webview needs cross-origin API access.
   function desktopAccess(handler: (req: Request, server: Server<Subscription>) => Promise<Response | undefined>) {
     return async (req: Request, server: Server<Subscription>) => {
-      if (!pilot || req.headers.get("Origin") !== "tauri://localhost") return handler(req, server);
+      if (instance || !pilot || req.headers.get("Origin") !== "tauri://localhost") return handler(req, server);
       const response = req.method === "OPTIONS" ? new Response(null, { status: 204 }) : await handler(req, server);
       if (response) {
         response.headers.set("Access-Control-Allow-Origin", "tauri://localhost");
@@ -82,13 +87,18 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
     };
   }
   return Bun.serve<Subscription>({
-    hostname: "127.0.0.1", port, maxRequestBodySize: 128 * 1024,
+    hostname: "127.0.0.1", development: false, port, maxRequestBodySize: instance ? 8192 : 128 * 1024,
     fetch: desktopAccess(async (req, server) => {
       try {
         const url = new URL(req.url);
-        const path = url.pathname;
+        const protocol = req.headers.get("sec-websocket-protocol")?.match(/^blimp,\s*events\.([a-f0-9-]{36})$/);
+        if (instance) {
+          checkHosted(req, url, instance, protocol?.[1]);
+          if (url.pathname === "/health") return json({ ok: true });
+        }
+        const path = instance && url.pathname === "/" ? "/app" : url.pathname;
         if (browser && req.method === "GET" && (path === "/app" || path.startsWith("/assets/")))
-          return await browserAsset(browser.dir, path);
+          return await browserAsset(browser, path);
         const asset = assets.get(path);
         if (req.method === "GET" && asset) return new Response(pilot && path === "/" ? html.replace("<body>", '<body data-pilot>') : asset[0], { headers: {
           "Content-Type": asset[1] + "; charset=utf-8", "Cache-Control": "no-store",
@@ -104,6 +114,8 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
             if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
             body = value as Record<string, unknown>;
           } catch { throw new HttpError(400, "invalid JSON body"); }
+          if (instance && (body.model !== undefined || body.role === "project-prompt"))
+            throw new HttpError(403, "Messages only");
           // Only project prompts and replies need space for longer code and explanations.
           if (bytes.byteLength > 8192) {
             const launch = /^\/workspaces\/[^/]+\/threads$/.test(path) && body.model !== undefined;
@@ -113,9 +125,21 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
           }
         }
         // Authenticate AFTER the body read: revocation may have happened while bytes were arriving.
+        if (auth && method === "POST") {
+          if (path === "/invites/preview") return json(store.previewInvite(body.invite));
+          if (path === "/auth/options") return await auth.options();
+          if (path === "/auth/sign-in") return await auth.signIn(req, body);
+          if (path === "/auth/recover") {
+            const result = auth.signedIn(req, store.recover(body.code));
+            sweep();
+            return result;
+          }
+          if (path === "/devices/redeem") return auth.signedIn(req, auth.redeemDevice(body.code));
+        }
         if (method === "POST" && path === "/invites/redeem") {
           const joined = store.redeem(body.invite, body.name);
           event(joined.workspaceId, { type: "membership", userId: joined.user.id, action: "joined" });
+          if (auth && "token" in joined) return auth.signedIn(req, joined);
           return json(joined, 201);
         }
         if (pilot && method === "POST" && path === "/devices/redeem")
@@ -130,13 +154,13 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
           return issueSource(grant.who, body.kind);
         }
         // Browsers cannot set Authorization on an upgrade. Never accept a device secret in a URL.
-        const protocol = req.headers.get("sec-websocket-protocol")?.match(/^blimp,\s*events\.([a-f0-9-]{36})$/);
-        const ticket = protocol?.[1] ?? url.searchParams.get("ticket");
+        const ticket = protocol?.[1] ?? (instance ? null : url.searchParams.get("ticket"));
         if (ticket && method === "GET") {
           const grant = tickets.get(ticket);
           tickets.delete(ticket);
           if (!grant || grant.expires <= Date.now() || path !== `/workspaces/${grant.workspaceId}/events` ||
-              !store.canSubscribe(grant.who, grant.workspaceId)) throw new HttpError(404, "not found");
+              !store.canSubscribe(grant.who, grant.workspaceId) ||
+              (auth && auth.authenticate(req, true).deviceId !== grant.who.deviceId)) throw new HttpError(404, "not found");
           if (server.upgrade(req, { data: { who: grant.who, workspaceId: grant.workspaceId },
             ...(protocol && { headers: { "Sec-WebSocket-Protocol": "blimp" } }) })) return;
           throw new HttpError(400, "websocket upgrade required");
@@ -159,7 +183,32 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
         }
         if (pilot && method === "POST" && path === "/project-events")
           return json(store.project(bearer, body, (space, person) => event(space, { type: "threads" }, person)));
-        const who = store.authenticate(bearer);
+        // This receipt proves current membership only. The private daemon
+        // separately checks its native grant. No provider details come here.
+        if (pilot && method === "POST" && path === "/account-ticket/claim") {
+          const grant = accountTickets.get(bearer);
+          accountTickets.delete(bearer);
+          if (!grant || grant.expires <= Date.now() || body.owner !== grant.who.userId || body.workspace !== grant.workspaceId ||
+              !store.canSubscribe(grant.who, grant.workspaceId)) throw new HttpError(403, "Access changed");
+          return json({ ok: true });
+        }
+        const who = auth ? auth.authenticate(req, path === "/me") : store.authenticate(bearer);
+        if (auth && path.startsWith("/account/")) {
+          if (path === "/account/device-code") return json(auth.linkDevice(who), 201);
+          if (path === "/account/recovery") return json({ recovery: store.recoveryCode(who.userId, true) });
+          if (path === "/account/passkeys/options") return await auth.options(who);
+          if (method === "POST") return await auth.register(req, who, body);
+          if (method === "DELETE") store.revokePasskey(who, path.slice("/account/passkeys/".length));
+          return json({ passkeys: store.passkeys(who) });
+        }
+        if (pilot && method === "POST" && path === "/account-ticket") {
+          const workspaceId = String(body.workspace);
+          store.membership(who, workspaceId);
+          const ticket = crypto.randomUUID();
+          accountTickets.set(ticket, { who, workspaceId, expires: Date.now() + 15000 });
+          setTimeout(() => accountTickets.delete(ticket), 15000).unref();
+          return json({ ticket });
+        }
         if (pilot && method === "POST" && path === "/pair") {
           if (!store.me(who).workspaces.length) throw new HttpError(404, "not found");
           const code = crypto.randomUUID();
@@ -187,6 +236,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
         if (method === "DELETE" && device) {
           store.revokeDevice(who, device[1]);
           sweep();
+          if (auth && device[1] === who.deviceId) return auth.signedOut();
           return json({ ok: true });
         }
         if (!pilot && method === "GET" && path === "/publisher") {
@@ -196,7 +246,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
         }
         if (method === "GET" && path === "/sessions") return json(shares.own(who));
         const codex = path.match(/^\/workspaces\/([^/]+)\/codex$/);
-        if (browser && codex && (method === "GET" || method === "POST")) {
+        if (browser?.codex && codex && (method === "GET" || method === "POST")) {
           const workspace = codex[1];
           store.membership(who, workspace);
           const result = await browser.codex(workspace, who.userId, method === "POST");
@@ -288,6 +338,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
             }
           }
           if (resource === "invites") {
+            if (auth && !target && method === "GET") return json(store.invitations(who, id));
             if (!target && method === "POST") return json(store.invite(who, id, body.expiresInSeconds), 201);
             if (target && method === "DELETE") {
               store.revokeInvite(who, id, target);

@@ -17,6 +17,7 @@ export type Room = {
 export type Multiplayer = {
   me: string; workspace: string; people: Person[]; rooms: Room[];
   threads: Map<string, Thread>; canCreate: boolean;
+  instance?: string;
   workspaceOwner: boolean;
   canMove: boolean;
   move: (thread: Thread, local: string) => Promise<void>;

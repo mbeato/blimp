@@ -1,6 +1,7 @@
 // The native half of the blimp app: it opens SSH tunnels to blimpd and hosts the UI.
 // Sessions, terminals and files all live in the UI, which talks to blimpd through the tunnel.
 
+mod installations;
 mod menu;
 mod relaunch;
 mod transfer;
@@ -31,6 +32,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            installations::list_installations,
+            installations::open_installation,
+            installations::forget_installation,
             urby::urby_connection,
             urby::read_device,
             urby::save_device,
@@ -64,12 +68,17 @@ fn main() {
             relaunch::relaunch
         ])
         .on_window_event(|window, event| match event {
+            _ if !windows::workbench(window.label()) => {
+                if matches!(event, WindowEvent::Focused(true)) {
+                    installations::show_menu(window);
+                }
+            }
             WindowEvent::Destroyed => {
                 window.state::<urby::Urby>().release(window.label());
                 window.state::<windows::Windows>().forget(window.app_handle(), window.label());
                 // The last window is gone, and with it the page that described the menu and
                 // would act on its items.
-                if window.app_handle().webview_windows().keys().all(|l| l == window.label()) {
+                if window.app_handle().webview_windows().keys().all(|l| !windows::workbench(l) || l == window.label()) {
                     let _ = menu::show(window.app_handle(), &menu::fallback());
                 }
             }
@@ -81,7 +90,12 @@ fn main() {
             _ => {}
         })
         // A click on one of the page's menu items (menu.rs).
-        .on_menu_event(|app, event| menu::clicked(app, event.id().as_ref()))
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            if !installations::switch(app, id) {
+                menu::clicked(app, id)
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while starting blimp")
         .run(|app, event| match event {

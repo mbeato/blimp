@@ -1,29 +1,40 @@
 import { createConnection } from "node:net";
 import { existsSync } from "node:fs";
 import { HttpError } from "./store";
+import type { Instance } from "./hosted";
 
 type Access = { state: "unavailable" | "ready" | "login"; code?: string; url?: string };
-export type BrowserApp = {
-  dir: string;
-  codex: (workspace: string, user: string, start: boolean) => Promise<Access>;
-};
+type Login = (workspace: string, user: string, start: boolean) => Promise<Access>;
+export type BrowserApp = { dir: string } & (
+  { instance: Instance; codex?: never } | { instance?: never; codex: Login }
+);
 
 // Only the built React entry point and hashed assets are public. Never serve
 // a checkout, a source map, a directory listing or files beside the bundle.
-export async function browserAsset(dir: string, path: string) {
+export async function browserAsset({ dir, instance }: BrowserApp, path: string) {
   if (path !== "/app" && !/^\/assets\/[\w.-]+\.(js|css|svg|png|woff2)$/.test(path))
     throw new HttpError(404, "not found");
   const file = Bun.file(dir + (path === "/app" ? "/index.html" : path));
   if (!await file.exists()) throw new HttpError(404, "not found");
-  return new Response(file, { headers: {
+  const socket = instance ? instance.origin.replace("https:", "wss:") : "ws://127.0.0.1:*";
+  let body: string | typeof file = file;
+  if (instance && path === "/app") {
+    const title = Bun.escapeHTML(instance.name);
+    body = (await file.text())
+      .replace("<title>blimp</title>", () => `<title>${title}</title>`)
+      .replace("<body>", '<body data-hosted>')
+      .replace(/connect-src 'self' [^;]+;/, `connect-src 'self' ${socket};`);
+  }
+  return new Response(body, { headers: {
+    "Content-Type": file.type,
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
-    "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' ws://127.0.0.1:*; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "Content-Security-Policy": `default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' ${socket}; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
   } });
 }
 
 // Dedicated socket, separate from both the private daemon and the turn worker.
 // No request body or browser-supplied identity is forwarded to the login process.
-export const browserCodex: BrowserApp["codex"] = async (workspace, user, start) => {
+export const browserCodex: Login = async (workspace, user, start) => {
   const path = "/run/blimp-turns/" + workspace + "-" + user + ".login";
   if (!existsSync(path)) return { state: "unavailable" };
   try {
