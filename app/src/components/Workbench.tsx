@@ -961,7 +961,8 @@ export function Workbench(props: {
       ed.setModel(doc.model);
       if (doc.viewState) ed.restoreViewState(doc.viewState);
       editorDoc.current = doc;
-      if (!doc.reveal && doc.focus) ed.focus();
+      // The user may already be naming the next file when this editor finishes loading.
+      if (!doc.reveal && doc.focus && !creating) ed.focus();
     }
     doc.focus = true;
     if (doc.reveal) {
