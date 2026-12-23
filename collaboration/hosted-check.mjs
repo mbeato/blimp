@@ -1,0 +1,325 @@
+// Two real HTTPS virtual hosts, one build. Run from the repo root after building multiplayer.
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
+import { once } from "node:events";
+import { cpSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { get } from "node:http";
+import { get as https } from "node:https";
+import { createRequire } from "node:module";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { backup, DatabaseSync } from "node:sqlite";
+
+const { chromium, expect } = createRequire(new URL("../app/package.json", import.meta.url))("@playwright/test");
+const dir = mkdtempSync(tmpdir() + "/blimp-hosted-");
+const children = new Set(), profiles = new Set(), errors = [];
+let codexRequests = 0;
+const app = dir + "/app";
+const read = file => readFileSync(file, "utf8");
+async function port() {
+  const listener = createServer().listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const number = listener.address().port;
+  listener.close();
+  return number;
+}
+async function start(command, args) {
+  const child = spawn(command, args, { stdio: ["ignore", "ignore", "inherit"] });
+  children.add(child);
+  child.once("exit", () => children.delete(child));
+  await once(child, "spawn");
+  return child;
+}
+async function stop(child) {
+  if (child.pid && children.has(child)) {
+    child.kill();
+    await once(child, "exit");
+  }
+}
+function local(site, path, token) {
+  return new Promise((resolve, reject) => {
+    const headers = { Host: new URL(site.origin).host };
+    if (token) headers.Authorization = "Bearer " + token;
+    get({ host: "127.0.0.1", port: site.port, path, headers }, async response => {
+      let body = "";
+      for await (const chunk of response) body += chunk;
+      resolve(JSON.parse(body));
+    }).on("error", reject);
+  });
+}
+async function serve(site) {
+  site.service = await start("bun", [dir + "/main.js", "host", site.state, "127.0.0.1:" + site.port,
+    app, site.name, site.origin]);
+  await expect.poll(async () => {
+    return (await local(site, "/health").catch(() => null))?.ok;
+  }).toBe(true);
+}
+async function launch(name, mobile = false) {
+  const cert = new X509Certificate(read(dir + "/cert.pem"));
+  const pin = createHash("sha256").update(cert.publicKey.export({ type: "spki", format: "der" })).digest("base64");
+  const context = await chromium.launchPersistentContext(dir + "/" + name, {
+    args: ["--no-proxy-server", "--host-resolver-rules=MAP *.blimp.test 127.0.0.1, MAP * ~NOTFOUND",
+      "--ignore-certificate-errors-spki-list=" + pin],
+    viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 },
+    isMobile: mobile, hasTouch: mobile,
+  });
+  profiles.add(context);
+  context.setDefaultTimeout(7000);
+  return context;
+}
+const button = (p, name) => p.getByRole("button", { name, exact: true });
+const box = p => p.locator(".ch-composer-textarea");
+const post = (p, text) => p.locator(".mp-message").getByText(text, { exact: true });
+async function send(p, text) {
+  await box(p).fill(text);
+  await p.locator(".ch-composer-send").click();
+  await post(p, text).waitFor();
+}
+async function visit(context, site, path = "/") {
+  const p = await context.newPage();
+  p.on("pageerror", e => errors.push(e.name));
+  p.on("request", r => {
+    const url = new URL(r.url());
+    if (url.pathname.endsWith("/codex")) codexRequests++;
+    if (url.origin !== site.origin || (url.search && !/^\?after=\d+$/.test(url.search)) ||
+        /bc_(inv|dev)_|dev-[a-f0-9]{32}/.test(url.pathname)) errors.push("unexpected URL");
+  });
+  p.on("websocket", ws => {
+    if (!ws.url().startsWith(site.origin.replace("https:", "wss:") + "/workspaces/") || ws.url().includes("?"))
+      errors.push("unexpected live connection");
+  });
+  const res = await p.goto(site.origin + path);
+  assert.equal(res.status(), 200);
+  assert.match(res.headers()["content-security-policy"], /frame-ancestors 'none'/);
+  assert.equal(res.headers()["referrer-policy"], "no-referrer");
+  assert.equal(await p.title(), site.name);
+  return p;
+}
+async function login(p, code, invite = false) {
+  if (invite) {
+    await button(p, "Use an invitation").click();
+    await p.getByPlaceholder("Display name").fill("Guest");
+  }
+  await p.getByPlaceholder(invite ? "Invitation" : "Device code").fill(code);
+  const response = p.waitForResponse(r => r.url().endsWith("/redeem"));
+  await button(p, invite ? "Join workspace" : "Sign in").click();
+  const r = await response;
+  assert.equal(r.status(), 201);
+  await box(p).waitFor();
+  await expect(p.locator(".mp-status")).toContainText("Messages only");
+  assert.doesNotMatch(await p.locator("body").innerText(), /Urby|Blimp Dev/);
+  return r.json();
+}
+function api(p, token, path, body, method = body ? "POST" : "GET") {
+  return p.evaluate(async ({ token, path, body, method }) => {
+    const r = await fetch(path, { method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+      body: body && JSON.stringify(body) });
+    return { status: r.status, data: await r.json().catch(() => null) };
+  }, { token, path, body, method });
+}
+function watch(p, path, ticket) {
+  return p.evaluate(({ path, ticket }) => new Promise(resolve => {
+    const ws = new WebSocket("wss://" + location.host + path, ["blimp", "events." + ticket]);
+    ws.onmessage = e => { resolve(JSON.parse(e.data).type === "ready"); ws.close(); };
+    ws.onerror = () => resolve(false);
+  }), { path, ticket });
+}
+
+try {
+  execFileSync("bun", ["build", "collaboration/main.ts", "collaboration/pilot.ts", "--target=bun", "--outdir", dir]);
+  cpSync("collaboration/desktop/dist", app, { recursive: true });
+  const tls = await port();
+  const sites = [];
+  for (const name of ["House", "Office"]) {
+    const host = name.toLowerCase() + ".blimp.test";
+    const state = dir + "/" + host;
+    const site = { name, host, state, origin: "https://" + host + ":" + tls, port: await port() };
+    sites.push(site);
+    execFileSync("bun", [dir + "/pilot.js", "init", state, "Alex", "Common", state + "/code"]);
+    await serve(site);
+  }
+  const [a, b] = sites;
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=*.blimp.test",
+    "-addext", "subjectAltName=DNS:*.blimp.test", "-keyout", dir + "/key.pem", "-out", dir + "/cert.pem"], { stdio: "ignore" });
+  const nginx = read("collaboration/deploy/nginx.conf");
+  const split = nginx.indexOf("server {");
+  const hosts = sites.map(s => nginx.slice(split).replace("8443", tls).replace("18301", s.port)
+    .replace("household.example.org", s.host).replace("/etc/blimp/fullchain.pem", dir + "/cert.pem").replace("/etc/blimp/key.pem", dir + "/key.pem"));
+  writeFileSync(dir + "/nginx.conf", `daemon off; pid nginx.pid; error_log stderr; events {} http {
+    access_log off; client_body_temp_path body; proxy_temp_path proxy; fastcgi_temp_path fastcgi;
+    uwsgi_temp_path uwsgi; scgi_temp_path scgi;
+    ${nginx.slice(0, split)} ${hosts.join("\n")} }`);
+  await start(process.env.NGINX_BIN || "nginx", ["-p", dir, "-c", dir + "/nginx.conf", "-e", "stderr"]);
+  let owner = await launch("owner");
+  let home = await visit(owner, a), work = await visit(owner, b, "/app");
+  const x = await login(home, read(a.state + "/code"));
+  const y = await login(work, read(b.state + "/code"));
+  const account = async (page, token) => (await api(page, token, "/me")).data;
+  const me = await account(home, x.token), colleague = await account(work, y.token);
+  for (const profile of [me, colleague]) {
+    assert.equal(profile.user.name, "Alex");
+    assert.deepEqual(profile.workspaces.map(w => [w.name, w.role]), [["Common", "owner"]]);
+  }
+  assert.notEqual(me.user.id, colleague.user.id);
+  assert.notEqual(me.workspaces[0].id, colleague.workspaces[0].id);
+  const space = "/workspaces/" + me.workspaces[0].id;
+  const events = space + "/events";
+  const call = (path, body, method) => api(home, x.token, path, body, method);
+  assert.equal((await api(work, x.token, "/me")).status, 401);
+  assert.equal((await call("/devices/redeem", { code: read(a.state + "/code") })).status, 400);
+  for (const path of ["/source", "/sessions", "/forward", "/publisher", "/.env", "/collaboration.sqlite", "/assets/foo.map",
+    "/devices/admin", "/blimpd.sock", "/run/blimp-turns", "/projects/account", "/execution", "/pilot.ts"])
+    assert.equal((await call(path)).status, 404, path);
+  for (const path of ["/bootstrap", "/pair", "/devices", "/account-ticket", "/account-ticket/claim", "/project-events", space + "/codex"])
+    assert.equal((await call(path, {})).status, 404, path);
+  assert.equal((await call(events, { x: "x".repeat(9000) })).status, 413);
+  const { ticket } = (await call(events, {})).data;
+  const wrongOrigin = await new Promise((resolve, reject) => {
+    https({ hostname: "127.0.0.1", servername: a.host, ca: read(dir + "/cert.pem"), port: tls, path: events,
+      headers: { Host: new URL(a.origin).host, Origin: b.origin, Connection: "Upgrade", Upgrade: "websocket",
+        "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Protocol": "blimp, events." + ticket } }, r => { r.resume(); resolve(r.statusCode); })
+      .on("upgrade", (_, socket) => { socket.destroy(); resolve(101); }).on("error", reject);
+  });
+  assert.equal(wrongOrigin, 403);
+  assert.equal(await watch(work, events, ticket), false);
+  assert.equal(await watch(home, events, ticket), true);
+  assert.equal(await watch(home, events, ticket), false);
+  console.log("PASS HTTPS, separate accounts, private routes, request limit, single-use device and event tickets");
+  await send(home, "violet household");
+  await send(work, "copper office");
+  const room = (await call(space + "/channels", { name: "locked", visibility: "private" })).data;
+  const privatePath = space + "/channels/" + room.id;
+  assert.equal((await call(privatePath + "/messages", { text: "closed door" })).status, 201);
+  await button(home, "Workspace").click();
+  await button(home, "Create invitation").click();
+  const invite = await home.getByLabel("Single-use invitation").inputValue();
+  await button(home, "Done").click();
+  assert.equal((await api(work, "", "/invites/redeem", { name: "Guest", invite })).status, 400);
+  const phone = await launch("guest", true);
+  const guest = await visit(phone, a);
+  const g = await login(guest, invite, true);
+  assert.equal((await call("/invites/redeem", { name: "Guest", invite })).status, 400);
+  await post(guest, "violet household").waitFor();
+  assert.equal((await api(guest, g.token, privatePath + "/messages")).status, 404);
+  assert.equal((await api(guest, g.token, space + "/invites", {})).status, 403);
+  assert.equal((await api(guest, g.token, space + "/channels")).data.channels.length, 1);
+  await button(guest, "Channels").click();
+  await guest.locator("[data-channel-id=general]").waitFor();
+  await expect(guest.locator(".ch-sidebar")).not.toContainText("locked");
+  await button(guest, "Back").click();
+  if (process.env.SCREENSHOTS) await guest.screenshot({ path: process.env.SCREENSHOTS + "/guest.png" });
+  for (const selector of [".ch-composer-send", ".ch-composer-textarea", ".ch-topbar-actions", ".mp-browse"]) {
+    const rect = await guest.locator(selector).boundingBox();
+    assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= 390 && rect.y + rect.height <= 844, selector + JSON.stringify(rect));
+  }
+  await send(guest, "from phone");
+  await post(home, "from phone").waitFor();
+  await send(home, "from desktop");
+  await post(guest, "from desktop").waitFor();
+  assert.equal((await call(privatePath + "/participants/" + g.user.id, {})).status, 200);
+  await button(guest, "Channels").click();
+  await guest.locator("[data-channel-id='" + room.id + "']").click();
+  await post(guest, "closed door").waitFor();
+  console.log("PASS invitation isolation, phone and desktop live messages, public history, private channel grant");
+  await stop(a.service);
+  await expect(box(home)).toHaveCount(0);
+  await serve(a);
+  await post(home, "from phone").waitFor();
+  await send(home, "after restart");
+  await button(guest, "Channels").click();
+  await guest.locator("[data-channel-id=general]").click();
+  await post(guest, "after restart").waitFor();
+  await box(home).fill("house draft");
+  await box(work).fill("office draft");
+  await owner.close();
+  owner = await launch("owner");
+  home = await visit(owner, a, "/app");
+  work = await visit(owner, b);
+  for (const [page, draft, mine, other] of [[home, "house", "violet household", "copper office"], [work, "office", "copper office", "violet household"]]) {
+    await post(page, mine).waitFor();
+    await expect(box(page)).toHaveText(draft + " draft");
+    await expect(post(page, other)).toHaveCount(0);
+    const filter = page.getByRole("searchbox");
+    await filter.fill(other);
+    await expect(page.locator(".mp-message")).toHaveCount(0);
+    await filter.fill(mine);
+    await expect(page.locator(".mp-message")).toHaveCount(1);
+    await filter.fill("");
+  }
+  console.log("PASS service reconnect, full browser restart, messages, drafts and filters");
+  // Hold the newest live refresh until the create response and its own refresh finish.
+  await home.evaluate(() => {
+    const fetch = window.fetch;
+    window.refreshes = [];
+    window.fetch = async (url, init) => {
+      const response = await fetch(url, init);
+      if (init?.method === "GET" && url.endsWith("/threads"))
+        await new Promise(resolve => window.refreshes.push(resolve));
+      return response;
+    };
+    window.restoreFetch = () => { window.fetch = fetch; };
+  });
+  await button(home, "New session").click();
+  await home.waitForFunction(() => window.refreshes.length >= 2);
+  const before = await home.evaluate(() => window.refreshes.length);
+  await send(guest, "concurrent update");
+  await home.waitForFunction(n => window.refreshes.length > n, before);
+  await home.evaluate(async () => {
+    window.restoreFetch();
+    const newest = window.refreshes.pop();
+    for (const resolve of window.refreshes) resolve();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    newest();
+  });
+  const thread = home.locator(".thread-shell:visible [role=textbox][aria-label=Message]");
+  await thread.waitFor();
+  await expect(thread).not.toHaveAttribute("data-placeholder", /codex/i);
+  await thread.fill("human thread comment");
+  await thread.press("Enter");
+  await guest.locator(".ch-feed").getByText(/human thread comment/).first().waitFor();
+  await home.locator("[data-channel-id=general]").click();
+  await home.getByRole("searchbox").fill("violet household");
+  await post(home, "violet household").waitFor();
+  await expect(home.locator(".ch-feed-empty")).toHaveCount(0);
+  const db = new DatabaseSync(a.state + "/collaboration.sqlite", { readOnly: true });
+  await backup(db, dir + "/backup.sqlite");
+  db.close();
+  const restore = dir + "/restore";
+  mkdirSync(restore);
+  copyFileSync(dir + "/backup.sqlite", restore + "/collaboration.sqlite");
+  const restored = { ...a, state: restore, port: await port() };
+  await serve(restored);
+  assert.equal((await local(restored, space + "/channels", x.token)).channels.length, 2);
+  await stop(restored.service);
+  const check = new DatabaseSync(restore + "/collaboration.sqlite", { readOnly: true });
+  assert.equal(check.prepare("pragma integrity_check").get().integrity_check, "ok");
+  const messages = check.prepare("select text from messages").all().map(row => row.text);
+  assert.ok(messages.includes("after restart") && !messages.includes("copper office"));
+  check.close();
+  execFileSync("bun", [dir + "/pilot.js", "device", a.state, g.user.id, dir + "/second.code"]);
+  const other = await visit(await launch("second"), a);
+  await login(other, read(dir + "/second.code"));
+  await button(other, "Workspace").click();
+  await other.getByRole("button", { name: /^Revoke / }).click();
+  await guest.getByPlaceholder("Device code").waitFor();
+  await expect(guest.locator(".mp-message")).toHaveCount(0);
+  assert.equal((await api(guest, g.token, "/me")).status, 401);
+  await button(home, "Workspace").click();
+  await button(home, "Sign out").click();
+  await home.getByPlaceholder("Device code").waitFor();
+  assert.equal((await call("/me")).status, 401);
+  await home.reload();
+  await home.getByPlaceholder("Device code").waitFor();
+  await work.reload();
+  await post(work, "copper office").waitFor();
+  assert.deepEqual(await account(work, y.token), colleague);
+  assert.equal(codexRequests, 1, "only the intentional denial probe should request Codex");
+  assert.deepEqual(errors, []);
+  console.log("PASS isolated restore, remote device revocation, independent logout");
+} finally {
+  await Promise.allSettled([...profiles].map(p => p.close()));
+  await Promise.all([...children].map(stop));
+  rmSync(dir, { recursive: true, force: true });
+}
