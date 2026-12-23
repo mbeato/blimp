@@ -17,14 +17,17 @@ function git(cwd: string, ...args: string[]) {
     env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_NO_LAZY_FETCH: "1" },
   });
   if (p.exitCode !== 0) throw invalid();
-  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(p.stdout);
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(p.stdout); }
+  catch { throw invalid(); }
 }
 
 export function buildTarget(cwd: string): BuildTarget {
-  const root = realpathSync(cwd);
-  if (git(root, "rev-parse", "--show-toplevel").trim() !== root)
-    throw new HttpError(400, "Start a private chat at the repository root.");
-  return { root, base: git(root, "rev-parse", "--verify", "HEAD^{commit}").trim() };
+  try {
+    const root = realpathSync(cwd);
+    if (git(root, "rev-parse", "--show-toplevel").trimEnd() === root)
+      return { root, base: git(root, "rev-parse", "--verify", "HEAD^{commit}").trim() };
+  } catch { /* Missing directory, Git or initial commit. */ }
+  throw new HttpError(400, "Start a private chat at the repository root with at least one Git commit.");
 }
 
 function snapshot(target: BuildTarget, paths: string[]) {
@@ -36,7 +39,8 @@ function snapshot(target: BuildTarget, paths: string[]) {
     const fresh = item.startsWith("+");
     const path = fresh ? item.slice(1) : item;
     if (path.length > 256 || !path.split("/").every(part => /^[\w@][\w@. -]*$/.test(part)) ||
-        /\.(pem|key|pfx|p12|jks|kdbx)$/i.test(path) || sources.some(f => f.path === path)) throw invalid();
+        /\.(pem|key|pfx|p12|jks|kdbx)$/i.test(path) ||
+        sources.some(f => f.path === path || path.startsWith(f.path + "/") || f.path.startsWith(path + "/"))) throw invalid();
     const full = join(target.root, path);
     for (let parent = dirname(full); parent !== target.root; parent = dirname(parent)) {
       const stat = lstatSync(parent, { throwIfNoEntry: false });

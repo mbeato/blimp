@@ -106,6 +106,22 @@ test("a moved HEAD, another project, links and invalid file selections are rejec
   expect(readdirSync(f.dir)).toEqual([]);
 });
 
+test("unsupported repositories and binary or conflicting paths fail before starting a worker", () => {
+  const f = fixture([impl]);
+  expect(() => buildTarget(f.dir)).toThrow(/repository root/);
+  expect(() => buildTarget(f.repo + "/src")).toThrow(/repository root/);
+  writeFileSync(f.repo + "/binary", Buffer.from([0xff, 0xab]));
+  git(f.repo, "add", "binary");
+  git(f.repo, "commit", "-qm", "binary");
+  f.request.build.base = buildTarget(f.repo).base;
+  for (const paths of [["binary"], ["+lib", "+lib/index.ts"], ["+lib/index.ts", "+lib"]]) {
+    f.request.build.paths = paths;
+    expect(() => f.start()).toThrow(/Choose up to 12/);
+  }
+  expect(f.inputs).toHaveLength(0);
+  expect(readdirSync(f.dir)).toEqual([]);
+});
+
 test("edits are data, with exact, unique matches and no writes outside the approved file list", async () => {
   for (const edit of [
     { path: "../src/add.ts", before: "", after: "WRONG" },
