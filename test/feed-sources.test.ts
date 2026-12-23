@@ -185,7 +185,7 @@ describe("GitHub trending", () => {
   test("readNewRepos queries breakout repos from the last 7 days and skips malformed names", async () => {
     const now = Date.parse("2026-12-23T12:00:00Z");
     const url = newReposUrl(now);
-    expect(url).toContain("created:%3E=2026-12-16+stars:%3E=50");
+    expect(url).toContain("created:%3E=2026-12-16T12%3A00%3A00Z+stars:%3E=50");
     const { get } = fakeGet({
       [url]: JSON.stringify({
         items: [

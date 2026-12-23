@@ -78,17 +78,19 @@ test("project context uses the channel bound to the session", () => {
 test("research papers and GitHub repos searches pass expected options, filter URLs, and appear in digestPrompt", async () => {
   const now = Date.parse("2026-12-21");
   const paper = { title: "Agent Scaling Laws", url: "https://arxiv.org/abs/2612.12345", highlights: ["Paper abstract"], publishedDate: "2026-12-20" };
-  const pdfPaper = { title: "PDF Preprint", url: "https://arxiv.org/pdf/2612.99999.pdf", highlights: ["Normalized to abs"], publishedDate: "2026-12-20" };
+  const dupPdf = { title: "Agent Scaling Laws PDF", url: "https://arxiv.org/pdf/2612.12345.pdf", highlights: ["Duplicate"], publishedDate: "2026-12-20" };
+  const htmlPaper = { title: "HTML Preprint", url: "https://arxiv.org/html/2612.99999v1", highlights: ["Normalized to abs"], publishedDate: "2026-12-20" };
   const orPaper = { title: "OpenReview Paper", url: "https://openreview.net/forum?id=abc", highlights: ["Peer reviewed"], publishedDate: "2026-12-20" };
+  const badOr = { title: "OpenReview No Id", url: "https://openreview.net/forums", highlights: ["Bad path"], publishedDate: "2026-12-20" };
   const badPaper = { title: "Help", url: "https://arxiv.org/help/api", highlights: ["Docs"], publishedDate: "2026-12-20" };
   const papers = await discover("Research papers", now, async (args) => {
     expect(args.category).toBeUndefined();
     expect(args.includeDomains).toEqual(["arxiv.org", "openreview.net"]);
-    return JSON.stringify({ results: [paper, pdfPaper, orPaper, badPaper] });
+    return JSON.stringify({ results: [paper, dupPdf, htmlPaper, orPaper, badOr, badPaper] });
   });
   expect(papers).toEqual([
     { kind: "exa", source: "arxiv.org", rank: 1, title: paper.title, url: paper.url, text: "Paper abstract" },
-    { kind: "exa", source: "arxiv.org", rank: 2, title: pdfPaper.title, url: "https://arxiv.org/abs/2612.99999", text: "Normalized to abs" },
+    { kind: "exa", source: "arxiv.org", rank: 2, title: htmlPaper.title, url: "https://arxiv.org/abs/2612.99999v1", text: "Normalized to abs" },
     { kind: "exa", source: "openreview.net", rank: 3, title: orPaper.title, url: orPaper.url, text: "Peer reviewed" },
   ]);
 

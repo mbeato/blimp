@@ -9,8 +9,8 @@ import { decode } from "./text";
 export const TRENDING = "https://github.com/trending?since=daily";
 export const readmeUrl = (repo: string) => `https://api.github.com/repos/${repo}/readme`;
 export const newReposUrl = (now: number) => {
-  const since = new Date(now - 7 * 24 * 60 * 60_000).toISOString().slice(0, 10);
-  return `https://api.github.com/search/repositories?q=created:%3E=${since}+stars:%3E=50&sort=stars&order=desc&per_page=15`;
+  const since = new Date(now - 7 * 24 * 60 * 60_000).toISOString().slice(0, 19) + "Z";
+  return `https://api.github.com/search/repositories?q=created:%3E=${encodeURIComponent(since)}+stars:%3E=50&sort=stars&order=desc&per_page=15`;
 };
 
 export async function parseTrending(html: string): Promise<Found[]> {
