@@ -19,6 +19,7 @@ test("Urby is opt-in, retries offline, and never replaces the private workspace"
       transformCallback: (fn: unknown) => fn, unregisterCallback() {},
       async invoke(cmd: string, args: any) {
         if (cmd === "connect") return { home, port, token, id: server };
+        if (cmd === "list_installations") return ["https://household.example.org"];
         if (cmd === "plugin:store|get") return args.key === "servers" ? [[{ host: server }], true] : [null, false];
         if (cmd === "urby_connection") {
           w.calls.push(args.enabled);
@@ -36,6 +37,7 @@ test("Urby is opt-in, retries offline, and never replaces the private workspace"
   const settings = page.getByRole("button", { name: "Settings", exact: true });
   await settings.click();
   await page.getByRole("button", { name: "Multiplayer" }).click();
+  await expect(page.getByRole("button", { name: "https://household.example.org" })).toBeVisible();
   const toggle = page.getByLabel("Connect to Urby");
   await expect(toggle).not.toBeChecked();
   const calls = () => page.evaluate(() => (window as any).calls);
