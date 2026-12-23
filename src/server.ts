@@ -31,9 +31,12 @@ import { conversations, projectFolderName, readPastMessages, recentActivity, rec
 import { appendPrompt, harnessOf, installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
+import { SpecRuns, type SpecProvider } from "./specRuns";
+import { buildTarget } from "./buildRun";
+import type { WorkflowTurn } from "./workflowProvider";
 import { saveJob } from "./jobs";
 import { isValidMarkerKey, parseMarker, removeMarker, setMarker } from "./markers";
-import { modelAdvice } from "./modelAdvice";
+import { workflowProviders, modelAdvice } from "./modelAdvice";
 import { CLAUDE_AGY_EFFORTS, effortMap, isValidEffort, listSwitchModels } from "./models";
 import { markSent, messagesOn, relayKeyFile } from "./messages/store";
 import { startMessages, theTexter } from "./messages/texter";
@@ -291,6 +294,34 @@ async function jsonObject(req: Request): Promise<Record<string, unknown>> {
 // The recent folders: not the hidden ones, nor the assistant's folder, which isn't a project (by its path and its
 // real path: Claude's transcripts can name either).
 const recent = () => recentFolders(claudeDir(), tempRoots(), new Set([...readHidden(), assistantDir(), realDir(assistantDir())]), readOpened());
+
+async function specRoute(req: Request, match: RegExpMatchArray, specs: SpecRuns, providers: (build: boolean) => Promise<SpecProvider[]>) {
+  const [, parent, action] = match;
+  const json = (body: unknown) => Response.json(body, { headers: { "Cache-Control": "no-store" } });
+  if (req.method === "GET" && !action) return json(specs.list(parent));
+  if (req.method === "POST" && action === "stop") {
+    const { id } = await jsonObject(req);
+    if (typeof id !== "string") throw new HttpError(400, "Missing run");
+    specs.stop(parent, id);
+    return json(specs.list(parent));
+  }
+  const sessions = listSessionsLite(claudeDir(), await zmxListAsync());
+  const session = sessions.find(s => s.chat && !s.assistant && !s.coordinator && !s.worker &&
+    (s.segmentIds?.[0] ?? s.sessionId) === parent);
+  if (!session) throw new HttpError(409, "Open the private session first.");
+  const repo = session.cwd ?? session.dir;
+  if (req.method === "GET" && (action === "choices" || action === "build")) {
+    const target = action === "build" ? buildTarget(repo) : undefined;
+    const models = await providers(!!target).catch(() => []);
+    const choices = models.map(({ id, writer, reviewer }) => ({ id, writer, reviewer }));
+    return json(target ? { target, choices } : choices);
+  }
+  if (req.method === "POST" && !action) {
+    void specs.start(parent, await jsonObject(req), repo).catch(() => console.error("Could not save private spec progress"));
+    return json(specs.list(parent));
+  }
+  throw new HttpError(405, "Invalid spec action");
+}
 
 async function route(req: Request, url: URL, server: Server, phone?: string): Promise<Response | undefined> {
   const { pathname: path, searchParams: q } = url;
@@ -1212,7 +1243,8 @@ function openViewSocket(ws: ServerWebSocket<ViewData>) {
     );
 }
 
-export function serve(): Server {
+// Production uses the restricted workers. Only the disposable rehearsal injects a stand-in.
+export function serve(simulate?: WorkflowTurn): Server {
   checkZmxDir(); // refuse to start, rather than fail every zmx call later
   const sock = socketPath();
   mkdirSync(dirname(sock), { recursive: true });
@@ -1220,6 +1252,8 @@ export function serve(): Server {
   rmSync(sock, { force: true });
   const dir = dirname(sock);
   const token = loadToken(dir);
+  const providers = (build: boolean) => workflowProviders(build, simulate);
+  const specs = new SpecRuns(dir, providers);
   const macVisualKey = visualKey(token);
   resumeProjects();
   startSeen();
@@ -1272,7 +1306,11 @@ export function serve(): Server {
       if (!who || (who === "widget" && !(url.pathname === "/widget" && req.method === "GET")) || (who === "relay") !== texting) return error(401, "wrong or missing token");
       let res: Response | undefined;
       try {
-        res = await route(req, url, server, typeof who === "string" ? undefined : who.phone);
+        const spec = url.pathname.match(/^\/specs\/([^/]+)(?:\/(choices|build|stop))?$/);
+        if (spec) {
+          if (who !== "mac" || projectIdentity()) throw new HttpError(403, "Private desktop sessions only");
+          res = await specRoute(req, spec, specs, providers);
+        } else res = await route(req, url, server, typeof who === "string" ? undefined : who.phone);
       } catch (e) {
         res = errorResponse(e);
       }

@@ -3,7 +3,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, symlinkSy
 import { createServer, connect } from "node:net";
 import { parseZmxList } from "../src/sessions";
 
-export function machine(dir: string, port?: number, workspace?: string, owner?: string) {
+export function machine(dir: string, port?: number, workspace?: string, owner?: string, entry = "src/main.ts") {
   const home = dir + "/blimp-dev";
   const sock = home + "/daemon/blimpd.sock";
   const env = { HOME: home, PATH: home + ":/usr/bin:/bin", ZMX_DIR: dir + "/z", SHELL: home + "/login",
@@ -14,7 +14,7 @@ export function machine(dir: string, port?: number, workspace?: string, owner?: 
     daemon.on("error", () => client.destroy());
     daemon.pipe(client).pipe(daemon);
   });
-  const start = () => Bun.spawn([process.execPath, "src/main.ts", "serve"], { env, stderr: "inherit" });
+  const start = () => Bun.spawn([process.execPath, entry, "serve"], { env, stderr: "inherit" });
   let daemon: ReturnType<typeof start> | undefined;
   async function open() {
     for (const name of ["work", ".codex", "daemon"]) mkdirSync(home + "/" + name, { recursive: true, mode: 0o700 });

@@ -3662,6 +3662,7 @@
 }
 .run-discussion { padding-left: 10px; border-left: 2px solid var(--sky); }
 
+.spec-progress,
 .model-advice {
   display: flex;
   align-items: center;
@@ -3693,3 +3694,64 @@
   border-radius: 5px;
 }
 .advice-dismiss:hover { background: var(--hover); color: var(--fg); }
+
+.spec-progress { flex-wrap: wrap; }
+.spec-progress:empty { display: none; }
+.spec-progress button, .spec-dialog details button { color: var(--sky); padding: 3px 6px; }
+.spec-progress button:hover, .spec-dialog details button:hover { text-decoration: underline; }
+.spec-dialog {
+  margin: auto;
+  width: min(560px, 92vw);
+  max-height: 80vh;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--fg);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+.spec-dialog::backdrop { background: var(--scrim); }
+.spec-dialog .dialog-head { padding: 0; }
+.spec-dialog p, .spec-dialog label, .spec-dialog details { display: block; margin: 12px 0; color: var(--fg-dim); }
+.spec-dialog .spec-pairs { color: var(--fg-dim); }
+.spec-dialog .spec-pairs label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--fg);
+}
+.spec-pairs label:has(:checked) {
+  background: color-mix(in srgb, var(--sky) 9%, transparent);
+  border-color: var(--sky);
+}
+.spec-pairs input { accent-color: var(--sky); }
+.spec-dialog [role="alert"] { color: var(--fg); }
+.spec-dialog code { user-select: text; }
+.spec-dialog textarea, .spec-dialog pre {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  padding: 10px;
+  background: var(--bg-input);
+  color: var(--fg);
+  font: inherit;
+  white-space: pre-wrap;
+  user-select: text;
+}
+.spec-dialog .chat-code pre {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  white-space: pre;
+  overflow: auto;
+  max-height: 36vh;
+  font: 12px/1.5 ui-monospace, "SF Mono", Menlo, monospace;
+}

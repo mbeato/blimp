@@ -3,6 +3,7 @@
 // classes onto blimp's 6 Quiet Document token classes (tk, ts, tn, tf, tt, tc) plus diff lines
 // (td-add, td-del).
 
+import { diffLineClass } from "./diffLine";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import c from "highlight.js/lib/languages/c";
@@ -107,13 +108,8 @@ function highlightDiff(code: string): string {
   return code
     .split("\n")
     .map((line) => {
-      if (line.startsWith("+++") || line.startsWith("---") || line.startsWith("diff ")) {
-        return `<span class="tc">${escapeHtml(line)}</span>`;
-      }
-      if (line.startsWith("@@")) return `<span class="tk">${escapeHtml(line)}</span>`;
-      if (line.startsWith("+")) return `<span class="td-add">${escapeHtml(line)}</span>`;
-      if (line.startsWith("-")) return `<span class="td-del">${escapeHtml(line)}</span>`;
-      return escapeHtml(line);
+      const cls = diffLineClass(line);
+      return cls ? `<span class="${cls}">${escapeHtml(line)}</span>` : escapeHtml(line);
     })
     .join("\n");
 }
