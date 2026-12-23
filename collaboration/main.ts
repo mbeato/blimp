@@ -1,9 +1,11 @@
+import { instanceConfig } from "./hosted";
 import { chmodSync, closeSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Store } from "./store";
 import { serveCollaboration } from "./server";
 
 const usage = `usage:
   bun collaboration/main.ts init <state-dir> <owner-name> <workspace-name> <new-profile-file>
+  bun collaboration/main.ts host <state-dir> <127.0.0.1:port> <app-dir> <name> <https-origin>
   bun collaboration/main.ts serve <state-dir> <port>
   bun collaboration/main.ts join <url> <new-profile-file> <name>  (invite JSON on stdin)
   bun collaboration/main.ts request <url> <profile-file> <METHOD> <path>  (POST JSON on stdin)
@@ -56,11 +58,14 @@ export async function main(args: string[]) {
     } finally { db?.close(); }
     return;
   }
-  if (command === "serve" && a.length === 2) {
-    const port = Number(a[1]);
+  if ((command === "serve" && a.length === 2) || (command === "host" && a.length === 5)) {
+    const hosted = command === "host";
+    const port = Number(hosted ? a[1].match(/^127\.0\.0\.1:(\d+)$/)?.[1] : a[1]);
+    const browser = hosted ? { dir: a[2], instance: instanceConfig(a[3], a[4]) } : undefined;
+    if (browser && !(await Bun.file(browser.dir + "/index.html").exists())) throw new Error("Missing browser build");
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("port must be 0–65535");
     const db = new Store(a[0]);
-    const server = serveCollaboration(db, port);
+    const server = serveCollaboration(db, port, false, undefined, browser);
     console.log(JSON.stringify({ url: server.url.origin }));
     const stop = async () => { await server.stop(true); db.close(); process.exit(0); };
     process.once("SIGTERM", stop);

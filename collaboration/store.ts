@@ -350,14 +350,14 @@ export class Store {
     this.db.run("insert into enrollments values (?, ?, ?)", [hash(code), userId, Date.now() + 600000]);
     return code;
   }
-  enrollDevice(code: unknown) {
+  enrollDevice(code: unknown, name = "Blimp Dev") {
     if (typeof code !== "string") throw new HttpError(400, "invalid device code");
     return this.db.transaction(() => {
       const user = this.db.query(`
         delete from enrollments where digest = ? and expires > ? returning user_id as id
       `).get(hash(code), Date.now()) as { id: string } | null;
       if (!user) throw new HttpError(400, "invalid or expired device code");
-      const device = this.addDevice(user.id, "Blimp Dev");
+      const device = this.addDevice(user.id, name);
       return { ...device, user: this.me(this.authenticate(device.token)).user };
     }).immediate();
   }

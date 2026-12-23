@@ -1,3 +1,4 @@
+import { checkHosted } from "./hosted";
 import { browserAsset, type BrowserApp } from "./browser";
 import type { Provider } from "./turns";
 import { Shares, type SourceKind } from "./shares";
@@ -26,6 +27,7 @@ const json = (value: unknown, status = 200) => Response.json(value, {
 // One service process per database. No personal server, broadcast topics, or execution capabilities.
 export function serveCollaboration(store: Store, port: number, pilot = false, provider?: Provider, browser?: BrowserApp) {
   if (!store.initialized()) throw new Error("initialize locally first");
+  const instance = browser?.instance;
   const tickets = new Map<string, Subscription & { expires: number }>();
   const accountTickets = new Map<string, Subscription & { expires: number }>();
   const sources = new Map<string, { who: Identity; kind: "fixture" | "live"; expires: number }>();
@@ -72,7 +74,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
   // Only the bundled macOS webview needs cross-origin API access.
   function desktopAccess(handler: (req: Request, server: Server<Subscription>) => Promise<Response | undefined>) {
     return async (req: Request, server: Server<Subscription>) => {
-      if (!pilot || req.headers.get("Origin") !== "tauri://localhost") return handler(req, server);
+      if (instance || !pilot || req.headers.get("Origin") !== "tauri://localhost") return handler(req, server);
       const response = req.method === "OPTIONS" ? new Response(null, { status: 204 }) : await handler(req, server);
       if (response) {
         response.headers.set("Access-Control-Allow-Origin", "tauri://localhost");
@@ -83,13 +85,18 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
     };
   }
   return Bun.serve<Subscription>({
-    hostname: "127.0.0.1", port, maxRequestBodySize: 128 * 1024,
+    hostname: "127.0.0.1", development: false, port, maxRequestBodySize: instance ? 8192 : 128 * 1024,
     fetch: desktopAccess(async (req, server) => {
       try {
         const url = new URL(req.url);
-        const path = url.pathname;
+        const protocol = req.headers.get("sec-websocket-protocol")?.match(/^blimp,\s*events\.([a-f0-9-]{36})$/);
+        if (instance) {
+          checkHosted(req, url, instance, protocol?.[1]);
+          if (url.pathname === "/health") return json({ ok: true });
+        }
+        const path = instance && url.pathname === "/" ? "/app" : url.pathname;
         if (browser && req.method === "GET" && (path === "/app" || path.startsWith("/assets/")))
-          return await browserAsset(browser.dir, path);
+          return await browserAsset(browser, path);
         const asset = assets.get(path);
         if (req.method === "GET" && asset) return new Response(pilot && path === "/" ? html.replace("<body>", '<body data-pilot>') : asset[0], { headers: {
           "Content-Type": asset[1] + "; charset=utf-8", "Cache-Control": "no-store",
@@ -105,6 +112,8 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
             if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
             body = value as Record<string, unknown>;
           } catch { throw new HttpError(400, "invalid JSON body"); }
+          if (instance && (body.model !== undefined || body.role === "project-prompt"))
+            throw new HttpError(403, "Messages only");
           // Only project prompts and replies need space for longer code and explanations.
           if (bytes.byteLength > 8192) {
             const launch = /^\/workspaces\/[^/]+\/threads$/.test(path) && body.model !== undefined;
@@ -119,8 +128,8 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
           event(joined.workspaceId, { type: "membership", userId: joined.user.id, action: "joined" });
           return json(joined, 201);
         }
-        if (pilot && method === "POST" && path === "/devices/redeem")
-          return json(store.enrollDevice(body.code), 201);
+        if ((pilot || instance) && method === "POST" && path === "/devices/redeem")
+          return json(store.enrollDevice(body.code, instance ? "Browser" : undefined), 201);
         if (pilot && method === "POST" && path === "/pair/claim") {
           const code = String(body.code);
           const grant = pairings.get(code);
@@ -131,8 +140,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
           return issueSource(grant.who, body.kind);
         }
         // Browsers cannot set Authorization on an upgrade. Never accept a device secret in a URL.
-        const protocol = req.headers.get("sec-websocket-protocol")?.match(/^blimp,\s*events\.([a-f0-9-]{36})$/);
-        const ticket = protocol?.[1] ?? url.searchParams.get("ticket");
+        const ticket = protocol?.[1] ?? (instance ? null : url.searchParams.get("ticket"));
         if (ticket && method === "GET") {
           const grant = tickets.get(ticket);
           tickets.delete(ticket);
@@ -214,7 +222,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
         }
         if (method === "GET" && path === "/sessions") return json(shares.own(who));
         const codex = path.match(/^\/workspaces\/([^/]+)\/codex$/);
-        if (browser && codex && (method === "GET" || method === "POST")) {
+        if (browser?.codex && codex && (method === "GET" || method === "POST")) {
           const workspace = codex[1];
           store.membership(who, workspace);
           const result = await browser.codex(workspace, who.userId, method === "POST");
