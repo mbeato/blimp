@@ -37,10 +37,13 @@ async function stop(child) {
     await once(child, "exit");
   }
 }
-function local(site, path, token) {
+function local(site, path, session) {
   return new Promise((resolve, reject) => {
     const headers = { Host: new URL(site.origin).host };
-    if (token) headers.Authorization = "Bearer " + token;
+    if (session) {
+      headers.Cookie = "__Host-blimp=" + session.value;
+      headers["X-Blimp-Device"] = session.device;
+    }
     get({ host: "127.0.0.1", port: site.port, path, headers }, async response => {
       let body = "";
       for await (const chunk of response) body += chunk;
@@ -96,7 +99,17 @@ async function visit(context, site, path = "/") {
   assert.equal(await p.title(), site.name);
   return p;
 }
-async function login(p, code, invite = false) {
+async function authenticator(p) {
+  const client = await p.context().newCDPSession(p);
+  await client.send("WebAuthn.enable");
+  const { authenticatorId } = await client.send("WebAuthn.addVirtualAuthenticator", { options: {
+    protocol: "ctap2", transport: "internal", hasResidentKey: true,
+    hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+  } });
+  return { client, authenticatorId };
+}
+async function login(p, code, invite = false, passkey = false) {
+  if (!invite) await button(p, "Use a device code").click();
   if (invite) {
     await button(p, "Use an invitation").click();
     await p.getByPlaceholder("Display name").fill("Guest");
@@ -106,17 +119,31 @@ async function login(p, code, invite = false) {
   await button(p, invite ? "Join workspace" : "Sign in").click();
   const r = await response;
   assert.equal(r.status(), 201);
+  const result = await r.json();
+  assert.equal(result.token, undefined);
+  const cookies = await p.context().cookies(p.url());
+  const session = cookies.find(c => c.name === "__Host-blimp");
+  assert.ok(session.secure && session.httpOnly && session.sameSite === "Strict");
+  assert.equal(await p.evaluate(() => document.cookie.includes("__Host-blimp")), false);
+  if (result.recovery) {
+    await expect(p.getByLabel("Recovery code")).toHaveValue(result.recovery);
+    if (passkey) {
+      await button(p, "Add a passkey").click();
+      await p.getByText("Passkey added", { exact: true }).waitFor();
+    }
+    await button(p, "Continue to Blimp").click();
+  }
   await box(p).waitFor();
   await expect(p.locator(".mp-status")).toContainText("Messages only");
   assert.doesNotMatch(await p.locator("body").innerText(), /Urby|Blimp Dev/);
-  return r.json();
+  return { ...result, value: session.value, device: result.device.id };
 }
-function api(p, token, path, body, method = body ? "POST" : "GET") {
-  return p.evaluate(async ({ token, path, body, method }) => {
-    const r = await fetch(path, { method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+function api(p, device, path, body, method = body ? "POST" : "GET") {
+  return p.evaluate(async ({ device, path, body, method }) => {
+    const r = await fetch(path, { method, headers: { "X-Blimp-Device": device, "Content-Type": "application/json" },
       body: body && JSON.stringify(body) });
     return { status: r.status, data: await r.json().catch(() => null) };
-  }, { token, path, body, method });
+  }, { device, path, body, method });
 }
 function watch(p, path, ticket) {
   return p.evaluate(({ path, ticket }) => new Promise(resolve => {
@@ -153,10 +180,24 @@ try {
   await start(process.env.NGINX_BIN || "nginx", ["-p", dir, "-c", dir + "/nginx.conf", "-e", "stderr"]);
   let owner = await launch("owner");
   let home = await visit(owner, a), work = await visit(owner, b, "/app");
-  const x = await login(home, read(a.state + "/code"));
+  const homeKey = await authenticator(home);
+  const x = await login(home, read(a.state + "/code"), false, true);
+  const credentials = await homeKey.client.send("WebAuthn.getCredentials", { authenticatorId: homeKey.authenticatorId });
+  assert.equal(credentials.credentials[0].rpId, a.host);
+  assert.equal(credentials.credentials[0].isResidentCredential, true);
+  const another = await visit(await launch("another"), a);
+  const anotherKey = await authenticator(another);
+  await anotherKey.client.send("WebAuthn.addCredential", { authenticatorId: anotherKey.authenticatorId, credential: credentials.credentials[0] });
+  await button(another, "Sign in with a passkey").click();
+  await box(another).waitFor();
+  assert.equal((await api(another, "", "/me")).data.user.id, x.user.id);
+  await button(another, "Workspace").click();
+  await button(another, "Sign out").click();
+  await button(another, "Sign in with a passkey").waitFor();
+  console.log("PASS discoverable passkey, second browser sign-in and logout");
   const y = await login(work, read(b.state + "/code"));
-  const account = async (page, token) => (await api(page, token, "/me")).data;
-  const me = await account(home, x.token), colleague = await account(work, y.token);
+  const account = async (page, device) => (await api(page, device, "/me")).data;
+  const me = await account(home, x.device), colleague = await account(work, y.device);
   for (const profile of [me, colleague]) {
     assert.equal(profile.user.name, "Alex");
     assert.deepEqual(profile.workspaces.map(w => [w.name, w.role]), [["Common", "owner"]]);
@@ -165,8 +206,9 @@ try {
   assert.notEqual(me.workspaces[0].id, colleague.workspaces[0].id);
   const space = "/workspaces/" + me.workspaces[0].id;
   const events = space + "/events";
-  const call = (path, body, method) => api(home, x.token, path, body, method);
-  assert.equal((await api(work, x.token, "/me")).status, 401);
+  const call = (path, body, method) => api(home, x.device, path, body, method);
+  assert.equal((await api(work, x.device, "/devices")).status, 401);
+  assert.equal((await local(b, "/me", x)).error, "unauthorized");
   assert.equal((await call("/devices/redeem", { code: read(a.state + "/code") })).status, 400);
   for (const path of ["/source", "/sessions", "/forward", "/publisher", "/.env", "/collaboration.sqlite", "/assets/foo.map",
     "/devices/admin", "/blimpd.sock", "/run/blimp-turns", "/projects/account", "/execution", "/pilot.ts"])
@@ -202,9 +244,9 @@ try {
   const g = await login(guest, invite, true);
   assert.equal((await call("/invites/redeem", { name: "Guest", invite })).status, 400);
   await post(guest, "violet household").waitFor();
-  assert.equal((await api(guest, g.token, privatePath + "/messages")).status, 404);
-  assert.equal((await api(guest, g.token, space + "/invites", {})).status, 403);
-  assert.equal((await api(guest, g.token, space + "/channels")).data.channels.length, 1);
+  assert.equal((await api(guest, g.device, privatePath + "/messages")).status, 404);
+  assert.equal((await api(guest, g.device, space + "/invites", {})).status, 403);
+  assert.equal((await api(guest, g.device, space + "/channels")).data.channels.length, 1);
   await button(guest, "Channels").click();
   await guest.locator("[data-channel-id=general]").waitFor();
   await expect(guest.locator(".ch-sidebar")).not.toContainText("locked");
@@ -291,7 +333,7 @@ try {
   copyFileSync(dir + "/backup.sqlite", restore + "/collaboration.sqlite");
   const restored = { ...a, state: restore, port: await port() };
   await serve(restored);
-  assert.equal((await local(restored, space + "/channels", x.token)).channels.length, 2);
+  assert.equal((await local(restored, space + "/channels", x)).channels.length, 2);
   await stop(restored.service);
   const check = new DatabaseSync(restore + "/collaboration.sqlite", { readOnly: true });
   assert.equal(check.prepare("pragma integrity_check").get().integrity_check, "ok");
@@ -302,19 +344,20 @@ try {
   const other = await visit(await launch("second"), a);
   await login(other, read(dir + "/second.code"));
   await button(other, "Workspace").click();
-  await other.getByRole("button", { name: /^Revoke / }).click();
-  await guest.getByPlaceholder("Device code").waitFor();
+  await button(other, "Account & devices").click();
+  await other.getByRole("button", { name: /^Sign out / }).click();
+  await button(guest, "Sign in with a passkey").waitFor();
   await expect(guest.locator(".mp-message")).toHaveCount(0);
-  assert.equal((await api(guest, g.token, "/me")).status, 401);
+  assert.equal((await api(guest, g.device, "/me")).status, 401);
   await button(home, "Workspace").click();
   await button(home, "Sign out").click();
-  await home.getByPlaceholder("Device code").waitFor();
+  await button(home, "Sign in with a passkey").waitFor();
   assert.equal((await call("/me")).status, 401);
   await home.reload();
-  await home.getByPlaceholder("Device code").waitFor();
+  await button(home, "Sign in with a passkey").waitFor();
   await work.reload();
   await post(work, "copper office").waitFor();
-  assert.deepEqual(await account(work, y.token), colleague);
+  assert.deepEqual(await account(work, y.device), colleague);
   assert.equal(codexRequests, 1, "only the intentional denial probe should request Codex");
   assert.deepEqual(errors, []);
   console.log("PASS isolated restore, remote device revocation, independent logout");

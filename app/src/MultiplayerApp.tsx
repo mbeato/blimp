@@ -4,6 +4,7 @@ import type { CollaborationProps } from "./App";
 import { AIAccounts, type AccountTarget } from "./components/AIAccounts";
 import type { PendingAttachment } from "./components/ChannelComposer";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { HostedAccount, HostedSignIn, hostedRequest } from "./components/HostedAccount";
 import { Dialog } from "./components/Dialog";
 import { Icon } from "./components/ChatIcons";
 import { readLocal, writeLocal } from "./lib/sessionLocal";
@@ -43,6 +44,7 @@ type Space = { id: string; name: string; role: "owner" | "member" };
 type Account = { user: Person; workspaces: Space[]; device: { id: string } };
 
 async function request<T>(token: string, path: string, body?: object | "DELETE"): Promise<T> {
+  if (hosted) return hostedRequest<T>(token, path, body);
   const res = await fetch(endpoint + path, {
     redirect: "error",
     method: body === "DELETE" ? "DELETE" : body ? "POST" : "GET",
@@ -66,6 +68,10 @@ type Profile = { account: Account; token: string; executions: Execution[] };
 type Binding = { user: string; workspace: string; channel: string; local?: string };
 
 async function loadProfile(device?: Device): Promise<Profile | undefined> {
+  if (hosted) {
+    const account = await hostedRequest<Account>("", "/me");
+    return { account, token: account.device.id, executions: [] };
+  }
   const saved = device ?? await loadDevice();
   if (!saved || saved.origin !== origin) return;
   const account = await request<Account>(saved.token, "/me");
@@ -414,7 +420,10 @@ function AccountApp() {
     try {
       setProfile(await loadProfile(device));
       setError("");
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) {
+      if (hosted) setProfile(undefined);
+      setError(hosted && errorText(e) === "unauthorized" ? "" : errorText(e));
+    }
     finally { setBusy(false); setLoading(false); }
   }
   useEffect(() => { void connect(); }, []);
@@ -423,8 +432,9 @@ function AccountApp() {
     joined={workspaces => setProfile({ ...profile, account: { ...profile.account, workspaces } })} refresh={() => void connect()} logout={() => {
     setProfile(undefined);
     setInvite(false);
-    void saveDevice(null).catch(e => setError(errorText(e)));
+    if (!hosted) void saveDevice(null).catch(e => setError(errorText(e)));
   }}/>;
+  if (hosted) return <HostedSignIn issue={error} connected={() => void connect()}/>;
   return <div className="mp-screen"><form className="mp-card" onSubmit={async e => {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
@@ -458,6 +468,7 @@ function Workspaces({ account, token, executions, joined, refresh, logout }: {
   const [pending, setPending] = useState(false);
   const [joinError, setJoinError] = useState("");
   const [settings, setSettings] = useState(false);
+  const [security, setSecurity] = useState(false);
   const [accounts, setAccounts] = useState<AccountTarget>();
   const [notice, setNotice] = useState("");
   const [invite, setInvite] = useState("");
@@ -477,6 +488,7 @@ function Workspaces({ account, token, executions, joined, refresh, logout }: {
     links.set(key(w), link);
   }
   const showSettings = () => {
+    setSecurity(false);
     setJoining(false);
     setSettings(true);
     setMembers([]);
@@ -484,7 +496,7 @@ function Workspaces({ account, token, executions, joined, refresh, logout }: {
     setRemove(undefined);
     if (space) void request<{ people: Person[] }>(token, path + "/people")
       .then(r => setMembers(r.people)).catch(e => setNotice(errorText(e)));
-    void request<{ devices: Person[] }>(token, "/devices").then(r => setDevices(r.devices)).catch(e => setNotice(errorText(e)));
+    if (!hosted) void request<{ devices: Person[] }>(token, "/devices").then(r => setDevices(r.devices)).catch(e => setNotice(errorText(e)));
   };
   const panes = account.workspaces.map(w => ({ ...homeTab(key(w)), dir: "/shared/" + w.id }));
   return <div className="app app-shell mp">
@@ -530,9 +542,12 @@ function Workspaces({ account, token, executions, joined, refresh, logout }: {
       </form></div>}
       {accounts && <SettingsDialog links={[]} onCodexSignIn={() => {}} at="accounts"
         accounts={<Accounts target={accounts}/>} onClose={() => setAccounts(undefined)}/>}
-      {settings && <div className="mp-screen"><div className="mp-card" role="dialog">
+      {settings && security && <HostedAccount device={account.device.id} name={account.user.name}
+        logout={logout} back={() => setSecurity(false)}/>}
+      {settings && !security && <div className="mp-screen"><div className="mp-card" role="dialog">
         <h2>{space?.name ?? "Account"}</h2>
         <p>{account.user.name} · {instance ?? "Blimp Dev on Urby"}</p>
+        {hosted && <button onClick={() => setSecurity(true)}>Account &amp; devices</button>}
         {!hosted && <button onClick={() => { setSettings(false); setAccounts({environment: executions.find(e => e.workspace === space?.id)?.id ?? ""}); }}>AI Accounts</button>}
         {members.map(p => <div className="mp-member" key={p.id}>
           <span>{personTag(p, members)}{p.id === me ? " (you)" : ""}</span>

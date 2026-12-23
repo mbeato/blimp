@@ -1269,8 +1269,10 @@ test("hosted chat admits only the configured origin and browser surface", async 
   const origin = "https://house.test";
   writeFileSync(join(dir, "index.html"), "<head><title>blimp</title></head><body>");
   service = serveCollaboration(store, 0, false, undefined, { dir, instance: { origin, name: "A & <B>" } });
+  store.browserSession(owner.device.id, Date.now() + 60000, "Browser");
   const send = (path: string, method = "GET", from = origin, body = "{}", host = "house.test") =>
-    fetch(new URL(path, service.url), { method, headers: { Host: host, Origin: from, Authorization: "Bearer " + owner.token,
+    fetch(new URL(path, service.url), { method, headers: { Host: host, Origin: from,
+      Cookie: "__Host-blimp=" + owner.token, "X-Blimp-Device": owner.device.id,
       "Content-Type": "application/json" }, body: method === "POST" ? body : undefined });
   const entry = await send("/");
   expect(entry.headers.get("content-security-policy")).toContain("wss://house.test");

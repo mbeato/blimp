@@ -29,14 +29,17 @@ export function checkHosted(req: Request, url: URL, instance: Instance, eventTic
   const workspace = resource !== path;
   switch (req.method) {
     case "GET":
-      if (["/", "/app", "/health", "/devices", "/me"].includes(path) || path.startsWith("/assets/")) return;
+      if (["/", "/app", "/health", "/devices", "/me", "/account/passkeys"].includes(path) || path.startsWith("/assets/")) return;
       if (workspace && /^(people|channels|threads|channels\/[^/]+\/messages)$/.test(resource)) return;
       break;
     case "POST":
       if (["/invites/redeem", "/devices/redeem", "/me/join"].includes(path)) return;
+      if (["/auth/options", "/auth/sign-in", "/auth/recover", "/account/recovery",
+        "/account/passkeys/options", "/account/passkeys"].includes(path)) return;
       if (workspace && /^(events|invites|channels|channels\/[^/]+\/(messages|read|visibility)|threads(\/[^/]+(\/read)?)?)$/.test(resource)) return;
       break;
     case "DELETE":
+      if (/^\/account\/passkeys\/[\w-]+$/.test(path)) return;
       if (/^\/devices\/[^/]+$/.test(path) || (workspace && /^members\/[^/]+$/.test(resource))) return;
       break;
   }

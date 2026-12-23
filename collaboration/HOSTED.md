@@ -10,7 +10,7 @@ Choose a dedicated hostname you control, who can reach it (home LAN or private n
 
 From the checkout root on Linux with Bun and Node on PATH, run each line separately. Tested with Bun 1.4.3 and Node 26.7.0.
 
-`(cd app && bun install --frozen-lockfile && bun run build) && (cd collaboration/desktop && bun assets.ts)`
+`bun install --frozen-lockfile && (cd app && bun install --frozen-lockfile && bun run build) && (cd collaboration/desktop && bun assets.ts)`
 
 `bun build collaboration/main.ts collaboration/pilot.ts --target=bun --outdir dist/hosted && cp -R collaboration/desktop/dist dist/hosted/app`
 
@@ -50,9 +50,11 @@ For a second installation, copy the **same build**. Use a different hostname, ce
 
 Choose **Workspace → Create invitation**. Give the intended person the site address and code privately. They choose **Use an invitation**, enter their name and paste the code. It works once within 24 hours. Public history is visible immediately. For a private channel, add the person through its participant controls after they join. A new member receives no machine access.
 
-Returning to that origin with the same browser profile loads its encrypted device credential from IndexedDB. Sign out revokes that device and clears the saved credential. Another signed-in device can revoke it under **Workspace**. Drafts are local to the origin and account. Use separate OS or browser profiles on shared devices. Signing out does not erase the browser's entire storage.
+Save the recovery code in a password manager on first sign-in. Add a passkey to sign in again on a device that has that passkey. This requires a browser and authenticator that support discoverable credentials and verification by PIN or biometrics. The [SimpleWebAuthn server](https://simplewebauthn.dev/docs/packages/server) checks the full HTTPS origin, the exact hostname as relying party, a single-use two-minute challenge and user verification. Use dedicated hostnames. Changing ports alone does not separate cookies or passkeys.
 
-There is no self-service recovery. Clearing browser data, changing origin, losing the device or signing out requires a new code for the existing account. Verify the person and their account ID locally. Names can repeat. An invitation would create a separate identity.
+The hosted site keeps a host-only Secure, HttpOnly, SameSite=Strict session cookie for 30 days. [Cookie prefixes and attributes](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie) restrict access to this cookie. Only the device ID is returned to the app. The server checks expiry and revocation on reads, writes and live delivery. **Workspace → Account & devices** lists signed-in browsers and passkeys, and lets you sign out another device or replace a recovery code. Signing out leaves drafts on that browser, scoped by origin and account. Use separate profiles on a shared device. The private pilot still uses its existing device credentials.
+
+**Recover account** consumes the saved code, revokes all prior devices, passkeys and pending device codes, and shows a replacement code. Register a new passkey after recovery. If every device, passkey and recovery code is lost, verify the person offline and look up their account ID locally. Names can repeat. A new workspace invitation would create a separate identity.
 
 `sudo -u blimp-household sqlite3 -readonly /var/lib/blimp-household/collaboration.sqlite 'SELECT id,name FROM users;'`
 
