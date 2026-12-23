@@ -54,6 +54,7 @@ import { runOverview, runRead } from "./overview";
 import { runPair } from "./pair";
 import { runPushKey, runPushTest } from "./push/cli";
 import { runRedditKey } from "./feed/reddit";
+import { runXaiKey } from "./feed/x";
 import { runSchedule } from "./schedule-cli";
 import { runSend } from "./send";
 import { serve } from "./server";
@@ -126,6 +127,8 @@ if (cmd === "sessions") {
   process.exit(await runPushTest());
 } else if (cmd === "reddit-key") {
   process.exit(runRedditKey(args));
+} else if (cmd === "xai-key") {
+  process.exit(runXaiKey(args));
 } else if (cmd === "browser") {
   console.log(findChrome() ?? `no Chrome or Chromium found; install one: ${chromeHint()}`);
 } else if (cmd === "browser-mcp") {
@@ -182,6 +185,6 @@ if (cmd === "sessions") {
 } else if (cmd === "--version" || cmd === "version") {
   console.log(pkg.version);
 } else {
-  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | browser | browser-mcp | visuals-mcp | integrations [--json] | integration list|set|auth|enable|disable|test|remove ... | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview [--dir <folder>] [--channel <channelId>] | siblings [session] [--json] | eval-siblings fixtures [--live-llm] [--json] | eval-siblings report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json] | read <session or conversation id> [--last N] | start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | schedule list|add|run|pause|resume|delete ... | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
+  console.log("usage: blimpd sessions [--json] | serve | install-hooks | uninstall-hooks | hook [codex] | pair [--url <url> | --revoke] | push-key <file.p8> --key-id <id> --team-id <id> | push-test | reddit-key <client id> <secret> | xai-key <api key> | browser | browser-mcp | visuals-mcp | integrations [--json] | integration list|set|auth|enable|disable|test|remove ... | integration-mcp <id> | send <session> <message> | assistant on|off|status | messages on|off|status|revoke | overview [--dir <folder>] [--channel <channelId>] | siblings [session] [--json] | eval-siblings fixtures [--live-llm] [--json] | eval-siblings report [--days N] [--grade] [--limit N] [--recense-home PATH] [--json] | read <session or conversation id> [--last N] | start <folder> [--channel <id>] [--kind <k>] [--worker] [--worktree <name>] [--model <m>] [--effort <e>] <message> | handoff <session> [--kind <k>] [--model <m>] [--effort <e>] | answer <session> <option number> | schedule list|add|run|pause|resume|delete ... | accounts | account use|forget <email> | usage [--days N | --from YYYY-MM-DD [--to YYYY-MM-DD]] | install-statusline | uninstall-statusline | --version");
   process.exit(cmd ? 1 : 0);
 }

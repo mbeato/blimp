@@ -9,6 +9,7 @@ import { newReposUrl, TRENDING } from "../src/feed/github";
 import { HN_FRONT, hnItem } from "../src/feed/hn";
 import { type FeedDeps, feedTick, fetchRun, summarizeOnce } from "../src/feed/job";
 import { DAILY_PAPERS } from "../src/feed/papers";
+import { XAI_RESPONSES } from "../src/feed/x";
 import { forgetRedditToken, REDDIT_TOKEN, redditCommentsUrl, redditListing } from "../src/feed/reddit";
 import { type Card, type FeedSettings, feedMessage, markFeedSeen, setFeedSaved, readFeed, shownFeed, updateFeed } from "../src/feed/store";
 import { cardId } from "../src/feed/text";
@@ -260,5 +261,29 @@ describe("hourly digest", () => {
     await feedTick(d);
     expect(prompts).toHaveLength(2);
     expect(shownFeed(true, d.file, true).cards).toEqual([]);
+  });
+
+  test("with an xAI key configured, digest uses Grok live X search and skips Exa X and X via HN", async () => {
+    const exaCalled: string[] = [];
+    const xPost = { url: "https://x.com/lab/status/999", author: "@lab", title: "Live X launch", summary: "Shipped a new model." };
+    const { d, asked } = deps(
+      { ...pages, [XAI_RESPONSES]: json({ output_text: json([xPost]) }) },
+      {
+        settings: () => config,
+        xaiKey: () => "xai-live-test-key-123456",
+        search: async (name) => {
+          exaCalled.push(name);
+          return [];
+        },
+      },
+      () => "[]",
+    );
+    await fetchRun(d, config, start);
+    const f = readFeed(d.file);
+    expect(exaCalled).not.toContain("X");
+    expect(f.runs.X).toEqual({ at: start, ok: true, count: 1 });
+    expect(f.runs["X via HN"]).toBeUndefined();
+    expect(f.cards[cardId(xPost.url)]).toMatchObject({ title: "Live X launch", sources: [{ kind: "x", name: "X" }] });
+    expect(asked).not.toContain(xPost.url);
   });
 });

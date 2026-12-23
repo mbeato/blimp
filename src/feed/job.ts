@@ -14,6 +14,7 @@ import { type Page, readPage } from "./page";
 import { readPapers } from "./papers";
 import { readReddit, readRedditKey, redditComments, type RedditKey } from "./reddit";
 import { readRss } from "./rss";
+import { readX, readXaiKey } from "./x";
 import {
   type Card,
   type CardSource,
@@ -45,6 +46,7 @@ export type FeedDeps = {
   ask: (prompt: string) => Promise<string | undefined>;
   settings: () => FeedSettings;
   redditKey: () => RedditKey | undefined;
+  xaiKey?: () => string | undefined;
   file: string;
   now: () => number;
 };
@@ -55,6 +57,7 @@ const live: FeedDeps = {
   ask: (p) => askClaude(p, 120_000),
   settings: () => readFeedSettings(),
   redditKey: () => readRedditKey(),
+  xaiKey: () => readXaiKey(),
   get file() {
     return feedFile();
   },
@@ -77,8 +80,13 @@ function sources(d: FeedDeps, s: FeedSettings, key: RedditKey | undefined, now: 
   list.push({ name: "GitHub new repos", read: () => readNewRepos(d.get, now) });
   list.push({ name: "arXiv papers", read: () => readPapers(d.get, now) });
   for (const url of s.rss) list.push({ name: host(url), read: () => readRss(d.get, url, now) });
+  const xai = s.digest ? d.xaiKey?.() : undefined;
+  if (xai) list.push({ name: "X", read: () => readX(d.get, xai, now) });
   if (s.digest && d.search) {
-    for (const name of Object.keys(searches) as Search[]) list.push({ name, read: () => d.search!(name, now) });
+    for (const name of Object.keys(searches) as Search[]) {
+      if (name === "X" && xai) continue;
+      list.push({ name, read: () => d.search!(name, now) });
+    }
   }
   return list;
 }
@@ -110,7 +118,7 @@ async function readMore(d: FeedDeps, key: RedditKey | undefined, c: Card, finds:
     } catch {}
   // A thread or a repo is its own page: there's nothing more to read there.
   let page: Page | undefined;
-  if (!finds.some((f) => f.kind === "github" || f.kind === "exa" || f.source.endsWith(" via HN") || f.thread === c.url))
+  if (!finds.some((f) => f.kind === "github" || f.kind === "exa" || f.kind === "x" || f.source.endsWith(" via HN") || f.thread === c.url))
     try {
       page = await readPage(d.get, c.url);
     } catch {}

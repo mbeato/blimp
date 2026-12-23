@@ -44,14 +44,26 @@ export const hnComments = async (get: Get, id: string) => parseItem(await getJso
 
 // Public posts submitted to HN are useful when a search index lacks social coverage.
 export async function socialLinks(get: Get, domain: "x.com" | "reddit.com", now: number): Promise<Found[]> {
-  const data = await getJson(get, "https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=50&restrictSearchableAttributes=url&query=" + domain);
-  const hits = (Array.isArray(data?.hits) ? data.hits : []).filter((h: any) => {
+  const domains = domain === "x.com" ? ["x.com", "twitter.com"] : ["reddit.com"];
+  const rawHits: any[] = [];
+  for (const d of domains) {
+    const data = await getJson(get, "https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=50&restrictSearchableAttributes=url&query=" + d);
+    if (Array.isArray(data?.hits)) rawHits.push(...data.hits);
+  }
+  const seen = new Set<string>();
+  const hits = rawHits.filter((h: any) => {
     const published = Date.parse(h?.created_at);
     if (!URL.canParse(h?.url) || !(published >= now - 3 * 86400000 && published <= now)) return false;
     const url = new URL(h.url);
-    if (url.protocol !== "https:" || url.hostname.replace(/^www\./, "") !== domain) return false;
-    return domain === "x.com" ? /\/status\/\d+/.test(url.pathname) : url.pathname.includes("/comments/");
-  });
+    const host = url.hostname.replace(/^www\./, "").toLowerCase();
+    if (url.protocol !== "https:" || !domains.includes(host)) return false;
+    const ok = domain === "x.com" ? /\/status\/\d+/.test(url.pathname) : url.pathname.includes("/comments/");
+    if (!ok) return false;
+    const key = domain === "x.com" ? `https://x.com${url.pathname}` : url.href;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).sort((a: any, b: any) => (b.points ?? 0) - (a.points ?? 0) || Date.parse(b.created_at) - Date.parse(a.created_at));
   const source = domain === "x.com" ? "X via HN" : "Reddit via HN";
   return parseFront({ hits }).slice(0, 10).map(item => ({ ...item, source }));
 }
