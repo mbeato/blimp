@@ -1306,11 +1306,11 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
               title="Private history" onClick={() => inline.openPrivate(local)}><Icon name="lock" /></button>}
             {current?.parent && <button className="ch-topbar-btn" title="Previous session" aria-label="Previous session"
               onClick={() => setActive({ kind: "live", name: "shared-" + current.parent })}><Icon name="clock" /></button>}
-            {scope && <button className="ch-topbar-btn" aria-label={"Participants · " + scope.people.length}
+            {scope && <button className="ch-topbar-btn mp-people" aria-label={"Participants · " + scope.people.length}
               title="Participants" onClick={() => setPanel({ id: scope.id })}>
               <Icon name="person" />{scope.people.length}
             </button>}
-            {inline ? inline.controls : <button className="ch-topbar-btn" onClick={settings}>Workspace</button>}
+            {inline ? inline.controls : <button className="ch-topbar-btn mp-workspace" onClick={settings}>Workspace</button>}
           </>}/>;
   const picker = selected && !show && (routes.length > 0 || !!override || !!preferred) &&
     <button className="ch-topbar-btn" onClick={() => setChoosing(true)}>My AI environment</button>;

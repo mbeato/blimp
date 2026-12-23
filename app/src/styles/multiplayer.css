@@ -132,11 +132,30 @@ body[data-hosted] .mp-card :focus-visible { outline: 2px solid var(--sky); outli
 .mp .mp-browse { display: none; }
 @media (max-width: 760px) {
   body[data-hosted] .mp-browse { display: inline-flex; flex: none; }
-  body[data-hosted] .mp-status { overflow-wrap: anywhere; }
+  body[data-hosted] .mp-status { overflow-wrap: anywhere; text-wrap: balance; }
   body[data-hosted] .wb-channels:not([data-browsing]) > .ch-sidebar,
   body[data-hosted] .wb-channels[data-browsing] > .wb-center { display: none; }
   body[data-hosted] .wb-channels > :is(.wb-center, .ch-sidebar) { flex: 1; min-width: 0; }
-  body[data-hosted] .ch-topbar { height: auto; padding: 6px; flex-wrap: wrap; }
-  body[data-hosted] .ch-topbar-actions { flex-wrap: wrap; max-width: 100%; row-gap: 6px; }
-  body[data-hosted] .ch-search { display: block; }
+  body[data-hosted] .ch-topbar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 2px 4px;
+    height: auto;
+    padding: 4px 8px;
+  }
+  body[data-hosted] .ch-topbar-title { grid-area: 1 / 1 / 2 / 3; padding-left: 4px; }
+  body[data-hosted] .ch-topbar-actions { display: contents; }
+  body[data-hosted] .ch-topbar-actions > button { grid-row: 2; min-width: 36px; height: 36px; }
+  body[data-hosted] .ch-topbar-actions .mp-people { grid-area: 1 / 3; }
+  body[data-hosted] .ch-topbar-actions .mp-workspace { grid-area: 1 / 4; }
+  body[data-hosted] .ch-search {
+    grid-area: 2 / 2 / 3 / 4;
+    display: block;
+    width: 100%;
+    min-width: 0;
+    height: 34px;
+    font-size: 16px;
+  }
+  body[data-hosted] .ch-composer-textarea { font-size: 16px; }
+  body[data-hosted] .ch-composer-send { margin-left: auto; width: 38px; height: 38px; }
 }

@@ -256,11 +256,20 @@ try {
   await guest.locator("[data-channel-id=general]").waitFor();
   await expect(guest.locator(".ch-sidebar")).not.toContainText("locked");
   await button(guest, "Back").click();
-  if (process.env.SCREENSHOTS) await guest.screenshot({ path: process.env.SCREENSHOTS + "/guest.png" });
-  for (const selector of [".ch-composer-send", ".ch-composer-textarea", ".ch-topbar-actions", ".mp-browse"]) {
-    const rect = await guest.locator(selector).boundingBox();
-    assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= 390 && rect.y + rect.height <= 844, selector + JSON.stringify(rect));
+  for (const [width, height] of [[320, 568], [390, 844]]) {
+    await guest.setViewportSize({ width, height });
+    const header = guest.locator(".ch-topbar");
+    const sendButton = await guest.locator(".ch-composer-send").boundingBox();
+    const title = await header.locator(".ch-topbar-title").boundingBox();
+    const settings = await button(header, "Workspace").boundingBox();
+    assert.ok(sendButton.width >= 36 && sendButton.x > width * .7, "Send stays at the right of the phone keyboard");
+    assert.ok(Math.abs((title.y + title.height / 2) - (settings.y + settings.height / 2)) <= 2, "Workspace fits beside the channel name");
+    for (const control of await guest.locator(".ch-composer-send, .ch-composer-textarea, .ch-topbar-actions > *, .mp-browse").all()) {
+      const rect = await control.boundingBox();
+      assert.ok(rect && rect.x >= 0 && rect.x + rect.width <= width && rect.y + rect.height <= height, JSON.stringify(rect));
+    }
   }
+  if (process.env.SCREENSHOTS) await guest.screenshot({ path: process.env.SCREENSHOTS + "/guest.png" });
   await send(guest, "from phone");
   await post(home, "from phone").waitFor();
   await send(home, "from desktop");
@@ -345,9 +354,15 @@ try {
   const messages = check.prepare("select text from messages").all().map(row => row.text);
   assert.ok(messages.includes("after restart") && !messages.includes("copper office"));
   check.close();
-  execFileSync("bun", [dir + "/pilot.js", "device", a.state, g.user.id, dir + "/second.code"]);
+  await button(guest, "Workspace").click();
+  await button(guest, "Account & devices").click();
+  await button(guest, "Link a device").click();
+  const pairing = await guest.getByLabel("Device code").inputValue();
+  await button(guest, "Back").click();
+  await button(guest, "Done").click();
   const other = await visit(await launch("second"), a);
-  await login(other, read(dir + "/second.code"));
+  await login(other, pairing);
+  assert.equal((await api(other, "", "/devices/redeem", { code: pairing })).status, 400);
   await button(other, "Workspace").click();
   await button(other, "Account & devices").click();
   await other.getByRole("button", { name: /^Sign out / }).click();
