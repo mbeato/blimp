@@ -2,13 +2,24 @@ import { openUsage } from "../src/usage/db";
 import { adviceFixture } from "./advice-fixture";
 // Two ordinary private connections. The Tauri bridge is replaced only in Chromium.
 import { strict as assert } from "node:assert";
-import { readdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { machine } from "./project-machine";
 
 const root = mkdtempSync("/tmp/run-on-");
 const machines = ["claude1", "Urby"].map(name => machine(root + "/" + name, undefined, undefined, undefined, "collaboration/spec-daemon.ts"));
 try {
   const hosts = await Promise.all(machines.map(m => m.open()));
+  // The owner's execution credential on a linked machine cannot start or inspect private workflows.
+  const linked = machine(root + "/linked", hosts[1].port, "workspace", "owner");
+  try {
+    const { port, token } = await linked.open();
+    const url = "http://127.0.0.1:" + port + "/specs/" + crypto.randomUUID();
+    for (const [method, path] of [["GET",""], ["GET","/choices"], ["GET","/build"], ["POST",""], ["POST","/stop"]]) {
+      const res = await fetch(url + path, { method, headers: { Authorization: "Bearer " + token } });
+      assert.equal(res.status, 403);
+      await res.text();
+    }
+  } finally { await linked.close(); }
   for (const [i, h] of hosts.entries()) {
     adviceFixture(h.home, i === 0);
     if (!i) {
@@ -21,6 +32,20 @@ try {
       const db = openUsage(h.home + "/daemon/usage")!;
       db.run("insert into rows values (?, 'fixture', ?, '', 0, '', 1, 10, 5, 0, 0, 0)", [Math.floor(Date.now()/3600000), writer.model]);
       db.close();
+      const cwd = h.home + "/work";
+      const git = (...args: string[]) => {
+        const p = Bun.spawnSync(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
+          "-c", "user.email=test@example.invalid", ...args], { cwd,
+          env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+        assert.equal(p.exitCode, 0, p.stderr.toString());
+      };
+      mkdirSync(cwd + "/src");
+      writeFileSync(cwd + "/src/total.ts", "export const total = (a, b) => a - b;\n");
+      writeFileSync(cwd + "/src/other.ts", "private file");
+      git("init", "--quiet", "--template=");
+      git("add", "src");
+      git("commit", "-qm", "Fixture");
+      writeFileSync(cwd + "/src/total.ts", "unfinished local edits");
     }
     writeFileSync(h.home + "/work/fixture", "before");
     writeFileSync(h.home + "/provider", String(i));
@@ -58,6 +83,7 @@ try {
   for (let i = 0; i < 160 && count() < expected; i++) await Bun.sleep(50);
   assert.equal(count(), expected);
   await machines[0].stop();
+  assert.equal(await fetch(url, { headers, keepalive:false, signal:AbortSignal.timeout(1500) }).catch(() => null), null);
   assert.equal(saved().id, id);
   assert.equal(saved().state, "running");
   assert.equal(saved().results.length, 1);
