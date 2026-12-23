@@ -27,6 +27,7 @@ const json = (value: unknown, status = 200) => Response.json(value, {
 export function serveCollaboration(store: Store, port: number, pilot = false, provider?: Provider, browser?: BrowserApp) {
   if (!store.initialized()) throw new Error("initialize locally first");
   const tickets = new Map<string, Subscription & { expires: number }>();
+  const accountTickets = new Map<string, Subscription & { expires: number }>();
   const sources = new Map<string, { who: Identity; kind: "fixture" | "live"; expires: number }>();
   const pairings = new Map<string, { who: Identity; expires: number }>();
   function issueSource(who: Identity, kind: "fixture" | "live") {
@@ -159,7 +160,24 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
         }
         if (pilot && method === "POST" && path === "/project-events")
           return json(store.project(bearer, body, (space, person) => event(space, { type: "threads" }, person)));
+        // This receipt proves current membership only. The private daemon
+        // separately checks its native grant. No provider details come here.
+        if (pilot && method === "POST" && path === "/account-ticket/claim") {
+          const grant = accountTickets.get(bearer);
+          accountTickets.delete(bearer);
+          if (!grant || grant.expires <= Date.now() || body.owner !== grant.who.userId || body.workspace !== grant.workspaceId ||
+              !store.canSubscribe(grant.who, grant.workspaceId)) throw new HttpError(403, "Access changed");
+          return json({ ok: true });
+        }
         const who = store.authenticate(bearer);
+        if (pilot && method === "POST" && path === "/account-ticket") {
+          const workspaceId = String(body.workspace);
+          store.membership(who, workspaceId);
+          const ticket = crypto.randomUUID();
+          accountTickets.set(ticket, { who, workspaceId, expires: Date.now() + 15000 });
+          setTimeout(() => accountTickets.delete(ticket), 15000).unref();
+          return json({ ticket });
+        }
         if (pilot && method === "POST" && path === "/pair") {
           if (!store.me(who).workspaces.length) throw new HttpError(404, "not found");
           const code = crypto.randomUUID();

@@ -1227,3 +1227,26 @@ test("two Phase 7 upgrades preserve private general, explicit members and direct
     expect(only.version).toBe(2);
   }
 });
+
+test("pilot membership receipts bind device, owner and workspace at claim time", async () => {
+  await service.stop(true);
+  service = serveCollaboration(store, 0, true);
+  const guest = await joinGuest();
+  const issue = async () => (await request(guest.token, "POST", "/account-ticket", { workspace })).body.ticket;
+  const claim = (ticket: string, user = guest.user.id, space = workspace) =>
+    request(ticket, "POST", "/account-ticket/claim", { owner: user, workspace: space });
+  const good = await issue();
+  expect((await claim(good)).body).toEqual({ ok: true });
+  expect((await claim(good)).status).toBe(403);
+  const mismatch = await issue();
+  expect((await claim(mismatch, owner.user.id)).status).toBe(403);
+  expect((await claim(mismatch)).status).toBe(403);
+  expect((await claim(await issue(), guest.user.id, "different")).status).toBe(403);
+  const removed = await issue();
+  await api("DELETE", wp("/members/" + guest.user.id));
+  expect((await claim(removed)).status).toBe(403);
+  expect(await issue()).toBeUndefined();
+  const current = await api("POST", "/account-ticket", { workspace });
+  await api("DELETE", "/devices/" + owner.device.id);
+  expect((await claim(current.body.ticket, owner.user.id)).status).toBe(403);
+});
