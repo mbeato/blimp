@@ -34,13 +34,27 @@ test("search keeps recent public posts, discards profiles, other hosts and stale
   expect(await discover("AI labs", now, async () => JSON.stringify({results:[{...x,url:"https://community.openai.com/t/abc"}]}))).toEqual([]);
 });
 
-test("HN fallback keeps recent social threads and identifies their source", async () => {
+test("HN fallback keeps recent social threads from both x.com and twitter.com, sorts before deduping, and tolerates one failed query", async () => {
   const now = Date.parse("2026-12-21");
-  const hit = {objectID:"5", title:"Post", url:"https://x.com/org/status/55", created_at:"2026-12-20"};
-  const hits = [hit, {...hit, url:"https://x.com/org"}, {...hit, url:"https://other.com/x.com/status/6"}, {...hit,created_at:"2025-12-01"}, {...hit,created_at:"2026-12-22"}];
-  const posts = await socialLinks(async () => ({status:200, type:"application/json", text:JSON.stringify({hits})}), "x.com", now);
-  expect(posts).toHaveLength(1);
-  expect(posts[0]).toMatchObject({source:"X via HN", url:hit.url, thread:"https://news.ycombinator.com/item?id=5"});
+  const hit = {objectID:"5", title:"Post", url:"https://x.com/org/status/55", created_at:"2026-12-20", points: 10};
+  const lowDup = {objectID:"7", title:"Low dup", url:"https://x.com/lab/status/77", created_at:"2026-12-20", points: 2};
+  const twHit = {objectID:"6", title:"Twitter post", url:"https://twitter.com/lab/status/77", created_at:"2026-12-20", points: 90};
+  const hits = [lowDup, hit, {...hit, url:"https://x.com/org"}, {...hit, url:"https://other.com/x.com/status/6"}, {...hit,created_at:"2025-12-01"}, {...hit,created_at:"2026-12-22"}];
+  const posts = await socialLinks(async (url) => ({
+    status: 200,
+    type: "application/json",
+    text: JSON.stringify({ hits: url.endsWith("query=twitter.com") ? [twHit] : hits }),
+  }), "x.com", now);
+  expect(posts).toHaveLength(2);
+  expect(posts[0]).toMatchObject({source:"X via HN", url:twHit.url, score: 90, thread:"https://news.ycombinator.com/item?id=6"});
+  expect(posts[1]).toMatchObject({source:"X via HN", url:hit.url, thread:"https://news.ycombinator.com/item?id=5"});
+
+  const partial = await socialLinks(async (url) => {
+    if (url.endsWith("query=x.com")) return { status: 500, type: "text/plain", text: "err" };
+    return { status: 200, type: "application/json", text: JSON.stringify({ hits: [twHit] }) };
+  }, "x.com", now);
+  expect(partial).toHaveLength(1);
+  expect(partial[0].url).toBe(twHit.url);
 });
 
 test("major AI news can come from outside the tracked blogs and qualify without a project match", async () => {
@@ -78,34 +92,48 @@ test("project context uses the channel bound to the session", () => {
 test("research papers and GitHub repos searches pass expected options, filter URLs, and appear in digestPrompt", async () => {
   const now = Date.parse("2026-12-21");
   const paper = { title: "Agent Scaling Laws", url: "https://arxiv.org/abs/2612.12345", highlights: ["Paper abstract"], publishedDate: "2026-12-20" };
+  const dupPdf = { title: "Agent Scaling Laws PDF", url: "https://arxiv.org/pdf/2612.12345.pdf", highlights: ["Duplicate"], publishedDate: "2026-12-20" };
+  const htmlPaper = { title: "HTML Preprint", url: "https://arxiv.org/html/2612.99999v1", highlights: ["Normalized to abs"], publishedDate: "2026-12-20" };
+  const orPaper = { title: "OpenReview Paper", url: "https://openreview.net/forum?id=abc", highlights: ["Peer reviewed"], publishedDate: "2026-12-20" };
+  const badOr = { title: "OpenReview No Id", url: "https://openreview.net/forums", highlights: ["Bad path"], publishedDate: "2026-12-20" };
+  const badPaper = { title: "Help", url: "https://arxiv.org/help/api", highlights: ["Docs"], publishedDate: "2026-12-20" };
   const papers = await discover("Research papers", now, async (args) => {
-    expect(args.category).toBe("research paper");
-    expect(args.includeDomains).toBeUndefined();
-    return JSON.stringify({ results: [paper] });
+    expect(args.category).toBeUndefined();
+    expect(args.includeDomains).toEqual(["arxiv.org", "openreview.net"]);
+    return JSON.stringify({ results: [paper, dupPdf, htmlPaper, orPaper, badOr, badPaper] });
   });
-  expect(papers).toEqual([{ kind: "exa", source: "arxiv.org", rank: 1, title: paper.title, url: paper.url, text: "Paper abstract" }]);
+  expect(papers).toEqual([
+    { kind: "exa", source: "arxiv.org", rank: 1, title: paper.title, url: paper.url, text: "Paper abstract" },
+    { kind: "exa", source: "arxiv.org", rank: 2, title: htmlPaper.title, url: "https://arxiv.org/abs/2612.99999v1", text: "Normalized to abs" },
+    { kind: "exa", source: "openreview.net", rank: 3, title: orPaper.title, url: orPaper.url, text: "Peer reviewed" },
+  ]);
 
   const repo = { title: "owner/repo", url: "https://github.com/owner/repo", highlights: ["Repo summary"], publishedDate: "2026-12-20" };
   const release = { title: "owner/repo v1.0", url: "https://github.com/owner/repo/releases/tag/v1.0", highlights: ["Release notes"], publishedDate: "2026-12-20" };
+  const discussion = { title: "Launch thread", url: "https://github.com/owner/repo/discussions/1", highlights: ["Launch post"], publishedDate: "2026-12-20" };
   const badUrls = [
     "https://github.com/owner",
     "https://github.com/owner/repo/issues/12",
     "https://github.com/owner/repo/pull/34",
     "https://github.com/owner/repo/tree/main",
+    "https://github.com/owner/repo/wiki/Home",
   ];
   const repos = await discover("GitHub repos", now, async (args) => {
     expect(args.includeDomains).toEqual(["github.com"]);
     expect(args.category).toBeUndefined();
     return JSON.stringify({
-      results: [repo, release, ...badUrls.map((url) => ({ ...repo, url }))],
+      results: [repo, release, discussion, ...badUrls.map((url) => ({ ...repo, url }))],
     });
   });
   expect(repos).toEqual([
     { kind: "exa", source: "github.com", rank: 1, title: repo.title, url: repo.url, text: "Repo summary" },
     { kind: "exa", source: "github.com", rank: 2, title: release.title, url: release.url, text: "Release notes" },
+    { kind: "exa", source: "github.com", rank: 3, title: discussion.title, url: discussion.url, text: "Launch post" },
   ]);
 
   const prompt = digestPrompt([], [], [], []);
   expect(prompt).toContain("arXiv/research papers");
   expect(prompt).toContain("GitHub repositories");
+  expect(prompt).toContain("Prefer primary sources");
+  expect(prompt).toContain("skip narrow vision, 3D graphics");
 });

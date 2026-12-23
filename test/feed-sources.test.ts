@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseTrending, readGithub, readmeUrl, readReadme, TRENDING } from "../src/feed/github";
+import { newReposUrl, parseTrending, readGithub, readmeUrl, readNewRepos, readReadme, TRENDING } from "../src/feed/github";
 import { HN_FRONT, hnComments, hnItem, parseFront, parseItem, readHn } from "../src/feed/hn";
 import { parsePage, readPage } from "../src/feed/page";
 import { parseFeed, readRss } from "../src/feed/rss";
@@ -181,5 +181,31 @@ describe("GitHub trending", () => {
     const { get, asked } = fakeGet({ [readmeUrl("oven-sh/bun")]: { status: 200, text: "# Bun\nFast.", type: "text/plain" } });
     expect(await readReadme(get, "oven-sh/bun")).toBe("# Bun\nFast.");
     expect(asked).toEqual(["https://api.github.com/repos/oven-sh/bun/readme"]);
+  });
+  test("readNewRepos queries breakout repos from the last 7 days and skips malformed names", async () => {
+    const now = Date.parse("2026-12-23T12:00:00Z");
+    const url = newReposUrl(now);
+    expect(url).toContain("created:%3E=2026-12-16T12%3A00%3A00Z+stars:%3E=50");
+    const { get } = fakeGet({
+      [url]: JSON.stringify({
+        items: [
+          { full_name: "acme/agent-tool", stargazers_count: 420, description: "Fast  coding   agent" },
+          { full_name: "bad/name/extra", stargazers_count: 999, description: "Ignored" },
+        ],
+      }),
+    });
+    expect(await readNewRepos(get, now)).toEqual([
+      {
+        kind: "github",
+        source: "GitHub",
+        rank: 1,
+        url: "https://github.com/acme/agent-tool",
+        title: "acme/agent-tool",
+        score: 420,
+        text: "Fast coding agent",
+        image: "https://opengraph.githubassets.com/1/acme/agent-tool",
+        ref: "acme/agent-tool",
+      },
+    ]);
   });
 });

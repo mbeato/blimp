@@ -7,13 +7,14 @@ import { isFeedReplying } from "./chat";
 import { digestPrompt, picks, recentProjects } from "./digest";
 import { discover, searches, type Search } from "./exa";
 import { askClaude } from "../names";
-import { readGithub, readReadme } from "./github";
+import { readGithub, readNewRepos, readReadme } from "./github";
 import { hnComments, readHn, socialLinks } from "./hn";
 import { type Get, liveGet, whyFailed } from "./net";
 import { type Page, readPage } from "./page";
 import { readPapers } from "./papers";
 import { readReddit, readRedditKey, redditComments, type RedditKey } from "./reddit";
 import { readRss } from "./rss";
+import { readX, readXaiKey } from "./x";
 import {
   type Card,
   type CardSource,
@@ -34,6 +35,7 @@ import { cardId } from "./text";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
+const X_EVERY = 3 * HOUR;
 const BATCH = 10;
 const CALLS = 6;
 const TRIES = 2;
@@ -45,6 +47,7 @@ export type FeedDeps = {
   ask: (prompt: string) => Promise<string | undefined>;
   settings: () => FeedSettings;
   redditKey: () => RedditKey | undefined;
+  xaiKey?: () => string | undefined;
   file: string;
   now: () => number;
 };
@@ -55,6 +58,7 @@ const live: FeedDeps = {
   ask: (p) => askClaude(p, 120_000),
   settings: () => readFeedSettings(),
   redditKey: () => readRedditKey(),
+  xaiKey: () => readXaiKey(),
   get file() {
     return feedFile();
   },
@@ -69,15 +73,22 @@ const host = (url: string) => {
   }
 };
 
-// In this order: HN, each subreddit (with a key), GitHub, each blog (named by its address's host in runs).
-function sources(d: FeedDeps, s: FeedSettings, key: RedditKey | undefined, now: number): { name: string; read: () => Promise<Found[]> }[] {
+// In this order: HN, each subreddit (with a key), GitHub trending & new repos, arXiv papers, each blog (named by its host), and Exa digest searches.
+function sources(d: FeedDeps, s: FeedSettings, key: RedditKey | undefined, now: number, prevX?: Run): { name: string; read: () => Promise<Found[]> }[] {
   const list = [{ name: "Hacker News", read: () => readHn(d.get) }];
   if (key) for (const sub of s.subreddits) list.push({ name: `r/${sub}`, read: () => readReddit(d.get, key, sub, now) });
   list.push({ name: "GitHub trending", read: () => readGithub(d.get) });
+  list.push({ name: "GitHub new repos", read: () => readNewRepos(d.get, now) });
   list.push({ name: "arXiv papers", read: () => readPapers(d.get, now) });
   for (const url of s.rss) list.push({ name: host(url), read: () => readRss(d.get, url, now) });
+  const xai = s.digest ? d.xaiKey?.() : undefined;
+  const xRecent = !!(xai && prevX?.ok && (prevX.count ?? 0) > 0 && now - prevX.at < X_EVERY);
+  if (xai && !xRecent) list.push({ name: "X", read: () => readX(d.get, xai, now) });
   if (s.digest && d.search) {
-    for (const name of Object.keys(searches) as Search[]) list.push({ name, read: () => d.search!(name, now) });
+    for (const name of Object.keys(searches) as Search[]) {
+      if (name === "X" && xai) continue;
+      list.push({ name, read: () => d.search!(name, now) });
+    }
   }
   return list;
 }
@@ -109,7 +120,7 @@ async function readMore(d: FeedDeps, key: RedditKey | undefined, c: Card, finds:
     } catch {}
   // A thread or a repo is its own page: there's nothing more to read there.
   let page: Page | undefined;
-  if (!finds.some((f) => f.kind === "github" || f.kind === "exa" || f.source.endsWith(" via HN") || f.thread === c.url))
+  if (!finds.some((f) => f.kind === "github" || f.kind === "exa" || f.kind === "x" || f.source.endsWith(" via HN") || f.thread === c.url))
     try {
       page = await readPage(d.get, c.url);
     } catch {}
@@ -120,10 +131,13 @@ async function readMore(d: FeedDeps, key: RedditKey | undefined, c: Card, finds:
 // One run. What it found is merged into feed.json at the end, in one change, with this run's result per source.
 export async function fetchRun(d: FeedDeps, s: FeedSettings, start: number): Promise<void> {
   const key = d.redditKey();
+  const prev = readFeed(d.file);
   const runs: Record<string, Run> = {};
   if (!key && s.subreddits.length) runs.Reddit = { at: start, ok: false, reason: "no key" };
+  const xai = s.digest ? d.xaiKey?.() : undefined;
+  if (xai && prev.runs.X?.ok && (prev.runs.X.count ?? 0) > 0 && start - prev.runs.X.at < X_EVERY) runs.X = prev.runs.X;
   const found: Found[] = [];
-  for (const src of sources(d, s, key, start))
+  for (const src of sources(d, s, key, start, prev.runs.X))
     try {
       const items = await src.read();
       found.push(...items);

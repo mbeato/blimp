@@ -5,7 +5,7 @@
 import pkg from "../../package.json";
 
 export type Got = { status: number; text: string; type: string };
-export type Get = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<Got>;
+export type Get = (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number }) => Promise<Got>;
 
 export const USER_AGENT = `blimpd/${pkg.version} (feed)`;
 const LIMIT = 1024 * 1024;
@@ -16,7 +16,7 @@ export const liveGet: Get = async (url, init = {}) => {
     headers: { "User-Agent": USER_AGENT, ...init.headers },
     body: init.body,
     redirect: "follow",
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(init.timeoutMs ?? 10_000),
   });
   const reader = res.body?.getReader();
   const parts: Uint8Array[] = [];

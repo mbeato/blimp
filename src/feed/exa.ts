@@ -24,12 +24,12 @@ export const searches = {
     query: BUILDER_QUERY,
   },
   "Research papers": {
-    category: "research paper",
-    query: "AI research papers, LLM agents, reasoning, evaluation benchmarks, model architectures and inference systems",
+    domains: ["arxiv.org", "openreview.net"],
+    query: "arXiv research papers on LLM agents, coding models, reasoning, evaluation benchmarks, model architectures and inference systems",
   },
   "GitHub repos": {
     domains: ["github.com"],
-    query: "Open-source AI coding agents, developer tools, model runners, MCP servers and major software releases",
+    query: "GitHub repository release or launch discussion for open-source AI coding agents, developer tools, local LLM inference engines, and MCP servers",
   },
 } satisfies Record<string, SearchSpec>;
 export type Search = keyof typeof searches;
@@ -47,6 +47,7 @@ export async function discover(source: Search, now: number, search = searchExa):
   const data = JSON.parse(out);
   if (!Array.isArray(data?.results) && !data?.requestId) throw new FeedError("invalid search response");
   const found: Found[] = [];
+  const seen = new Set<string>();
   for (const r of data.results ?? []) {
     if (typeof r?.url !== "string" || !URL.canParse(r.url)) continue;
     const url = new URL(r.url);
@@ -54,12 +55,26 @@ export async function discover(source: Search, now: number, search = searchExa):
     if (url.protocol !== "https:" || (spec.domains && !spec.domains.some(d => (host + url.pathname).startsWith(d + "/")))) continue;
     if (source === "X" && !/\/status\/\d+/.test(url.pathname)) continue;
     if (source === "Reddit search" && !url.pathname.includes("/comments/")) continue;
-    if (source === "GitHub repos" && !/^\/[\w.-]+\/[\w.-]+(\/releases\/tag\/[^/]+)?\/?$/.test(url.pathname)) continue;
+    if (source === "GitHub repos" && !/^\/[\w.-]+\/[\w.-]+(\/(releases\/tag\/[^/]+|discussions\/\d+))?\/?$/.test(url.pathname)) continue;
+    let href = url.href;
+    if (source === "Research papers") {
+      if (host === "arxiv.org") {
+        const m = url.pathname.match(/^\/(?:abs|pdf|html)\/([0-9]{4}\.[0-9]{4,5}(?:v\d+)?)(?:\.pdf)?\/?$/);
+        if (!m) continue;
+        href = `https://arxiv.org/abs/${m[1]}`;
+      } else if (host === "openreview.net" && (url.pathname !== "/forum" || !url.searchParams.get("id")?.trim())) {
+        continue;
+      }
+    }
+    if (seen.has(href)) continue;
     const published = Date.parse(r.publishedDate);
     if (r.publishedDate && !(published >= since && published <= now)) continue;
     const text = Array.isArray(r.highlights) ? clip(r.highlights.join(" "), 900) : "";
     const title = clip(typeof r.title === "string" && r.title.trim() ? r.title : text, 240);
-    if (title) found.push({kind:"exa", source: source === "X" ? source : host, rank: found.length + 1, title, url: url.href, text});
+    if (title) {
+      seen.add(href);
+      found.push({kind:"exa", source: source === "X" ? source : host, rank: found.length + 1, title, url: href, text});
+    }
     if (found.length === 10) break;
   }
   return found;
