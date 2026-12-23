@@ -126,6 +126,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
         }
         // Authenticate AFTER the body read: revocation may have happened while bytes were arriving.
         if (auth && method === "POST") {
+          if (path === "/invites/preview") return json(store.previewInvite(body.invite));
           if (path === "/auth/options") return await auth.options();
           if (path === "/auth/sign-in") return await auth.signIn(req, body);
           if (path === "/auth/recover") {
@@ -336,6 +337,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
             }
           }
           if (resource === "invites") {
+            if (auth && !target && method === "GET") return json(store.invitations(who, id));
             if (!target && method === "POST") return json(store.invite(who, id, body.expiresInSeconds), 201);
             if (target && method === "DELETE") {
               store.revokeInvite(who, id, target);

@@ -11,7 +11,8 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { backup, DatabaseSync } from "node:sqlite";
 
-const { chromium, expect } = createRequire(new URL("../app/package.json", import.meta.url))("@playwright/test");
+const { chromium, webkit, expect } = createRequire(new URL("../app/package.json", import.meta.url))("@playwright/test");
+const webkitPhones = process.env.WEBKIT === "1";
 const dir = mkdtempSync(tmpdir() + "/blimp-hosted-");
 const children = new Set(), profiles = new Set(), errors = [];
 let codexRequests = 0;
@@ -61,9 +62,11 @@ async function serve(site) {
 async function launch(name, mobile = false) {
   const cert = new X509Certificate(read(dir + "/cert.pem"));
   const pin = createHash("sha256").update(cert.publicKey.export({ type: "spki", format: "der" })).digest("base64");
-  const context = await chromium.launchPersistentContext(dir + "/" + name, {
-    args: ["--no-proxy-server", "--host-resolver-rules=MAP *.blimp.test 127.0.0.1, MAP * ~NOTFOUND",
-      "--ignore-certificate-errors-spki-list=" + pin],
+  const phone = webkitPhones && mobile;
+  const context = await (phone ? webkit : chromium).launchPersistentContext(dir + "/" + name, {
+    ...(phone ? { ignoreHTTPSErrors: true } : { args: ["--no-proxy-server",
+      "--host-resolver-rules=MAP localhost 127.0.0.1, MAP *.blimp.test 127.0.0.1, MAP * ~NOTFOUND",
+      "--ignore-certificate-errors-spki-list=" + pin] }),
     viewport: mobile ? { width: 390, height: 844 } : { width: 1280, height: 800 },
     isMobile: mobile, hasTouch: mobile,
   });
@@ -159,7 +162,7 @@ try {
   const tls = await port();
   const sites = [];
   for (const name of ["House", "Office"]) {
-    const host = name.toLowerCase() + ".blimp.test";
+    const host = webkitPhones && name === "House" ? "localhost" : name.toLowerCase() + ".blimp.test";
     const state = dir + "/" + host;
     const site = { name, host, state, origin: "https://" + host + ":" + tls, port: await port() };
     sites.push(site);
@@ -168,7 +171,7 @@ try {
   }
   const [a, b] = sites;
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=*.blimp.test",
-    "-addext", "subjectAltName=DNS:*.blimp.test", "-keyout", dir + "/key.pem", "-out", dir + "/cert.pem"], { stdio: "ignore" });
+    "-addext", "subjectAltName=DNS:*.blimp.test,DNS:localhost", "-keyout", dir + "/key.pem", "-out", dir + "/cert.pem"], { stdio: "ignore" });
   const nginx = read("collaboration/deploy/nginx.conf");
   const split = nginx.indexOf("server {");
   const hosts = sites.map(s => nginx.slice(split).replace("8443", tls).replace("18301", s.port)
@@ -236,7 +239,9 @@ try {
   assert.equal((await call(privatePath + "/messages", { text: "closed door" })).status, 201);
   await button(home, "Workspace").click();
   await button(home, "Create invitation").click();
-  const invite = await home.getByLabel("Single-use invitation").inputValue();
+  const link = await home.getByLabel("Single-use invitation").inputValue();
+  assert.ok(link.startsWith(a.origin + "/#join="));
+  const invite = link.split("#join=")[1];
   await button(home, "Done").click();
   assert.equal((await api(work, "", "/invites/redeem", { name: "Guest", invite })).status, 400);
   const phone = await launch("guest", true);
@@ -349,6 +354,84 @@ try {
   await button(guest, "Sign in with a passkey").waitFor();
   await expect(guest.locator(".mp-message")).toHaveCount(0);
   assert.equal((await api(guest, g.device, "/me")).status, 401);
+  async function createWorkspace(name) {
+    await button(home, "Add workspace").click();
+    await home.getByLabel("Workspace name").fill(name);
+    await button(home, "Create workspace").click();
+    await expect(home.locator(".mp-status")).toContainText(name);
+    await box(home).waitFor();
+  }
+  async function inviteFromSettings(leaveOpen = false) {
+    await button(home, "Create invitation").click();
+    const value = await home.getByLabel("Single-use invitation").inputValue();
+    if (!leaveOpen) await button(home, "Done").click();
+    assert.ok(value.startsWith(a.origin + "/#join="));
+    return value.slice(a.origin.length);
+  }
+  await createWorkspace("Household");
+  await send(home, "dinner at seven");
+  await button(home, "Workspace").click();
+  await button(home, "Create invitation").click();
+  const cancelled = await home.getByLabel("Single-use invitation").inputValue();
+  await button(home, "Revoke").click();
+  await expect(home.getByLabel("Single-use invitation")).toHaveCount(0);
+  assert.equal((await call("/invites/preview", { invite: cancelled.split("#join=")[1] })).status, 400);
+  const join = await inviteFromSettings(true);
+  const member = await visit(await launch("member", true), a, join);
+  await member.getByText("Household", { exact: true }).waitFor();
+  assert.equal(member.url(), a.origin + "/");
+  await member.getByPlaceholder("Display name").fill("Casey");
+  if (process.env.SCREENSHOTS) await member.screenshot({ path: process.env.SCREENSHOTS + "/invitation.png" });
+  await button(member, "Join workspace").click();
+  const recovery = await member.getByLabel("Recovery code").inputValue();
+  await button(member, "Continue to Blimp").click();
+  await post(member, "dinner at seven").waitFor();
+  await expect(home.getByRole("dialog")).toContainText("Casey");
+  await expect(home.getByLabel("Single-use invitation")).toHaveCount(0);
+  await button(home, "Done").click();
+  await expect(button(member, "Common")).toHaveCount(0);
+  await expect(button(member, "Add workspace")).toHaveCount(0);
+  await expect(post(member, "violet household")).toHaveCount(0);
+  const householdAccount = await account(member, "");
+  assert.deepEqual(householdAccount.workspaces.map(s => s.name), ["Household"]);
+  await send(member, "see you then");
+  await post(home, "see you then").waitFor();
+  await home.reload();
+  await post(home, "see you then").waitFor();
+  await button(home, "Workspace").click();
+  await expect(button(home, "Revoke")).toHaveCount(0);
+  await button(home, "Done").click();
+  await createWorkspace("Weekends");
+  await button(home, "Workspace").click();
+  const secondInvite = await inviteFromSettings();
+  await member.goto(a.origin + secondInvite);
+  await member.getByText("Weekends", { exact: true }).waitFor();
+  await button(member.getByRole("dialog"), "Join workspace").click();
+  await expect(member.locator(".mp-status")).toContainText("Weekends");
+  await send(member, "next trip");
+  await post(home, "next trip").waitFor();
+  const same = await account(member, "");
+  assert.equal(same.user.id, householdAccount.user.id);
+  assert.equal(same.workspaces.length, 2);
+  await button(home, "Workspace").click();
+  await button(home, "Remove").click();
+  await button(home, "Confirm removal").click();
+  await post(member, "dinner at seven").waitFor();
+  await expect(post(member, "next trip")).toHaveCount(0);
+  assert.deepEqual((await account(member, "")).workspaces, householdAccount.workspaces);
+  await button(home, "Done").click();
+  console.log("PASS owner workspace creation, link cancellation, new and existing browser accounts, live member removal");
+  const replacement = await visit(await launch("replacement", true), a);
+  await button(replacement, "Recover account").click();
+  await replacement.getByPlaceholder("Recovery code").fill(recovery);
+  await button(replacement, "Recover and sign out other devices").click();
+  const freshCode = await replacement.locator("input[readonly][aria-label='Recovery code']").inputValue();
+  assert.ok(freshCode && freshCode !== recovery, "recovery must issue a replacement");
+  await button(replacement, "Continue to Blimp").click();
+  await post(replacement, "dinner at seven").waitFor();
+  await button(member, "Sign in with a passkey").waitFor();
+  assert.equal((await api(member, "", "/auth/recover", { code: recovery })).status, 400);
+  console.log("PASS recovery replaces access on a lost phone without affecting the owner");
   await button(home, "Workspace").click();
   await button(home, "Sign out").click();
   await button(home, "Sign in with a passkey").waitFor();

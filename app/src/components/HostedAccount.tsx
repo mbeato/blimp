@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { startAuthentication, startRegistration, type PublicKeyCredentialCreationOptionsJSON,
   type PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
+import { hostedRequest, invitationCode } from "../lib/hosted";
+import { CopyValue, InviteField } from "./HostedInvitations";
 import blimpInk from "../assets/blimp-ink.svg";
 import blimpSilver from "../assets/blimp-silver.svg";
 import { errorText } from "../lib/connection";
@@ -8,20 +10,6 @@ import { errorText } from "../lib/connection";
 type Login = { device: { id: string }; recovery?: string };
 type Passkey = { id: string; createdAt: number };
 type BrowserDevice = { id: string; name: string; expiresAt?: number };
-
-// Only a public device ID reaches the renderer. This prevents one tab posting as
-// another account after the origin's HttpOnly session cookie has changed.
-export async function hostedRequest<T>(device: string, path: string, body?: object | "DELETE"): Promise<T> {
-  const response = await fetch(path, {
-    redirect: "error", credentials: "same-origin",
-    method: body === "DELETE" ? "DELETE" : body ? "POST" : "GET",
-    headers: { "Content-Type": "application/json", ...(device && { "X-Blimp-Device": device }) },
-    body: body && body !== "DELETE" ? JSON.stringify(body) : undefined,
-  });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "Unable to connect");
-  return result;
-}
 
 async function addKey(device: string) {
   const optionsJSON = await hostedRequest<PublicKeyCredentialCreationOptionsJSON>(device, "/account/passkeys/options", {});
@@ -34,20 +22,6 @@ function problem(e: unknown) {
     ? "Passkey request canceled. Try again or use a code." : errorText(e);
 }
 
-export function CopyValue({ value, label }: { value: string; label: string }) {
-  const [result, setResult] = useState("");
-  return <div className="mp-copy">
-    <input readOnly aria-label={label} value={value} onFocus={e => e.target.select()}/>
-    <button type="button" onClick={async e => {
-      const input = e.currentTarget.previousElementSibling as HTMLInputElement;
-      try {
-        await navigator.clipboard.writeText(value);
-        setResult("Copied");
-      } catch { input.select(); setResult("Selected"); }
-    }}>{result || "Copy"}</button>
-  </div>;
-}
-
 function Recovery({ value }: { value: string }) {
   return <>
     <p>Save this one-use recovery code in your password manager. It’s the only time Blimp will show it.</p>
@@ -56,8 +30,12 @@ function Recovery({ value }: { value: string }) {
 }
 
 type Method = "passkey" | "invite" | "device" | "recovery";
-export function HostedSignIn({ connected, issue }: { connected: () => void; issue: string }) {
-  const [mode, setMode] = useState<Method>("passkey");
+export function HostedSignIn({ incoming, connected, issue }: {
+  incoming: string; connected: (pending: string) => void; issue: string;
+}) {
+  const [mode, setMode] = useState<Method>(incoming ? "invite" : "passkey");
+  const [value, setValue] = useState(incoming);
+  const pending = invitationCode(value, location.origin);
   const [setup, setSetup] = useState<Login>();
   const [added, setAdded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -72,19 +50,19 @@ export function HostedSignIn({ connected, issue }: { connected: () => void; issu
       return hostedRequest<Login>("", "/auth/sign-in", credential);
     }
     const code = String(data.get("code")).trim();
-    if (invite) return hostedRequest<Login>("", "/invites/redeem", { invite: code, name: data.get("name") });
+    if (invite) return hostedRequest<Login>("", "/invites/redeem", { invite: pending, name: data.get("name") });
     return hostedRequest<Login>("", recover ? "/auth/recover" : "/devices/redeem", { code });
   }
   return <div className="mp-screen mp-signin"><form className="mp-card" onSubmit={async e => {
     e.preventDefault();
     if (busy) return;
-    if (setup) return connected();
+    if (setup) return connected(invite ? "" : pending);
     setBusy(true);
     setError("");
     try {
       const login = await signIn(new FormData(e.currentTarget));
       if (login.recovery) setSetup(login);
-      else connected();
+      else connected(invite ? "" : pending);
     } catch (e) { setError(problem(e)); }
     finally { setBusy(false); }
   }}>
@@ -107,24 +85,27 @@ export function HostedSignIn({ connected, issue }: { connected: () => void; issu
       </>}
       <button className="mp-primary" disabled={busy}>Continue to Blimp</button>
     </> : mode === "passkey" ? <>
+      {pending && <p>Sign in to join with your existing account. You’ll confirm the invitation next.</p>}
       <button className="mp-primary" disabled={busy}>Sign in with a passkey</button>
-      <button type="button" disabled={busy} onClick={() => switchTo("invite")}>Use an invitation</button>
+      <button type="button" disabled={busy} onClick={() => switchTo("invite")}>{pending ? "Back to invitation" : "Use an invitation"}</button>
       <div className="mp-options">
         <button type="button" disabled={busy} onClick={() => switchTo("recovery")}>Recover account</button>
         <button type="button" disabled={busy} onClick={() => switchTo("device")}>Use a device code</button>
       </div>
     </> : <>
       <h3>{invite ? "Join a workspace" : recover ? "Recover account" : "Sign in with a device code"}</h3>
-      <p>{invite ? "Create your account with a single-use invitation. Already have an account here? Sign in first." :
+      <p>{invite ? "Choose the name people in this workspace will see." :
         recover ? "Your recovery code signs out all devices and removes your old passkeys. You’ll get a new code." :
         "Enter the temporary code from the person who runs this server."}</p>
-      {invite && <input name="name" placeholder="Display name" aria-label="Display name" maxLength={80} required autoComplete="nickname"/>}
-      <input name="code" key={mode} type="text" placeholder={label} aria-label={label} required autoComplete="off" spellCheck={false} autoCapitalize="off"/>
-      <button className="mp-primary" disabled={busy}>{invite ? "Join workspace" : recover ? "Recover and sign out other devices" : "Sign in"}</button>
-      <button type="button" disabled={busy} onClick={() => switchTo("passkey")}>Back</button>
+      {invite ? <>
+        <InviteField value={value} change={v => { setValue(v); setError(""); }}/>
+        <input name="name" placeholder="Display name" aria-label="Display name" maxLength={80} required autoComplete="nickname"/>
+      </> : <input name="code" key={mode} type="text" placeholder={label} aria-label={label} required autoComplete="off" spellCheck={false} autoCapitalize="off"/>}
+      <button className="mp-primary" disabled={busy || (invite && !pending)}>{invite ? "Join workspace" : recover ? "Recover and sign out other devices" : "Sign in"}</button>
+      <button type="button" disabled={busy} onClick={() => switchTo("passkey")}>{invite ? "Sign in with an existing account" : "Back"}</button>
     </>}
     {error && <p role="alert">{error}</p>}
-    {issue && !setup && <button type="button" disabled={busy} onClick={connected}>Retry connection</button>}
+    {issue && !setup && <button type="button" disabled={busy} onClick={() => connected(pending)}>Retry connection</button>}
   </form></div>;
 }
 

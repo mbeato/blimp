@@ -41,6 +41,7 @@
 .mp-signin .mp-options { display: flex; flex-wrap: wrap; justify-content: space-between; }
 .mp-signin .mp-options button { color: var(--fg-dim); padding: 6px 0; background: transparent; border: none; }
 .mp-copy { display: flex; gap: 8px; }
+.mp-invite { display: grid; gap: 8px; min-width: 0; }
 .mp-copy input { flex: 1; min-width: 0; }
 body[data-hosted] .mp-card { overflow-wrap: anywhere; grid-template-columns: minmax(0, 1fr); max-height: 90dvh; }
 body[data-hosted] .mp-card [role="alert"] { color: var(--danger); }

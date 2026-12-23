@@ -48,7 +48,11 @@ For a second installation, copy the **same build**. Use a different hostname, ce
 
 ## Invite, sign out and recover
 
-Choose **Workspace → Create invitation**. Give the intended person the site address and code privately. They choose **Use an invitation**, enter their name and paste the code. It works once within 24 hours. Public history is visible immediately. For a private channel, add the person through its participant controls after they join. A new member receives no machine access.
+The owner can use **+ → Create workspace** to start Household alongside an existing workspace. The owner is the only member until someone joins. New workspaces have a public #general channel. Public means visible to members of that workspace, including earlier messages and sessions. A separate workspace and its history remain private.
+
+Choose **Workspace → Create invitation → Copy**. Send the invitation privately. Each link grants one membership, expires in 24 hours, and can be revoked in that workspace. The one-use code is in a URL fragment. The app removes the fragment from the current history entry and submits it in the request body. Treat the entire link like a secret. Never put it in a public post or issue. The server keeps a digest and lists pending expiries without the codes.
+
+A guest opens the link, checks the workspace name and chooses a display name. Returning users can choose **Sign in with an existing account** and confirm the invitation. Signed-in users can also paste a link or code under **+**. Joining does not provide AI, terminal, file or execution access. For private channels, add people in channel settings after they join. Remove a member in **Workspace** to end access to that workspace and its live conversations.
 
 Save the recovery code in a password manager on first sign-in. Add a passkey to sign in again on a device that has that passkey. This requires a browser and authenticator that support discoverable credentials and verification by PIN or biometrics. The [SimpleWebAuthn server](https://simplewebauthn.dev/docs/packages/server) checks the full HTTPS origin, the exact hostname as relying party, a single-use two-minute challenge and user verification. Use dedicated hostnames. Changing ports alone does not separate cookies or passkeys.
 
@@ -76,15 +80,15 @@ For a failed first staging, withdraw only the new virtual host, validate the pro
 
 ## Exposure and release limits
 
-The `host` command allows only the browser chat routes, device and invitation redemption, membership controls, static assets and a minimal health check. It checks Host, rejects foreign origins and requires the configured Origin on writes and WebSocket upgrades. Live tickets travel in a WebSocket subprotocol and expire within 15 seconds. The proxy caps request bodies at 8 KiB and rate-limits per host and client IP. It disables request logging. Keep Authorization, WebSocket protocols, bodies, invitation values and URLs out of any upstream diagnostics.
+The `host` command allows only the browser chat routes, device and invitation redemption, membership controls, static assets and a minimal health check. It checks Host, rejects foreign origins and requires the configured Origin on writes and WebSocket upgrades. Live tickets travel in a WebSocket subprotocol and expire within 15 seconds. The proxy caps request bodies at 8 KiB and rate-limits per host and client IP. It disables request logging. Keep Cookie, Set-Cookie, Authorization, WebSocket protocols, bodies, invitation values and URLs out of upstream diagnostics.
 
 Do not proxy the pilot, personal daemon, worker sockets or enrollment CLI. Hosted chat has no provider or execution connection. The separate desktop pilot can issue and claim single-use membership receipts. The claim checks owner, workspace, expiry, active device and current membership. A compatible private daemon must still verify its native grant and account binding. The stock 0.4.18 daemon lacks the Phase 20d account API and protocol 2 health contract. Preserve its update gate. Do not substitute the hosted listener for the provisioned desktop connection.
 
-Keep this private. Before wider access, review abuse and storage limits, credential recovery, certificate renewal, monitoring without sensitive logs, and restore procedures. The service stores readable chat history and relies on trusted host operators. This rehearsal covered Chromium on Linux, including a phone viewport. Physical phones, Safari, internet exposure and live deployment remain untested.
+Keep this private. Before wider access, review abuse and storage limits, credential recovery, certificate renewal, monitoring without sensitive logs, and restore procedures. The service stores readable chat history and relies on trusted host operators. The rehearsal uses Chromium and WebKit on Linux. Verify real Apple devices, passkey sync, domain ownership and production TLS separately before public deployment.
 
 ## Repeat the private rehearsal
 
-After the build, use Node 26, OpenSSL, nginx and the app's Playwright Chromium. Set `NGINX_BIN` to an absolute executable path if needed. Use a disposable home with the browser cache path preserved.
+After the build, use Node 26, OpenSSL, nginx and the app's Playwright Chromium. Set `NGINX_BIN` to an absolute executable path if needed. Repeat with `WEBKIT=1` in the temporary environment to run the phone profiles in Playwright WebKit with test-only TLS trust on localhost. Use a disposable home with the browser cache path preserved.
 
 `env -i PATH="$PATH" HOME="$(mktemp -d)" PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/ms-playwright" NGINX_BIN="$(command -v nginx)" node collaboration/hosted-check.mjs`
 
@@ -97,4 +101,6 @@ The check packages both server commands, runs the sample proxy on a random loopb
 
 Regression commands from the repository root, with an isolated home and browser cache as above, were `bun test test/collaboration*.test.ts`, `(cd app && bun test src)`, `bun collaboration/phase5-check.ts` and `bun collaboration/phase5-check.ts --browser`. The latter two exercise simulated desktop clients and providers. The unit was checked with `systemd-analyze verify` using the local Bun executable path. No system service was installed.
 
-Both renderer builds and the packaged server build passed. The app suite passed 715 tests and the collaboration suite passed 51. Both four-profile desktop checks passed with a simulated protocol 2 daemon. The hosted check also forced a live refresh to overtake a new thread's creation response and verified the composer stayed open.
+Both renderer builds and the packaged server build passed. Both four-profile desktop checks passed with a simulated protocol 2 daemon. The hosted check also forced a live refresh to overtake a new thread's creation response and verified the composer stayed open.
+
+The expanded rehearsal registers a discoverable passkey with a virtual authenticator, signs in from a separate browser, and checks the session cookie attributes. It creates Household in the actual rail, revokes a link, joins a household-only profile, adds that account to another workspace, removes it again, recovers on a replacement phone and checks the old device loses access. The WebKit run uses Chromium for the simulated authenticator and WebKit for guest and replacement phone profiles.

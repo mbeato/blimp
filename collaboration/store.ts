@@ -312,9 +312,22 @@ export class Store {
       [invitation.id, workspaceId, hash(invitation.secret), invitation.expiresAt]);
     return invitation;
   }
+  invitations(who: Identity, workspaceId: string) {
+    this.membership(who, workspaceId, true);
+    return { invitations: this.db.query(`select id, expires_at as expiresAt from invitations
+      where workspace_id=? and used_at is null and revoked_at is null and expires_at>?
+      order by expires_at desc`).all(workspaceId, Date.now()) };
+  }
+  previewInvite(value: unknown) {
+    const info = typeof value === "string" && this.db.query(`select w.name, i.expires_at as expiresAt
+      from invitations i join workspaces w on i.workspace_id=w.id where i.secret_hash=?
+      and i.used_at is null and i.revoked_at is null and i.expires_at>?`).get(hash(value), Date.now());
+    if (!info) throw new HttpError(400, "This invitation is invalid, expired or already used. Ask for a new one.");
+    return info;
+  }
   revokeInvite(who: Identity, workspaceId: string, id: string) {
     this.membership(who, workspaceId, true);
-    if (!this.db.run("update invitations set revoked_at = ? where id = ? and workspace_id = ?",
+    if (!this.db.run("update invitations set revoked_at = ? where id = ? and workspace_id = ? and used_at is null and revoked_at is null",
       [Date.now(), id, workspaceId]).changes) throw new HttpError(404, "not found");
   }
   redeem(value: unknown, name: unknown, existing?: Identity) {
