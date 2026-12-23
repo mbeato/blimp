@@ -1393,3 +1393,70 @@ test("draft advice ignores stale results and the current model, and only switche
     killSession(name);
   }
 });
+
+test("one review suggestion uses the latest request and never posts on detection", async ({ page }) => {
+  const dir = fixtureDir("review-suggestion");
+  const name = `blimpe2e-review-${process.pid}`;
+  writeFileSync(join(dir, "ChannelPicker.tsx"), "local contents");
+  fakeClaude(name, dir, [
+    { ...asked("Hello"), timestamp: new Date(Date.now() - 20_000).toISOString() },
+    { ...said("Done"), timestamp: new Date(Date.now() - 19_000).toISOString() },
+  ]);
+  const plan = Promise.withResolvers<void>();
+  const sending = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  const posts: unknown[] = [];
+  const pair = { id: "first", writer: "Astra", reviewer: "Opus" };
+  const target = { root: dir, base: "abcd1234" };
+  try {
+    await page.route(/\/specs\//, async route => {
+      const req = route.request();
+      if (req.method() === "POST") {
+        posts.push(req.postDataJSON());
+        await sending.promise;
+        return route.fulfill({ status: 409, json: { error: "The project changed." } });
+      }
+      if (req.url().endsWith("/choices")) {
+        requests.push("draft");
+        await plan.promise;
+        return route.fulfill({ json: [{ ...pair, writer: "Sonnet" }] });
+      }
+      if (req.url().endsWith("/build")) {
+        requests.push("build");
+        return route.fulfill({ json: { target, choices: [pair, { ...pair, id: "second", writer: "Sonnet" }] } });
+      }
+      return route.fulfill({ json: [] });
+    });
+    await openApp(page, { dir, session: name, view: "chat" });
+    const chat = frontChat(page);
+    const draft = chat.getByRole("textbox", { name: "Message", exact: true });
+    const offer = chat.locator(".spec-suggestion");
+    const start = offer.getByRole("button", { name: "Run with review" });
+    await draft.fill("Plan the release");
+    await expect.poll(() => requests).toEqual(["draft"]);
+    await draft.fill("Fix the channel picker");
+    await expect(start).toBeVisible();
+    plan.resolve();
+    const brief = "Fix the channel picker and add tests";
+    await draft.fill(brief);
+    await expect(offer).toContainText("+ChannelPicker.test.tsx");
+    await expect(offer).toContainText("Astra");
+    await expect(chat.locator(".chat-box .spec-suggestion, .model-advice")).toHaveCount(0);
+    expect(requests).toEqual(["draft", "build"]);
+    expect(posts).toEqual([]);
+    await start.click();
+    await expect(chat.locator(".chat-send")).toBeDisabled();
+    await expect.poll(() => posts).toEqual([{
+      id: expect.any(String), pair: pair.id, brief, build: { ...target, paths: ["ChannelPicker.tsx", "+ChannelPicker.test.tsx"] },
+    }]);
+    sending.resolve();
+    await expect(chat.getByRole("alert")).toContainText("The project changed.");
+    await expect(draft).toHaveText(brief);
+    await expect(chat.locator(".chat-send")).toBeEnabled();
+    expect(posts).toHaveLength(1);
+  } finally {
+    plan.resolve();
+    sending.resolve();
+    killSession(name);
+  }
+});

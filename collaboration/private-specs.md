@@ -1,12 +1,14 @@
 # Private drafting and coding workflows
 
-Type a brief in an existing personal desktop chat. Choose **Draft & review** for a document or **Build & review** for a code change. Check the private destination and choose the writer or builder and the reviewer. The brief is editable. Cancel keeps the original message in the composer.
+Write your request once in a personal desktop chat. For a plan, document or focused code change, Blimp can suggest **Run with review** above the message box. It picks the first eligible pair for the task and shows both models, the turn limit and any files it would use. Dismissing the suggestion keeps your text. **Enter** and **Send** still send a normal chat message.
 
-Only the final **Start** button authorizes model calls. The selected providers can charge for those calls or count them against your subscription. Sending an ordinary message, accepting a model suggestion or opening a dialog never starts a workflow.
+Blimp matches your request locally. The private server checks model availability and supplies project filenames for code requests. These checks send no draft to either model. If the models are unavailable or the files are unclear, the review suggestion stays hidden.
+
+Click **Run with review** once to use the current message as the brief. This authorizes up to three model turns, which may count against your subscriptions or incur charges. Blimp clears that message once it confirms the run was saved.
 
 ## What each model receives
 
-| Turn | Draft & review | Build & review |
+| Turn | Document | Code change |
 | --- | --- | --- |
 | First | The brief | The brief and the selected committed files |
 | Review | The brief and draft | The brief and the actual Git patch |
@@ -14,13 +16,13 @@ Only the final **Start** button authorizes model calls. The selected providers c
 
 Acceptance ends the run after two turns. A request for concrete corrections allows one more turn. A revision or fix has **not been reviewed again**. A question, unavailable account, missing evidence, invalid edit or uncertain delivery stops automation. Blimp never replays an interrupted turn. Use **Stop spec** or **Stop build** to cancel. A provider may already have received the current request.
 
-Open the result buttons above the composer to see the draft, patch, review or correction. **Run history** lists earlier results for this conversation. No workflow turns are posted to a channel or added to chat history. Results stay on the private daemon. Anyone with the same desktop credential has the same access. Project daemons and shared chat cannot use these endpoints.
+Completed results appear above the empty message box. Open a draft, patch, review or correction to see its contents and **Run history**. No workflow turns are posted to a channel or added to chat history. Results stay on the private daemon. Anyone with the same desktop credential has the same access. Project daemons and shared chat cannot use these endpoints.
 
 ## Building a patch
 
-Start the private chat at a Git repository root. Check the path and commit in the dialog. Enter up to 12 paths relative to that root, one per line. Prefix a new file with `+`, for example `+src/total.test.ts`. Use only code you want the selected models to see. Tracked files can still contain secrets. The selection must fit in 96 KiB of UTF-8 text. Hidden paths, symbolic links and several common key formats are rejected.
+Start the private chat at a Git repository root. Blimp matches filenames and file mentions in the request. It can also match a unique module name. For example, “Fix the channel picker” can select `ChannelPicker.tsx`. If you ask to add tests, Blimp can include a matching test file or propose a new JavaScript or TypeScript test next to the source. A leading `+` marks a proposed new file.
 
-Blimp reads the selected blobs from the confirmed commit. Local edits and untracked files stay out of the request. If the checkout or commit changes before confirmation, reopen the dialog to check the new base.
+Check the proposed paths before clicking. Hover over them to see the repository and commit. Tracked files can contain secrets. Blimp reads up to 12 files totaling 96 KiB of UTF-8 text from the confirmed commit. Local edits and untracked contents stay out of the request. Hidden paths, symbolic links and several common key formats are rejected. If the checkout or commit changes before you click, Blimp stops and checks again.
 
 The model returns literal edits. Blimp requires unique matches and applies them in a separate Git working directory with only the selected files, no remote and no connection to the source repository’s Git directory. **Copy patch** copies the complete patch against the starting commit. Each patch shows its own working directory, so the first proposal stays available after a fix. Inspect and test the change yourself before applying it. The workflow never runs generated code, commits, pushes, merges or deploys.
 
@@ -35,6 +37,7 @@ The daemon checks the exact tested version, provider login, recent successful us
 With the repository dependencies, zmx, Chromium and the Linux tools above installed, run these local checks from the repository root.
 
 - `bun test test/specRuns.test.ts test/buildRun.test.ts test/workflowProvider.test.ts test/modelAdvice.test.ts` exercises the turn limits, stops, restarts, model eligibility and patch boundaries.
+- `cd app && bun test src/lib/reviewSuggestion.test.ts src/lib/modelAdvice.test.ts` checks request detection and file matching.
 - `bun collaboration/workflow-check.ts` compiles two stand-in clients and runs the real selection, isolation, review and correction path with disposable logins.
 - `(cd app && bun run build) && bun collaboration/run-on-check.ts` exercises the renderer, two personal daemons and a separate linked profile. Set `SPEC_VIDEO` to a private directory for the recording.
 
