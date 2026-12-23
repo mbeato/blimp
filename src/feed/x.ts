@@ -10,7 +10,7 @@ import { FeedError, type Get } from "./net";
 import type { Found } from "./store";
 
 export const XAI_RESPONSES = "https://api.grok.com/v1/responses";
-export const XAI_MODEL = "grok-4.7";
+export const XAI_MODEL = "grok-4.20-0309-non-reasoning";
 
 const DAY = 24 * 60 * 60_000;
 const KEY_USAGE = "usage: blimpd xai-key <api key> | --remove";
@@ -130,11 +130,13 @@ export async function readX(get: Get, key: string, now: number): Promise<Found[]
   // Grok's `to_date` is exclusive (00:00 UTC), so tomorrow includes all of today.
   const to_date = day(now + DAY);
   const prompt = [
-    "Search X for the most notable recent posts (last 48 hours) about major AI model releases, coding agents, developer tools, inference systems, research breakthroughs, and major AI industry announcements.",
-    "Prefer primary announcements from labs, researchers, and builders plus high-signal technical threads. Skip memes, engagement bait, promos, and unverified rumors.",
-    "Return JSON only as an array of up to 10 items with exact status URLs you actually fetched:",
+    "Run exactly 2 broad semantic X searches (do not use restrictive boolean operators, and do not fetch threads or user profiles):",
+    "1) major AI model releases, frontier lab announcements, research papers, and AI industry news",
+    "2) coding agents, developer tools, Claude Code, Codex, MCP, local LLMs, and open-source AI tools",
+    "From the posts returned, pick up to 8 notable, factual items (prefer primary lab and builder announcements; skip memes, engagement bait, promos, and unverified rumors).",
+    "Return JSON only as an array with exact status URLs you actually fetched:",
     '[{"url":"https://x.com/handle/status/1234567890","author":"@handle","title":"concise factual headline","summary":"1-2 factual sentences on what was announced or found"}]',
-    "Return [] if nothing notable was posted.",
+    "Return [] if nothing notable was found.",
   ].join("\n");
   const r = await get(XAI_RESPONSES, {
     method: "POST",
@@ -144,7 +146,7 @@ export async function readX(get: Get, key: string, now: number): Promise<Found[]
     },
     body: JSON.stringify({
       model: XAI_MODEL,
-      max_turns: 2,
+      max_turns: 4,
       input: [{ role: "user", content: prompt }],
       tools: [{ type: "x_search", from_date, to_date }],
     }),

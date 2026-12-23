@@ -98,7 +98,7 @@ describe("readX", () => {
     expect(seenInit.timeoutMs).toBe(45_000);
     const body = JSON.parse(seenInit.body);
     expect(body.model).toBe(XAI_MODEL);
-    expect(body.max_turns).toBe(2);
+    expect(body.max_turns).toBe(4);
     expect(body.tools).toEqual([{ type: "x_search", from_date: "2026-12-21", to_date: "2026-12-24" }]);
     expect(found).toEqual([
       {

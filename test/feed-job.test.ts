@@ -285,5 +285,15 @@ describe("hourly digest", () => {
     expect(f.runs["X via HN"]).toBeUndefined();
     expect(f.cards[cardId(xPost.url)]).toMatchObject({ title: "Live X launch", sources: [{ kind: "x", name: "X" }] });
     expect(asked).not.toContain(xPost.url);
+
+    // Within 3 hours, Grok X search is paced and keeps the previous run status without re-calling the API.
+    const xCalls = () => asked.filter((u) => u.includes(XAI_RESPONSES)).length;
+    expect(xCalls()).toBe(1);
+    await fetchRun(d, config, start + HOUR);
+    expect(xCalls()).toBe(1);
+    expect(readFeed(d.file).runs.X).toEqual({ at: start, ok: true, count: 1 });
+    // After 3 hours, it runs again.
+    await fetchRun(d, config, start + 3 * HOUR);
+    expect(xCalls()).toBe(2);
   });
 });
