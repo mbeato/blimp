@@ -504,6 +504,12 @@ for await (const chunk of Bun.stdin.stream()) {
     if (!hangRes.ok) expect(hangRes.error).toContain("timed out");
   });
 
+  test("reports stderr when an integration closes its input before the next request", async () => {
+    const script = `read -r request; exec 0<&-; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; sleep 0.03; echo 'setup failed' >&2; exit 2`;
+    saveIntegration("early-close", { kind: "stdio", command: "/bin/sh", args: ["-c", script] }, storeFile);
+    expect(await testIntegration("early-close", storeFile)).toEqual({ ok: false, error: "setup failed" });
+  });
+
   test("disabled or missing integration handles initialize, ignores notifications, and returns -32001 on requests", async () => {
     saveIntegration("off-one", { kind: "http", enabled: false, url: "https://mcp.example.com" }, storeFile);
 

@@ -641,7 +641,12 @@ async function testStdioIntegration(rec: Extract<IntegrationRecord, { kind: "std
         const listed = await waitForReply(2);
         if (listed.error !== undefined) return { ok: false, error: formatRpcError(listed.error) };
         return extractTools(listed.result);
-      })(),
+      })().catch(async (error) => {
+        // A failed command can close stdin before we read its diagnostic.
+        if (error?.code !== "EPIPE") throw error;
+        await stderrDone;
+        return { ok: false as const, error: stderr || error.message };
+      }),
       timeoutPromise,
     ]);
   } catch (e) {
