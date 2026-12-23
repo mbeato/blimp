@@ -34,7 +34,9 @@ export function setUrbyPorts([service, project]: [number, number]) {
   projectPort = project;
 }
 const updateEnvironment = "Update this environment before running a project.";
-const browser = !isTauri() && location.pathname === "/app";
+const hosted = !isTauri() && document.body.hasAttribute("data-hosted");
+const instance = hosted ? document.title : undefined;
+const browser = hosted || (!isTauri() && location.pathname === "/app");
 type BrowserAccess = { state: "ready" | "login" | "unavailable"; code?: string; url?: string };
 type Device = { origin: string; token: string };
 type Space = { id: string; name: string; role: "owner" | "member" };
@@ -420,6 +422,7 @@ function AccountApp() {
   if (profile) return <Workspaces key={profile.account.device.id} {...profile}
     joined={workspaces => setProfile({ ...profile, account: { ...profile.account, workspaces } })} refresh={() => void connect()} logout={() => {
     setProfile(undefined);
+    setInvite(false);
     void saveDevice(null).catch(e => setError(errorText(e)));
   }}/>;
   return <div className="mp-screen"><form className="mp-card" onSubmit={async e => {
@@ -434,7 +437,7 @@ function AccountApp() {
       await connect({ origin, token });
     } catch (e) { setError(errorText(e)); setBusy(false); }
   }}>
-    <h2>Blimp Dev</h2>
+    <h2>{instance ?? "Blimp Dev"}</h2>
     <p>{invite ? "New here? Enter your display name and a workspace invitation from this server." :
       "Sign in on another device with a device code for your existing account. New here? Use a workspace invitation."}</p>
     {invite && <input name="name" placeholder="Display name" required/>}
@@ -529,8 +532,8 @@ function Workspaces({ account, token, executions, joined, refresh, logout }: {
         accounts={<Accounts target={accounts}/>} onClose={() => setAccounts(undefined)}/>}
       {settings && <div className="mp-screen"><div className="mp-card" role="dialog">
         <h2>{space?.name ?? "Account"}</h2>
-        <p>{account.user.name} · Blimp Dev on Urby</p>
-        <button onClick={() => { setSettings(false); setAccounts({environment: executions.find(e => e.workspace === space?.id)?.id ?? ""}); }}>AI Accounts</button>
+        <p>{account.user.name} · {instance ?? "Blimp Dev on Urby"}</p>
+        {!hosted && <button onClick={() => { setSettings(false); setAccounts({environment: executions.find(e => e.workspace === space?.id)?.id ?? ""}); }}>AI Accounts</button>}
         {members.map(p => <div className="mp-member" key={p.id}>
           <span>{personTag(p, members)}{p.id === me ? " (you)" : ""}</span>
           {p.id !== me && space?.role === "owner" && <button onClick={() => {
@@ -655,6 +658,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
   const path = "/workspaces/" + space.id;
   const actions = useRef(noActions);
   const [channel, setChannel] = useState("");
+  const [browsing, setBrowsing] = useState(false);
   const [thread, setThread] = useState<ThreadRef>();
   const active = inline ? inline.active?.thread : thread;
   const currentInline = useRef(inline);
@@ -733,6 +737,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
   const [challenge, setChallenge] = useState<BrowserAccess>();
   const [startingLogin, setStartingLogin] = useState(false);
   useEffect(() => {
+    if (hosted) return;
     const api = link.api;
     setLoginState("checking");
     if (!api && !browser) return;
@@ -756,7 +761,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     window.addEventListener("focus", check);
     return () => { stale = true; clearInterval(timer); window.removeEventListener("focus", check); };
   }, [link.api, challenge]);
-  const blocked = link.api && daemon?.needsProjectUpdate ? updateEnvironment :
+  const blocked = hosted ? "Messages only. AI is unavailable on this server." : link.api && daemon?.needsProjectUpdate ? updateEnvironment :
     !execution && routes.length ? (ownProject || override || preferred ?
     "Environment unavailable. Choose another for new sessions." : "Choose your AI environment.") :
     inline && !execution ? "No environment configured for this workspace." :
@@ -814,7 +819,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
       try {
         const { ticket } = await request<{ ticket: string }>(token, path + "/events", {});
         if (closed) return;
-        const ws = new WebSocket(endpoint.replace("http:", "ws:") + path + "/events", ["blimp", "events." + ticket]);
+        const ws = new WebSocket(endpoint.replace(/^http/, "ws") + path + "/events", ["blimp", "events." + ticket]);
         socket = ws;
         ws.onmessage = e => {
           if (closed || JSON.parse(e.data).type === "presence") return;
@@ -928,6 +933,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
   const show = localProject ? { kind: "live" as const, name: localProject.name } :
     active?.kind === "live" && active.name.startsWith("shared-") && !current ? undefined : active;
   function openThread(ref: ThreadRef, id?: string) {
+    setBrowsing(false);
     const t = ref.kind === "live" && threads.get(ref.name);
     if (!inline && id) setChannel(id);
     setActive(t ? { kind: "live", name: "shared-" + t.id } : ref, id);
@@ -969,6 +975,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
   const local = inline?.bindings.find(b => b.channel === inline.active?.channel)?.local;
   const history = inline && local && <button onClick={() => inline.openPrivate(local)}>Private history</button>;
   const select = (id: string) => {
+    setBrowsing(false);
     if (inline) inline.select(id);
     else { setChannel(id); setActive(undefined); }
   };
@@ -977,7 +984,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     {inline.bindings.map(b => inline.rows[b.channel] && createPortal(<div className="mp-group">{status}</div>, inline.rows[b.channel]!, b.channel))}
     {inline.active && <div className="mp-empty">{status} {history}</div>}
   </>;
-  if (!data) return <div className="mp-screen">Connecting to Urby…</div>;
+  if (!data) return <div className="mp-screen">Connecting to {instance ?? "Urby"}…</div>;
   function checkMentions(scope: Room | Thread, ids: string[]) {
     const target = ids.find(id => !scope.people.includes(id));
     if (target) {
@@ -1010,7 +1017,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     return attempt;
   }
   const multi: Multiplayer = {
-    workspaceOwner: space.role === "owner",
+    instance, workspaceOwner: space.role === "owner",
     canMove: !!data?.canMove,
     async move(thread, local) {
       const target = localRooms.find(r => r.local === local);
@@ -1037,7 +1044,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
       const room = roomFor(local);
       if (room) setPanel({ id: room.id, settings: true });
     },
-    runSelect: (value, change) => <ProjectSelect grants={grants} preferred={preferred} value={value} change={change}/>,
+    runSelect: hosted ? undefined : (value, change) => <ProjectSelect grants={grants} preferred={preferred} value={value} change={change}/>,
     async create(name, visibility, choice) {
       name = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
       if (!name || name.length > 40) throw new Error("Use 1–40 letters, numbers or hyphens.");
@@ -1137,9 +1144,13 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
       if (!room) return;
       try {
         const t = await request<{ id: string }>(token, path + "/threads", { channel: room.id });
+        // A newer socket refresh can supersede this sync before the thread appears.
+        const name = "shared-" + t.id;
+        starting.current.add(name);
         await sync();
+        setBrowsing(false);
         if (!inline) setChannel(id);
-        setActive({ kind: "live", name: "shared-" + t.id }, room.id);
+        setActive({ kind: "live", name }, room.id);
       } catch (e) { notice(errorText(e)); }
     },
     async post(id, text, mentions) {
@@ -1261,11 +1272,14 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
         {center}
       </>}
     </> : <>
-    <div className="wb-channels">
+    <div className="wb-channels" data-browsing={browsing || undefined}>
       {sidebar()}
       <div className="wb-center">{center}</div>
     </div>
-    <div className="mp-status">{picker}{projectPort ? "Blimp" : "Blimp Dev"} · {execution?.destination ?? space.name} · {people.find(p => p.id === me)?.name}
+    <div className="mp-status">
+      {hosted && <button className="ch-topbar-btn mp-browse" aria-expanded={browsing}
+        onClick={() => setBrowsing(!browsing)}>{browsing ? "Back" : "Channels"}</button>}
+      {picker}{instance ?? (projectPort ? "Blimp" : "Blimp Dev")} · {execution?.destination ?? space.name} · {people.find(p => p.id === me)?.name}
       {browser ? loginState === "ready" ? " · Your Codex · Shared threads only" : " · Messages only" :
         !execution ? " · Messages only · Unconfigured · Ask your operator to connect this Mac" :
         !link.api ? daemon?.error ? " · Disconnected · Check Multiplayer in Settings" : " · Connecting to private execution…" :

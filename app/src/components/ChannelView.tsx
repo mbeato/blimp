@@ -1147,7 +1147,8 @@ export function ChannelView(props: {
       doing.front.length > 0 ||
       queued.length > 0,
   );
-  const hasAnyTimelineContent = timelineEntries.length > 0 || hasLiveCoordActivity;
+  const roomMessages = room?.messages.filter(m => m.text.toLowerCase().includes(query.trim().toLowerCase()));
+  const hasAnyTimelineContent = timelineEntries.length > 0 || hasLiveCoordActivity || !!room?.messages.length;
 
   // Missing entry means follow the latest message. Zero is a real reading position.
   useLayoutEffect(() => {
@@ -1629,7 +1630,7 @@ export function ChannelView(props: {
                 No threads in #{props.channel.name} yet. Type a message or @model below to start one.
               </div>}
             </>
-          ) : filteredEntries.length === 0 && query.trim() ? (
+          ) : filteredEntries.length === 0 && !roomMessages?.length && query.trim() ? (
             <div className="ch-feed-empty">No threads or messages match &ldquo;{query.trim()}&rdquo;.</div>
           ) : (
             <>
@@ -2071,7 +2072,7 @@ export function ChannelView(props: {
               )}
             </>
           )}
-          {room?.messages.filter(m => m.text.toLowerCase().includes(query.trim().toLowerCase())).map(m =>
+          {roomMessages?.map(m =>
             <div key={m.seq} className="mp-message">
               <strong>{m.authorName}</strong> <time>{new Date(m.createdAt).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})}</time>
               <div>{m.text}</div>

@@ -107,3 +107,15 @@
 .ai-account form { display: flex; gap: 6px; }
 .ai-account form input { min-width: 0; }
 .model-group-head button.model-group-tag { color: var(--fg); }
+
+.mp .mp-browse { display: none; }
+@media (max-width: 760px) {
+  body[data-hosted] .mp-browse { display: inline-flex; flex: none; }
+  body[data-hosted] .mp-status { overflow-wrap: anywhere; }
+  body[data-hosted] .wb-channels:not([data-browsing]) > .ch-sidebar,
+  body[data-hosted] .wb-channels[data-browsing] > .wb-center { display: none; }
+  body[data-hosted] .wb-channels > :is(.wb-center, .ch-sidebar) { flex: 1; min-width: 0; }
+  body[data-hosted] .ch-topbar { height: auto; padding: 6px; flex-wrap: wrap; }
+  body[data-hosted] .ch-topbar-actions { flex-wrap: wrap; max-width: 100%; row-gap: 6px; }
+  body[data-hosted] .ch-search { display: block; }
+}
