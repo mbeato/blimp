@@ -1,5 +1,6 @@
 // A read-only answer for the requesting picker. Never send the policy, account
 // identifiers, CLI output, usage numbers or free-form evaluation text.
+import { createHmac, randomBytes } from "node:crypto";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +24,7 @@ type Policy = {
   rules?: { minWeeklyFloorPct?: number };
   avoid?: { model: string; jobs: string[] }[];
 };
-type Candidate = { kind: string; model: string; selector: string; label: string; left?: number; efforts?: readonly string[] };
+type Candidate = { account?: string; kind: string; model: string; selector: string; label: string; left?: number; efforts?: readonly string[] };
 type Answer = { choices: { kind: string; model: string; label: string }[]; reason: string };
 const unavailable = (reason: string): Answer => ({ choices: [], reason: reason + " Choose manually." });
 
@@ -192,7 +193,7 @@ async function candidates(kind: "claude" | "codex", catalog: ReturnType<typeof l
       const model = observedModel(kind, selector, models);
       // A pinned option takes precedence over a family alias for the same usage.
       if (!model || (selector !== model && options.some(o => o.model === model))) continue;
-      result.push({ kind, selector, model, label: opt.label, left, efforts: opt.efforts ?? CLAUDE_AGY_EFFORTS });
+      result.push({ account: login.id, kind, selector, model, label: opt.label, left, efforts: opt.efforts ?? CLAUDE_AGY_EFFORTS });
     }
     return result;
   } finally { db.close(); }
@@ -206,4 +207,30 @@ export async function modelAdvice(job: string, writer: string) {
   const kinds = (["codex", "claude"] as const).filter(kind => route.slots.some(s => s.kind === kind));
   const options = await Promise.all(kinds.map(kind => candidates(kind, catalog).catch(() => [])));
   return advise(raw, job, writer, options.flat());
+}
+
+// Restrict the rehearsal to different Claude families. Keep version and
+// effort from the tested slot, even when the picker uses a family alias.
+export function specPairs(raw: unknown, options: Candidate[]) {
+  const available = options.filter(c => c.kind === "claude" && /^claude-(opus|sonnet|haiku|fable)-\d/.test(c.model));
+  function choices(job: string, author: string) {
+    return advise(raw, job, author, available).choices.map(choice => {
+      const c = available.find(c => c.selector === choice.model)!;
+      const slot = routeFor(raw, job)!.slots.find(s => s.kind === c.kind && s.model === c.model)!;
+      return { model: c.model, effort: slot.effort, family: shortName(c)!, label: c.label };
+    });
+  }
+  return choices("plan", "").flatMap(writer => choices("review", writer.family)
+    .filter(reviewer => reviewer.family !== writer.family).map(reviewer => ({ writer, reviewer })));
+}
+
+// Only the opaque choice leaves the daemon. A change of account, policy
+// effort, model version or daemon invalidates the preview.
+const specKey = randomBytes(32);
+export async function documentModels() {
+  const raw = readRoute();
+  const options = await candidates("claude", listSwitchModels(await installed()));
+  return specPairs(raw, options).map(pair => ({
+    ...pair, id: createHmac("sha256", specKey).update(JSON.stringify([options[0].account, pair])).digest("hex"),
+  }));
 }

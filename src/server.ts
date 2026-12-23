@@ -31,9 +31,10 @@ import { conversations, projectFolderName, readPastMessages, recentActivity, rec
 import { appendPrompt, harnessOf, installed, isAntigravityKind, isClaudeKind, launchFor, listKinds, readKindsFile, removeZaiKey, setZaiKey, zaiKey } from "./kinds";
 import { askHandoff, startHandoffs } from "./handoff";
 import { readHidden, setHidden } from "./hidden";
+import { SpecRuns, type SpecInput, type SpecProvider } from "./specRuns";
 import { saveJob } from "./jobs";
 import { isValidMarkerKey, parseMarker, removeMarker, setMarker } from "./markers";
-import { modelAdvice } from "./modelAdvice";
+import { documentModels, modelAdvice } from "./modelAdvice";
 import { CLAUDE_AGY_EFFORTS, effortMap, isValidEffort, listSwitchModels } from "./models";
 import { markSent, messagesOn, relayKeyFile } from "./messages/store";
 import { startMessages, theTexter } from "./messages/texter";
@@ -291,6 +292,30 @@ async function jsonObject(req: Request): Promise<Record<string, unknown>> {
 // The recent folders: not the hidden ones, nor the assistant's folder, which isn't a project (by its path and its
 // real path: Claude's transcripts can name either).
 const recent = () => recentFolders(claudeDir(), tempRoots(), new Set([...readHidden(), assistantDir(), realDir(assistantDir())]), readOpened());
+
+async function specRoute(req: Request, match: RegExpMatchArray, specs: SpecRuns, providers: () => Promise<SpecProvider[]>) {
+  const [, parent, action] = match;
+  const json = (body: unknown) => Response.json(body, { headers: { "Cache-Control": "no-store" } });
+  if (req.method === "GET" && !action) return json(specs.list(parent));
+  if (req.method === "POST" && action === "stop") {
+    const { id } = await jsonObject(req);
+    if (typeof id !== "string") throw new HttpError(400, "Missing run");
+    specs.stop(parent, id);
+    return json(specs.list(parent));
+  }
+  const sessions = listSessionsLite(claudeDir(), await zmxListAsync());
+  if (!sessions.some(s => s.chat && !s.assistant && !s.coordinator && !s.worker &&
+      (s.segmentIds?.[0] ?? s.sessionId) === parent)) throw new HttpError(409, "Open the private session first.");
+  if (req.method === "GET" && action === "choices") {
+    const choices = await providers().catch(() => []);
+    return json(choices.map(({ id, writer, reviewer }) => ({ id, writer, reviewer })));
+  }
+  if (req.method === "POST" && !action) {
+    void specs.start(parent, await jsonObject(req)).catch(() => console.error("Could not save private spec progress"));
+    return json(specs.list(parent));
+  }
+  throw new HttpError(405, "Invalid spec action");
+}
 
 async function route(req: Request, url: URL, server: Server, phone?: string): Promise<Response | undefined> {
   const { pathname: path, searchParams: q } = url;
@@ -1212,7 +1237,11 @@ function openViewSocket(ws: ServerWebSocket<ViewData>) {
     );
 }
 
-export function serve(): Server {
+// The ordinary terminal workers can edit files. Only an explicitly supplied
+// document-only provider may handle a spec. No fallback to a chat or worker.
+type DocumentTurn = (model: string, effort: string | undefined, input: SpecInput, signal: AbortSignal) => Promise<unknown>;
+
+export function serve(documentTurn?: DocumentTurn): Server {
   checkZmxDir(); // refuse to start, rather than fail every zmx call later
   const sock = socketPath();
   mkdirSync(dirname(sock), { recursive: true });
@@ -1220,6 +1249,18 @@ export function serve(): Server {
   rmSync(sock, { force: true });
   const dir = dirname(sock);
   const token = loadToken(dir);
+  async function providers(): Promise<SpecProvider[]> {
+    if (!documentTurn) return [];
+    const ask = documentTurn;
+    return (await documentModels()).map(({ id, writer, reviewer }) => ({
+      id, writer: writer.label, reviewer: reviewer.label,
+      ask(review, input, signal) {
+        const target = review ? reviewer : writer;
+        return ask(target.model, target.effort, input, signal);
+      },
+    }));
+  }
+  const specs = new SpecRuns(dir, providers);
   const macVisualKey = visualKey(token);
   resumeProjects();
   startSeen();
@@ -1272,7 +1313,11 @@ export function serve(): Server {
       if (!who || (who === "widget" && !(url.pathname === "/widget" && req.method === "GET")) || (who === "relay") !== texting) return error(401, "wrong or missing token");
       let res: Response | undefined;
       try {
-        res = await route(req, url, server, typeof who === "string" ? undefined : who.phone);
+        const spec = url.pathname.match(/^\/specs\/([^/]+)(?:\/(choices|stop))?$/);
+        if (spec) {
+          if (who !== "mac" || projectIdentity()) throw new HttpError(403, "Private desktop sessions only");
+          res = await specRoute(req, spec, specs, providers);
+        } else res = await route(req, url, server, typeof who === "string" ? undefined : who.phone);
       } catch (e) {
         res = errorResponse(e);
       }
