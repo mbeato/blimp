@@ -16,6 +16,9 @@ async function profile(index) {
   const page = await browser.newPage({ permissions: ["local-network-access"], viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
   clients.push(page);
   page.setDefaultTimeout(5000);
+  page.on("request", r => {
+    if (new URL(r.url()).pathname.startsWith("/specs/")) errors.push("Shared UI requested private workflows");
+  });
   page.on("pageerror", e => { errors.push(e.message); console.log(e.stack?.slice(0,500)); });
   page.on("console", e => { if (e.type() === "error") console.log(e.text().replace(/ticket=[a-z0-9-]+/g,"redacted").slice(0,350)); });
   page.on("response", r => {
@@ -64,7 +67,7 @@ async function profile(index) {
       if (r.request().method() !== "OPTIONS" && r.request().headers().authorization !== "Bearer " + token)
         errors.push("wrong daemon account");
       let json = {};
-      if (path === "/health") json = { home, owner: user.id, workspace };
+      if (path === "/health") json = { home, owner: user.id, workspace, providerChanged:false, projectProtocol:2 };
       if (path === "/kinds") json = [{ id: "codex", label: "Codex", available: true, note: index && !signedIn ? "not signed in" : "signed in" }];
       if (path === "/models") json = { groups: [{ harness: "codex", options: [
         { kind: "codex", label: "GPT-6.3-Astra", model: "gpt-6.3-astra", pill: "Astra" },
@@ -172,11 +175,12 @@ try {
   await channel(owner).fill("@astra Plan the rollout");
   await channel(owner).press("Enter");
   await owner.getByText("Private history").waitFor();
+  assert.equal(await owner.locator(".spec-progress").count(), 0);
   assert.equal(calls.length, 1);
   await chat(owner).fill("@Steph");
   await owner.locator(".chat-mention-item").filter({ hasText: "Steph" }).nth(1).click();
   assert.equal((await chat(owner).textContent()).trim(), "@Steph");
-  await owner.locator(".mp-audience").filter({hasText:"#general"}).waitFor();
+  await expect(owner.locator(".thread-shell:visible .chat-send")).toHaveAttribute("title", /#general/);
   await owner.locator(".ch-row-main[data-channel-id=general]").click();
   await owner.locator(".ch-msg-thread").filter({hasText:"Plan the rollout"}).waitFor();
   assert.equal(await owner.locator(".ch-thread-main").count(), 1);
@@ -310,8 +314,7 @@ try {
   await chat(alex).press("Enter");
   await owner.getByText(/can we check the tests/).waitFor();
   assert.equal(calls.length, 1);
-  await alex.getByRole("button", { name: "Ask my Codex" }).click();
-  await chat(alex).fill("Alex asks which tests passed");
+  await chat(alex).fill("@codex Alex asks which tests passed");
   await chat(alex).press("Enter");
   await alex.getByText("Sign in to Codex below.", { exact: true }).first().waitFor();
   assert.match(await chat(alex).textContent(), /which tests/);
@@ -325,7 +328,7 @@ try {
   }
   signedIn = true;
   await alex.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await alex.getByText(/Codex · Shared text only/).waitFor();
+  await expect(alex.locator(".thread-shell:visible .chat-send")).toHaveAttribute("title", /Shared text only/);
   await owner.goto("about:blank");
   await chat(alex).press("Enter");
   await alex.getByText(/All three checks passed/).waitFor();
@@ -333,14 +336,13 @@ try {
   await owner.getByText("Private execution connected", { exact: false }).waitFor();
   await thread(owner).click();
   await owner.getByText(/All three checks passed/).waitFor();
-  await owner.getByRole("button", { name: "Ask my Codex" }).click();
-  await chat(owner).fill("Check the test results");
+  await chat(owner).fill("@codex Check the test results");
   await chat(owner).press("Enter");
   await alex.getByText(/Simulated reply/).waitFor();
   assert.deepEqual(calls, [0]);
   assert.equal(await alex.getByRole("button", { name: "Terminal" }).count(), 0);
-  await chat(owner).fill("Check the build");
-  await chat(alex).fill("Alex asks about the build");
+  await chat(owner).fill("@codex Check the build");
+  await chat(alex).fill("@codex Alex asks about the build");
   await Promise.all([chat(alex).press("Enter"), chat(owner).press("Enter")]);
   for (const p of [owner, alex]) {
     await p.getByText(/All three checks passed/).nth(1).waitFor();

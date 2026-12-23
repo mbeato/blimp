@@ -4,6 +4,9 @@ import type { CollaborationProps } from "./App";
 import { AIAccounts, type AccountTarget } from "./components/AIAccounts";
 import type { PendingAttachment } from "./components/ChannelComposer";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { HostedAccount, HostedSignIn } from "./components/HostedAccount";
+import { Invitations, InviteField } from "./components/HostedInvitations";
+import { hostedRequest, invitationCode, takeInvitation } from "./lib/hosted";
 import { Dialog } from "./components/Dialog";
 import { Icon } from "./components/ChatIcons";
 import { readLocal, writeLocal } from "./lib/sessionLocal";
@@ -34,13 +37,16 @@ export function setUrbyPorts([service, project]: [number, number]) {
   projectPort = project;
 }
 const updateEnvironment = "Update this environment before running a project.";
-const browser = !isTauri() && location.pathname === "/app";
+const hosted = document.body.hasAttribute("data-hosted");
+const instance = hosted ? document.title : undefined;
+const browser = hosted || (!isTauri() && location.pathname === "/app");
 type BrowserAccess = { state: "ready" | "login" | "unavailable"; code?: string; url?: string };
 type Device = { origin: string; token: string };
 type Space = { id: string; name: string; role: "owner" | "member" };
 type Account = { user: Person; workspaces: Space[]; device: { id: string } };
 
 async function request<T>(token: string, path: string, body?: object | "DELETE"): Promise<T> {
+  if (hosted) return hostedRequest<T>(token, path, body);
   const res = await fetch(endpoint + path, {
     redirect: "error",
     method: body === "DELETE" ? "DELETE" : body ? "POST" : "GET",
@@ -54,7 +60,7 @@ async function request<T>(token: string, path: string, body?: object | "DELETE")
 
 export function MultiplayerApp() {
   // The browser and the standalone renderer rehearsals still use the account view.
-  if (isTauri() && getCurrentWindow().label !== "pilot") {
+  if (!hosted && isTauri() && getCurrentWindow().label !== "pilot") {
     return <Suspense fallback={null}><Everyday Collaboration={LinkedChannel} Accounts={Accounts} /></Suspense>;
   }
   return <AccountApp />;
@@ -64,6 +70,10 @@ type Profile = { account: Account; token: string; executions: Execution[] };
 type Binding = { user: string; workspace: string; channel: string; local?: string };
 
 async function loadProfile(device?: Device): Promise<Profile | undefined> {
+  if (hosted) {
+    const account = await hostedRequest<Account>("", "/me");
+    return { account, token: account.device.id, executions: [] };
+  }
   const saved = device ?? await loadDevice();
   if (!saved || saved.origin !== origin) return;
   const account = await request<Account>(saved.token, "/me");
@@ -106,6 +116,7 @@ function WorkspaceInvite({ space, token }: { space: Space; token: string }) {
   const [error, setError] = useState("");
   if (space.role !== "owner") return null;
   if (!open) return <button onClick={() => setOpen(true)}>Invite someone new</button>;
+  if (hosted) return <Invitations device={token} workspace={space.id}/>;
   return <>
     <p>Anyone with this code can join {space.name} and read its public channels and their history.
       For a private channel, add them here after they join.</p>
@@ -402,6 +413,13 @@ export function LinkedChannel(props: CollaborationProps) {
 }
 
 function AccountApp() {
+  const [incoming, setIncoming] = useState(() => hosted ? takeInvitation() : "");
+  useEffect(() => {
+    if (!hosted) return;
+    const changed = () => setIncoming(takeInvitation());
+    window.addEventListener("hashchange", changed);
+    return () => window.removeEventListener("hashchange", changed);
+  }, []);
   const [profile, setProfile] = useState<Profile>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
@@ -412,16 +430,22 @@ function AccountApp() {
     try {
       setProfile(await loadProfile(device));
       setError("");
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) {
+      if (hosted) setProfile(undefined);
+      setError(hosted && errorText(e) === "unauthorized" ? "" : errorText(e));
+    }
     finally { setBusy(false); setLoading(false); }
   }
   useEffect(() => { void connect(); }, []);
   if (loading) return null;
-  if (profile) return <Workspaces key={profile.account.device.id} {...profile}
+  if (profile) return <Workspaces key={profile.account.device.id} {...profile} incoming={incoming} clearInvite={() => setIncoming("")}
     joined={workspaces => setProfile({ ...profile, account: { ...profile.account, workspaces } })} refresh={() => void connect()} logout={() => {
     setProfile(undefined);
-    void saveDevice(null).catch(e => setError(errorText(e)));
+    setInvite(false);
+    if (!hosted) void saveDevice(null).catch(e => setError(errorText(e)));
   }}/>;
+  if (hosted) return <HostedSignIn key={incoming} incoming={incoming} issue={error}
+    connected={pending => { setIncoming(pending); void connect(); }}/>;
   return <div className="mp-screen"><form className="mp-card" onSubmit={async e => {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
@@ -434,7 +458,7 @@ function AccountApp() {
       await connect({ origin, token });
     } catch (e) { setError(errorText(e)); setBusy(false); }
   }}>
-    <h2>Blimp Dev</h2>
+    <h2>{instance ?? "Blimp Dev"}</h2>
     <p>{invite ? "New here? Enter your display name and a workspace invitation from this server." :
       "Sign in on another device with a device code for your existing account. New here? Use a workspace invitation."}</p>
     {invite && <input name="name" placeholder="Display name" required/>}
@@ -445,23 +469,42 @@ function AccountApp() {
   </form></div>;
 }
 
-function Workspaces({ account, token, executions, joined, refresh, logout }: {
+function Workspaces({ account, token, executions, joined, refresh, logout, incoming, clearInvite }: {
+  incoming: string; clearInvite: () => void;
   joined: (workspaces: Space[]) => void;
   account: Account; token: string; executions: Execution[]; refresh: () => void; logout: () => void;
 }) {
-  const [active, setActive] = useState(account.workspaces[0]?.id);
+  const activeKey = "blimp.activeWorkspace." + account.user.id;
+  const [active, setActive] = useState(() => (hosted && readLocal(activeKey)) || account.workspaces[0]?.id);
   const space = account.workspaces.find(w => w.id === active) ?? account.workspaces[0];
   const [joining, setJoining] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [pending, setPending] = useState(false);
   const [joinError, setJoinError] = useState("");
   const [settings, setSettings] = useState(false);
+  const [security, setSecurity] = useState(false);
   const [accounts, setAccounts] = useState<AccountTarget>();
   const [notice, setNotice] = useState("");
   const [invite, setInvite] = useState("");
+  const invitation = hosted ? invitationCode(invite, location.origin) : invite.trim();
+  const canCreate = hosted && account.workspaces.some(w => w.role === "owner");
+  useEffect(() => {
+    if (hosted && space) writeLocal(activeKey, space.id);
+  }, [activeKey, space?.id]);
+  useEffect(() => {
+    if (!incoming) return;
+    setSettings(false);
+    setCreating(false);
+    setInvite(incoming);
+    setJoinError("");
+    setJoining(true);
+    clearInvite();
+  }, [incoming]);
   const [code, setCode] = useState("");
   const [remove, setRemove] = useState<string>();
   const [members, setMembers] = useState<Person[]>([]);
   const [devices, setDevices] = useState<Person[]>([]);
+  useEffect(() => { setMembers([]); setRemove(undefined); }, [space?.id]);
   const me = account.user.id;
   const path = "/workspaces/" + space?.id;
   const key = (w: Space) => "dev-" + me + "-" + w.id;
@@ -474,22 +517,26 @@ function Workspaces({ account, token, executions, joined, refresh, logout }: {
     links.set(key(w), link);
   }
   const showSettings = () => {
+    setSecurity(false);
     setJoining(false);
     setSettings(true);
-    setMembers([]);
     setCode("");
     setRemove(undefined);
+    if (hosted) return;
+    setMembers([]);
     if (space) void request<{ people: Person[] }>(token, path + "/people")
       .then(r => setMembers(r.people)).catch(e => setNotice(errorText(e)));
     void request<{ devices: Person[] }>(token, "/devices").then(r => setDevices(r.devices)).catch(e => setNotice(errorText(e)));
   };
   const panes = account.workspaces.map(w => ({ ...homeTab(key(w)), dir: "/shared/" + w.id }));
   return <div className="app app-shell mp">
-    <WorkspaceRail shared links={links} linkList={[...links.values()]} tabs={[homeTab("dev"), ...panes]}
+    <WorkspaceRail shared canCreateWorkspace={canCreate} links={links} linkList={[...links.values()]} tabs={[homeTab("dev"), ...panes]}
       active={account.workspaces.indexOf(space) + 1} connectedCount={links.size || 1}
       onSelect={i => { if (i) { setActive(account.workspaces[i - 1].id); setJoining(false); setSettings(false); setCode(""); } else showSettings(); }}
       onReorder={() => {}} onClose={() => {}} onAddFolder={() => {
         setSettings(false);
+        setCreating(canCreate);
+        setInvite("");
         setJoinError("");
         setJoining(true);
       }}
@@ -497,6 +544,7 @@ function Workspaces({ account, token, executions, joined, refresh, logout }: {
     <div className="app-main">
       {notice && <div className="mp-audience" role="alert">{notice}<button onClick={() => setNotice("")}>Dismiss</button></div>}
       {space && <Workspace key={space.id} space={space} me={me} token={token} executions={executions}
+        roster={hosted ? setMembers : undefined}
         refresh={refresh} logout={logout} notice={setNotice} settings={showSettings} openAccounts={setAccounts}/>}
       {!space && !joining && !settings && <div className="mp-empty">
         <h2>Join a workspace</h2>
@@ -504,41 +552,62 @@ function Workspaces({ account, token, executions, joined, refresh, logout }: {
         <button className="ch-topbar-btn" onClick={() => setJoining(true)}>Enter invitation</button>
         <button className="ch-topbar-btn" onClick={showSettings}>Account</button>
       </div>}
-      {joining && <div className="mp-screen"><form className="mp-card" role="dialog" aria-label="Join workspace"
+      {joining && <div className="mp-screen"><form className="mp-card" role="dialog" aria-label={creating ? "Create workspace" : "Join workspace"}
         onSubmit={async e => {
           e.preventDefault();
           setPending(true);
           try {
-            const result = await request<{ workspaceId: string; workspaces: Space[] }>(token, "/me/join", { invite: invite.trim() });
-            setActive(result.workspaceId);
+            if (creating) {
+              const name = new FormData(e.currentTarget).get("name");
+              const added = await request<{ id: string; name: string }>(token, "/workspaces", { name });
+              setActive(added.id);
+              joined([...account.workspaces, { ...added, role: "owner" }]);
+            } else {
+              const result = await request<{ workspaceId: string; workspaces: Space[] }>(token, "/me/join", { invite: invitation });
+              setActive(result.workspaceId);
+              joined(result.workspaces);
+            }
             setInvite("");
             setJoining(false);
-            joined(result.workspaces);
           } catch (e) { setJoinError(errorText(e)); }
           finally { setPending(false); }
         }}>
-        <h2>Join workspace</h2>
-        <p>Join as {account.user.name} with a single-use invitation from this server. You’ll keep your current login and workspaces.</p>
-        <input placeholder="Invitation" autoFocus autoComplete="off" value={invite}
-          onChange={e => { setInvite(e.target.value); setJoinError(""); }}/>
+        {creating ? <>
+          <h2>Create a workspace</h2>
+          <p>Only you will have access until you invite someone. Every member starts in #general.</p>
+          <input placeholder="Workspace name" aria-label="Workspace name" required autoFocus name="name" maxLength={80}/>
+        </> : <>
+          <h2>Join workspace</h2>
+          <p>Join as {account.user.name} with a single-use invitation from this server. You’ll keep your current login and workspaces.</p>
+          {hosted ? <InviteField value={invite} change={v => { setInvite(v); setJoinError(""); }}/> :
+            <input placeholder="Invitation" autoFocus autoComplete="off" value={invite}
+              onChange={e => { setInvite(e.target.value); setJoinError(""); }}/>}
+        </>}
         {joinError && <p role="alert">{joinError}</p>}
-        <button disabled={pending || !invite.trim()}>Join workspace</button>
+        <button className="mp-primary" disabled={pending || (!creating && !invitation)}>{creating ? "Create workspace" : "Join workspace"}</button>
+        {canCreate && <button type="button" disabled={pending} onClick={() => { setCreating(!creating); setJoinError(""); }}>
+          {creating ? "Use an invitation" : "Create a workspace"}</button>}
         <button type="button" disabled={pending} onClick={() => { setJoining(false); setInvite(""); }}>Cancel</button>
       </form></div>}
       {accounts && <SettingsDialog links={[]} onCodexSignIn={() => {}} at="accounts"
         accounts={<Accounts target={accounts}/>} onClose={() => setAccounts(undefined)}/>}
-      {settings && <div className="mp-screen"><div className="mp-card" role="dialog">
+      {settings && security && <HostedAccount device={account.device.id} name={account.user.name}
+        logout={logout} back={() => setSecurity(false)}/>}
+      {settings && !security && <div className="mp-screen"><div className={hosted ? "mp-card mp-roster" : "mp-card"} role="dialog">
         <h2>{space?.name ?? "Account"}</h2>
-        <p>{account.user.name} · Blimp Dev on Urby</p>
-        <button onClick={() => { setSettings(false); setAccounts({environment: executions.find(e => e.workspace === space?.id)?.id ?? ""}); }}>AI Accounts</button>
+        <p>{account.user.name} · {instance ?? "Blimp Dev on Urby"}</p>
+        {hosted && <button onClick={() => setSecurity(true)}>Account &amp; devices</button>}
+        {!hosted && <button onClick={() => { setSettings(false); setAccounts({environment: executions.find(e => e.workspace === space?.id)?.id ?? ""}); }}>AI Accounts</button>}
+        {hosted && space && <h3>Members</h3>}
         {members.map(p => <div className="mp-member" key={p.id}>
-          <span>{personTag(p, members)}{p.id === me ? " (you)" : ""}</span>
+          <span>{hosted ? memberName(p, members) : personTag(p, members)}{p.id === me ? " (you)" : ""}</span>
           {p.id !== me && space?.role === "owner" && <button onClick={() => {
             if (remove !== p.id) return setRemove(p.id);
             void request(token, path + "/members/" + p.id, "DELETE").then(showSettings).catch(e => setNotice(errorText(e)));
           }}>{remove === p.id ? "Confirm removal" : "Remove"}</button>}
         </div>)}
-        {space?.role === "owner" && <>
+        {hosted && space?.role === "owner" && <Invitations key={space.id + members.map(p => p.id).join()} workspace={space.id} device={token}/>}
+        {!hosted && space?.role === "owner" && <>
           <button onClick={() => void request<{ secret: string }>(token, path + "/invites", {})
             .then(r => setCode(r.secret)).catch(e => setNotice(errorText(e)))}>Create invitation</button>
           <p>Invitations work once for 24 hours. Members can read all public channels and their history. Ask them to choose Join workspace in the rail.</p>
@@ -646,7 +715,8 @@ function Participants({ scope, room, people, me, manage, target, settings, chang
   </div>;
 }
 
-function Workspace({ space, me, executions, token, notice, refresh, logout, settings, inline, openAccounts }: {
+function Workspace({ space, me, executions, token, notice, refresh, logout, settings, inline, openAccounts, roster }: {
+  roster?: (members: Person[]) => void;
   openAccounts?: CollaborationProps["openAccounts"];
   inline?: Inline;
   space: Space; me: string; token: string; executions: Execution[]; notice: (s: string) => void;
@@ -655,6 +725,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
   const path = "/workspaces/" + space.id;
   const actions = useRef(noActions);
   const [channel, setChannel] = useState("");
+  const [browsing, setBrowsing] = useState(false);
   const [thread, setThread] = useState<ThreadRef>();
   const active = inline ? inline.active?.thread : thread;
   const currentInline = useRef(inline);
@@ -733,6 +804,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
   const [challenge, setChallenge] = useState<BrowserAccess>();
   const [startingLogin, setStartingLogin] = useState(false);
   useEffect(() => {
+    if (hosted) return;
     const api = link.api;
     setLoginState("checking");
     if (!api && !browser) return;
@@ -756,7 +828,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     window.addEventListener("focus", check);
     return () => { stale = true; clearInterval(timer); window.removeEventListener("focus", check); };
   }, [link.api, challenge]);
-  const blocked = link.api && daemon?.needsProjectUpdate ? updateEnvironment :
+  const blocked = hosted ? "Messages only. AI is unavailable on this server." : link.api && daemon?.needsProjectUpdate ? updateEnvironment :
     !execution && routes.length ? (ownProject || override || preferred ?
     "Environment unavailable. Choose another for new sessions." : "Choose your AI environment.") :
     inline && !execution ? "No environment configured for this workspace." :
@@ -796,6 +868,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
         if (t.activity !== "starting" && t.activity !== "running") starting.current.delete("shared-" + t.id);
       }
       setData({ people, rooms, handoffs, canMove, threads: linked ? threads.filter(t => rooms.some(r => r.id === t.channel)) : threads });
+      roster?.(people);
       setOffline(false);
     }
   }
@@ -814,7 +887,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
       try {
         const { ticket } = await request<{ ticket: string }>(token, path + "/events", {});
         if (closed) return;
-        const ws = new WebSocket(endpoint.replace("http:", "ws:") + path + "/events", ["blimp", "events." + ticket]);
+        const ws = new WebSocket(endpoint.replace(/^http/, "ws") + path + "/events", ["blimp", "events." + ticket]);
         socket = ws;
         ws.onmessage = e => {
           if (closed || JSON.parse(e.data).type === "presence") return;
@@ -928,6 +1001,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
   const show = localProject ? { kind: "live" as const, name: localProject.name } :
     active?.kind === "live" && active.name.startsWith("shared-") && !current ? undefined : active;
   function openThread(ref: ThreadRef, id?: string) {
+    setBrowsing(false);
     const t = ref.kind === "live" && threads.get(ref.name);
     if (!inline && id) setChannel(id);
     setActive(t ? { kind: "live", name: "shared-" + t.id } : ref, id);
@@ -969,6 +1043,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
   const local = inline?.bindings.find(b => b.channel === inline.active?.channel)?.local;
   const history = inline && local && <button onClick={() => inline.openPrivate(local)}>Private history</button>;
   const select = (id: string) => {
+    setBrowsing(false);
     if (inline) inline.select(id);
     else { setChannel(id); setActive(undefined); }
   };
@@ -977,7 +1052,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     {inline.bindings.map(b => inline.rows[b.channel] && createPortal(<div className="mp-group">{status}</div>, inline.rows[b.channel]!, b.channel))}
     {inline.active && <div className="mp-empty">{status} {history}</div>}
   </>;
-  if (!data) return <div className="mp-screen">Connecting to Urby…</div>;
+  if (!data) return <div className="mp-screen">Connecting to {instance ?? "Urby"}…</div>;
   function checkMentions(scope: Room | Thread, ids: string[]) {
     const target = ids.find(id => !scope.people.includes(id));
     if (target) {
@@ -1010,7 +1085,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
     return attempt;
   }
   const multi: Multiplayer = {
-    workspaceOwner: space.role === "owner",
+    instance, workspaceOwner: space.role === "owner",
     canMove: !!data?.canMove,
     async move(thread, local) {
       const target = localRooms.find(r => r.local === local);
@@ -1037,7 +1112,7 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
       const room = roomFor(local);
       if (room) setPanel({ id: room.id, settings: true });
     },
-    runSelect: (value, change) => <ProjectSelect grants={grants} preferred={preferred} value={value} change={change}/>,
+    runSelect: hosted ? undefined : (value, change) => <ProjectSelect grants={grants} preferred={preferred} value={value} change={change}/>,
     async create(name, visibility, choice) {
       name = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
       if (!name || name.length > 40) throw new Error("Use 1–40 letters, numbers or hyphens.");
@@ -1137,9 +1212,13 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
       if (!room) return;
       try {
         const t = await request<{ id: string }>(token, path + "/threads", { channel: room.id });
+        // A newer socket refresh can supersede this sync before the thread appears.
+        const name = "shared-" + t.id;
+        starting.current.add(name);
         await sync();
+        setBrowsing(false);
         if (!inline) setChannel(id);
-        setActive({ kind: "live", name: "shared-" + t.id }, room.id);
+        setActive({ kind: "live", name }, room.id);
       } catch (e) { notice(errorText(e)); }
     },
     async post(id, text, mentions) {
@@ -1227,11 +1306,11 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
               title="Private history" onClick={() => inline.openPrivate(local)}><Icon name="lock" /></button>}
             {current?.parent && <button className="ch-topbar-btn" title="Previous session" aria-label="Previous session"
               onClick={() => setActive({ kind: "live", name: "shared-" + current.parent })}><Icon name="clock" /></button>}
-            {scope && <button className="ch-topbar-btn" aria-label={"Participants · " + scope.people.length}
+            {scope && <button className="ch-topbar-btn mp-people" aria-label={"Participants · " + scope.people.length}
               title="Participants" onClick={() => setPanel({ id: scope.id })}>
               <Icon name="person" />{scope.people.length}
             </button>}
-            {inline ? inline.controls : <button className="ch-topbar-btn" onClick={settings}>Workspace</button>}
+            {inline ? inline.controls : <button className="ch-topbar-btn mp-workspace" onClick={settings}>Workspace</button>}
           </>}/>;
   const picker = selected && !show && (routes.length > 0 || !!override || !!preferred) &&
     <button className="ch-topbar-btn" onClick={() => setChoosing(true)}>My AI environment</button>;
@@ -1261,11 +1340,14 @@ function Workspace({ space, me, executions, token, notice, refresh, logout, sett
         {center}
       </>}
     </> : <>
-    <div className="wb-channels">
+    <div className="wb-channels" data-browsing={browsing || undefined}>
       {sidebar()}
       <div className="wb-center">{center}</div>
     </div>
-    <div className="mp-status">{picker}{projectPort ? "Blimp" : "Blimp Dev"} · {execution?.destination ?? space.name} · {people.find(p => p.id === me)?.name}
+    <div className="mp-status">
+      {hosted && <button className="ch-topbar-btn mp-browse" aria-expanded={browsing}
+        onClick={() => setBrowsing(!browsing)}>{browsing ? "Back" : "Channels"}</button>}
+      {picker}{instance ?? (projectPort ? "Blimp" : "Blimp Dev")} · {execution?.destination ?? space.name} · {people.find(p => p.id === me)?.name}
       {browser ? loginState === "ready" ? " · Your Codex · Shared threads only" : " · Messages only" :
         !execution ? " · Messages only · Unconfigured · Ask your operator to connect this Mac" :
         !link.api ? daemon?.error ? " · Disconnected · Check Multiplayer in Settings" : " · Connecting to private execution…" :

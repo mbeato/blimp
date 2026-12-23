@@ -49,3 +49,27 @@ When testing draft destinations, close the sender immediately after posting a hu
 The channel model chip identifies the actual model picker in regular and linked rehearsals. Give adjacent actions their own selectors. Wait for the destination gate to appear before counting writes caused by advice, so the preceding channel creation has completed. In the native bridge fixture, supply attachments through pick_upload.
 
 When deriving a short reason from evaluation notes, test a sentence that praises a different model. Keep the reason with its named model when account checks remove the first choice.
+
+For hosted checks, keep one-use code files separate from Chromium profile directories. Use the canonical Host header even when checking a restored listener over loopback. Count deliberate denial probes separately from automatic browser traffic. At phone widths, scope thread checks to the visible feed because the collapsed sidebar retains matching text.
+
+When opening a new shared thread, race the create response against a live update from a second profile. Hold the newest thread list until the earlier refresh finishes, then verify that the composer opens. A sidebar row alone does not prove the new thread stayed selected.
+
+For hosted device recovery, wait for the read-only replacement code. The editable field with the same label can still hold the old code while the request is pending. Keep browser checks safe to import in the headless renderer tests, where the native bridge can be mocked without a document.
+
+On phones, check individual header buttons at 320 and 390 pixels. A visible wrapper can hide a wrapped toolbar and a missing composer hint can move Send to the wrong side.
+
+Keep each native site's browser data separate. WebKitGTK exposes only the first context to WebDriver. Drive the extra site windows exclusively on an isolated Xvfb display and trust the test CA only inside the app's temporary mount namespace. Verify the switch through the native menu and confirm the restored draft reached the correct database.
+
+Keep the private spec controls separate from the model suggestion selector. Exercise both in one visible session before checking a run, so a second control cannot be mistaken for advice.
+
+For restart rehearsals, consume each HTTP response and check the persisted run before shutdown, after reconnect and after duplicate confirmation. Use a short disposable home outside both the source tree and /tmp for recent-folder and workspace tests.
+
+In a disposable daemon entry point, dispatch on the command before calling serve. Blimp invokes the same entry point for usage-scan. A second server can replace the socket after 30 seconds and make a restart test read the wrong process. Verify the socket stops answering between shutdown and restart.
+
+For private workflow rehearsals, use a disposable home and fake native clients. Check both sides of the boundary. A linked execution credential must get 403 on every private workflow endpoint, including read and Stop. A changed login must invalidate the original confirmation before another turn can start.
+
+In patch viewers, keep newline characters outside full-width inline-block spans. Verify that adjacent added and removed lines have increasing screen positions as well as checking the copied text byte for byte. DOM text can be correct while all the additions appear on one row.
+
+For private runs, force history writes to fail during both Start and Stop. Start must fail before dispatch and Stop must still cancel the provider. Check new paths against the confirmed commit even when a tracked ancestor has been removed locally. Reopen both the first patch and its fix and compare each with the Git diff in its own directory.
+
+When a parallel suite is interrupted, identify leftover terminals by the disposable socket folder, fixture name and creation time. Check that each has no attached clients before closing it. Match both test socket paths on the disposable daemon before stopping it. Never clean up by a global name match. Preserve the operating system username when changing the home for installer tests.

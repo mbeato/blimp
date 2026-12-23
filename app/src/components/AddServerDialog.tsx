@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { errorText, serverKey, sshHosts, tryConnect, type Server } from "../lib/connection";
+import { errorText, inTauri, managed, serverKey, sshHosts, tryConnect, type Server } from "../lib/connection";
+import { BlimpSites, listSites } from "./BlimpSites";
 import { connectHint, isNotSetUp } from "../lib/hints";
 import { canUpdate, installServer } from "../lib/updates";
 import { Dialog } from "./Dialog";
@@ -9,6 +10,8 @@ import { Dialog } from "./Dialog";
 // do about it, instead of as a saved server that's offline. known: the saved servers' keys.
 export function AddServerDialog(props: { known: string[]; onAdd: (s: Server) => void; onClose?: () => void }) {
   const [host, setHost] = useState("");
+  const welcome = !props.onClose && !managed && inTauri();
+  const [sites, setSites] = useState<boolean | null>(welcome ? null : false);
   const [user, setUser] = useState("");
   const [port, setPort] = useState("");
   const [name, setName] = useState("");
@@ -23,6 +26,12 @@ export function AddServerDialog(props: { known: string[]; onAdd: (s: Server) => 
   const turn = useRef(0);
 
   useEffect(() => {
+    // Someone who only uses HTTPS sites can return without configuring SSH.
+    if (sites === null) {
+      void listSites().then(saved => setSites(saved.length > 0), () => setSites(false));
+      return;
+    }
+    if (sites) return;
     void sshHosts().then(setHosts);
     // A window closed or reloaded mid-try never unmounts this; its tunnel would stay until quit.
     const gone = () => trying.current?.cancel();
@@ -31,7 +40,7 @@ export function AddServerDialog(props: { known: string[]; onAdd: (s: Server) => 
       window.removeEventListener("pagehide", gone);
       gone();
     };
-  }, []);
+  }, [sites]);
 
   // A field changed after a failed try: what failed, and its buttons, no longer match the fields,
   // so the next press tries what is on screen.
@@ -130,6 +139,8 @@ export function AddServerDialog(props: { known: string[]; onAdd: (s: Server) => 
       }}
     >
       <h2>Add a server</h2>
+      {welcome && <button type="button" className="link-button" disabled={!!busy}
+        onClick={() => setSites(true)}>Open a Blimp site with HTTPS</button>}
       <p className="dialog-note">blimp connects with your SSH keys and settings. Host is a name from your SSH config, a Tailscale name, or an address.</p>
       <label>
         <span>Host</span>
@@ -211,5 +222,10 @@ export function AddServerDialog(props: { known: string[]; onAdd: (s: Server) => 
     </form>
   );
   // With no servers yet there is nothing to go back to, so the form sits in the window itself.
+  if (sites === null) return null;
+  if (sites) return <div className="welcome"><div className="addserver">
+    <BlimpSites/>
+    <button type="button" className="link-button" onClick={() => setSites(false)}>Add an SSH server</button>
+  </div></div>;
   return props.onClose ? <Dialog onClose={close}>{form}</Dialog> : <div className="welcome">{form}</div>;
 }

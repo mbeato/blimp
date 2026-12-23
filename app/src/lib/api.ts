@@ -1,5 +1,6 @@
 // Typed client for blimpd (docs/DESIGN.md, "blimpd API"). One instance per connected server.
 
+import type { Build, BuildTarget, SpecPair, SpecRun } from "../../../src/specTypes";
 import type { ChatMessage } from "./chat";
 import { isImage, resolvePath } from "./files";
 import type { NowView, UsageView } from "./usage";
@@ -470,6 +471,26 @@ export class Api {
 
   kinds() {
     return this.json<Kind[]>("/kinds");
+  }
+
+  specs(parent: string) {
+    return this.json<SpecRun[]>("/specs/" + encodeURIComponent(parent));
+  }
+
+  specChoices(parent: string) {
+    return this.json<SpecPair[]>("/specs/" + encodeURIComponent(parent) + "/choices");
+  }
+
+  buildChoices(parent: string) {
+    return this.json<{ target: BuildTarget; choices: SpecPair[] }>("/specs/" + encodeURIComponent(parent) + "/build");
+  }
+
+  startSpec(parent: string, id: string, pair: string, brief: string, build?: Build) {
+    return this.post<SpecRun[]>("/specs/" + encodeURIComponent(parent), { id, pair, brief, build });
+  }
+
+  stopSpec(parent: string, id: string) {
+    return this.post<SpecRun[]>("/specs/" + encodeURIComponent(parent) + "/stop", { id });
   }
 
   modelAdvice(job: string, writer: string) {

@@ -347,6 +347,24 @@ h2 {
   max-height: 80vh;
 }
 
+.blimp-sites { display: grid; gap: 10px; padding: 10px 0 16px; }
+.blimp-sites h4, .blimp-sites p { margin: 0; }
+.blimp-sites .site-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.blimp-sites .site-row :is(input, button) {
+  padding: 7px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--control);
+  color: var(--fg);
+}
+.blimp-sites .site-row :is(input, .site-open) { flex: 1; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.blimp-sites .site-row input { background: var(--bg-input); }
+.blimp-sites .site-row button:hover:not(:disabled) { background: var(--selected); }
+.blimp-sites .site-row button:disabled { opacity: .5; }
+.blimp-sites .site-confirm { width: 100%; }
+.blimp-sites .site-confirm p { margin-bottom: 8px; color: var(--fg-dim); }
+.blimp-sites .site-confirm button + button { margin-left: 6px; color: var(--danger); }
+
 .srv-blocks {
   display: flex;
   flex-direction: column;

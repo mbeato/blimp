@@ -6,6 +6,7 @@ import { relTime } from "../lib/time";
 import { appVersion } from "../lib/version";
 import { Dialog, DialogClose } from "./Dialog";
 import { IntegrationsSection } from "./IntegrationsSection";
+import { BlimpSites } from "./BlimpSites";
 
 const sections = {
   Workspaces: "M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10h18",
@@ -29,7 +30,7 @@ type Section = keyof typeof sections;
 // onCodexSignIn: start Codex's sign-in in a session on that server.
 export function SettingsDialog(props: { onClose: () => void; at?: "models" | "accounts"; overview?: ReactNode; accounts?: ReactNode; urbyStatus?: string; links: ServerLink[]; onCodexSignIn: (l: ServerLink) => void }) {
   const s = useSettings();
-  const multiplayer = !managed && inTauri() && /Mac/.test(navigator.userAgent);
+  const multiplayer = !managed && inTauri();
   const [current, setCurrent] = useState<Section>(props.at === "accounts" ? "AI Accounts" : props.at ? "Models" : props.overview ? "Workspaces" : "Appearance");
   const available = (name: Section) => {
     if (name === "Workspaces") return !!props.overview;
@@ -72,7 +73,8 @@ export function SettingsDialog(props: { onClose: () => void; at?: "models" | "ac
           {current === "AI Accounts" && <section aria-label="AI Accounts">{props.accounts ?? props.urbyStatus ?? "Multiplayer is off."}</section>}
           {props.overview && <section hidden={current !== "Workspaces"} aria-label="Workspaces">{props.overview}</section>}
           {multiplayer && <section hidden={current !== "Multiplayer"} aria-label="Multiplayer">
-            {check("urby", "Connect to Urby", "Reconnect automatically using this Mac’s Keychain. Private work stays private.")}
+            {current === "Multiplayer" && <BlimpSites/>}
+            {/Mac/.test(navigator.userAgent) && check("urby", "Connect to Urby", "Reconnect automatically using this Mac’s Keychain. Private work stays private.")}
             {s.urby && <p className="settings-note" role="status">{props.urbyStatus}{props.accounts && ". Right-click a workspace and choose Connect collaboration to open a channel."}</p>}
           </section>}
           <section hidden={current !== "Appearance"} aria-label="Appearance">

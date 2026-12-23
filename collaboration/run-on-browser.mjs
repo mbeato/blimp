@@ -1,10 +1,14 @@
+import { checkSpec } from "./spec-browser.mjs";
 import { renameSync } from "node:fs";
 import { createRequire } from "node:module";
 const { chromium, expect } = createRequire(new URL("../app/package.json", import.meta.url))("@playwright/test");
 const hosts = JSON.parse(process.env.FIXTURE);
 const browser = await chromium.launch({ args: ["--disable-3d-apis"] });
-const ctx = await browser.newContext({ permissions:["local-network-access"], viewport:{width:1180,height:760} });
+const ctx = await browser.newContext({
+  ...(process.env.SPEC_VIDEO && { recordVideo: {dir:process.env.SPEC_VIDEO, size:{width:1440,height:840}} }),
+  permissions:["local-network-access"], viewport:{width:1180,height:760} });
 const p = await ctx.newPage();
+if (process.env.SPEC_VIDEO) console.log("Video begins", Date.now());
 p.setDefaultTimeout(9000);
 const errors = [], launches = [], advice = [], writes = [];
 p.on("pageerror", e => errors.push(e.message));
@@ -192,6 +196,7 @@ try {
   await reply.fill("stay here");
   await reply.press("Enter");
   await p.getByText("Result 2",{exact:true}).first().waitFor();
+  await checkSpec(p, hosts, reply, shot);
   await p.keyboard.press("Meta+1");
   await settings.click();
   await p.locator(".settings-nav").getByRole("button",{name:"Workspaces"}).click();
@@ -262,5 +267,6 @@ try {
   throw e;
 } finally {
   await ctx.unrouteAll({behavior:"wait"});
+  await ctx.close();
   await browser.close();
 }

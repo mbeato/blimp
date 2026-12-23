@@ -256,7 +256,7 @@ fn route(id: &str, focused: bool) -> Route {
 /// forgets it as for the red button); New Window with no focused window opens one, since there's
 /// no page to ask. Everything else goes to a window's page as "menu" (route).
 pub fn clicked(app: &AppHandle, id: &str) {
-    let focused = app.windows().into_values().find(|w| w.is_focused().unwrap_or(false));
+    let focused = app.windows().into_values().find(|w| crate::windows::workbench(w.label()) && w.is_focused().unwrap_or(false));
     let target = match route(id, focused.is_some()) {
         Route::Close => {
             if let Some(w) = focused {
@@ -271,7 +271,7 @@ pub fn clicked(app: &AppHandle, id: &str) {
         Route::Focused => focused,
         Route::Main { raise } => {
             // main may have been closed while other windows stay open.
-            let w = app.get_window("main").or_else(|| app.windows().into_values().next());
+            let w = crate::windows::personal_window(app);
             if let Some(w) = w.as_ref().filter(|_| raise) {
                 let _ = w.unminimize();
                 let _ = w.set_focus();

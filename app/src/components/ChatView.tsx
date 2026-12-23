@@ -35,6 +35,7 @@ import { ChatMessageView, LinkedText, LinksContext, StepsRow, type ChatLinks, ty
 import { ComposerInput, type ComposerInputHandle, type ComposerSessionRef } from "./ComposerInput";
 import { Icon } from "./ChatIcons";
 import { EffortPicker } from "./EffortPicker";
+import { SpecPanel } from "./SpecPanel";
 import { ModelAdvice } from "./ModelAdvice";
 import { ModelPicker } from "./ModelPicker";
 import { PromptCard } from "./PromptCard";
@@ -173,7 +174,7 @@ export function ChatView(props: {
   const savedProject = remote && thread?.project && thread.owner === multi.me;
   const resume = savedProject && thread.activity === "done" ? multi.resumeProject : undefined;
   const projectModelId = project && thread?.project ? thread.project.replace(/^(claude|antigravity)\./, "") : undefined;
-  const alias = projectModelId ? modelAlias(projectModelId) : thread && !savedProject ? "codex" : undefined;
+  const alias = projectModelId ? modelAlias(projectModelId) : thread && !savedProject && !multi?.instance ? "codex" : undefined;
   const [reference, setReference] = useState<string>();
   const [posting, setPosting] = useState(false);
   // The chat's text follows the terminal's size, one step bigger: at the same size its letters look smaller than the terminal's.
@@ -317,6 +318,7 @@ export function ChatView(props: {
   };
 
   const workspaceDir = session.workspaceDir ?? session.dir;
+  const specParent = session.segmentIds?.[0] ?? session.sessionId;
   const startChannelId = useMemo(
     () => (workspaceDir && !session.assistant ? sessionChannelId(session, props.link.channels, workspaceDir) : undefined),
     [session, props.link.channels, workspaceDir],
@@ -1201,6 +1203,12 @@ export function ChatView(props: {
                     </span>
                   ))}
                 </div>
+              )}
+              {props.visible && !multi && !session.project && !session.assistant && !session.worker && !session.coordinator &&
+                session.chat && specParent && props.link.api && linkConnected && (
+                <SpecPanel key={[props.link.id, specParent, startChannelId].join("/")} api={props.link.api} parent={specParent}
+                  destination={props.link.name + " · #" + (channelName ?? "general")} draft={text}
+                  canStart={!switching && !shellMode && !commandMode && !files.length && !uploading} />
               )}
               <div className="chat-input-wrap">
                 {shellMode && (

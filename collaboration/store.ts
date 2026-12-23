@@ -37,6 +37,16 @@ export class Store {
         id text primary key, user_id text not null references users(id),
         name text not null, token_hash text not null unique, revoked_at integer
       );
+      create table if not exists browser_sessions (
+        device_id text primary key references devices(id), expires_at integer not null
+      );
+      create table if not exists recovery_codes (
+        user_id text primary key references users(id), digest text not null unique
+      );
+      create table if not exists passkeys (
+        id text primary key, user_id text not null references users(id),
+        public_key blob not null, counter integer not null, created_at integer not null
+      );
       create table if not exists developers (
         user_id text primary key references users(id), digest text not null
       );
@@ -115,18 +125,21 @@ export class Store {
     }).immediate();
   }
 
-  authenticate(token: string): Identity {
+  authenticate(token: string, browser = false): Identity {
     if (!/^bc_dev_[0-9a-f]{64}$/.test(token)) throw new HttpError(401, "unauthorized");
     const who = this.db.query(`
       select u.id as userId, u.name, d.id as deviceId from devices d
-      join users u on u.id = d.user_id where d.token_hash = ? and d.revoked_at is null
-    `).get(hash(token)) as Identity | null;
+      join users u on u.id = d.user_id left join browser_sessions b on b.device_id=d.id
+      where d.token_hash = ? and d.revoked_at is null
+      and ((b.device_id is null and ?=0) or b.expires_at>?)
+    `).get(hash(token), Number(browser), Date.now()) as Identity | null;
     if (!who) throw new HttpError(401, "unauthorized");
     return who;
   }
   active(who: Identity) {
-    return !!this.db.query("select 1 from devices where id = ? and user_id = ? and revoked_at is null")
-      .get(who.deviceId, who.userId);
+    return !!this.db.query(`select 1 from devices d left join browser_sessions b on b.device_id=d.id
+      where d.id = ? and d.user_id = ? and revoked_at is null and (b.device_id is null or b.expires_at>?)`)
+      .get(who.deviceId, who.userId, Date.now());
   }
   membership(who: Identity, id: string, owner = false) {
     const member = this.db.query("select role from memberships where workspace_id = ? and user_id = ?")
@@ -299,9 +312,22 @@ export class Store {
       [invitation.id, workspaceId, hash(invitation.secret), invitation.expiresAt]);
     return invitation;
   }
+  invitations(who: Identity, workspaceId: string) {
+    this.membership(who, workspaceId, true);
+    return { invitations: this.db.query(`select id, expires_at as expiresAt from invitations
+      where workspace_id=? and used_at is null and revoked_at is null and expires_at>?
+      order by expires_at desc`).all(workspaceId, Date.now()) };
+  }
+  previewInvite(value: unknown) {
+    const info = typeof value === "string" && this.db.query(`select w.name, i.expires_at as expiresAt
+      from invitations i join workspaces w on i.workspace_id=w.id where i.secret_hash=?
+      and i.used_at is null and i.revoked_at is null and i.expires_at>?`).get(hash(value), Date.now());
+    if (!info) throw new HttpError(400, "This invitation is invalid, expired or already used. Ask for a new one.");
+    return info;
+  }
   revokeInvite(who: Identity, workspaceId: string, id: string) {
     this.membership(who, workspaceId, true);
-    if (!this.db.run("update invitations set revoked_at = ? where id = ? and workspace_id = ?",
+    if (!this.db.run("update invitations set revoked_at = ? where id = ? and workspace_id = ? and used_at is null and revoked_at is null",
       [Date.now(), id, workspaceId]).changes) throw new HttpError(404, "not found");
   }
   redeem(value: unknown, name: unknown, existing?: Identity) {
@@ -350,14 +376,14 @@ export class Store {
     this.db.run("insert into enrollments values (?, ?, ?)", [hash(code), userId, Date.now() + 600000]);
     return code;
   }
-  enrollDevice(code: unknown) {
+  enrollDevice(code: unknown, name = "Blimp Dev") {
     if (typeof code !== "string") throw new HttpError(400, "invalid device code");
     return this.db.transaction(() => {
       const user = this.db.query(`
         delete from enrollments where digest = ? and expires > ? returning user_id as id
       `).get(hash(code), Date.now()) as { id: string } | null;
       if (!user) throw new HttpError(400, "invalid or expired device code");
-      const device = this.addDevice(user.id, "Blimp Dev");
+      const device = this.addDevice(user.id, name);
       return { ...device, user: this.me(this.authenticate(device.token)).user };
     }).immediate();
   }
@@ -368,9 +394,64 @@ export class Store {
       [device.id, userId, name, hash(token)]);
     return { device, token };
   }
+  browserSession(deviceId: string, expiresAt: number, name: string) {
+    this.db.run("insert into browser_sessions values (?,?)", [deviceId, expiresAt]);
+    this.db.run("update devices set name=? where id=?", [name, deviceId]);
+  }
+  recoveryCode(userId: string, replace = false) {
+    const code = "recover-" + randomBytes(20).toString("hex");
+    if (!replace && this.db.query("select 1 from recovery_codes where user_id=?").get(userId)) return;
+    this.db.run("insert or replace into recovery_codes values (?,?)", [userId, hash(code)]);
+    return code;
+  }
+  recover(code: unknown) {
+    return this.db.transaction(() => {
+      const user = typeof code === "string" && this.db.query(`delete from recovery_codes where digest=?
+        returning user_id as id`).get(hash(code)) as { id: string } | null;
+      if (!user) throw new HttpError(400, "Invalid or already used recovery code.");
+      this.db.run("delete from enrollments where user_id=?", [user.id]);
+      this.db.run("delete from passkeys where user_id=?", [user.id]);
+      this.db.run("update devices set revoked_at=? where user_id=? and revoked_at is null", [Date.now(), user.id]);
+      return this.addDevice(user.id, "Browser");
+    }).immediate();
+  }
+  passkeys(who: Identity) {
+    return this.db.query("select id, created_at as createdAt from passkeys where user_id=? order by created_at")
+      .all(who.userId) as { id: string; createdAt: number }[];
+  }
+  registerPasskey(who: Identity, key: { id: string; publicKey: Uint8Array; counter: number }) {
+    if (!this.active(who)) throw new HttpError(401, "unauthorized");
+    if (!this.db.run("insert or ignore into passkeys values (?,?,?,?,?)",
+      [key.id, who.userId, key.publicKey, key.counter, Date.now()]).changes)
+      throw new HttpError(409, "This passkey is already registered.");
+  }
+  passkey(id: string) {
+    return this.db.query("select id, user_id as userId, public_key as publicKey, counter from passkeys where id=?")
+      .get(id) as { id: string; userId: string; publicKey: Uint8Array<ArrayBuffer>; counter: number } | null;
+  }
+  passkeyDevice(key: { id: string; counter: number; userId: string; publicKey: Uint8Array }, counter: number) {
+    // Recheck revocation and counter after the asynchronous verification.
+    return this.db.transaction(() => {
+      const user = this.db.query(`update passkeys set counter=? where id=? and counter=? and user_id=?
+        and public_key=? returning user_id as id`)
+        .get(counter, key.id, key.counter, key.userId, key.publicKey) as { id: string } | null;
+      if (!user) throw new HttpError(400, "Sign in again.");
+      return this.addDevice(user.id, "Browser");
+    }).immediate();
+  }
+  revokePasskey(who: Identity, id: string) {
+    if (!this.db.run("delete from passkeys where id=? and user_id=?", [id, who.userId]).changes)
+      throw new HttpError(404, "not found");
+  }
   createDevice(who: Identity, name: unknown) { return this.addDevice(who.userId, displayName(name)); }
   devices(who: Identity) {
-    return { devices: this.db.query("select id, name from devices where user_id = ? and revoked_at is null").all(who.userId) };
+    return { devices: this.db.query(`select d.id, d.name, b.expires_at as expiresAt from devices d
+      left join browser_sessions b on b.device_id=d.id where d.user_id=? and d.revoked_at is null
+      and (b.device_id is null or b.expires_at>?) order by d.rowid desc`).all(who.userId, Date.now())
+      .map(row => {
+        const { id, name, expiresAt } = row as { id: string; name: string; expiresAt: number | null };
+        return expiresAt ? { id, name, expiresAt } : { id, name };
+      }) };
   }
   revokeDevice(who: Identity, id: string) {
     if (!this.db.run("update devices set revoked_at = ? where id = ? and user_id = ? and revoked_at is null",

@@ -32,6 +32,7 @@ type RailMenu = { index: number; name: string; x: number; y: number };
 
 export function WorkspaceRail(props: {
   shared?: boolean;
+  canCreateWorkspace?: boolean;
   links: Map<string, ServerLink>;
   linkList: ServerLink[];
   tabs: Tab[];
@@ -228,8 +229,8 @@ export function WorkspaceRail(props: {
         <button
           type="button"
           className="ws-add"
-          title={props.shared ? "Join workspace" : "Open Folder… (⌘O)"}
-          aria-label={props.shared ? "Join workspace" : "Open Folder"}
+          title={props.canCreateWorkspace ? "Add workspace" : props.shared ? "Join workspace" : "Open Folder… (⌘O)"}
+          aria-label={props.canCreateWorkspace ? "Add workspace" : props.shared ? "Join workspace" : "Open Folder"}
           disabled={props.connectedCount === 0}
           onClick={props.onAddFolder}
         >

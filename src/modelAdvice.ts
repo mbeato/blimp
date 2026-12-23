@@ -1,5 +1,8 @@
 // A read-only answer for the requesting picker. Never send the policy, account
 // identifiers, CLI output, usage numbers or free-form evaluation text.
+import { createHmac, randomBytes } from "node:crypto";
+import { privateWorker, type ProviderKind, type WorkflowTurn } from "./workflowProvider";
+import type { SpecProvider } from "./specRuns";
 import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -23,7 +26,7 @@ type Policy = {
   rules?: { minWeeklyFloorPct?: number };
   avoid?: { model: string; jobs: string[] }[];
 };
-type Candidate = { kind: string; model: string; selector: string; label: string; left?: number; efforts?: readonly string[] };
+type Candidate = { account?: string; kind: string; model: string; selector: string; label: string; left?: number; efforts?: readonly string[] };
 type Answer = { choices: { kind: string; model: string; label: string }[]; reason: string };
 const unavailable = (reason: string): Answer => ({ choices: [], reason: reason + " Choose manually." });
 
@@ -192,7 +195,7 @@ async function candidates(kind: "claude" | "codex", catalog: ReturnType<typeof l
       const model = observedModel(kind, selector, models);
       // A pinned option takes precedence over a family alias for the same usage.
       if (!model || (selector !== model && options.some(o => o.model === model))) continue;
-      result.push({ kind, selector, model, label: opt.label, left, efforts: opt.efforts ?? CLAUDE_AGY_EFFORTS });
+      result.push({ account: login.id, kind, selector, model, label: opt.label, left, efforts: opt.efforts ?? CLAUDE_AGY_EFFORTS });
     }
     return result;
   } finally { db.close(); }
@@ -206,4 +209,53 @@ export async function modelAdvice(job: string, writer: string) {
   const kinds = (["codex", "claude"] as const).filter(kind => route.slots.some(s => s.kind === kind));
   const options = await Promise.all(kinds.map(kind => candidates(kind, catalog).catch(() => [])));
   return advise(raw, job, writer, options.flat());
+}
+
+// Codex may write or implement. Reviews always use an independent Claude family.
+export function specPairs(raw: unknown, options: Candidate[], build = false) {
+  const available = options.filter(c => (c.kind === "claude" && /^claude-(opus|sonnet|haiku|fable)-\d/.test(c.model)) ||
+    c.kind === "codex");
+  function choices(job: string, author: string) {
+    return advise(raw, job, author, available).choices.map(choice => {
+      const c = available.find(c => c.kind === choice.kind && c.selector === choice.model)!;
+      const slot = routeFor(raw, job)!.slots.find(s => s.kind === c.kind && s.model === c.model)!;
+      return { kind: c.kind as ProviderKind, account: c.account, model: c.model, effort: slot.effort,
+        family: c.kind === "codex" ? "codex" : shortName(c)!, label: c.label };
+    });
+  }
+  return choices(build ? "build" : "plan", "").flatMap(writer => choices("review", writer.family)
+    .filter(r => r.kind === "claude" && r.family !== writer.family).map(reviewer => ({ writer, reviewer })));
+}
+
+// Only the opaque choice and human-readable labels leave the private daemon.
+const specKey = randomBytes(32);
+export async function workflowProviders(build: boolean, simulate?: WorkflowTurn): Promise<SpecProvider[]> {
+  const raw = readRoute();
+  const route = routeFor(raw, build ? "build" : "plan");
+  if (!route || !routeFor(raw, "review")) return [];
+  const catalog = listSwitchModels(await installed());
+  const kinds: ProviderKind[] = ["claude"];
+  if (route.slots.some(slot => slot.kind === "codex")) kinds.push("codex");
+  const options = await Promise.all(kinds.map(kind => candidates(kind, catalog).catch(() => [])));
+  const workers = new Map<ProviderKind, Awaited<ReturnType<typeof privateWorker>>>();
+  for (const candidates of options) {
+    const first = candidates[0];
+    if (!first?.account) continue;
+    const kind = first.kind as ProviderKind;
+    try {
+      workers.set(kind, simulate ? { stamp: "simulation", turn: simulate } : await privateWorker(kind, first.account));
+    } catch { /* Unsupported CLI or an account change leaves this provider unavailable. */ }
+  }
+  return specPairs(raw, options.flat(), build).flatMap(({ writer, reviewer }) => {
+    const a = workers.get(writer.kind), b = workers.get(reviewer.kind);
+    if (!a || !b) return [];
+    const id = createHmac("sha256", specKey).update(JSON.stringify([build, writer, reviewer, a.stamp, b.stamp])).digest("hex");
+    return [{
+      id, writer: writer.label, reviewer: reviewer.label,
+      ask(review, input, signal) {
+        const target = review ? reviewer : writer;
+        return (review ? b : a).turn(target.model, target.effort, input, signal);
+      },
+    }];
+  });
 }
