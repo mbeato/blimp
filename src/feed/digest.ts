@@ -28,6 +28,8 @@ export function digestPrompt(cards: Card[], previous: Card[], interests: string[
     "Select stories that directly affect active work or interests. Also include major AI news, notable arXiv/research papers, and standout open-source GitHub repositories even without a project or interest match.",
     "Lead with consequential AI developments ahead of routine project updates. Look for verified shifts in capabilities, access, cost, policy or industry structure.",
     "For major AI stories explain the broader impact and who is affected. A big name or a viral post alone is insufficient.",
+    "Prefer primary sources (official blogs, arXiv, GitHub, established tech or business reporting) over syndicated reprints or minor local sites; skip low-signal reprints.",
+    "For arXiv papers, focus on LLMs, coding agents, reasoning, inference, developer systems, and major AI breakthroughs; skip narrow vision, 3D graphics, or unrelated niche preprints unless they match explicit interests.",
     "Skip hype, generic advice, unsupported speculation and previously covered news unless materially changed.",
     "Group coverage of one event, cite the strongest primary source by number, and include supporting post numbers in related.",
     "Write a factual headline, one or two sentences on what changed and one specific sentence on why it matters.",

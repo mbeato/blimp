@@ -7,7 +7,7 @@ import { isFeedReplying } from "./chat";
 import { digestPrompt, picks, recentProjects } from "./digest";
 import { discover, searches, type Search } from "./exa";
 import { askClaude } from "../names";
-import { readGithub, readReadme } from "./github";
+import { readGithub, readNewRepos, readReadme } from "./github";
 import { hnComments, readHn, socialLinks } from "./hn";
 import { type Get, liveGet, whyFailed } from "./net";
 import { type Page, readPage } from "./page";
@@ -69,11 +69,12 @@ const host = (url: string) => {
   }
 };
 
-// In this order: HN, each subreddit (with a key), GitHub, each blog (named by its address's host in runs).
+// In this order: HN, each subreddit (with a key), GitHub trending & new repos, arXiv papers, each blog (named by its host), and Exa digest searches.
 function sources(d: FeedDeps, s: FeedSettings, key: RedditKey | undefined, now: number): { name: string; read: () => Promise<Found[]> }[] {
   const list = [{ name: "Hacker News", read: () => readHn(d.get) }];
   if (key) for (const sub of s.subreddits) list.push({ name: `r/${sub}`, read: () => readReddit(d.get, key, sub, now) });
   list.push({ name: "GitHub trending", read: () => readGithub(d.get) });
+  list.push({ name: "GitHub new repos", read: () => readNewRepos(d.get, now) });
   list.push({ name: "arXiv papers", read: () => readPapers(d.get, now) });
   for (const url of s.rss) list.push({ name: host(url), read: () => readRss(d.get, url, now) });
   if (s.digest && d.search) {
