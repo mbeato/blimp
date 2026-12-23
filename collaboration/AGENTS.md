@@ -53,3 +53,11 @@ When deriving a short reason from evaluation notes, test a sentence that praises
 Keep the private spec controls separate from the model suggestion selector. Exercise both in one visible session before checking a run, so a second control cannot be mistaken for advice.
 
 For restart rehearsals, consume each HTTP response and check the persisted run before shutdown, after reconnect and after duplicate confirmation. Use a short disposable home outside both the source tree and /tmp for recent-folder and workspace tests.
+
+In a disposable daemon entry point, dispatch on the command before calling serve. Blimp invokes the same entry point for usage-scan. A second server can replace the socket after 30 seconds and make a restart test read the wrong process. Verify the socket stops answering between shutdown and restart.
+
+For private workflow rehearsals, use a disposable home and fake native clients. Check both sides of the boundary. A linked execution credential must get 403 on every private workflow endpoint, including read and Stop. A changed login must invalidate the original confirmation before another turn can start.
+
+In patch viewers, keep newline characters outside full-width inline-block spans. Verify that adjacent added and removed lines have increasing screen positions as well as checking the copied text byte for byte. DOM text can be correct while all the additions appear on one row.
+
+When a parallel suite is interrupted, identify leftover terminals by the disposable socket folder, fixture name and creation time. Check that each has no attached clients before closing it. Match both test socket paths on the disposable daemon before stopping it. Never clean up by a global name match. Preserve the operating system username when changing the home for installer tests.
