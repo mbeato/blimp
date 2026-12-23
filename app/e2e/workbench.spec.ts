@@ -101,14 +101,25 @@ test("the tree makes new files and folders where you last clicked", async ({ pag
   expect(statSync(join(dir, "sub/inner")).isDirectory()).toBe(true);
 
   // New file goes in the new folder (it became the target) and opens in a tab.
+  const firstRead = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/fs/file" && url.searchParams.get("path")?.endsWith("/hello.txt") === true, async route => {
+    if (route.request().method() === "GET") await firstRead.promise;
+    await route.continue();
+  });
   await ws.getByRole("button", { name: "New file" }).click();
   await ws.getByLabel("New file name").fill("hello.txt");
   await ws.getByLabel("New file name").press("Enter");
   await expect(ws.locator(".ftabs .tab.active")).toHaveText(/hello\.txt/);
   expect(existsSync(join(dir, "sub/inner/hello.txt"))).toBe(true);
 
-  // Taken names and slashes are refused, inline.
+  // A late editor load must leave the next filename field focused.
   await ws.getByRole("button", { name: "New file" }).click();
+  await expect(ws.getByLabel("New file name")).toBeFocused();
+  firstRead.resolve();
+  await expect(ws.locator(".monaco-editor")).toBeVisible();
+  await expect(ws.getByLabel("New file name")).toBeFocused();
+
+  // Taken names and slashes are refused, inline.
   await ws.getByLabel("New file name").fill("hello.txt");
   await ws.getByLabel("New file name").press("Enter");
   await expect(ws.locator(".tree-create-error")).toHaveText("hello.txt already exists.");

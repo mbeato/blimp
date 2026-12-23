@@ -11,3 +11,11 @@ Run Chromium and WebKit in separate Playwright invocations. A combined run share
 one server and upload folder, so the second browser can find the first browser’s
 files and trigger duplicate-name handling. For Finder regressions, exercise the
 native drag events as well as browser file drops.
+
+## Desktop settings
+
+Keep simulated desktop commands consistent with their Rust return types. In the Multiplayer settings test, load a saved site and verify that Urby stays disconnected until the user opts in.
+
+## File creation
+
+When testing focus while opening files, delay the first file read until the next name field has focus. Check focus again after the editor appears. A visible tab title can precede the editor load.
