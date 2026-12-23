@@ -49,3 +49,7 @@ When testing draft destinations, close the sender immediately after posting a hu
 The channel model chip identifies the actual model picker in regular and linked rehearsals. Give adjacent actions their own selectors. Wait for the destination gate to appear before counting writes caused by advice, so the preceding channel creation has completed. In the native bridge fixture, supply attachments through pick_upload.
 
 When deriving a short reason from evaluation notes, test a sentence that praises a different model. Keep the reason with its named model when account checks remove the first choice.
+
+Keep the private spec controls separate from the model suggestion selector. Exercise both in one visible session before checking a run, so a second control cannot be mistaken for advice.
+
+For restart rehearsals, consume each HTTP response and check the persisted run before shutdown, after reconnect and after duplicate confirmation. Use a short disposable home outside both the source tree and /tmp for recent-folder and workspace tests.
