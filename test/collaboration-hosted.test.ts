@@ -149,3 +149,22 @@ test("an owner can create a separate workspace, preview and cancel pending invit
   expect((await call(path + "/channels", undefined, guest)).status).toBe(404);
   expect(await me()).toEqual([{ ...another, role: "member" }]);
 });
+
+test("an existing browser can link a second device once, only while the original device remains active", async () => {
+  const a = await enroll();
+  const issue = async () => (await (await call("/account/device-code", {}, a)).json()).code;
+  expect((await call("/account/device-code", {})).status).toBe(401);
+  const old = await issue();
+  const code = await issue();
+  expect(code).toMatch(/^link-/);
+  expect((await call("/devices/redeem", { code: old })).status).toBe(400);
+  const b = await session(await call("/devices/redeem", { code }));
+  expect(b.recovery).toBeUndefined();
+  expect(b.user.id).toBe(a.user.id);
+  expect(b.device).not.toBe(a.device);
+  expect((await call("/devices/redeem", { code })).status).toBe(400);
+  const expired = await issue();
+  await call("/devices/" + a.device, "DELETE", b);
+  expect((await call("/devices/redeem", { code: expired })).status).toBe(400);
+  expect((await call("/me", undefined, b)).status).toBe(200);
+});

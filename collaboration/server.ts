@@ -134,7 +134,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
             sweep();
             return result;
           }
-          if (path === "/devices/redeem") return auth.signedIn(req, store.enrollDevice(body.code));
+          if (path === "/devices/redeem") return auth.signedIn(req, auth.redeemDevice(body.code));
         }
         if (method === "POST" && path === "/invites/redeem") {
           const joined = store.redeem(body.invite, body.name);
@@ -194,6 +194,7 @@ export function serveCollaboration(store: Store, port: number, pilot = false, pr
         }
         const who = auth ? auth.authenticate(req, path === "/me") : store.authenticate(bearer);
         if (auth && path.startsWith("/account/")) {
+          if (path === "/account/device-code") return json(auth.linkDevice(who), 201);
           if (path === "/account/recovery") return json({ recovery: store.recoveryCode(who.userId, true) });
           if (path === "/account/passkeys/options") return await auth.options(who);
           if (method === "POST") return await auth.register(req, who, body);

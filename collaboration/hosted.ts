@@ -34,7 +34,7 @@ export function checkHosted(req: Request, url: URL, instance: Instance, eventTic
       break;
     case "POST":
       if (["/invites/redeem", "/invites/preview", "/devices/redeem", "/me/join", "/workspaces"].includes(path)) return;
-      if (["/auth/options", "/auth/sign-in", "/auth/recover", "/account/recovery",
+      if (["/auth/options", "/auth/sign-in", "/auth/recover", "/account/recovery", "/account/device-code",
         "/account/passkeys/options", "/account/passkeys"].includes(path)) return;
       if (workspace && /^(events|invites|channels|channels\/[^/]+\/(messages|read|visibility)|threads(\/[^/]+(\/read)?)?)$/.test(resource)) return;
       break;

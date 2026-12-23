@@ -58,6 +58,8 @@ Save the recovery code in a password manager on first sign-in. Add a passkey to 
 
 The hosted site keeps a host-only Secure, HttpOnly, SameSite=Strict session cookie for 30 days. [Cookie prefixes and attributes](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie) restrict access to this cookie. Only the device ID is returned to the app. The server checks expiry and revocation on reads, writes and live delivery. **Workspace → Account & devices** lists signed-in browsers and passkeys, and lets you sign out another device or replace a recovery code. Signing out leaves drafts on that browser, scoped by origin and account. Use separate profiles on a shared device. The private pilot still uses its existing device credentials.
 
+For another device of your own, choose **Workspace → Account & devices → Link a device**. At the same site on your other device, select **Use a device code**. This works when the second device can't use your passkey. A code signs in as you and grants your existing access. Keep it private. It works once for five minutes, while the issuing device stays signed in. Generating a new code or restarting the service cancels a pending link. Use a workspace invitation for another person.
+
 **Recover account** consumes the saved code, revokes all prior devices, passkeys and pending device codes, and shows a replacement code. Register a new passkey after recovery. If every device, passkey and recovery code is lost, verify the person offline and look up their account ID locally. Names can repeat. A new workspace invitation would create a separate identity.
 
 `sudo -u blimp-household sqlite3 -readonly /var/lib/blimp-household/collaboration.sqlite 'SELECT id,name FROM users;'`

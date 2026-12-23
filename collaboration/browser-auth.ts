@@ -28,6 +28,24 @@ function deviceName(req: Request) {
 export function browserAuth(store: Store, instance: Instance) {
   const rpID = new URL(instance.origin).hostname;
   const pending = new Map<string, { device?: string; expires: number }>();
+  const links = new Map<string, { issuer: Identity; expiresAt: number }>();
+  function linkDevice(issuer: Identity) {
+    const now = Date.now();
+    for (const [key, grant] of links)
+      if (grant.issuer.userId === issuer.userId || grant.expiresAt <= now) links.delete(key);
+    const code = "link-" + crypto.randomUUID();
+    const expiresAt = now + 300000;
+    links.set(code, { issuer, expiresAt });
+    return { code, expiresAt };
+  }
+  function redeemDevice(code: unknown) {
+    if (typeof code !== "string" || !code.startsWith("link-")) return store.enrollDevice(code);
+    const grant = links.get(code);
+    links.delete(code);
+    if (!grant || grant.expiresAt <= Date.now() || !store.active(grant.issuer))
+      throw new HttpError(400, "Invalid or expired device code.");
+    return store.createDevice(grant.issuer, "Browser");
+  }
   const invalid = () => new HttpError(400, "Couldn’t verify that passkey. Please try again.");
   function authenticate(req: Request, initial = false) {
     const who = store.authenticate(read(req, sessionKey), true);
@@ -80,6 +98,6 @@ export function browserAuth(store: Store, instance: Instance) {
     const device = store.passkeyDevice(credential, result.authenticationInfo.newCounter);
     return signedIn(req, device);
   }
-  return { authenticate, signedIn, options, register, signIn,
+  return { authenticate, signedIn, options, register, signIn, linkDevice, redeemDevice,
     signedOut: () => reply({ ok: true }, cookie(sessionKey, "", 0)) };
 }

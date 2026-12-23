@@ -96,11 +96,11 @@ export function HostedSignIn({ incoming, connected, issue }: {
       <h3>{invite ? "Join a workspace" : recover ? "Recover account" : "Sign in with a device code"}</h3>
       <p>{invite ? "Choose the name people in this workspace will see." :
         recover ? "Your recovery code signs out all devices and removes your old passkeys. You’ll get a new code." :
-        "Enter the temporary code from the person who runs this server."}</p>
+        "On a signed-in device, open Workspace → Account & devices → Link a device. You can also use a setup code from the server owner."}</p>
       {invite ? <>
         <InviteField value={value} change={v => { setValue(v); setError(""); }}/>
         <input name="name" placeholder="Display name" aria-label="Display name" maxLength={80} required autoComplete="nickname"/>
-      </> : <input name="code" key={mode} type="text" placeholder={label} aria-label={label} required autoComplete="off" spellCheck={false} autoCapitalize="off"/>}
+      </> : <input name="code" key={mode} type="text" placeholder={label} aria-label={label} autoFocus required autoComplete="off" spellCheck={false} autoCapitalize="off"/>}
       <button className="mp-primary" disabled={busy || (invite && !pending)}>{invite ? "Join workspace" : recover ? "Recover and sign out other devices" : "Sign in"}</button>
       <button type="button" disabled={busy} onClick={() => switchTo("passkey")}>{invite ? "Sign in with an existing account" : "Back"}</button>
     </>}
@@ -115,6 +115,12 @@ export function HostedAccount({ name, device, back, logout }: {
   const [devices, setDevices] = useState<BrowserDevice[]>([]);
   const [keys, setKeys] = useState<Passkey[]>([]);
   const [code, setCode] = useState("");
+  const [link, setLink] = useState<{ code: string; expiresAt: number }>();
+  useEffect(() => {
+    if (!link) return;
+    const timeout = setTimeout(() => setLink(undefined), link.expiresAt - Date.now());
+    return () => clearTimeout(timeout);
+  }, [link]);
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -157,6 +163,13 @@ export function HostedAccount({ name, device, back, logout }: {
       }}>{confirm === "replace" ? "Confirm replacement" : "Replace recovery code"}</button>
     </>}
     <h3>Signed-in devices</h3>
+    {link ? <>
+      <p>On your other device, open {location.host} and select Use a device code. This code works once until {new Date(link.expiresAt).toLocaleTimeString()}.</p>
+      <CopyValue label="Device code" value={link.code}/>
+      <p>Anyone with this code can sign in as you. Never send it to another person.</p>
+    </> : <button disabled={busy} onClick={() => void run(async () => {
+      setLink(await hostedRequest(device, "/account/device-code", {}));
+    })}>Link a device</button>}
     {devices.map(d => <div key={d.id} className="mp-member">
       <span>{d.name}{d.id === device && " (this device)"}
         {d.expiresAt && <p>Expires {new Date(d.expiresAt).toLocaleString()}</p>}</span>
