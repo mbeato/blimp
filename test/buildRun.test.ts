@@ -63,7 +63,12 @@ test("build, review an exact patch and fix once in a private Git worktree", asyn
   expect(f.inputs[2].files?.[0].text).toContain("a + b");
   expect(run.results[2].text).toContain("src/add.test.ts");
   expect(run.results[2].unresolved).toBe(fix.unresolved);
-  const tree = run.build!.worktree!;
+  const first = run.results[0].worktree!;
+  const tree = run.results[2].worktree!;
+  expect(first).toBeTruthy();
+  expect(first).not.toBe(tree);
+  expect(git(first, "diff")).toBe(run.results[0].text.trim());
+  expect(existsSync(first + "/src/add.test.ts")).toBe(false);
   expect(git(tree, "rev-parse", "--is-inside-work-tree")).toBe("true");
   expect(git(tree, "remote")).toBe("");
   expect(git(tree, "diff")).toBe(run.results[2].text.trim());
@@ -104,6 +109,33 @@ test("a moved HEAD, another project, links and invalid file selections are rejec
   expect(() => f.start()).toThrow();
   expect(f.inputs).toHaveLength(0);
   expect(readdirSync(f.dir)).toEqual([]);
+});
+
+test("a new file cannot replace a committed ancestor, even if it is missing locally", () => {
+  const f = fixture([]);
+  git(f.repo, "update-index", "--add", "--cacheinfo", "160000", f.request.build.base, "modules/sub");
+  git(f.repo, "commit", "-qm", "gitlink");
+  f.request.build.base = buildTarget(f.repo).base;
+  rmSync(f.repo + "/src/add.ts");
+  rmSync(f.repo + "/link.ts");
+  for (const path of ["+src/add.ts/new.ts", "+link.ts/a/b.ts", "+modules/sub/new.ts"]) {
+    f.request.build.paths = [path];
+    expect(() => f.start()).toThrow(/Choose up to 12/);
+  }
+  expect(f.inputs).toHaveLength(0);
+  expect(readdirSync(f.dir)).toEqual([]);
+});
+
+test("a new file under an untracked directory still produces an applicable patch", async () => {
+  const path = "src/new/nested/add.ts";
+  const f = fixture([{ decision: "draft", edits: [{ path, before: "", after: "export const add = (a, b) => a + b;\n" }] }, accept]);
+  mkdirSync(f.repo + "/src/new");
+  f.request.build.paths = ["+" + path];
+  await f.start();
+  const run = f.saved();
+  expect(run.state).toBe("accepted");
+  writeFileSync(f.dir + "/new.patch", run.results[0].text);
+  git(f.repo, "apply", "--cached", "--check", f.dir + "/new.patch");
 });
 
 test("unsupported repositories and binary or conflicting paths fail before starting a worker", () => {
@@ -149,6 +181,5 @@ test("stopping discards a late change before it can be materialized", async () =
   await active;
   expect(f.saved().state).toBe("stopped");
   expect(f.saved().results).toEqual([]);
-  expect(f.saved().build?.worktree).toBeUndefined();
   expect(readdirSync(f.dir)).toHaveLength(1);
 });

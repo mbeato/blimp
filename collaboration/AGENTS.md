@@ -70,4 +70,6 @@ For private workflow rehearsals, use a disposable home and fake native clients. 
 
 In patch viewers, keep newline characters outside full-width inline-block spans. Verify that adjacent added and removed lines have increasing screen positions as well as checking the copied text byte for byte. DOM text can be correct while all the additions appear on one row.
 
+For private runs, force history writes to fail during both Start and Stop. Start must fail before dispatch and Stop must still cancel the provider. Check new paths against the confirmed commit even when a tracked ancestor has been removed locally. Reopen both the first patch and its fix and compare each with the Git diff in its own directory.
+
 When a parallel suite is interrupted, identify leftover terminals by the disposable socket folder, fixture name and creation time. Check that each has no attached clients before closing it. Match both test socket paths on the disposable daemon before stopping it. Never clean up by a global name match. Preserve the operating system username when changing the home for installer tests.

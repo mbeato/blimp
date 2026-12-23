@@ -22,7 +22,7 @@ Start the private chat at a Git repository root. Check the path and commit in th
 
 Blimp reads the selected blobs from the confirmed commit. Local edits and untracked files stay out of the request. If the checkout or commit changes before confirmation, reopen the dialog to check the new base.
 
-The model returns literal edits. Blimp requires unique matches and applies them in a separate Git working directory with only the selected files, no remote and no connection to the source repository’s Git directory. **Copy patch** copies the complete patch against the starting commit. The latest working directory is shown under the patch. Inspect and test the change yourself before applying it. The workflow never runs generated code, commits, pushes, merges or deploys.
+The model returns literal edits. Blimp requires unique matches and applies them in a separate Git working directory with only the selected files, no remote and no connection to the source repository’s Git directory. **Copy patch** copies the complete patch against the starting commit. Each patch shows its own working directory, so the first proposal stays available after a fix. Inspect and test the change yourself before applying it. The workflow never runs generated code, commits, pushes, merges or deploys.
 
 ## Provider requirements
 

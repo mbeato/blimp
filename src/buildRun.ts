@@ -46,12 +46,16 @@ function snapshot(target: BuildTarget, paths: string[]) {
       const stat = lstatSync(parent, { throwIfNoEntry: false });
       if (stat && !stat.isDirectory()) throw invalid();
     }
-    const entry = git(target.root, "ls-tree", "-lz", target.base, "--", path);
     if (fresh) {
-      if (entry || lstatSync(full, { throwIfNoEntry: false })) throw invalid();
+      // ls-tree -t lists each tree on the way to the requested path. The
+      // first component it can't descend through must be absent at the base.
+      const depth = git(target.root, "ls-tree", "-zt", target.base, "--", path).split("\0").length - 1;
+      const next = path.split("/").slice(0, depth + 1).join("/");
+      if (git(target.root, "ls-tree", "-z", target.base, "--", next) || lstatSync(full, { throwIfNoEntry: false })) throw invalid();
       sources.push({ path, text: "" });
       continue;
     }
+    const entry = git(target.root, "ls-tree", "-lz", target.base, "--", path);
     const match = /^(100644|100755) blob ([0-9a-f]+) +(\d+)\t/.exec(entry);
     if (!match || (total += Number(match[3])) > limit) throw invalid();
     const text = git(target.root, "cat-file", "blob", match[2]);
@@ -114,9 +118,8 @@ export function prepareBuild(dir: string, repo: string | undefined, value: unkno
       if (!files.some((f, i) => f.text !== current[i].text) ||
           files.reduce((n, f) => n + Buffer.byteLength(f.text), 0) > limit) throw invalid();
       const { tree, text } = patch(dir, original, files);
-      build.worktree = tree;
       current = files;
-      return { decision: result.decision, text, unresolved: result.unresolved };
+      return { decision: result.decision, text, unresolved: result.unresolved, worktree: tree };
     },
   };
 }

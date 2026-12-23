@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { SpecRuns, complete } from "../src/specRuns";
 import type { SpecRun } from "../src/specTypes";
 import { specPairs } from "../src/modelAdvice";
@@ -26,7 +26,7 @@ function fixture(outputs: unknown[], before = async (_index: number) => {}) {
       return outputs.shift();
     }}];
   }, 0);
-  return { calls, reopen, runs: reopen() };
+  return { calls, reopen, runs: reopen(), temp: dir + "/spec-" + parent + ".json.tmp" };
 }
 
 test("one confirmation, private inputs, lost acknowledgement and duplicate submission", async () => {
@@ -59,6 +59,31 @@ test("late and duplicate completions cannot move a different step", () => {
   complete(run, 1, revise);
   expect(run.results).toEqual([draft, accept]);
   expect(run.state).toBe("accepted");
+});
+
+test("confirmation fails synchronously when history cannot be saved, then permits retry", async () => {
+  const { runs, calls, temp } = fixture([draft, accept]);
+  mkdirSync(temp);
+  expect(() => { void runs.start(parent, request).catch(() => {}); }).toThrow();
+  expect(calls).toHaveLength(0);
+  rmSync(temp, { recursive: true });
+  await runs.start(parent, request);
+  expect(runs.list(parent)[0].state).toBe("accepted");
+});
+
+test("Stop still cancels the active call if saving the stopped state fails", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  const { runs, calls, temp } = fixture([pending.promise, accept]);
+  const running = runs.start(parent, request);
+  for (let i = 0; i < 100 && !calls.length; i++) await Bun.sleep(5);
+  expect(calls).toHaveLength(1);
+  mkdirSync(temp);
+  expect(() => runs.stop(parent, request.id)).toThrow();
+  rmSync(temp, { recursive: true });
+  pending.resolve(draft);
+  await running;
+  expect(calls).toHaveLength(1);
+  expect(runs.list(parent)[0].state).toBe("paused");
 });
 
 test("stop while the reviewer is being checked prevents delivery", async () => {

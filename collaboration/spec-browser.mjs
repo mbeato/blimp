@@ -162,9 +162,11 @@ export async function checkSpec(page, hosts, box, shot) {
   }));
   await button("Copy patch").click();
   assert.equal(await page.evaluate(() => window.copiedPatch), run.results[2].text);
-  assert.ok(run.build.worktree.startsWith(owner.home + "/daemon/build-"));
-  assert.match(readFileSync(run.build.worktree + "/src/total.ts", "utf8"), /a \+ b/);
-  assert.ok(!existsSync(run.build.worktree + "/src/other.ts"));
+  const tree = run.results[2].worktree;
+  assert.ok(tree.startsWith(owner.home + "/daemon/build-"));
+  assert.equal(await dialog.locator("p code").textContent(), tree);
+  assert.match(readFileSync(tree + "/src/total.ts", "utf8"), /a \+ b/);
+  assert.ok(!existsSync(tree + "/src/other.ts"));
   const sent = log().slice(5);
   assert.deepEqual(sent.map(c => c.model), ["gpt-7-astra","claude-sonnet-5-6","gpt-7-astra"]);
   assert.deepEqual(sent[1].input, {brief:task, build:true, draft:run.results[0].text});

@@ -148,7 +148,7 @@ export function SpecPanel({ api, parent, destination, draft, canStart }: Props) 
               <pre>{result.text.split("\n").map((line, i) =>
                 <Fragment key={i}>{i > 0 && "\n"}<span className={diffLineClass(line)}>{line}</span></Fragment>)}</pre>
             </div>
-            {run.build.worktree && <p>Latest files · <code>{run.build.worktree}</code></p>}
+            {result.worktree && <p>Files for this patch · <code>{result.worktree}</code></p>}
           </> : <pre>{result.text}</pre>}
           {result.unresolved && <p>Unresolved · {result.unresolved}</p>}</>}
         {run.reason && <p>{run.reason}</p>}

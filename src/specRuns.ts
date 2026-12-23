@@ -32,6 +32,7 @@ export function complete(run: SpecRun, step: number, output: unknown) {
   }
   const { decision, text } = result;
   run.results.push(decision === "revised" ? { decision, text, unresolved: result.unresolved } : { decision, text });
+  if (run.build && (decision === "draft" || decision === "revised")) run.results[step].worktree = result.worktree;
   if (decision === "accept") run.state = "accepted";
   if (decision === "revised") run.state = "revised";
   if (decision === "pause") pause(run, "Decision needed. Review the question before continuing manually.");
@@ -66,8 +67,8 @@ export class SpecRuns {
     const run = history[0];
     if (run?.id !== id || run.state !== "running") return;
     run.state = "stopped";
-    writeJsonAtomic(this.file(parent), history);
     this.active.get(parent)?.abort();
+    writeJsonAtomic(this.file(parent), history);
   }
 
   start(parent: string, request: Record<string, unknown>, repo?: string) {
@@ -78,18 +79,20 @@ export class SpecRuns {
     if (history.some(run => run.id === id)) return Promise.resolve();
     if (this.active.has(parent)) throw new HttpError(409, "A spec is already running");
     const build = request.build === undefined ? undefined : prepareBuild(this.dir, repo, request.build);
+    const run: SpecRun = { id, pair, brief, writer: "", reviewer: "", state: "running", results: [] };
+    if (build) run.build = build.build;
+    history.unshift(run);
+    // The caller acknowledges Start without awaiting the provider loop.
+    writeJsonAtomic(this.file(parent), history);
     const control = new AbortController();
     this.active.set(parent, control);
-    return this.execute(parent, history, control, { id, pair, brief }, build);
+    return this.execute(parent, history, control, build);
   }
 
-  private async execute(parent: string, history: SpecRun[], control: AbortController,
-      { id, pair, brief }: Pick<SpecRun, "id" | "pair" | "brief">, build?: ReturnType<typeof prepareBuild>) {
+  private async execute(parent: string, history: SpecRun[], control: AbortController, build?: ReturnType<typeof prepareBuild>) {
+    const run = history[0];
+    const { id, pair, brief } = run;
     try {
-      const run: SpecRun = { id, pair, brief, writer: "", reviewer: "", state: "running", results: [] };
-      if (build) run.build = build.build;
-      history.unshift(run);
-      writeJsonAtomic(this.file(parent), history);
       for (let step = 0; step < 3; step++) {
         const provider = (await this.providers(!!build).catch(() => [])).find(p => p.id === pair);
         if (control.signal.aborted) return;
