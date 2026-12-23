@@ -13,6 +13,7 @@ import { backup, DatabaseSync } from "node:sqlite";
 
 const { chromium, webkit, expect } = createRequire(new URL("../app/package.json", import.meta.url))("@playwright/test");
 const webkitPhones = process.env.WEBKIT === "1";
+const native = process.env.NATIVE_BLIMP;
 const dir = mkdtempSync(tmpdir() + "/blimp-hosted-");
 const children = new Set(), profiles = new Set(), errors = [];
 let codexRequests = 0;
@@ -156,13 +157,14 @@ function watch(p, path, ticket) {
   }), { path, ticket });
 }
 
-try {
+async function trial() {
   execFileSync("bun", ["build", "collaboration/main.ts", "collaboration/pilot.ts", "--target=bun", "--outdir", dir]);
   cpSync("collaboration/desktop/dist", app, { recursive: true });
   const tls = await port();
   const sites = [];
   for (const name of ["House", "Office"]) {
-    const host = webkitPhones && name === "House" ? "localhost" : name.toLowerCase() + ".blimp.test";
+    const host = native ? (name === "House" ? "localhost" : "127.0.0.1") :
+      webkitPhones && name === "House" ? "localhost" : name.toLowerCase() + ".blimp.test";
     const state = dir + "/" + host;
     const site = { name, host, state, origin: "https://" + host + ":" + tls, port: await port() };
     sites.push(site);
@@ -171,7 +173,7 @@ try {
   }
   const [a, b] = sites;
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=*.blimp.test",
-    "-addext", "subjectAltName=DNS:*.blimp.test,DNS:localhost", "-keyout", dir + "/key.pem", "-out", dir + "/cert.pem"], { stdio: "ignore" });
+    "-addext", "subjectAltName=DNS:*.blimp.test,DNS:localhost,IP:127.0.0.1", "-keyout", dir + "/key.pem", "-out", dir + "/cert.pem"], { stdio: "ignore" });
   const nginx = read("collaboration/deploy/nginx.conf");
   const split = nginx.indexOf("server {");
   const hosts = sites.map(s => nginx.slice(split).replace("8443", tls).replace("18301", s.port)
@@ -181,6 +183,10 @@ try {
     uwsgi_temp_path uwsgi; scgi_temp_path scgi;
     ${nginx.slice(0, split)} ${hosts.join("\n")} }`);
   await start(process.env.NGINX_BIN || "nginx", ["-p", dir, "-c", dir + "/nginx.conf", "-e", "stderr"]);
+  if (native) {
+    const { checkDesktop } = await import("./hosted-native.mjs");
+    return checkDesktop({ native, dir, sites, port, start, expect });
+  }
   let owner = await launch("owner");
   let home = await visit(owner, a), work = await visit(owner, b, "/app");
   const homeKey = await authenticator(home);
@@ -459,6 +465,10 @@ try {
   assert.equal(codexRequests, 1, "only the intentional denial probe should request Codex");
   assert.deepEqual(errors, []);
   console.log("PASS isolated restore, remote device revocation, independent logout");
+}
+
+try {
+  await trial();
 } finally {
   await Promise.allSettled([...profiles].map(p => p.close()));
   await Promise.all([...children].map(stop));

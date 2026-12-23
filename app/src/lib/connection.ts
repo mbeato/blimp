@@ -16,7 +16,7 @@ export type Execution = Conn & { owner: string; workspace: string };
 export const managed = import.meta.env?.MODE === "multiplayer";
 export const addServerLabel = "Add server…";
 
-export const inTauri = () => isTauri();
+export const inTauri = () => isTauri() && !globalThis.document?.body?.hasAttribute("data-hosted");
 
 // user@host:port, leaving out what the user left blank. The same as the id the Rust shell gives
 // the tunnel (Target::id in src-tauri/src/tunnel.rs), so it also names the tunnel to disconnect.

@@ -11,6 +11,15 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewUrl, WebviewWindowBuilder, Window};
 use tauri_plugin_store::StoreExt;
 
+// Only the bundled workbench receives personal session links and drag events.
+pub fn workbench(label: &str) -> bool {
+    label == "main" || label.starts_with("w-")
+}
+
+pub fn personal_window(app: &AppHandle) -> Option<Window> {
+    app.get_window("main").or_else(|| app.windows().into_values().find(|w| workbench(w.label())))
+}
+
 /// A window closed this long before the app quits counts as part of quitting (⌘Q closes every
 /// window, then the app ends), so it comes back at the next launch. One closed earlier was
 /// closed on purpose and doesn't.
@@ -248,7 +257,7 @@ impl Windows {
             inner.pending_link = Some(url.to_string());
             inner.focus_order.last().cloned()
         };
-        let window = label.and_then(|l| app.get_window(&l)).or_else(|| app.windows().into_values().next());
+        let window = label.and_then(|l| app.get_window(&l)).or_else(|| personal_window(app));
         if let Some(w) = window {
             let _ = w.unminimize();
             let _ = w.set_focus();
@@ -397,7 +406,8 @@ pub fn open_window(app: AppHandle, windows: State<'_, Windows>, init: String) ->
 /// its page. Where windows overlap, the most recently focused one (most likely on top).
 fn window_at(app: &AppHandle, windows: &Windows, except: &str, x: f64, y: f64) -> Option<(Window, f64, f64)> {
     let order = windows.inner.lock().unwrap().focus_order.clone();
-    let mut all: Vec<Window> = app.windows().into_values().filter(|w| w.label() != except).collect();
+    let mut all: Vec<Window> = app.windows().into_values()
+        .filter(|w| workbench(w.label()) && w.label() != except).collect();
     all.sort_by_key(|w| std::cmp::Reverse(order.iter().position(|l| l == w.label())));
     all.into_iter().find_map(|w| page_point(&w, x, y).map(|(px, py)| (w, px, py)))
 }

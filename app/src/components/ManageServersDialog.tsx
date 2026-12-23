@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { addServerLabel, errorText, type ServerLink } from "../lib/connection";
+import { addServerLabel, errorText, inTauri, managed, type ServerLink } from "../lib/connection";
+import { BlimpSites } from "./BlimpSites";
 import { connectHint, isNotSetUp } from "../lib/hints";
 import { blimpdBehind, canUpdate, installServer, updateLink } from "../lib/updates";
 import { Dialog } from "./Dialog";
@@ -22,6 +23,7 @@ export function ManageServersDialog(props: {
         <h2>Servers</h2>
       </div>
       <div className="srv-blocks">
+        {!managed && inTauri() && <BlimpSites/>}
         {props.links.map((l) => (
           <ServerBlock key={l.id} link={l} onRename={(n) => props.onRename(l, n)} onRemove={() => props.onRemove(l)} onNotice={props.onNotice} />
         ))}

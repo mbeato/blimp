@@ -37,7 +37,7 @@ export function setUrbyPorts([service, project]: [number, number]) {
   projectPort = project;
 }
 const updateEnvironment = "Update this environment before running a project.";
-const hosted = !isTauri() && document.body.hasAttribute("data-hosted");
+const hosted = document.body.hasAttribute("data-hosted");
 const instance = hosted ? document.title : undefined;
 const browser = hosted || (!isTauri() && location.pathname === "/app");
 type BrowserAccess = { state: "ready" | "login" | "unavailable"; code?: string; url?: string };
@@ -60,7 +60,7 @@ async function request<T>(token: string, path: string, body?: object | "DELETE")
 
 export function MultiplayerApp() {
   // The browser and the standalone renderer rehearsals still use the account view.
-  if (isTauri() && getCurrentWindow().label !== "pilot") {
+  if (!hosted && isTauri() && getCurrentWindow().label !== "pilot") {
     return <Suspense fallback={null}><Everyday Collaboration={LinkedChannel} Accounts={Accounts} /></Suspense>;
   }
   return <AccountApp />;

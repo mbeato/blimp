@@ -53,3 +53,9 @@ When deriving a short reason from evaluation notes, test a sentence that praises
 For hosted checks, keep one-use code files separate from Chromium profile directories. Use the canonical Host header even when checking a restored listener over loopback. Count deliberate denial probes separately from automatic browser traffic. At phone widths, scope thread checks to the visible feed because the collapsed sidebar retains matching text.
 
 When opening a new shared thread, race the create response against a live update from a second profile. Hold the newest thread list until the earlier refresh finishes, then verify that the composer opens. A sidebar row alone does not prove the new thread stayed selected.
+
+For hosted device recovery, wait for the read-only replacement code. The editable field with the same label can still hold the old code while the request is pending. Keep browser checks safe to import in the headless renderer tests, where the native bridge can be mocked without a document.
+
+On phones, check individual header buttons at 320 and 390 pixels. A visible wrapper can hide a wrapped toolbar and a missing composer hint can move Send to the wrong side.
+
+Keep each native site's browser data separate. WebKitGTK exposes only the first context to WebDriver. Drive the extra site windows exclusively on an isolated Xvfb display and trust the test CA only inside the app's temporary mount namespace. Verify the switch through the native menu and confirm the restored draft reached the correct database.

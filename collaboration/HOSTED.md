@@ -66,7 +66,15 @@ For another device of your own, choose **Workspace → Account & devices → Lin
 
 `sudo -u blimp-household /usr/local/bin/bun /opt/blimp/household/pilot.js device /var/lib/blimp-household ACCOUNT_ID`
 
-Device codes expire after ten minutes. Issuing another invalidates the previous unused code. Revoke any lost device after signing in.
+This operator-issued setup code expires after ten minutes. Issuing another invalidates the previous unused setup code. Revoke any lost device after signing in.
+
+## Use the desktop app
+
+In the regular Blimp app, open **Settings → Multiplayer → Blimp sites** or **Servers**. On a new installation choose **Open a Blimp site with HTTPS**. Enter only the site's HTTPS address. Each site opens in its own window. Use a passkey where available, or link the app from a browser where you're signed in. A new member can paste their invitation into **Use an invitation**. When you have saved sites and no SSH servers, the app opens directly to the site list.
+
+Use **Switch Server** in a site window to return to Personal Blimp or open a saved site. The address list belongs to the local app. Its store contains each origin and a random profile ID. A site's page gets no [Tauri capabilities](https://v2.tauri.app/security/capabilities/) and cannot open another address in that window. The personal app continues to handle SSH connections, native session links and the provisioned pilot.
+
+The app uses separate browser data directories on Linux and Windows and separate WebKit data stores on macOS 14 or later. On earlier macOS versions, site windows use temporary profiles. Closing one of those windows loses its local drafts and login. **Forget site** closes the window and removes the local profile. To revoke a login on the server, sign out first or use **Account & devices** from another device.
 
 ## Backup and rollback
 
@@ -106,3 +114,15 @@ Regression commands from the repository root, with an isolated home and browser 
 Both renderer builds and the packaged server build passed. Both four-profile desktop checks passed with a simulated protocol 2 daemon. The hosted check also forced a live refresh to overtake a new thread's creation response and verified the composer stayed open.
 
 The expanded rehearsal registers a discoverable passkey with a virtual authenticator, signs in from a separate browser, and checks the session cookie attributes. It creates Household in the actual rail, revokes a link, joins a household-only profile, adds that account to another workspace, removes it again, recovers on a replacement phone and checks the old device loses access. The WebKit run uses Chromium for the simulated authenticator and WebKit for guest and replacement phone profiles.
+
+## Desktop and household trial
+
+Build the regular app's assets first. For the Linux desktop check use the Tauri debug binary with bundled assets. Install WebKitWebDriver, tauri-driver, Xvfb, xauth, xdotool, dbus-run-session, Bubblewrap and Python 3. Use a machine that permits unprivileged user namespaces.
+
+`(cd app/src-tauri && cargo build --locked --features tauri/custom-protocol)`
+
+`env -i PATH="$PATH" HOME="$(mktemp -d)" NATIVE_BLIMP="$PWD/app/src-tauri/target/debug/blimp" NGINX_BIN="$(command -v nginx)" xvfb-run -a -s '-screen 0 1440x944x24' dbus-run-session -- node collaboration/hosted-check.mjs`
+
+This check runs on a private display with disposable app storage. Only the app's test process sees the temporary CA. The check posts different messages to two sites, reloads the site picker, reopens the first through the second site's native menu, sends the restored draft, forgets one site and posts again on the other. Adding the forgotten site creates a fresh profile.
+
+In a separate private trial on Urby, a temporary Linux account ran a disposable chat service on loopback. An SSH forward connected it to a local HTTPS test proxy. Two synthetic users linked a second device, exchanged messages, tested membership changes and recovered an account. The test service, listener and temporary state were removed. The existing pilot kept its original process. Public DNS, a real certificate, an Apple device and a household member's account remain untested.
