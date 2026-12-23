@@ -2,9 +2,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { HttpError } from "./files";
 import { writeJsonAtomic } from "./jsonstore";
+import { prepareBuild } from "./buildRun";
 import type { Result, SpecPair, SpecRun } from "./specTypes";
 
-export type SpecInput = { brief: string; draft?: string; findings?: string };
+export type SpecInput = {
+  brief: string; draft?: string; findings?: string;
+  build?: true; files?: { path: string; text: string }[];
+};
 export type SpecProvider = SpecPair & {
   ask: (review: boolean, input: SpecInput, signal: AbortSignal) => Promise<unknown>;
 };
@@ -38,7 +42,7 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 export class SpecRuns {
   private active = new Map<string, AbortController>();
 
-  constructor(private dir: string, private providers: () => Promise<SpecProvider[]>, private delay = 1500) {}
+  constructor(private dir: string, private providers: (build: boolean) => Promise<SpecProvider[]>, private delay = 1500) {}
 
   private file(parent: string) {
     if (!uuid.test(parent)) throw new HttpError(400, "Invalid session");
@@ -66,25 +70,28 @@ export class SpecRuns {
     this.active.get(parent)?.abort();
   }
 
-  start(parent: string, request: Record<string, unknown>) {
+  start(parent: string, request: Record<string, unknown>, repo?: string) {
     const { id, pair, brief } = request;
     if (typeof id !== "string" || !uuid.test(id) || typeof pair !== "string" || !pair || pair.length > 128 ||
         typeof brief !== "string" || !brief.trim() || brief.length > 4000) throw new HttpError(400, "Invalid spec request");
     const history = this.list(parent);
     if (history.some(run => run.id === id)) return Promise.resolve();
     if (this.active.has(parent)) throw new HttpError(409, "A spec is already running");
+    const build = request.build === undefined ? undefined : prepareBuild(this.dir, repo, request.build);
     const control = new AbortController();
     this.active.set(parent, control);
-    return this.execute(parent, history, control, { id, pair, brief });
+    return this.execute(parent, history, control, { id, pair, brief }, build);
   }
 
-  private async execute(parent: string, history: SpecRun[], control: AbortController, { id, pair, brief }: Pick<SpecRun, "id" | "pair" | "brief">) {
+  private async execute(parent: string, history: SpecRun[], control: AbortController,
+      { id, pair, brief }: Pick<SpecRun, "id" | "pair" | "brief">, build?: ReturnType<typeof prepareBuild>) {
     try {
       const run: SpecRun = { id, pair, brief, writer: "", reviewer: "", state: "running", results: [] };
+      if (build) run.build = build.build;
       history.unshift(run);
       writeJsonAtomic(this.file(parent), history);
       for (let step = 0; step < 3; step++) {
-        const provider = (await this.providers().catch(() => [])).find(p => p.id === pair);
+        const provider = (await this.providers(!!build).catch(() => [])).find(p => p.id === pair);
         if (control.signal.aborted) return;
         if (!provider || provider.writer === provider.reviewer ||
             (step > 0 && (provider.writer !== run.writer || provider.reviewer !== run.reviewer))) {
@@ -97,11 +104,12 @@ export class SpecRuns {
           run.reviewer = provider.reviewer;
           writeJsonAtomic(this.file(parent), history);
         }
-        const input = { brief, ...(step > 0 && { draft: run.results[0].text }),
+        const input: SpecInput = { brief, ...(step > 0 && { draft: run.results[0].text }),
+          ...(build && { build: true, ...(step !== 1 && { files: build.files() }) }),
           ...(step === 2 && { findings: run.results[1].text }) };
+        let result: unknown;
         try {
-          const result = await provider.ask(step === 1, input, control.signal);
-          complete(run, step, result);
+          result = await provider.ask(step === 1, input, control.signal);
         } catch {
           pause(run, uncertain);
         }
@@ -109,6 +117,13 @@ export class SpecRuns {
         if (control.signal.aborted) return;
         const current = this.list(parent)[0];
         if (current?.id !== id || current.state !== "running" || current.results.length !== step) return;
+        if (run.state === "running") {
+          try {
+            complete(run, step, build && step !== 1 ? build.apply(result, step === 2) : result);
+          } catch {
+            pause(run, "Could not apply the proposed edits to the selected files. Check the last saved result.");
+          }
+        }
         writeJsonAtomic(this.file(parent), history);
         if (run.state !== "running") return;
         // Leave time to show the saved result and Stop between turns.
