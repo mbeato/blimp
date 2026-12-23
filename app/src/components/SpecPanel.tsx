@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { BuildTarget, SpecPair, SpecRun } from "../../../src/specTypes";
 import { ApiError, type Api } from "../lib/api";
@@ -145,8 +145,8 @@ export function SpecPanel({ api, parent, destination, draft, canStart }: Props) 
                 {notice && <span role="status">{notice}</span>}
                 <button type="button" className="advice-apply" onClick={() => void copyPatch(result.text)}>Copy patch</button>
               </div>
-              <pre>{result.text.split("\n").map((line, i, lines) =>
-                <span key={i} className={diffLineClass(line)}>{line}{i < lines.length - 1 && "\n"}</span>)}</pre>
+              <pre>{result.text.split("\n").map((line, i) =>
+                <Fragment key={i}>{i > 0 && "\n"}<span className={diffLineClass(line)}>{line}</span></Fragment>)}</pre>
             </div>
             {run.build.worktree && <p>Latest files · <code>{run.build.worktree}</code></p>}
           </> : <pre>{result.text}</pre>}

@@ -137,8 +137,12 @@ export async function checkSpec(page, hosts, box, shot) {
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("heading", {name:"Fix ready · not rechecked"}).waitFor();
   await dialog.locator("pre").filter({hasText:"adds a negative amount"}).waitFor();
+  const rows = await dialog.locator("pre .td-add, pre .td-del").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().top));
+  assert.ok(rows.length > 2 && rows.every((y, i) => !i || y > rows[i-1]), "Each changed line must occupy a separate row");
   await shot("build-fix");
   await linger();
+  await dialog.locator("pre").evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await shot("build-diff");
   await linger();
   await button("Close").click();
   if (process.env.SPEC_VIDEO) console.log("Build ends", Date.now());
