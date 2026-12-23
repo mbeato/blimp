@@ -38,7 +38,7 @@ describe("parseXResponse", () => {
   test("parses JSON from output_text or nested output blocks, normalizes twitter.com to x.com, dedupes, and drops invalid URLs", () => {
     const items = [
       { url: "https://twitter.com/karpathy/status/12345?s=20", author: "@karpathy", title: "New agent insight", summary: "Detailed breakdown of coding agents." },
-      { url: "https://x.com/karpathy/status/12345", author: "@karpathy", title: "Duplicate", summary: "Should be skipped." },
+      { url: "https://x.com/Karpathy/status/12345", author: "@Karpathy", title: "Duplicate case", summary: "Should be skipped by status id." },
       { url: "https://x.com/openai/status/67890", author: "openai", title: "Model launch", summary: "Ships faster reasoning." },
       { url: "https://x.com/openai", author: "@openai", title: "Profile only", summary: "Not a status." },
       { url: "https://evil.example/openai/status/999", author: "@x", title: "Wrong host", summary: "Reject." },
@@ -68,6 +68,9 @@ describe("parseXResponse", () => {
     });
     expect(fromNested).toHaveLength(1);
     expect(fromNested[0].url).toBe("https://x.com/openai/status/67890");
+    expect(parseXResponse({ output_text: "[]" })).toEqual([]);
+    expect(() => parseXResponse({})).toThrow("invalid X search response");
+    expect(() => parseXResponse({ output_text: "not json" })).toThrow("invalid X search response");
   });
 });
 

@@ -46,24 +46,37 @@ export const hnComments = async (get: Get, id: string) => parseItem(await getJso
 export async function socialLinks(get: Get, domain: "x.com" | "reddit.com", now: number): Promise<Found[]> {
   const domains = domain === "x.com" ? ["x.com", "twitter.com"] : ["reddit.com"];
   const rawHits: any[] = [];
+  let succeeded = 0;
+  let lastError: unknown;
   for (const d of domains) {
-    const data = await getJson(get, "https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=50&restrictSearchableAttributes=url&query=" + d);
-    if (Array.isArray(data?.hits)) rawHits.push(...data.hits);
+    try {
+      const data = await getJson(get, "https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=50&restrictSearchableAttributes=url&query=" + d);
+      if (Array.isArray(data?.hits)) rawHits.push(...data.hits);
+      succeeded++;
+    } catch (e) {
+      lastError = e;
+    }
   }
+  if (!succeeded && lastError) throw lastError;
+  const valid = rawHits
+    .filter((h: any) => {
+      const published = Date.parse(h?.created_at);
+      if (!URL.canParse(h?.url) || !(published >= now - 3 * 86400000 && published <= now)) return false;
+      const url = new URL(h.url);
+      const host = url.hostname.replace(/^www\./, "").toLowerCase();
+      if (url.protocol !== "https:" || !domains.includes(host)) return false;
+      return domain === "x.com" ? /\/status\/\d+/.test(url.pathname) : url.pathname.includes("/comments/");
+    })
+    .sort((a: any, b: any) => (b.points ?? 0) - (a.points ?? 0) || Date.parse(b.created_at) - Date.parse(a.created_at));
   const seen = new Set<string>();
-  const hits = rawHits.filter((h: any) => {
-    const published = Date.parse(h?.created_at);
-    if (!URL.canParse(h?.url) || !(published >= now - 3 * 86400000 && published <= now)) return false;
+  const hits = valid.filter((h: any) => {
     const url = new URL(h.url);
-    const host = url.hostname.replace(/^www\./, "").toLowerCase();
-    if (url.protocol !== "https:" || !domains.includes(host)) return false;
-    const ok = domain === "x.com" ? /\/status\/\d+/.test(url.pathname) : url.pathname.includes("/comments/");
-    if (!ok) return false;
-    const key = domain === "x.com" ? `https://x.com${url.pathname}` : url.href;
+    const statusMatch = domain === "x.com" ? url.pathname.match(/\/status\/(\d+)/) : null;
+    const key = statusMatch ? `status:${statusMatch[1]}` : url.href;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
-  }).sort((a: any, b: any) => (b.points ?? 0) - (a.points ?? 0) || Date.parse(b.created_at) - Date.parse(a.created_at));
+  });
   const source = domain === "x.com" ? "X via HN" : "Reddit via HN";
   return parseFront({ hits }).slice(0, 10).map(item => ({ ...item, source }));
 }

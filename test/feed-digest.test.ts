@@ -34,19 +34,27 @@ test("search keeps recent public posts, discards profiles, other hosts and stale
   expect(await discover("AI labs", now, async () => JSON.stringify({results:[{...x,url:"https://community.openai.com/t/abc"}]}))).toEqual([]);
 });
 
-test("HN fallback keeps recent social threads from both x.com and twitter.com and identifies their source", async () => {
+test("HN fallback keeps recent social threads from both x.com and twitter.com, sorts before deduping, and tolerates one failed query", async () => {
   const now = Date.parse("2026-12-21");
   const hit = {objectID:"5", title:"Post", url:"https://x.com/org/status/55", created_at:"2026-12-20", points: 10};
+  const lowDup = {objectID:"7", title:"Low dup", url:"https://x.com/lab/status/77", created_at:"2026-12-20", points: 2};
   const twHit = {objectID:"6", title:"Twitter post", url:"https://twitter.com/lab/status/77", created_at:"2026-12-20", points: 90};
-  const hits = [hit, twHit, {...hit, url:"https://x.com/org"}, {...hit, url:"https://other.com/x.com/status/6"}, {...hit,created_at:"2025-12-01"}, {...hit,created_at:"2026-12-22"}];
+  const hits = [lowDup, hit, {...hit, url:"https://x.com/org"}, {...hit, url:"https://other.com/x.com/status/6"}, {...hit,created_at:"2025-12-01"}, {...hit,created_at:"2026-12-22"}];
   const posts = await socialLinks(async (url) => ({
     status: 200,
     type: "application/json",
-    text: JSON.stringify({ hits: url.endsWith("query=twitter.com") ? [twHit] : hits.filter(h => h !== twHit) }),
+    text: JSON.stringify({ hits: url.endsWith("query=twitter.com") ? [twHit] : hits }),
   }), "x.com", now);
   expect(posts).toHaveLength(2);
-  expect(posts[0]).toMatchObject({source:"X via HN", url:twHit.url, thread:"https://news.ycombinator.com/item?id=6"});
+  expect(posts[0]).toMatchObject({source:"X via HN", url:twHit.url, score: 90, thread:"https://news.ycombinator.com/item?id=6"});
   expect(posts[1]).toMatchObject({source:"X via HN", url:hit.url, thread:"https://news.ycombinator.com/item?id=5"});
+
+  const partial = await socialLinks(async (url) => {
+    if (url.endsWith("query=x.com")) return { status: 500, type: "text/plain", text: "err" };
+    return { status: 200, type: "application/json", text: JSON.stringify({ hits: [twHit] }) };
+  }, "x.com", now);
+  expect(partial).toHaveLength(1);
+  expect(partial[0].url).toBe(twHit.url);
 });
 
 test("major AI news can come from outside the tracked blogs and qualify without a project match", async () => {

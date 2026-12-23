@@ -29,8 +29,8 @@ export function readXaiKey(file = xaiFile()): string | undefined {
 }
 
 export function saveXaiKey(key: string, file = xaiFile()) {
-  const tmp = file + ".tmp";
-  writeFileSync(tmp, JSON.stringify({ key: key.trim() }), { mode: 0o600 });
+  const tmp = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ key: key.trim() }), { mode: 0o600, flag: "wx" });
   chmodSync(tmp, 0o600);
   renameSync(tmp, file);
 }
@@ -56,14 +56,14 @@ export function runXaiKey(args: string[], dir = blimpDir()): number {
   return 0;
 }
 
-function normalizeStatusUrl(raw: unknown): string | undefined {
+function normalizeStatusUrl(raw: unknown): { url: string; id: string } | undefined {
   if (typeof raw !== "string" || !URL.canParse(raw.trim())) return undefined;
   const u = new URL(raw.trim());
   const host = u.hostname.replace(/^www\./, "").toLowerCase();
   if (u.protocol !== "https:" || (host !== "x.com" && host !== "twitter.com")) return undefined;
   const m = u.pathname.match(STATUS_PATH);
   if (!m) return undefined;
-  return `https://x.com/${m[1]}/status/${m[2]}`;
+  return { url: `https://x.com/${m[1]}/status/${m[2]}`, id: m[2] };
 }
 
 function extractText(data: any): string {
@@ -81,7 +81,7 @@ function extractText(data: any): string {
 
 export function parseXResponse(data: any): Found[] {
   const rawText = extractText(data).trim();
-  if (!rawText) return [];
+  if (!rawText) throw new FeedError("invalid X search response");
   const cleaned = rawText.replace(/^```(?:json)?\s*|\s*```$/g, "").trim();
   let items: unknown;
   try {
@@ -89,32 +89,32 @@ export function parseXResponse(data: any): Found[] {
   } catch {
     const start = cleaned.indexOf("[");
     const end = cleaned.lastIndexOf("]");
-    if (start < 0 || end <= start) return [];
+    if (start < 0 || end <= start) throw new FeedError("invalid X search response");
     try {
       items = JSON.parse(cleaned.slice(start, end + 1));
     } catch {
-      return [];
+      throw new FeedError("invalid X search response");
     }
   }
-  if (!Array.isArray(items)) return [];
+  if (!Array.isArray(items)) throw new FeedError("invalid X search response");
   const found: Found[] = [];
   const seen = new Set<string>();
   for (const item of items) {
-    const url = normalizeStatusUrl((item as any)?.url);
-    if (!url || seen.has(url)) continue;
+    const parsed = normalizeStatusUrl((item as any)?.url);
+    if (!parsed || seen.has(parsed.id)) continue;
     const rawAuthor = typeof (item as any)?.author === "string" ? (item as any).author.trim() : "";
     const author = rawAuthor ? (rawAuthor.startsWith("@") ? rawAuthor : `@${rawAuthor}`) : "";
     const summary = typeof (item as any)?.summary === "string" ? (item as any).summary.replace(/\s+/g, " ").trim() : "";
     const rawTitle = typeof (item as any)?.title === "string" ? (item as any).title.replace(/\s+/g, " ").trim() : "";
     const title = clip(rawTitle || summary, 240);
     if (!title) continue;
-    seen.add(url);
+    seen.add(parsed.id);
     const text = clip([author && summary ? `${author}: ${summary}` : summary || author].filter(Boolean).join(" "), 900);
     found.push({
       kind: "x",
       source: "X",
       rank: found.length + 1,
-      url,
+      url: parsed.url,
       title,
       ...(text && { text }),
     });
