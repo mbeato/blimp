@@ -35,6 +35,7 @@ import { ChatMessageView, LinkedText, LinksContext, StepsRow, type ChatLinks, ty
 import { ComposerInput, type ComposerInputHandle, type ComposerSessionRef } from "./ComposerInput";
 import { Icon } from "./ChatIcons";
 import { EffortPicker } from "./EffortPicker";
+import { SpecPanel } from "./SpecPanel";
 import { ModelAdvice } from "./ModelAdvice";
 import { ModelPicker } from "./ModelPicker";
 import { PromptCard } from "./PromptCard";
@@ -317,6 +318,7 @@ export function ChatView(props: {
   };
 
   const workspaceDir = session.workspaceDir ?? session.dir;
+  const specParent = session.segmentIds?.[0] ?? session.sessionId;
   const startChannelId = useMemo(
     () => (workspaceDir && !session.assistant ? sessionChannelId(session, props.link.channels, workspaceDir) : undefined),
     [session, props.link.channels, workspaceDir],
@@ -1201,6 +1203,12 @@ export function ChatView(props: {
                     </span>
                   ))}
                 </div>
+              )}
+              {props.visible && !multi && !session.project && !session.assistant && !session.worker && !session.coordinator &&
+                session.chat && specParent && props.link.api && linkConnected && (
+                <SpecPanel key={[props.link.id, specParent, startChannelId].join("/")} api={props.link.api} parent={specParent}
+                  destination={props.link.name + " · #" + (channelName ?? "general")} draft={text}
+                  canStart={!switching && !shellMode && !commandMode && !files.length && !uploading} />
               )}
               <div className="chat-input-wrap">
                 {shellMode && (
