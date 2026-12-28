@@ -3663,6 +3663,7 @@
 .run-discussion { padding-left: 10px; border-left: 2px solid var(--sky); }
 
 .spec-progress,
+.spec-suggestion,
 .model-advice {
   display: flex;
   align-items: center;
@@ -3672,7 +3673,8 @@
   font-size: 12px;
   line-height: 1.4;
 }
-.model-advice > span {
+.model-advice > span,
+.spec-suggestion > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -3695,8 +3697,10 @@
 }
 .advice-dismiss:hover { background: var(--hover); color: var(--fg); }
 
+.spec-panel:empty { display: none; }
+.spec-panel > * { margin-inline: 0; }
+.spec-files { display: block; max-height: 4.2em; overflow-y: auto; }
 .spec-progress { flex-wrap: wrap; }
-.spec-progress:empty { display: none; }
 .spec-progress button, .spec-dialog details button { color: var(--sky); padding: 3px 6px; }
 .spec-progress button:hover, .spec-dialog details button:hover { text-decoration: underline; }
 .spec-dialog {
@@ -3713,27 +3717,9 @@
 }
 .spec-dialog::backdrop { background: var(--scrim); }
 .spec-dialog .dialog-head { padding: 0; }
-.spec-dialog p, .spec-dialog label, .spec-dialog details { display: block; margin: 12px 0; color: var(--fg-dim); }
-.spec-dialog .spec-pairs { color: var(--fg-dim); }
-.spec-dialog .spec-pairs label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 6px 0;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  cursor: pointer;
-  color: var(--fg);
-}
-.spec-pairs label:has(:checked) {
-  background: color-mix(in srgb, var(--sky) 9%, transparent);
-  border-color: var(--sky);
-}
-.spec-pairs input { accent-color: var(--sky); }
-.spec-dialog [role="alert"] { color: var(--fg); }
+.spec-dialog p, .spec-dialog details { display: block; margin: 12px 0; color: var(--fg-dim); }
 .spec-dialog code { user-select: text; }
-.spec-dialog textarea, .spec-dialog pre {
+.spec-dialog pre {
   display: block;
   width: 100%;
   margin-top: 6px;

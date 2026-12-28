@@ -10,6 +10,12 @@ export function sessionWriter(kind: string, model?: string) {
 
 const opening = (draft: string) => draft.trimStart().slice(0, 300).split("\n", 1)[0].toLowerCase();
 
+export function requestLine(draft: string) {
+  const line = opening(draft);
+  if (/^[@!/`>^]|\s@|\b(?:use|using|with|ask|via|switch to)\s+(?:claude|codex|opus|sonnet|fable|haiku|astra|gpt|neon|gemini)\b/.test(line)) return "";
+  return line.replace(/^(?:hey[, ]+)?(?:(?:can|could|would) you |let's |i (?:need|want) you to )?(?:please |pls )?(?:help me )?/, "");
+}
+
 export function reviewWriter(draft: string) {
   const line = opening(draft);
   const author = /\b(\w+)(?: \d+\.\d+)?(?:['’]s\b| wrote\b)|\bby (\w+)\b/.exec(line);
@@ -23,9 +29,7 @@ export function reviewWriter(draft: string) {
 // Only the opening request counts, not code or quoted conversation below it.
 // No draft content goes into the advice request.
 export function detectJob(draft: string) {
-  const line = opening(draft);
-  if (/^[@!/`>^]|\s@|\b(?:use|using|with|ask|via|switch to)\s+(?:claude|codex|opus|sonnet|fable|haiku|astra|gpt|neon|gemini)\b/.test(line)) return;
-  const request = line.replace(/^(?:hey[, ]+)?(?:(?:can|could|would) you |let's |i (?:need|want) you to )?(?:please |pls )?(?:help me )?/, "");
+  const request = requestLine(draft);
   if (!/\s+\w/.test(request)) return;
   if (/^(?:the )?(?:build|tests?|app|ci) (?:is |keeps )?(?:fail\w*|broken|crash\w*|stuck|hang\w*)\b/.test(request)) return "diagnose";
   if (/^(?:plan|review|build|design) (?:is|was|looks|went|seems|done|passed)\b/.test(request)) return;
@@ -37,7 +41,7 @@ export function detectJob(draft: string) {
       /^fix\b.*\b(?:bug|fail\w*|crash\w*|regression|error|timeout|broken|hang\w*)\b/.test(request)) return "diagnose";
   if (/^(?:optimi[sz]e|speed up|profile|reduce (?:the )?(?:latency|memory|cpu|load time)|make .+\b(?:faster|more efficient))\b/.test(request)) return "optimize";
   if (/^(?:plan|outline|design|draft|summarize|document|how should we)\b/.test(request) ||
-      /^(?:write|give me|make|create|gimme|i need) (?:a |an |the )?(?:plan|spec|handoff|proposal|summary|docs|readme|roadmap)\b/.test(request)) return "plan";
+      /^(?:write(?: me)?|give me|make|create|gimme|i need) (?:a |an |the )?(?:plan|spec|handoff|proposal|summary|docs|readme|roadmap)\b/.test(request)) return "plan";
   if (/^(?:implement|build|add|create|refactor|rewrite|fix|redesign|migrate|write (?:a |the )?(?:tests?|code|script|function|component))\b/.test(request) ||
       /^read .*(?:handoff|spec).*\band (?:do it|implement)\b/.test(request)) return critical ? "build-critical" : "build";
 }

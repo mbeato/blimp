@@ -58,7 +58,7 @@ try {
   assert.equal(await child.exited, 0);
   for (const [i, h] of hosts.entries()) {
     assert.equal(readFileSync(h.home + "/work/fixture", "utf8"), "before by " + i);
-    assert.deepEqual(readFileSync(h.home + "/calls", "utf8").trim().split("\n").map(line => JSON.parse(line)), i ? ["private 1"] : ["private 0", "stay here"]);
+    assert.deepEqual(readFileSync(h.home + "/calls", "utf8").trim().split("\n").map(line => JSON.parse(line)), i ? ["private 1"] : ["private 0", "Plan the release for Tuesday"]);
   }
   // Kill a real daemon after the reviewer sees the draft. Reconnect with the
   // same identity and resubmit the same confirmation after the socket returns.

@@ -175,7 +175,7 @@ try {
   await channel(owner).fill("@astra Plan the rollout");
   await channel(owner).press("Enter");
   await owner.getByText("Private history").waitFor();
-  assert.equal(await owner.locator(".spec-progress").count(), 0);
+  assert.equal(await owner.locator(".spec-panel, .spec-progress, .spec-suggestion").count(), 0);
   assert.equal(calls.length, 1);
   await chat(owner).fill("@Steph");
   await owner.locator(".chat-mention-item").filter({ hasText: "Steph" }).nth(1).click();

@@ -193,7 +193,8 @@ try {
   await shot("session-advice");
   await reply.fill("thanks");
   await expect(hint).toHaveCount(0);
-  await reply.fill("stay here");
+  await reply.fill("Plan the release for Tuesday");
+  await p.getByRole("button", {name:"Run with review"}).waitFor();
   await reply.press("Enter");
   await p.getByText("Result 2",{exact:true}).first().waitFor();
   await checkSpec(p, hosts, reply, shot);

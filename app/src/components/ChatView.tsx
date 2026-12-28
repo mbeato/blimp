@@ -950,6 +950,34 @@ export function ChatView(props: {
   const cost = state.cost !== undefined && state.cost > 0 ? `${money(state.cost)} this session` : null;
   const fresh = away ? newMessages(state.messages, awayAt) : 0;
 
+  const canSuggest = props.visible && canSend && !shellMode && !commandMode && !human &&
+    !session.worker && session.state !== "working" && session.state !== "waiting" &&
+    (multi ? project && thread?.activity === "done" && !files.length : session.chat);
+  const advice = canSuggest && (
+    <ModelAdvice link={props.link} dir={session.dir} draft={text} hasMessages={state.messages.length > 0}
+      session={projectModelId ? { ...session, model: projectModelId } : session}
+      onSwitch={choice => {
+        const api = props.link.api;
+        if (!api) return;
+        setSwitchBusy(true);
+        const change = thread && multi ? multi.switchModel(thread, choice) :
+          api.switchSession(session.name, { kind: choice.kind, model: choice.model, currentEffort: activeEffort });
+        void change.catch(e => setLocal(errorText(e))).finally(() => setSwitchBusy(false));
+      }} />
+  );
+  const reviewStarted = useCallback((brief: string) => {
+    if (box.current?.value === brief) setCaretPos(0);
+    setText(current => current === brief ? "" : current);
+  }, []);
+  const reviews = props.visible && !multi && !session.project && !session.assistant && !session.worker && !session.coordinator &&
+    session.chat && specParent && props.link.api && linkConnected && (
+      <SpecPanel key={[props.link.id, specParent, startChannelId].join("/")} api={props.link.api} parent={specParent}
+        destination={props.link.name + " · #" + (channelName ?? "general")} draft={text}
+        canStart={!!canSuggest && !files.length && !mentionOpen} onPosting={setPosting} onStarted={reviewStarted}>
+        {advice}
+      </SpecPanel>
+    );
+
   return (
     <div
       className="chat"
@@ -1162,6 +1190,7 @@ export function ChatView(props: {
         </div>
       )}
       <StartWithMenu controller={startWith} onOpenSession={(name) => openSession.current(name)} />
+      {reviews}
       <form
         className="chat-box"
         onSubmit={(e) => {
@@ -1203,12 +1232,6 @@ export function ChatView(props: {
                     </span>
                   ))}
                 </div>
-              )}
-              {props.visible && !multi && !session.project && !session.assistant && !session.worker && !session.coordinator &&
-                session.chat && specParent && props.link.api && linkConnected && (
-                <SpecPanel key={[props.link.id, specParent, startChannelId].join("/")} api={props.link.api} parent={specParent}
-                  destination={props.link.name + " · #" + (channelName ?? "general")} draft={text}
-                  canStart={!switching && !shellMode && !commandMode && !files.length && !uploading} />
               )}
               <div className="chat-input-wrap">
                 {shellMode && (
@@ -1311,20 +1334,7 @@ export function ChatView(props: {
                   }}
                 />
               </div>
-              {props.visible && canSend && !shellMode && !commandMode && !human &&
-                !session.worker && session.state !== "working" && session.state !== "waiting" &&
-                (multi ? project && thread?.activity === "done" && !files.length : session.chat) && (
-                <ModelAdvice link={props.link} dir={session.dir} draft={text} hasMessages={state.messages.length > 0}
-                  session={projectModelId ? { ...session, model: projectModelId } : session}
-                  onSwitch={choice => {
-                    const api = props.link.api;
-                    if (!api) return;
-                    setSwitchBusy(true);
-                    const change = thread && multi ? multi.switchModel(thread, choice) :
-                      api.switchSession(session.name, { kind: choice.kind, model: choice.model, currentEffort: activeEffort });
-                    void change.catch(e => setLocal(errorText(e))).finally(() => setSwitchBusy(false));
-                  }} />
-              )}
+              {!reviews && advice}
               <div className="chat-box-tools" data-activity={thread?.activity}>
                 <button hidden={!!thread && (!project || human)} type="button" className="chat-attach" aria-label="Attach files"
                   title={project ? "Attach to your project. Model replies are shared." : "Attach files"}
